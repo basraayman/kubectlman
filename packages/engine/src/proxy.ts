@@ -111,7 +111,7 @@ export function readPort(child: ChildProcess, literals: readonly string[]): Prom
     };
     const fail = (why: string) => {
       // stderr from a credential plugin can name the helper; it must not travel in an Error.
-      const detail = redactText(err, { literals }).text.trim().slice(0, 500);
+      const detail = redactText(err, { literals, secretContext: false }).text.trim().slice(0, 500);
       settle();
       child.kill();
       reject(new Error(`kubectl proxy ${why}: ${detail}`));
@@ -160,8 +160,10 @@ export async function startProxySession(target: Target, binary: Binary, env: Nod
   const child = spawn(binary.path, ['proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0', '--reject-paths='], {
     env, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const upstreamPort = await readPort(child, literals);
+  // Before anything can fail: readPort's failure path kills the child after detaching its own listener,
+  // and kill() can emit 'error' synchronously.
   guardLateErrors(child);
+  const upstreamPort = await readPort(child, literals);
   child.stdout!.resume();
   child.stderr!.resume();
 

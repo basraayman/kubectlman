@@ -215,4 +215,13 @@ describe('late child errors', () => {
     guardLateErrors(c);
     expect(() => c.emit('error', new Error('late'))).not.toThrow();
   });
+
+  it('survives kill() emitting an error synchronously on the failure path, with the guard attached first', async () => {
+    const c = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() }) as unknown as ChildProcess;
+    (c as unknown as { kill: () => boolean }).kill = () => { c.emit('error', new Error('EPERM')); return true; };
+    guardLateErrors(c);
+    const p = readPort(c, []);
+    expect(() => c.emit('exit', 1)).not.toThrow();
+    await expect(p).rejects.toThrow(/exited with code 1/);
+  });
 });

@@ -28,7 +28,7 @@
  */
 
 import os from 'node:os';
-import { parse as parseYaml, parseAllDocuments, stringify as stringifyYaml, visit } from 'yaml';
+import { isScalar, parse as parseYaml, parseAllDocuments, stringify as stringifyYaml, visit } from 'yaml';
 
 export const WITHHELD = '[redacted]';
 
@@ -229,6 +229,8 @@ export function redactHeaders(headers: Record<string, unknown>): { headers: Reco
 /* ---------------------------------------------------------------- credential helper */
 
 /** Args that are only a flag name carry nothing and would be replaced everywhere they occur. */
+/** A cloud region is not an account identifier, and is a word in ordinary output. */
+const REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 const BARE_FLAG = /^--?[A-Za-z][A-Za-z-]*$/;
 
 /**
@@ -246,22 +248,37 @@ export function credentialHelperPaths(kubeconfigText: string): string[] {
   }
   if (!isObj(doc) || !Array.isArray(doc.users)) return [];
   const out: string[] = [];
+  /** The command itself: any non-flag string. */
   const add = (v: unknown) => {
     if (typeof v === 'string' && v.length >= 2 && !BARE_FLAG.test(v)) out.push(v);
+  };
+  /**
+   * An argument or env value is a literal replaced everywhere, so it has to look like an account
+   * identifier (a digit, `:`, `/`, `@` or `.`) and be long enough not to be a word: `prod`, `eks`,
+   * `get-token` and `eu-west-1` would otherwise shred namespace and resource names in ordinary output.
+   */
+  const addArg = (v: unknown) => {
+    if (typeof v === 'string' && v.length >= 8 && /[0-9:/@.]/.test(v) && !BARE_FLAG.test(v) && !REGION.test(v)) out.push(v);
+  };
+  /** A static credential: always removed, however short. */
+  const addCred = (v: unknown) => {
+    if (typeof v === 'string' && v.length >= 4) out.push(v);
   };
   for (const u of doc.users) {
     const user = isObj(u) && isObj(u.user) ? u.user : undefined;
     if (!user) continue;
+    for (const k of ['token', 'password', 'client-key-data']) addCred(user[k]);
     const exec = user.exec;
     if (isObj(exec)) {
       add(exec.command);
-      if (Array.isArray(exec.args)) exec.args.forEach(add);
-      if (Array.isArray(exec.env)) for (const e of exec.env) if (isObj(e)) add(e.value);
+      if (Array.isArray(exec.args)) exec.args.forEach(addArg);
+      if (Array.isArray(exec.env)) for (const e of exec.env) if (isObj(e)) addArg(e.value);
     }
     const cfg = isObj(user['auth-provider']) ? (user['auth-provider'] as Obj).config : undefined;
     if (isObj(cfg)) {
       add(cfg['cmd-path']);
-      for (const a of String(cfg['cmd-args'] ?? '').split(/\s+/)) add(a);
+      for (const a of String(cfg['cmd-args'] ?? '').split(/\s+/)) addArg(a);
+      for (const k of ['id-token', 'refresh-token', 'access-token', 'client-secret']) addCred(cfg[k]);
     }
   }
   return out;
@@ -315,27 +332,61 @@ function redactJson(text: string, removed: Set<string>): string | undefined {
   return lines && lines.map((l) => JSON.stringify(walk(l, removed, false))).join('\n') + '\n';
 }
 
+/** Keys a Kubernetes object has at its top level. Seeing one means a failed parse was a document that failed, not prose. */
+const DOC_SIGNAL = /^[ \t]*["']?(?:kind|apiVersion|metadata|data|stringData|items)["']?[ \t]*:/im;
+
+/**
+ * A parse error withholds when the text shows document keys (a truncated or malformed Secret is
+ * exactly this), and falls to the scrub when it does not: kubectl's own errors are prose full of
+ * colons ("getting credentials: exec: ..."), which is YAML-invalid and must stay readable.
+ * Pattern limit: a malformed document with none of those keys is scrubbed, not withheld.
+ */
+function unreadable(text: string): undefined {
+  if (DOC_SIGNAL.test(text)) throw new Error('YAML parse error: cannot be scanned');
+  return undefined;
+}
+
+/**
+ * Every exit that means "this looks like a document and I could not read it" THROWS, which
+ * `redactText` turns into `withheld: 'unscannable'`. Returning `undefined` routes to the free-text
+ * scrub, which keeps unindented lines, so it is reserved for input that is not a document at all.
+ */
 function redactYaml(text: string, removed: Set<string>): string | undefined {
-  // The YAML parser allocates per nesting level; a megabyte of `{{{{` is hundreds of MB. No real document nests like this.
-  if (/[{[]{32}/.test(text)) return undefined;
+  // The parser allocates per nesting level; a megabyte of `{{{{` is hundreds of MB. It must run before the parse,
+  // and it withholds either way, so it does not matter that an alias check cannot precede it.
+  if (/[{[]{32}/.test(text)) throw new Error('YAML nesting: cannot be scanned');
   let docs;
   try {
-    docs = parseAllDocuments(text, { prettyErrors: false });
+    // uniqueKeys is off because the parser's own check is quadratic in distinct keys (minutes on a
+    // big ConfigMap); duplicates are found below in linear time and withheld.
+    docs = parseAllDocuments(text, { prettyErrors: false, uniqueKeys: false });
   } catch {
-    return undefined;
+    return unreadable(text);
   }
   const parts: string[] = [];
   for (const d of docs) {
-    if (d.errors.length > 0 || d.warnings.length > 0) return undefined;
+    if (d.errors.length > 0 || d.warnings.length > 0) return unreadable(text);
     // An alias lets one value appear somewhere the walk treats as harmless. kubectl never emits one.
-    let aliased = false;
-    visit(d, { Alias() { aliased = true; return visit.BREAK; } });
-    // Not `undefined`: that routes to the free-text scrub, which keeps unindented lines, a weaker path.
-    if (aliased) throw new Error('YAML alias: cannot be scanned');
+    let hazard: string | undefined;
+    visit(d, {
+      Alias() { hazard = 'alias'; return visit.BREAK; },
+      Map(_key, map) {
+        // Go's decoder keeps the last duplicate; reading either one is weaker than withholding.
+        const seen = new Set<string>();
+        for (const pair of map.items) {
+          const k = isScalar(pair.key) ? `${typeof pair.key.value}:${String(pair.key.value)}` : JSON.stringify((pair.key as { toJSON?: () => unknown } | null)?.toJSON?.() ?? null);
+          if (seen.has(k)) { hazard = 'duplicate key'; return visit.BREAK; }
+          seen.add(k);
+        }
+        return undefined;
+      },
+    });
+    if (hazard !== undefined) throw new Error(`YAML ${hazard}: cannot be scanned`);
     const v: unknown = d.toJS({ maxAliasCount: 50 });
     if (v === null || v === undefined) continue;
     if (typeof v !== 'object') return undefined; // a bare scalar is prose, not a document
     // A kind-less map cannot be shown not to be a fragment of a Secret (a tail cut off a stream).
+    // This one stays a scrub: it is not a Kubernetes document, and is most of what `logs` prints.
     if (isObj(v) && kindOf(v) === undefined) return undefined;
     parts.push(stringifyYaml(walk(v, removed, false)));
   }
@@ -424,7 +475,7 @@ export type RedactTextOptions = {
    * nothing but Secret values (`-o jsonpath='{.data.password}'`) has no structure to recognise,
    * so context is the only thing that can protect it: the whole stream is withheld.
    */
-  secretContext?: boolean;
+  secretContext: boolean;
 };
 
 /**
@@ -474,7 +525,7 @@ function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextRes
 }
 
 /** Fail closed: any exception while scanning withholds the whole stream. */
-export function redactText(input: string, opts: RedactTextOptions = {}): RedactTextResult {
+export function redactText(input: string, opts: RedactTextOptions): RedactTextResult {
   try {
     return redactTextUnsafe(input, opts);
   } catch {
