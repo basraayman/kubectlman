@@ -31,7 +31,8 @@ export type Classification =
 /** Trust the user granted explicitly, once per krew plugin. Never covers a built-in verb. */
 export type Grants = { plugins: readonly string[] };
 
-const ALLOW: Classification = { decision: 'allow' };
+/** Frozen: it is returned from every allow, so a caller mutating it would re-decide the rest. */
+const ALLOW: Classification = Object.freeze({ decision: 'allow' });
 const confirm = (reason: string): Classification => ({ decision: 'confirm', reason });
 const reject = (reason: string): Classification => ({ decision: 'reject', reason });
 
@@ -101,6 +102,29 @@ const DENIED_FLAGS: ReadonlySet<string> = new Set([
 
 /** Denied one-letter spellings. `-s` is kubectl's shorthand for `--server`. */
 const DENIED_SHORTHANDS: ReadonlySet<string> = new Set(['s']);
+
+/**
+ * kubectl's global flags that are NOT denied outright, by arity — every global flag a subcommand
+ * scan can legitimately meet. The other 21 of the 29 in `kubectl options` are in DENIED_FLAGS
+ * and are rejected before any scan below runs; a test pins that no global flag of either kind
+ * can hide a subcommand. `--help`/`-h` is cobra's, on every command, and takes no value.
+ */
+const GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--cache-dir', '--log-flush-frequency', '--namespace', '--v', '--vmodule',
+]);
+const GLOBAL_BOOL_FLAGS: ReadonlySet<string> = new Set([
+  '--disable-compression', '--match-server-version', '--warnings-as-errors', '--help',
+]);
+/** The one-letter spellings of those global flags (`-s` included, though it never arrives). */
+const GLOBAL_SHORTHANDS: ReadonlySet<string> = new Set(['n', 's', 'v', 'h']);
+
+/**
+ * Flags that take the resource from a file or a kustomization instead of naming a kind, so the
+ * gate cannot see whether it is a Secret: `get -f secret.yaml -o yaml` prints live Secret data.
+ */
+const FILE_FLAGS: ReadonlySet<string> = new Set(['-f', '--filename', '-k', '--kustomize']);
+/** The read verbs that accept them. */
+const FILE_READ_VERBS: ReadonlySet<string> = new Set(['get', 'describe', 'diff']);
 
 /** Interactive-session flags, in both spellings. */
 const TTY_FLAGS: ReadonlySet<string> = new Set(['--stdin', '--tty']);
@@ -195,26 +219,84 @@ function terminalFlag(argv: readonly string[], verbIndex: number): string | unde
 }
 
 /**
- * The word in the position after the verb — a subcommand (`auth can-i`) or a resource kind
- * (`get secret`) — found with the same rule that locates the verb, so there is one
- * implementation of "the first word not consumed as a flag's value" and not two.
- * `unknown` means a flag of unknown arity hides it, which every caller must fail closed on.
+ * The resource kind after the verb (`get secret`), found with the same rule that locates the
+ * verb, so there is one implementation of "the first word not consumed as a flag's value" and
+ * not two. Correct here because the verb is already resolved by the time kubectl parses these:
+ * the arity table it consults holds the verb's own flags. `unknown` means a flag of unknown
+ * arity hides the kind, which the caller must fail closed on.
  */
-function wordAfterVerb(argv: readonly string[], verbIndex: number): string | 'none' | 'unknown' {
+function kindAfterVerb(argv: readonly string[], verbIndex: number): string | 'none' | 'unknown' {
   const tail = argv.slice(verbIndex + 1);
   const at = locateVerb(tail);
   if (at.kind === 'verb') return tail[at.index]!;
   return at.kind === 'none' ? 'none' : 'unknown';
 }
 
-/** The `--raw` path, `''` when the flag carries no path, or undefined when it is absent. */
-function rawPath(argv: readonly string[], verbIndex: number): string | undefined {
+/**
+ * The subcommand after the verb (`auth can-i`), `none`, or `unknown` when a flag the gate cannot
+ * account for hides it.
+ *
+ * NOT the same rule as the kind position, and deliberately stricter. cobra resolves a subcommand
+ * before the verb's own flags exist, against a flag set holding only kubectl's global flags, and
+ * it eats the word after a flag it does not know — so `kubectl auth -R can-i reconcile -f x`
+ * routes to `auth reconcile`, not to `auth can-i`. Only a global flag of known arity is skipped
+ * here. `-n prod` stays readable, which is exactly why cobra reads that one correctly too.
+ */
+function subcommandAfterVerb(argv: readonly string[], verbIndex: number): string | 'none' | 'unknown' {
+  let i = verbIndex + 1;
+  while (i < argv.length) {
+    const word = argv[i]!;
+    if (word === '--') return 'unknown'; // what follows is positional by a rule cobra owns
+    if (!isFlag(word)) return word;
+    if (word.startsWith('--')) {
+      const name = longFlagName(word);
+      const known = GLOBAL_VALUE_FLAGS.has(name) || GLOBAL_BOOL_FLAGS.has(name);
+      if (!known) return 'unknown';
+      // `--flag=value` is self-contained; otherwise a value flag takes the next word.
+      i += name !== word || GLOBAL_BOOL_FLAGS.has(name) ? 1 : 2;
+    } else {
+      const letters = shorthandLetters(word);
+      if (letters.length === 0) return 'unknown';
+      for (const ch of letters) if (!GLOBAL_SHORTHANDS.has(ch)) return 'unknown';
+      const last = letters[letters.length - 1]!;
+      // A glued value (`-nprod`, `-n=prod`) is self-contained; a bare `-n` takes the next word.
+      const glued = word.length - 1 > letters.length;
+      i += shortFlagTakesValue(last) && !glued ? 2 : 1;
+    }
+  }
+  return 'none';
+}
+
+/**
+ * Every `--raw` value after the verb, in order; `''` for a `--raw` carrying no path. kubectl
+ * keeps the LAST of several, so reading only the first let `--raw /version --raw <secrets>`
+ * allow while kubectl fetched the SecretList. The caller refuses more than one outright.
+ */
+function rawPaths(argv: readonly string[], verbIndex: number): string[] {
+  const paths: string[] = [];
+  for (let i = verbIndex + 1; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (word === '--') break;
+    if (word === '--raw') paths.push(argv[i + 1] ?? '');
+    else if (word.startsWith('--raw=')) paths.push(word.slice('--raw='.length));
+  }
+  return paths;
+}
+
+/** The file-or-kustomization flag the command carries, or undefined. */
+function fileFlag(argv: readonly string[], verbIndex: number): string | undefined {
   for (let i = verbIndex + 1; i < argv.length; i++) {
     const word = argv[i]!;
     if (word === '--') return undefined;
-    if (!word.startsWith('--raw')) continue;
-    if (word === '--raw') return argv[i + 1] ?? '';
-    if (word.startsWith('--raw=')) return word.slice('--raw='.length);
+    if (!isFlag(word)) continue;
+    if (word.startsWith('--')) {
+      const name = longFlagName(word);
+      if (FILE_FLAGS.has(name)) return name;
+    } else {
+      for (const ch of shorthandLetters(word)) {
+        if (FILE_FLAGS.has(`-${ch}`)) return `-${ch}`;
+      }
+    }
   }
   return undefined;
 }
@@ -225,7 +307,7 @@ function namesSecrets(kind: string): boolean {
     .toLowerCase()
     .split(',')
     .some((one) => {
-      const type = one.split('/')[0]!;
+      const type = one.trim().split('/')[0]!.trim();
       return type === 'secret' || type === 'secrets'
         || type.startsWith('secret.') || type.startsWith('secrets.');
     });
@@ -241,8 +323,10 @@ function classifyRaw(path: string): Classification {
   if (route.includes('/secrets')) {
     return confirm('--raw reads a path under /secrets, which returns Secret data');
   }
-  if (route.split('/').includes('..')) {
-    return confirm('the --raw path walks out of its prefix, so where it would read cannot be known');
+  // `/openapi/v3/` is the one unbounded prefix, and the check is on the literal text, so an
+  // escape or an empty segment could ride it to somewhere the server resolves differently.
+  if (route.split('/').includes('..') || route.includes('%') || route.includes('//')) {
+    return confirm('the --raw path is encoded or walks out of its prefix, so where it would read cannot be known');
   }
   if (RAW_ALLOWED.has(route) || RAW_ALLOWED_PREFIXES.some((p) => route.startsWith(p))) {
     return ALLOW;
@@ -289,22 +373,32 @@ export function classify(argv: readonly string[], grants: Grants): Classificatio
 
   if (verb === 'auth') {
     // `auth can-i` only asks the server a question; `auth reconcile` writes RBAC.
-    return wordAfterVerb(argv, at.index) === 'can-i'
+    return subcommandAfterVerb(argv, at.index) === 'can-i'
       ? ALLOW
       : confirm('only kubectl auth can-i is read-only; the other auth subcommands write RBAC');
   }
 
   if (READ_VERBS.has(verb) || WRITES_NOTHING.has(verb)) {
-    if (verb === 'cluster-info' && wordAfterVerb(argv, at.index) === 'dump') {
-      return confirm('kubectl cluster-info dump emits broad cluster state and can write it to disk');
+    // Plain `cluster-info` is the only form that reads: `dump` emits every namespace's logs and
+    // writes them where `--output-directory` says. Inverted on purpose, so that a subcommand the
+    // gate cannot read confirms instead of falling through to the allow below.
+    if (verb === 'cluster-info' && subcommandAfterVerb(argv, at.index) !== 'none') {
+      return confirm('only plain kubectl cluster-info is a read; cluster-info dump emits broad cluster state and can write it to disk');
     }
-    const raw = rawPath(argv, at.index);
-    if (raw !== undefined) {
+    const raws = rawPaths(argv, at.index);
+    if (raws.length > 1) {
+      return reject('--raw is given more than once and kubectl would read the last one; nothing legitimate needs two');
+    }
+    if (raws.length === 1) {
       // kubectl ignores resource arguments when `--raw` is given, so the path is the whole read.
-      return raw === '' ? confirm('--raw carries no path, so what it would read cannot be known') : classifyRaw(raw);
+      const path = raws[0]!;
+      return path === '' ? confirm('--raw carries no path, so what it would read cannot be known') : classifyRaw(path);
+    }
+    if (FILE_READ_VERBS.has(verb) && fileFlag(argv, at.index) !== undefined) {
+      return confirm('the resource comes from a file, so whether it names Secrets cannot be known');
     }
     if (verb === 'get' || verb === 'describe') {
-      const kind = wordAfterVerb(argv, at.index);
+      const kind = kindAfterVerb(argv, at.index);
       if (kind === 'unknown') {
         return confirm('a flag of unknown arity hides which resource is being read, which may be Secrets');
       }
@@ -345,18 +439,37 @@ function encodeArgv(argv: readonly string[]): string {
 }
 
 /**
+ * The launch token is 32 random bytes as hex. Anything much shorter is not a launch token, and
+ * an empty one would make every approval forgeable — silently, which is the part that matters.
+ */
+const MIN_SECRET_LENGTH = 16;
+
+function requireSecret(secret: string): string {
+  if (typeof secret !== 'string' || secret.length < MIN_SECRET_LENGTH) {
+    throw new TypeError('an approval needs the launch secret; this one is missing or too short');
+  }
+  return secret;
+}
+
+/**
  * An approval bound to this exact argv and this launch: an HMAC-SHA256 over the argv array
  * keyed by the service's launch token. Approval cannot transfer between commands, and does not
  * survive a relaunch, because the key does not.
  */
 export function approvalToken(argv: readonly string[], secret: string): string {
-  return crypto.createHmac('sha256', secret).update(encodeArgv(argv)).digest('hex');
+  return crypto.createHmac('sha256', requireSecret(secret)).update(encodeArgv(argv)).digest('hex');
 }
 
-/** Constant-time check that `token` approves exactly this argv under this launch secret. */
+/**
+ * Constant-time check that `token` approves exactly this argv under this launch secret. Any
+ * token that is not a string is false, not a throw: the value arrives from a request body, and
+ * failing closed must not depend on every caller remembering to wrap this in a try.
+ */
 export function checkApproval(argv: readonly string[], token: string, secret: string): boolean {
-  // Hashed first so that a token of the wrong length compares in constant time too.
-  const given = crypto.createHash('sha256').update(token).digest();
+  // approvalToken checks the secret, so a missing launch secret still throws here.
   const want = crypto.createHash('sha256').update(approvalToken(argv, secret)).digest();
+  if (typeof token !== 'string') return false;
+  // Hashed too, so that a token of the wrong length compares in constant time rather than throwing.
+  const given = crypto.createHash('sha256').update(token).digest();
   return crypto.timingSafeEqual(given, want);
 }

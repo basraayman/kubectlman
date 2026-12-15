@@ -19,6 +19,15 @@ const READ = ['get', 'describe', 'logs', 'events', 'explain', 'api-resources', '
 
 describe('read verbs', () => {
   it.each(READ)('allows %s', (v) => expect(decisionOf([v, 'pods'])).toBe('allow'));
+
+  it('hands back an allow a caller cannot mutate into everyone else’s answer', () => {
+    const first = classify(['get', 'pods'], NO_GRANTS);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(() => {
+      (first as { decision: string }).decision = 'confirm';
+    }).toThrow(TypeError);
+    expect(classify(['get', 'pods'], NO_GRANTS).decision).toBe('allow');
+  });
 });
 
 describe('destructive verbs', () => {
@@ -188,8 +197,37 @@ describe('secret reads', () => {
     expect(reasonOf(argv)).toMatch(/Secret/);
   });
 
-  it('does not confuse a filename with a resource kind', () =>
-    expect(decisionOf(['get', '-f', 'secrets.yaml'])).toBe('allow'));
+  it.each([
+    [['get', '-f', 'secret.yaml', '-o', 'yaml']],
+    [['get', '--filename=secret.yaml']],
+    [['describe', '-f', 'x.yaml']],
+    [['diff', '-f', 'x.yaml']],
+    [['get', '-k', './overlay']],
+    [['diff', '--kustomize=./overlay']],
+  ])('confirms a read whose resource comes from a file: %s', (argv) => {
+    // A filename is not a resource kind — which means the kind is unknown, and unknown is the
+    // thing this module answers with confirm everywhere else. `get -f secret.yaml -o yaml`
+    // returns live Secret data.
+    expect(decisionOf(argv)).toBe('confirm');
+    expect(reasonOf(argv)).toMatch(/comes from a file/);
+  });
+
+  it('still reads the kind when no file flag is present', () =>
+    expect(decisionOf(['get', 'pods', '-o', 'yaml'])).toBe('allow'));
+
+  it('confirms a Secret kind written with surrounding space', () => {
+    expect(decisionOf(['get', ' secrets'])).toBe('confirm');
+    expect(decisionOf(['get', 'pods, secrets '])).toBe('confirm');
+  });
+
+  it('rejects a repeated --raw, which kubectl would resolve to the last one', () => {
+    // Verified against kubectl: the last --raw wins, so inspecting the first allowed a SecretList.
+    const argv = ['get', '--raw', '/version', '--raw', '/api/v1/namespaces/kube-system/secrets'];
+    expect(decisionOf(argv)).toBe('reject');
+    expect(reasonOf(argv)).toMatch(/more than once/);
+    expect(decisionOf(['get', '--raw=/version', '--raw=/api/v1/namespaces/x/secrets'])).toBe('reject');
+    expect(decisionOf(['get', '--raw', '/version', '--raw=/openapi/v3'])).toBe('reject');
+  });
 
   it('confirms get --raw on a path containing /secrets', () => {
     const argv = ['get', '--raw', '/api/v1/namespaces/kube-system/secrets'];
@@ -211,6 +249,13 @@ describe('secret reads', () => {
 
   it('confirms a --raw path that walks out of an allowlisted prefix', () =>
     expect(decisionOf(['get', '--raw', '/openapi/v3/../api/v1/namespaces/x/secrets'])).toBe('confirm'));
+
+  it('confirms a --raw path that rides the one unbounded prefix with an escape', () => {
+    // `/openapi/v3/` is the only prefix match, and the check is on literal text.
+    for (const path of ['/openapi/v3/%2e%2e/api/v1/pods', '/openapi/v3//x', '/openapi/v3/a%2Fb']) {
+      expect([path, decisionOf(['get', '--raw', path])]).toEqual([path, 'confirm']);
+    }
+  });
 
   it('confirms --raw with no path at all', () =>
     expect(decisionOf(['get', '--raw'])).toBe('confirm'));
@@ -236,6 +281,56 @@ describe('auth', () => {
 
   it('confirms auth when a flag of unknown arity hides the subcommand', () =>
     expect(decisionOf(['auth', '--frobnicate', 'can-i', 'get', 'pods'])).toBe('confirm'));
+
+  it('confirms when a flag that is not auth’s own stands before the subcommand', () => {
+    // cobra resolves the subcommand against auth's flag set, which has no -R, -w or
+    // --show-labels, and eats the next word: `auth -R can-i reconcile` routes to reconcile.
+    for (const argv of [
+      ['auth', '-R', 'can-i', 'reconcile', '-f', 'rbac.yaml'],
+      ['auth', '-w', 'can-i', 'get', 'pods'],
+      ['auth', '--show-labels', 'can-i', 'get', 'pods'],
+      ['auth', '-o', 'yaml', 'can-i', 'get', 'pods'],
+      ['auth', '--', 'can-i', 'get', 'pods'],
+    ]) {
+      expect([argv.join(' '), decisionOf(argv)]).toEqual([argv.join(' '), 'confirm']);
+    }
+  });
+
+  it('reads can-i through every global flag, so none of them can hide a subcommand', () => {
+    // All 29 global flags from `kubectl options` (v1.36.1), with their arity. A denied one
+    // rejects, the rest must still find `can-i`: never confirm, which would mean "cannot tell".
+    const GLOBAL: [string, boolean][] = [
+      ['--as', true], ['--as-group', true], ['--as-uid', true], ['--as-user-extra', true],
+      ['--cache-dir', true], ['--certificate-authority', true], ['--client-certificate', true],
+      ['--client-key', true], ['--cluster', true], ['--context', true], ['--kubeconfig', true],
+      ['--kuberc', true], ['--log-flush-frequency', true], ['--namespace', true],
+      ['--password', true], ['--profile', true], ['--profile-output', true],
+      ['--request-timeout', true], ['--server', true], ['--tls-server-name', true],
+      ['--token', true], ['--user', true], ['--username', true], ['--v', true], ['--vmodule', true],
+      ['--disable-compression', false], ['--insecure-skip-tls-verify', false],
+      ['--match-server-version', false], ['--warnings-as-errors', false],
+    ];
+    expect(GLOBAL).toHaveLength(29);
+    for (const [flag, takesValue] of GLOBAL) {
+      const spaced = takesValue ? ['auth', flag, 'x', 'can-i'] : ['auth', flag, 'can-i'];
+      const equals = ['auth', `${flag}=x`, 'can-i'];
+      for (const argv of [spaced, equals]) {
+        expect([argv.join(' '), decisionOf(argv)]).not.toEqual([argv.join(' '), 'confirm']);
+      }
+    }
+  });
+
+  it('reads can-i through the shorthand spellings of the global flags', () => {
+    for (const argv of [
+      ['auth', '-n', 'prod', 'can-i', 'create', 'pods'],
+      ['auth', '-nprod', 'can-i', 'create', 'pods'],
+      ['auth', '-n=prod', 'can-i', 'create', 'pods'],
+      ['auth', '-v', '6', 'can-i', 'create', 'pods'],
+      ['auth', '-v=6', 'can-i', 'create', 'pods'],
+    ]) {
+      expect([argv.join(' '), decisionOf(argv)]).toEqual([argv.join(' '), 'allow']);
+    }
+  });
 });
 
 describe('cluster-info', () => {
@@ -248,6 +343,23 @@ describe('cluster-info', () => {
 
   it('confirms cluster-info dump that would write to disk', () =>
     expect(decisionOf(['cluster-info', 'dump', '--output-directory=/tmp/out'])).toBe('confirm'));
+
+  it('confirms dump even when a flag stands before it', () => {
+    // cobra still reaches the subcommand; verified against kubectl, which takes dump's code path.
+    for (const argv of [
+      ['cluster-info', '--output-directory', '/tmp/x', 'dump'],
+      ['cluster-info', '--output-directory=/tmp/x', 'dump'],
+      ['cluster-info', '--frobnicate', 'dump'],
+      ['cluster-info', '--', 'dump'],
+    ]) {
+      expect([argv.join(' '), decisionOf(argv)]).toEqual([argv.join(' '), 'confirm']);
+    }
+  });
+
+  it('allows the plain form through a global flag', () => {
+    expect(decisionOf(['cluster-info', '-n', 'prod'])).toBe('allow');
+    expect(decisionOf(['cluster-info', '--warnings-as-errors'])).toBe('allow');
+  });
 });
 
 describe('interactive sessions', () => {
@@ -315,8 +427,9 @@ describe('on the output of freeze', () => {
 });
 
 describe('approval binding', () => {
-  const SECRET = 'launch-token-a';
-  const OTHER = 'launch-token-b';
+  // Shaped like a real launch token: 32 random bytes as hex.
+  const SECRET = '9f'.repeat(32);
+  const OTHER = 'a1'.repeat(32);
 
   it('issues a token that approves the argv it was made for', () => {
     const argv = ['delete', 'ns', 'prod'];
@@ -349,6 +462,22 @@ describe('approval binding', () => {
     expect(checkApproval(argv, token.slice(0, -1), SECRET)).toBe(false);
     expect(checkApproval(argv, `${token}0`, SECRET)).toBe(false);
     expect(checkApproval(argv, 'not-a-token', SECRET)).toBe(false);
+  });
+
+  it('refuses to issue or check an approval without a real launch secret', () => {
+    // An empty key would make every approval verify, and silently.
+    for (const bad of ['', 'short', 'f'.repeat(15)]) {
+      expect(() => approvalToken(['get', 'pods'], bad)).toThrow(TypeError);
+      expect(() => checkApproval(['get', 'pods'], 'f'.repeat(64), bad)).toThrow(TypeError);
+    }
+    expect(() => approvalToken(['get', 'pods'], undefined as unknown as string)).toThrow(TypeError);
+  });
+
+  it('returns false, not a throw, for a token that is not a string', () => {
+    // The token arrives from a request body, so failing closed cannot depend on a caller's try.
+    for (const bad of [undefined, null, 42, {}, [], true]) {
+      expect(checkApproval(['get', 'pods'], bad as unknown as string, SECRET)).toBe(false);
+    }
   });
 
   it('is a hex HMAC-SHA256, and does not expose the secret', () => {
