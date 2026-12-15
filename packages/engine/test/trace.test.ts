@@ -492,7 +492,7 @@ describe('redactArgv', () => {
   it('leaves every other word alone, shorthands and separators included', () => {
     const argv = ['get', 'secret', 'db', '-o', 'jsonpath={.data.password}', '--', '--from-literal'];
     expect(redactArgv(argv)).toEqual(argv);
-    expect(redactArgv(['apply', '-f', './deploy.yaml', '-n', 'prod'])).toEqual(['apply', '-f', './deploy.yaml', '-n', 'prod']);
+    expect(redactArgv(['apply', '-f', '/work/deploy.yaml', '-n', 'prod'])).toEqual(['apply', '-f', '/work/deploy.yaml', '-n', 'prod']);
   });
 
   it('does not stop at `--`: a credential on a command line is a credential', () => {

@@ -183,6 +183,15 @@ An approval is an HMAC over the exact frozen argv, keyed by the launch token. It
 different command and does not survive a restart. The service never hands one out; whoever can read
 the token file can compute it, which is why that file is `0600`.
 
+**A file path must say which file.** `kubectl apply -f ./deploy.yaml` is read by a child of the
+service, whose working directory is wherever `npm start` ran — not yours. The CLI sends its own
+`cwd` with every run and the service makes the path absolute before the gate sees it, so the
+confirmation dialog names a file you can identify and the approval is bound to that exact path. A
+caller with no working directory — the browser has none — is refused with a reason rather than
+handed a different file of the same name. `-`, a URL and an already-absolute path are untouched,
+and `kubectl logs -f web-1` is not a file read, which is why the resolution is done with the
+generated table rather than by matching the flag's spelling.
+
 **The gate reads argv the way kubectl does, from a generated table.** kubectl defines flags per
 command, not globally — `-f` is `--filename` on `apply` and `--follow` on `logs`, `-p` is
 `--patch` on `patch` and `--previous` on `logs` — so a flat list of flag names cannot say what a

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  filePathSites,
   findVariables,
   freeze,
   flagArity,
   insertFlags,
+  isRelativeFilePath,
+  resolveFilePaths,
   interpolate,
   locateCommandName,
   locateVerb,
@@ -632,5 +635,85 @@ describe('per-verb flag arity', () => {
     expect(locateVerb(['-AR', 'get', 'pods'], 'get')).toEqual({ kind: 'verb', index: 1 });
     // A letter the verb does not define makes the whole cluster unreadable, which fails closed.
     expect(locateVerb(['-zq', 'get', 'pods'], 'get')).toEqual({ kind: 'ambiguous', candidates: [1, 2] });
+  });
+});
+
+describe('local file paths in an argv', () => {
+  it('finds a file-flag path in every spelling kubectl accepts', () => {
+    const paths = (argv: string[]): string[] => filePathSites(argv).map((s) => s.value);
+    expect(paths(['apply', '-f', 'x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-f=x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-fx.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '--filename', 'x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '--filename=x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-Rf', 'x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-Rfx.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-k', './overlay'])).toEqual(['./overlay']);
+    expect(paths(['apply', '--kustomize=./overlay'])).toEqual(['./overlay']);
+    // Both, in order, and both sides of the verb.
+    expect(paths(['-f', 'a.yaml', 'apply', '-f', 'b.yaml'])).toEqual(['a.yaml', 'b.yaml']);
+    // After `--` the words belong to another program.
+    expect(paths(['exec', 'web-1', '--', 'cat', '-f', 'x.yaml'])).toEqual([]);
+  });
+
+  it('does not read `logs -f` as a path, which is what makes rewriting them safe', () => {
+    // The reason this lives beside the flag table. On `logs`, `-f` is `--follow` and the word
+    // after it is the POD: a rewriter that trusted the spelling would replace `web-1` with a file
+    // path, in the most common command this app will ever run.
+    for (const argv of [
+      ['logs', '-f', 'web-1'], ['logs', '--follow', 'web-1'], ['logs', '-fp', 'web-1'],
+      ['logs', '-f', 'web-1', '-c', 'app'],
+    ]) expect([argv.join(' '), filePathSites(argv)]).toEqual([argv.join(' '), []]);
+    expect(resolveFilePaths(['logs', '-f', 'web-1'], '/work')).toEqual(['logs', '-f', 'web-1']);
+  });
+
+  it('calls a path relative only when a working directory would change what it names', () => {
+    for (const value of ['x.yaml', './x.yaml', '../x.yaml', 'dir/x.yaml', '.', '..']) {
+      expect([value, isRelativeFilePath(value)]).toEqual([value, true]);
+    }
+    for (const value of [
+      '/abs/x.yaml',                      // already absolute
+      '-',                                // stdin
+      '',                                 // no path at all; the gate has its own answer for this
+      'https://example.test/x.yaml',      // kubectl fetches these
+      'http://example.test/x.yaml',
+      'HTTPS://example.test/x.yaml',
+    ]) expect([value, isRelativeFilePath(value)]).toEqual([value, false]);
+  });
+
+  it('resolves a relative path in place, keeping the spelling the user wrote', () => {
+    expect(resolveFilePaths(['apply', '-f', './x.yaml'], '/work'))
+      .toEqual(['apply', '-f', '/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '--filename=./x.yaml'], '/work'))
+      .toEqual(['apply', '--filename=/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '-f=x.yaml'], '/work')).toEqual(['apply', '-f=/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '-fx.yaml'], '/work')).toEqual(['apply', '-f/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '-Rfx.yaml'], '/work')).toEqual(['apply', '-Rf/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '-k', 'overlay'], '/work/app'))
+      .toEqual(['apply', '-k', '/work/app/overlay']);
+    expect(resolveFilePaths(['apply', '-f', '../x.yaml'], '/work/app'))
+      .toEqual(['apply', '-f', '/work/x.yaml']);
+    // Several, and the words around them are left exactly as they were.
+    expect(resolveFilePaths(['-f', 'a.yaml', 'apply', '-n', 'prod', '-f', 'b.yaml'], '/work'))
+      .toEqual(['-f', '/work/a.yaml', 'apply', '-n', 'prod', '-f', '/work/b.yaml']);
+  });
+
+  it('leaves alone what a working directory cannot change', () => {
+    for (const argv of [
+      ['apply', '-f', '/abs/x.yaml'],
+      ['apply', '-f', '-'],
+      ['apply', '-f', 'https://example.test/x.yaml'],
+      ['get', 'pods', '-o', 'yaml'],
+      ['apply', '-f'],
+    ]) expect([argv.join(' '), resolveFilePaths(argv, '/work')]).toEqual([argv.join(' '), argv]);
+  });
+
+  it('rewrites a glued value without disturbing the letters in front of it', () => {
+    // `-Rfx.yaml` is `-R -f x.yaml`: the replacement has to keep `-Rf` and swap only the tail,
+    // which is why the site records where the value sits rather than searching for it again.
+    const out = resolveFilePaths(['apply', '-Rf./a/b.yaml'], '/work');
+    expect(out[1]).toBe('-Rf/work/a/b.yaml');
+    // A value containing the flag's own letters is still only replaced at the tail.
+    expect(resolveFilePaths(['apply', '-ff.yaml'], '/work')).toEqual(['apply', '-f/work/f.yaml']);
   });
 });

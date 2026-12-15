@@ -599,7 +599,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
       ' kind: Secret',
       '',
     ].join('\n');
-    const argv = ['diff', '-f', 'secret.yaml'];
+    const argv = ['diff', '-f', '/work/secret.yaml'];
     const r = await run({ stdout: diff }, { argv, approval: approvalToken(argv, SECRET) });
     expect(r.redaction.stdout.withheld).toBeUndefined();
     expect(r.stdout).not.toContain(PW);
@@ -610,7 +610,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
   });
 
   it('still withholds a diff whose own flags make it bare values', async () => {
-    const argv = ['diff', '-f', 'secret.yaml', '-o', 'jsonpath={.data.password}'];
+    const argv = ['diff', '-f', '/work/secret.yaml', '-o', 'jsonpath={.data.password}'];
     const r = await run({ stdout: PW }, { argv, approval: approvalToken(argv, SECRET) });
     expect(r.redaction.stdout.withheld).toBe('secret-context');
     expect(r.stdout).not.toContain(PW);
@@ -671,12 +671,12 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
   });
 
   it('leaves a value flag next to its own value, and keeps its flags out of the way', async () => {
-    const argv = ['diff', '-k', './overlay', '--', 'extra'];
+    const argv = ['diff', '-k', '/work/overlay', '--', 'extra'];
     const r = await run({ stdout: '' }, { argv, timeoutMs: 5000 });
     expect(r.display.argv).toEqual([
-      'diff', '--request-timeout=5s', `--kuberc=${kubercPath}`, '-k', './overlay', '--', 'extra',
+      'diff', '--request-timeout=5s', `--kuberc=${kubercPath}`, '-k', '/work/overlay', '--', 'extra',
     ]);
-    expect(r.display.argv[r.display.argv.indexOf('-k') + 1]).toBe('./overlay');
+    expect(r.display.argv[r.display.argv.indexOf('-k') + 1]).toBe('/work/overlay');
     expect(flagRegion(r.display.argv)).toContain('--request-timeout=5s');
     const ran = await ranWith();
     expect(flagRegion(ran[0]?.argv ?? [])).toContain(`--kuberc=${kubercPath}`);
@@ -824,6 +824,61 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     const res = await post({ text: 'kubectl delete ns prod', approval: approvalToken(['delete', 'ns', 'prod'], token) });
     expect(res.statusCode).toBe(200);
     expect(res.json().exitCode).toBe(0);
+  });
+
+  it('resolves the caller’s relative file paths against the cwd it sends', async () => {
+    await serve();
+    // `diff -f` is the one file-flag command that runs without confirmation, so the whole path
+    // from request to argv is visible in one 200.
+    const res = await post({ text: 'kubectl diff -f ./deploy.yaml', cwd: '/work/app' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().argv).toContain('/work/app/deploy.yaml');
+    expect(res.json().argv).not.toContain('./deploy.yaml');
+    // The text the user typed is kept verbatim; the argv is what ran.
+    expect(res.json().command).toBe('kubectl diff -f /work/app/deploy.yaml');
+    expect(res.json().display.command).toBe('kubectl diff -f ./deploy.yaml');
+  });
+
+  it('refuses a relative file path from a caller that sends no cwd, and says why', async () => {
+    await serve();
+    const res = await post({ text: 'kubectl diff -f ./deploy.yaml' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().reason).toMatch(/absolute path/);
+    expect(res.json().reason).toMatch(/working directory/);
+    expect(execCalls).toHaveLength(0);
+    // An absolute one from the same caller runs: this refuses a spelling, not a feature.
+    expect((await post({ text: 'kubectl diff -f /work/app/deploy.yaml' })).statusCode).toBe(200);
+  });
+
+  it('refuses a cwd that is not an absolute path rather than resolving against something else', async () => {
+    await serve();
+    for (const cwd of ['work/app', './work', '', 42, null]) {
+      const res = await post({ text: 'kubectl diff -f ./deploy.yaml', cwd });
+      expect([JSON.stringify(cwd), res.statusCode, res.json().reason])
+        .toEqual([JSON.stringify(cwd), 400, 'cwd must be an absolute path']);
+    }
+    expect(execCalls).toHaveLength(0);
+  });
+
+  it('binds the approval to the RESOLVED words, which are the ones a person is shown', async () => {
+    await serve();
+    // The 409's argv carries the absolute path, so the dialog names a file the reader can
+    // identify — and an approval computed over what was TYPED does not match it.
+    const res = await post({ text: 'kubectl apply -f ./deploy.yaml', cwd: '/work/app' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().argv).toEqual(['apply', '-f', '/work/app/deploy.yaml']);
+    const stale = await post({
+      text: 'kubectl apply -f ./deploy.yaml',
+      cwd: '/work/app',
+      approval: approvalToken(['apply', '-f', './deploy.yaml'], token),
+    });
+    expect(stale.statusCode).toBe(409);
+    const good = await post({
+      text: 'kubectl apply -f ./deploy.yaml',
+      cwd: '/work/app',
+      approval: approvalToken(['apply', '-f', '/work/app/deploy.yaml'], token),
+    });
+    expect(good.statusCode).toBe(200);
   });
 
   it('answers 403 for a denied flag and does not spawn anything', async () => {

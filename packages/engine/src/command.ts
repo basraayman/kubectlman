@@ -14,6 +14,7 @@
  * words or break out of its quotes.
  */
 
+import path from 'node:path';
 import { KUBECTL_FLAG_TABLE } from './generated/kubectl-v1.36.1.js';
 import { rootCommandsOf, type CommandFlags } from './kubectlhelp.js';
 
@@ -777,4 +778,101 @@ export function renderCommand(s: Structured): string {
     else parts.push(f.name, renderWord(f.value));
   }
   return parts.join(' ');
+}
+
+/* --------------------------------------------------------------- local file paths in an argv */
+
+/**
+ * The flags whose value is a path on the machine kubectl runs on, long spelling and shorthand.
+ * A kubectl fact, and the whole list: everything else kubectl reads from disk arrives through a
+ * kubeconfig this app supplies, or through a path the gate rejects outright (`--profile-output`).
+ */
+const FILE_FLAG_PAIRS: readonly (readonly [string, string])[] = [
+  ['--filename', 'f'],
+  ['--kustomize', 'k'],
+];
+export const FILE_FLAGS: ReadonlySet<string> = new Set(
+  FILE_FLAG_PAIRS.flatMap(([long, short]) => [long, `-${short}`]),
+);
+
+/** One file-flag value, and enough about how it is written to put a different value back. */
+export type FilePathSite = {
+  /** The word this flag starts at. */
+  readonly index: number;
+  /** The long spelling, for a reason a person reads. */
+  readonly flag: string;
+  readonly value: string;
+  /** Where the value is written: in this word, or as the word after it. */
+  readonly inWord: boolean;
+};
+
+/**
+ * Every local path a file flag names, in order.
+ *
+ * Read with the DISPATCHED command's own arity, which is the only way to get this right: on
+ * `logs`, `-f` is `--follow` and the word after it is the POD, so a reader that trusted the
+ * spelling would call `web-1` a filename — and a rewriter that trusted it would replace the pod
+ * name with a path. Words after `--` belong to another program and are left alone.
+ */
+export function filePathSites(argv: readonly string[]): FilePathSite[] {
+  const at = locateCommandName(argv);
+  const verb = at.kind === 'name' ? argv[at.index] : undefined;
+  const sites: FilePathSite[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (word === '--') break;
+    if (!isFlag(word)) continue;
+    for (const [long, short] of FILE_FLAG_PAIRS) {
+      // The spelling used, not the long name: `flagArity('--filename', 'logs')` is unknown, but
+      // `flagValueAt` would still match `-f` against the shorthand and take the next word.
+      const used = word.startsWith('--')
+        ? (longFlagName(word) === long ? long : undefined)
+        : (shorthandLetters(word, verb).includes(short) ? `-${short}` : undefined);
+      if (used === undefined || flagArity(used, verb) !== 'value') continue;
+      const value = flagValueAt(argv, i, long, short, verb);
+      if (value === undefined) continue;
+      const inWord = word.includes('=') || (!word.startsWith('--') && gluedValue(word, shorthandLetters(word, verb).length) !== undefined);
+      sites.push({ index: i, flag: long, value, inWord });
+      break;
+    }
+  }
+  return sites;
+}
+
+/** A path kubectl reads from somewhere other than this machine's filesystem. */
+const REMOTE_PATH = /^(https?|ftp):\/\//i;
+
+/**
+ * True when a file-flag value names a path that this machine would resolve against a working
+ * directory. `-` is stdin, a URL is fetched, and an absolute path means the same thing wherever
+ * it is read from; everything else depends on where the reader happens to be standing.
+ */
+export function isRelativeFilePath(value: string): boolean {
+  if (value === '' || value === '-') return false;
+  if (REMOTE_PATH.test(value)) return false;
+  return !path.isAbsolute(value);
+}
+
+/**
+ * The same argv with every relative file-flag path resolved against `cwd`.
+ *
+ * The service's child inherits the SERVICE's working directory — wherever `npm start` ran — so
+ * `-f ./x.yaml` meant a file in the service's directory, not in the caller's. A caller that knows
+ * where it is standing says so and gets the file it meant; one that does not is refused by the
+ * gate rather than handed a different file. Resolving here, next to the flag table, is what makes
+ * `logs -f web-1` survive it: the pod name is not a file-flag value and is not touched.
+ */
+export function resolveFilePaths(argv: readonly string[], cwd: string): string[] {
+  const out = [...argv];
+  for (const site of filePathSites(argv)) {
+    if (!isRelativeFilePath(site.value)) continue;
+    const absolute = path.resolve(cwd, site.value);
+    if (site.inWord) {
+      const word = out[site.index]!;
+      out[site.index] = word.slice(0, word.length - site.value.length) + absolute;
+    } else {
+      out[site.index + 1] = absolute;
+    }
+  }
+  return out;
 }

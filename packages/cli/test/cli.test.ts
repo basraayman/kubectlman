@@ -64,6 +64,7 @@ const io = (over: Partial<Io> = {}): Io => ({
   home: '/nonexistent',
   stdout: { write: (s) => { out += s; } },
   stderr: { write: (s) => { errOut += s; } },
+  cwd: '/work',
   interactive: false,
   ask: async () => { throw new Error('asked'); },
   fetch,
@@ -119,6 +120,18 @@ describe('run', () => {
     expect(code).toBe(EXIT.refused);
     expect(errOut).toContain('refused: exec is not allowed');
     expect(out).toBe('');
+  });
+
+  it('sends its own working directory, so a relative file path means the user’s file', async () => {
+    // The CLI is where a working directory exists; the engine is where the flag table is. The CLI
+    // sends the one and the engine uses the other, so `-f ./deploy.yaml` names the file next to
+    // the terminal rather than the file next to the service.
+    const calls: any[] = [];
+    await serve(async (req: any) => { calls.push(req); return receipt({ argv: req.argv }); });
+    expect(await main(['run', '--', 'kubectl', 'diff', '-f', './deploy.yaml'], io({ cwd: '/work/app' }))).toBe(0);
+    expect(calls[0].argv).toEqual(['diff', '-f', '/work/app/deploy.yaml']);
+    // And the user is shown what they typed, not what was sent.
+    expect(errOut).not.toContain('/work/app/deploy.yaml');
   });
 
   it('exits non-zero with a clear message when the service is not running', async () => {

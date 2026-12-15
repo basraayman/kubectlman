@@ -24,8 +24,9 @@
 
 import crypto from 'node:crypto';
 import {
-  flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, KUBECTL_VERBS, locateCommandName, locateVerb,
-  longFlagName, shortFlagTakesValue, shorthandLetters,
+  filePathSites, flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, isRelativeFilePath,
+  KUBECTL_VERBS, locateCommandName, locateVerb, longFlagName, shortFlagTakesValue,
+  shorthandLetters,
 } from './command.js';
 
 /**
@@ -166,7 +167,6 @@ const GLOBAL_SHORTHANDS: ReadonlySet<string> = new Set(
  * Flags that take the resource from a file or a kustomization instead of naming a kind, so the
  * gate cannot see whether it is a Secret: `get -f secret.yaml -o yaml` prints live Secret data.
  */
-const FILE_FLAGS: ReadonlySet<string> = new Set(['-f', '--filename', '-k', '--kustomize']);
 /**
  * The verbs where a file flag is an EVASION of a rule that has a non-evasive spelling:
  * `get secret` and `describe secret` are caught by name, so closing the `-f` path costs nothing
@@ -334,24 +334,34 @@ function rawPaths(argv: readonly string[]): string[] {
 }
 
 /**
- * The file-or-kustomization flag the command carries, or undefined. Scanned from index 0 for the
- * same reason: `kubectl -f secret.yaml get` really does read the file, and a post-verb scan
+ * The file-or-kustomization flag the command carries, or undefined. Scanned from index 0, not
+ * from the verb: `kubectl -f secret.yaml get` really does read the file, and a post-verb scan
  * missed it precisely because `-f` IS in the arity table, so the verb resolved cleanly past it.
+ *
+ * A flag only names a file if the dispatched command says it takes one. On `logs`, `-f` is
+ * `--follow` and `-p` is `--previous`: booleans that name nothing, and reading them as filenames
+ * withheld the output of the single most common command this app will ever run.
  */
-function fileFlag(argv: readonly string[], verb?: string): string | undefined {
-  // A flag only names a file if it takes one. On `logs`, `-f` is `--follow` and `-p` is
-  // `--previous`: booleans that name nothing, and reading them as filenames withheld the output
-  // of the single most common command this app will ever run.
-  const names = (word: string): string[] =>
-    word.startsWith('--') ? [longFlagName(word)] : shorthandLetters(word, verb).map((ch) => `-${ch}`);
-  for (const word of argv) {
-    if (word === '--') return undefined;
-    if (!isFlag(word)) continue;
-    for (const name of names(word)) {
-      if (FILE_FLAGS.has(name) && flagArity(name, verb) === 'value') return name;
-    }
-  }
-  return undefined;
+function fileFlag(argv: readonly string[]): string | undefined {
+  return filePathSites(argv)[0]?.flag;
+}
+
+/**
+ * The first file flag whose path is RELATIVE, or undefined.
+ *
+ * A relative path means "from where the reader is standing", and the reader is a child of this
+ * service — started wherever `npm start` ran, which is nobody's project directory. The branch
+ * disagreed with itself here: `kubeconfig.ts` refuses a relative exec `command` for exactly this
+ * reason, while a run handed `-f ./deploy.yaml` straight to kubectl and read whatever file of
+ * that name happened to sit beside the service.
+ *
+ * The ruling is that a caller which knows where it is standing resolves the path (the CLI sends
+ * its `cwd`, and the service resolves against it before this runs), and a caller which does not —
+ * a browser has no working directory at all — is told so. Refusing is the only honest answer
+ * left: reading a different file of the same name is the one outcome nobody can detect.
+ */
+function relativeFilePath(argv: readonly string[]): string | undefined {
+  return filePathSites(argv).find((s) => isRelativeFilePath(s.value))?.flag;
 }
 
 /** True when the resource argument names Secrets, in any of kubectl's spellings. */
@@ -645,7 +655,7 @@ function secretExposure(argv: readonly string[]): SecretExposure {
     // code in a redaction layer is worse than exercised code, because nothing keeps it honest,
     // and FILE_READ_VERBS above already delegates the diff hazard to redaction at capture. Every
     // other rule here still applies to diff: `-o`, a template, `--raw`, `--v`, a Secret argument.
-    || (verb !== 'diff' && fileFlag(argv, verb) !== undefined)
+    || (verb !== 'diff' && fileFlag(argv) !== undefined)
     || rawTouchesSecrets(argv)
     // A Secret resource argument, for ANY verb: `create secret generic … -o yaml` and
     // `patch secret db … -o yaml` echo the object they wrote, data included.
@@ -693,6 +703,15 @@ function decide(argv: readonly string[], grants: Grants): Decision {
   const denied = deniedFlag(argv, verb);
   if (denied !== undefined) {
     return reject(`${denied} is rejected for every caller; the app supplies the target and its credentials`);
+  }
+
+  const relative = relativeFilePath(argv);
+  if (relative !== undefined) {
+    return reject(
+      `${relative} needs an absolute path: a relative one would be read from the service's own`
+      + ' working directory, not from yours. The CLI resolves these for you; a caller with no'
+      + ' working directory must send the full path.',
+    );
   }
 
   const never = REJECTED_VERBS.get(verb);
@@ -760,7 +779,7 @@ function classifyVerb(
       const path = raws[0]!;
       return path === '' ? confirm('--raw carries no path, so what it would read cannot be known') : classifyRaw(path);
     }
-    if (FILE_READ_VERBS.has(verb) && fileFlag(argv, verb) !== undefined) {
+    if (FILE_READ_VERBS.has(verb) && fileFlag(argv) !== undefined) {
       return confirm('the resource comes from a file, so whether it names Secrets cannot be known');
     }
     if (verb === 'get' || verb === 'describe') {

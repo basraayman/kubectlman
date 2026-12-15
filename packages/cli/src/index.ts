@@ -70,6 +70,13 @@ export type Io = {
   home?: string;
   stdout: { write(s: string): unknown };
   stderr: { write(s: string): unknown };
+  /**
+   * Where this process is standing. Sent with a run so the service can resolve the relative file
+   * paths the user typed against it: without one, `-f ./deploy.yaml` named a file beside the
+   * SERVICE, wherever `npm start` happened to run, and the service refuses a relative path rather
+   * than read a different file of the same name.
+   */
+  cwd: string;
   /** Whether a person can answer a question: stdin is a terminal. */
   interactive: boolean;
   /** Ask one line on the terminal. Only called when `interactive`. */
@@ -210,6 +217,7 @@ export async function main(args: string[], io: Io): Promise<number> {
     const text = commandText(after);
     const send = (approval?: string) => call('POST', '/v1/run', {
       text,
+      cwd: io.cwd,
       ...(values.target !== undefined && { targetId: values.target }),
       ...(timeoutMs !== undefined && { timeoutMs }),
       ...(approval !== undefined && { approval }),
@@ -309,6 +317,7 @@ if (isMain) {
     env: process.env,
     stdout: process.stdout,
     stderr: process.stderr,
+    cwd: process.cwd(),
     interactive: process.stdin.isTTY === true && process.stderr.isTTY === true,
     ask: async (q) => {
       const rl = createInterface({ input: process.stdin, output: process.stderr });

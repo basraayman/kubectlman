@@ -6,7 +6,8 @@ import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
   findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb,
-  parseCommand, ParseError, renderCommand, type Flag, type Parsed, type Structured,
+  parseCommand, ParseError, renderCommand, resolveFilePaths, type Flag, type Parsed,
+  type Structured,
 } from './command.js';
 import type { Grants } from './gate.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
@@ -81,6 +82,12 @@ type Body = {
   targetId?: string;
   approval?: string;
   timeoutMs?: number;
+  /**
+   * The caller's own working directory, for resolving the relative file paths it wrote. Only a
+   * caller that HAS one sends it; a browser has none, and the gate refuses a relative path rather
+   * than resolving it against this service's directory, which is nobody's project.
+   */
+  cwd?: string;
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -89,7 +96,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 /** Validate the request body by hand: it arrives from a client and nothing here may be assumed. */
 function readBody(raw: unknown): { body: Body } | { error: string } {
   if (!isRecord(raw)) return { error: 'the body must be a JSON object' };
-  const { text, vars, targetId, approval, timeoutMs } = raw;
+  const { text, vars, targetId, approval, timeoutMs, cwd } = raw;
   if (typeof text !== 'string' || text.trim() === '') return { error: 'text must be a non-empty command string' };
   if (vars !== undefined && !isRecord(vars)) return { error: 'vars must be an object' };
   const entries = Object.entries(vars ?? {});
@@ -99,6 +106,12 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   if (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
     return { error: 'timeoutMs must be a positive number of milliseconds' };
   }
+  // Refused rather than ignored: a caller that sends a directory this service cannot read as one
+  // means its paths to be resolved, and resolving them against the wrong base is the failure this
+  // whole seam exists to prevent.
+  if (cwd !== undefined && (typeof cwd !== 'string' || !path.isAbsolute(cwd))) {
+    return { error: 'cwd must be an absolute path' };
+  }
   return {
     body: {
       text,
@@ -106,6 +119,7 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
       ...(targetId !== undefined && { targetId }),
       ...(approval !== undefined && { approval }),
       ...(timeoutMs !== undefined && { timeoutMs }),
+      ...(cwd !== undefined && { cwd }),
     },
   };
 }
@@ -371,7 +385,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
     const parsed = readBody(req.body);
     if ('error' in parsed) return reply.code(400).send({ error: 'bad-request', reason: parsed.error });
-    const { text, vars, targetId, approval } = parsed.body;
+    const { text, vars, targetId, approval, cwd } = parsed.body;
 
     let resolvedText: string;
     try {
@@ -391,6 +405,20 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       if (e instanceof ParseError) return reply.code(400).send({ error: 'bad-command', reason: e.message });
       throw e;
     }
+
+    /*
+     * Relative file paths become absolute HERE, after freeze and before classify, so that the
+     * words the gate reads, the words an approval is an HMAC over, and the words kubectl runs are
+     * all the same words. The caller sees them in the 409's argv, which is the point: a
+     * confirmation dialog that said `-f ./deploy.yaml` was naming a file nobody could identify.
+     *
+     * A caller with no working directory sends none and the gate refuses the relative path. That
+     * is the ruling, and the resolution sits on this side of the wire rather than in the CLI
+     * because getting it right needs the dispatched command's flag arity: on `logs`, `-f` is
+     * `--follow` and the word after it is the pod, so a resolver without the table would rewrite
+     * the pod name of the most common command this app runs.
+     */
+    if (cwd !== undefined) argv = resolveFilePaths(argv, cwd);
 
     const targets = await deps.targets();
     const target = targetId === undefined
