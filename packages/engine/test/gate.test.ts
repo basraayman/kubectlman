@@ -24,7 +24,7 @@ describe('read verbs', () => {
 describe('destructive verbs', () => {
   it.each([
     'taint', 'rollout', 'replace', 'set', 'label', 'annotate', 'create', 'debug', 'run',
-    'expose', 'certificate', 'cp', 'attach', 'uncordon', 'edit', 'apply', 'delete', 'patch',
+    'expose', 'certificate', 'cp', 'attach', 'uncordon', 'apply', 'delete', 'patch',
     'scale', 'cordon', 'drain', 'autoscale',
   ])('confirms %s', (v) => expect(decisionOf([v, 'x'])).toBe('confirm'));
 });
@@ -56,6 +56,7 @@ describe('verb coverage', () => {
   const VERB_DECISIONS: Record<string, Classification['decision']> = {
     // Reject: never runs in this milestone.
     config: 'reject', kuberc: 'reject', plugin: 'reject', proxy: 'reject', kubectl: 'reject',
+    edit: 'reject',
     // Read: no confirmation.
     'api-resources': 'allow', 'api-versions': 'allow', 'cluster-info': 'allow', completion: 'allow',
     describe: 'allow', diff: 'allow', events: 'allow', explain: 'allow', get: 'allow',
@@ -65,7 +66,7 @@ describe('verb coverage', () => {
     // Destructive.
     annotate: 'confirm', apply: 'confirm', autoscale: 'confirm', certificate: 'confirm',
     cordon: 'confirm', cp: 'confirm', create: 'confirm', delete: 'confirm', drain: 'confirm',
-    edit: 'confirm', expose: 'confirm', label: 'confirm', patch: 'confirm', replace: 'confirm',
+    expose: 'confirm', label: 'confirm', patch: 'confirm', replace: 'confirm',
     rollout: 'confirm', run: 'confirm', scale: 'confirm', set: 'confirm', taint: 'confirm',
     uncordon: 'confirm',
     // Not decided on the verb alone; bare, each of these confirms.
@@ -265,6 +266,14 @@ describe('interactive sessions', () => {
   ])('rejects the interactive form: %s', (argv) => {
     expect(decisionOf(argv)).toBe('reject');
     expect(reasonOf(argv)).toMatch(/interactive sessions are not supported in this milestone/);
+  });
+
+  it('rejects edit, which hangs on the same pipe and has no non-interactive form', () => {
+    // No EDITOR in the minimal child environment, so kubectl falls back to vi against a pipe
+    // nothing is attached to. patch, replace and apply do the same job without the hang.
+    expect(decisionOf(['edit', 'deploy/web'])).toBe('reject');
+    expect(reasonOf(['edit', 'deploy/web'])).toMatch(/interactive editing is not supported in this milestone/);
+    expect(decisionOf(['edit', 'configmap', 'app', '-n', 'prod'])).toBe('reject');
   });
 
   it('does not read the remote command’s own flags as kubectl flags', () =>

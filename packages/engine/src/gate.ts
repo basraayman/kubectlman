@@ -39,7 +39,8 @@ const reject = (reason: string): Classification => ({ decision: 'reject', reason
  * Rejected outright for this milestone, with the reason the user sees. `config` and `kuberc`
  * rewrite the kubeconfig and the credential-plugin policy the app itself depends on, so
  * permitting them would let the app dismantle its own protection — a confirmation dialog is the
- * wrong instrument for "this disables your safety control".
+ * wrong instrument for "this disables your safety control". `edit` is here for the reason the
+ * interactive forms of `exec` and friends are refused: it is the same hang on the same pipe.
  */
 const REJECTED_VERBS: ReadonlyMap<string, string> = new Map([
   ['config', 'kubectl config rewrites the kubeconfig this app depends on'],
@@ -47,6 +48,7 @@ const REJECTED_VERBS: ReadonlyMap<string, string> = new Map([
   ['proxy', 'the app runs its own proxy chain; a caller-launched proxy would open a second, unauthenticated loopback listener'],
   ['plugin', 'kubectl plugin runs a third-party binary, outside the verified-binary boundary'],
   ['kubectl', 'kubectl is the help alias, not a verb; the argv must not include the binary name'],
+  ['edit', 'kubectl edit needs an editor on a terminal, and interactive editing is not supported in this milestone; patch, replace and apply do the same job'],
 ]);
 
 /** Reads cluster or local state and writes nothing. */
@@ -64,8 +66,7 @@ const WRITES_NOTHING: ReadonlySet<string> = new Set(['wait']);
 /** Changes cluster state. The dialog downstream states the effect; this only says "ask". */
 const DESTRUCTIVE_VERBS: ReadonlySet<string> = new Set([
   'annotate', 'apply', 'autoscale', 'certificate', 'cordon', 'cp', 'create', 'delete', 'drain',
-  'edit', 'expose', 'label', 'patch', 'replace', 'rollout', 'run', 'scale', 'set', 'taint',
-  'uncordon',
+  'expose', 'label', 'patch', 'replace', 'rollout', 'run', 'scale', 'set', 'taint', 'uncordon',
 ]);
 
 /**
