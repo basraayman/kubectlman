@@ -15,7 +15,7 @@ const WINDOWS_PASSTHROUGH = [
  */
 export function childEnv(
   resolved: ResolvedPath,
-  _kubercPath: string,
+  _kubercPath: string, // deliberately ignored: the kuberc travels in argv via kubercArgs
   kubeconfigPath: string,
   parent: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,

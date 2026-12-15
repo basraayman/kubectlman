@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
 import {
-  cachedLoginShell, discoverBinaries, isSystemDefaultPath, managedKuberc, resolvePath,
+  cachedLoginShell, discoverBinaries, isSystemDefaultPath, managedKuberc, resolvePath, runLoginShell,
 } from '../src/binaries.js';
 
 describe('isSystemDefaultPath', () => {
@@ -175,5 +175,52 @@ describe.skipIf(process.platform === 'win32')('discoverBinaries', () => {
     const gd = path.join(dir, 'good');
     const found = await discoverBinaries({ path: [bad, gd, gd], source: 'process' }, path.join(dir, 'cache'));
     expect(found.map((b) => b.path)).toEqual([good]);
+  });
+});
+
+// POSIX only: the fake shells are sh scripts and the login shell is not used on Windows.
+describe.skipIf(process.platform === 'win32')('runLoginShell', () => {
+  let dir: string;
+  beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'km-sh-')); });
+  afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+  const script = async (body: string) => {
+    const file = path.join(dir, 'fakeshell');
+    await fs.writeFile(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return file;
+  };
+  const M = '__KUBECTLMAN_PATH';
+
+  it('extracts the PATH between the markers despite banners before and after', async () => {
+    const shell = await script(`echo "banner host=secret-host"\necho ${M}_START__\necho /opt/a:/opt/b\necho ${M}_END__\necho "trailer"`);
+    expect(await runLoginShell({ SHELL: shell, HOME: dir }, 2000)).toEqual({ shell, path: '/opt/a:/opt/b' });
+  });
+
+  it('reports an empty PATH between the markers as empty', async () => {
+    const shell = await script(`echo ${M}_START__\necho\necho ${M}_END__`);
+    expect(await runLoginShell({ SHELL: shell }, 2000)).toEqual({ shell, failure: 'empty' });
+  });
+
+  it('reports empty when the markers never appear', async () => {
+    const shell = await script('echo only noise');
+    expect(await runLoginShell({ SHELL: shell }, 2000)).toEqual({ shell, failure: 'empty' });
+  });
+
+  it('reports a nonexistent shell as an error without leaking output', async () => {
+    const shell = path.join(dir, 'nope');
+    expect(await runLoginShell({ SHELL: shell }, 2000)).toEqual({ shell, failure: 'error' });
+  });
+
+  it('rejects a relative SHELL as unavailable', async () => {
+    expect(await runLoginShell({ SHELL: 'zsh' }, 2000)).toEqual({ failure: 'unavailable' });
+  });
+
+  it('is bounded even when the shell ignores SIGTERM and a grandchild holds stdout', async () => {
+    const shell = await script('trap "" TERM\nsleep 5 &\nsleep 5');
+    const start = Date.now();
+    const r = await runLoginShell({ SHELL: shell }, 500);
+    const elapsed = Date.now() - start;
+    expect(r).toEqual({ shell, failure: 'timeout' });
+    expect(elapsed).toBeLessThan(2000);
   });
 });

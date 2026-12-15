@@ -50,8 +50,11 @@ const START = '__KUBECTLMAN_PATH_START__';
 const END = '__KUBECTLMAN_PATH_END__';
 
 /**
- * Ask the user's login shell for its PATH. argv array only, bounded timeout.
- * The markers let us ignore any banner an rc file prints.
+ * Ask the user's login shell for its PATH. argv array only. The bound is
+ * unconditional: interactive shells ignore SIGTERM, so the child is killed with
+ * SIGKILL, and an outer timer settles the result even if the child or a
+ * grandchild keeps a pipe open. Shell output is parsed for the PATH between
+ * markers and is never logged or placed in an error.
  */
 export async function runLoginShell(
   env: NodeJS.ProcessEnv = process.env,
@@ -59,19 +62,42 @@ export async function runLoginShell(
 ): Promise<LoginShellOutcome> {
   const shell = env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh');
   if (!path.isAbsolute(shell)) return { failure: 'unavailable' };
-  try {
-    const { stdout } = await execFileP(
+  return new Promise<LoginShellOutcome>((resolve) => {
+    let settled = false;
+    const settle = (o: LoginShellOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(o);
+    };
+    const child = execFile(
       shell,
       ['-l', '-i', '-c', `echo ${START}; printenv PATH; echo ${END}`],
-      { timeout: timeoutMs, env: { HOME: env.HOME, USER: env.USER, SHELL: shell, TERM: 'dumb' }, windowsHide: true, maxBuffer: 1 << 20 },
+      {
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        // PATH is deliberately omitted: it is the thing being recovered, and
+        // the shell's profile rebuilds it. HOME/USER/SHELL let the profile load.
+        env: { HOME: env.HOME, USER: env.USER, SHELL: shell, TERM: 'dumb' },
+        windowsHide: true,
+        maxBuffer: 1 << 20,
+      },
+      (err, stdout) => {
+        if (err) {
+          settle({ shell, failure: (err as { killed?: boolean }).killed === true ? 'timeout' : 'error' });
+          return;
+        }
+        const m = new RegExp(`${START}\\r?\\n([^\\r\\n]*)\\r?\\n${END}`).exec(stdout);
+        const p = m?.[1]?.trim();
+        settle(p ? { shell, path: p } : { shell, failure: 'empty' });
+      },
     );
-    const m = new RegExp(`${START}\\r?\\n([^\\r\\n]*)\\r?\\n${END}`).exec(stdout);
-    const p = m?.[1]?.trim();
-    return p ? { shell, path: p } : { shell, failure: 'empty' };
-  } catch (e) {
-    const killed = (e as { killed?: boolean }).killed === true;
-    return { shell, failure: killed ? 'timeout' : 'error' };
-  }
+    const deadline = setTimeout(() => {
+      child.kill('SIGKILL');
+      settle({ shell, failure: 'timeout' });
+    }, timeoutMs + 250);
+    child.on('error', () => settle({ shell, failure: 'error' }));
+  });
 }
 
 /** Wrap a login-shell runner so it executes at most once. */
