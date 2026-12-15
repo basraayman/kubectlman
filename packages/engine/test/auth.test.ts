@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { issueToken, isAllowedHost } from '../src/auth.js';
+import { dataDir, defaultTokenPath } from '../src/paths.js';
 import { createService } from '../src/service.js';
 
 let tmp: string;
@@ -19,16 +20,71 @@ describe('issueToken', () => {
     const token = await issueToken(path.join(tmp, 'token'));
     expect(token).toMatch(/^[0-9a-f]{64}$/);
     expect(await fs.readFile(path.join(tmp, 'token'), 'utf8')).toBe(token);
-    // POSIX permission bits are not meaningful on Windows.
     if (process.platform !== 'win32') {
       expect((await fs.stat(path.join(tmp, 'token'))).mode & 0o777).toBe(0o600);
     }
   });
 
-  it('refuses to overwrite an existing token file', async () => {
+  it.skipIf(process.platform !== 'win32')(
+    'on Windows, chmod cannot enforce 0600; the token lives under dataDir() (%LOCALAPPDATA%, user-ACL only)',
+    async () => {
+      const env = { LOCALAPPDATA: tmp };
+      const p = defaultTokenPath(env);
+      await issueToken(p);
+      await fs.access(p);
+      expect(p.startsWith(dataDir(env))).toBe(true);
+    },
+  );
+
+  it('issues a fresh, different token when a token file already exists', async () => {
     const p = path.join(tmp, 'token');
-    await issueToken(p);
-    await expect(issueToken(p)).rejects.toThrow(/EEXIST/);
+    const first = await issueToken(p);
+    const second = await issueToken(p);
+    expect(second).toMatch(/^[0-9a-f]{64}$/);
+    expect(second).not.toBe(first);
+    expect(await fs.readFile(p, 'utf8')).toBe(second);
+  });
+
+  it('creates the parent directory when it is missing', async () => {
+    const p = path.join(tmp, 'a', 'b', 'token');
+    const token = await issueToken(p);
+    expect(await fs.readFile(p, 'utf8')).toBe(token);
+  });
+
+  // Symlink creation needs elevated privilege on Windows.
+  it.skipIf(process.platform === 'win32')(
+    'never writes through a symlink planted at the token path',
+    async () => {
+      const victim = path.join(tmp, 'victim');
+      await fs.writeFile(victim, 'precious');
+      const p = path.join(tmp, 'token');
+      await fs.symlink(victim, p);
+      const token = await issueToken(p);
+      expect(await fs.readFile(victim, 'utf8')).toBe('precious');
+      expect((await fs.lstat(p)).isSymbolicLink()).toBe(false);
+      expect(await fs.readFile(p, 'utf8')).toBe(token);
+    },
+  );
+});
+
+describe('dataDir', () => {
+  it('darwin uses Application Support', () => {
+    expect(dataDir({}, 'darwin', '/Users/u')).toBe(
+      path.join('/Users/u', 'Library', 'Application Support', 'kubectlman'),
+    );
+  });
+  it('win32 uses LOCALAPPDATA, falling back to AppData/Local', () => {
+    expect(dataDir({ LOCALAPPDATA: 'C:\\L' }, 'win32', '/h')).toBe(path.join('C:\\L', 'kubectlman'));
+    expect(dataDir({}, 'win32', '/h')).toBe(path.join('/h', 'AppData', 'Local', 'kubectlman'));
+  });
+  it('other platforms use XDG_DATA_HOME, falling back to ~/.local/share', () => {
+    expect(dataDir({ XDG_DATA_HOME: '/x' }, 'linux', '/h')).toBe(path.join('/x', 'kubectlman'));
+    expect(dataDir({}, 'linux', '/h')).toBe(path.join('/h', '.local', 'share', 'kubectlman'));
+  });
+  it('defaultTokenPath puts the token inside dataDir', () => {
+    expect(defaultTokenPath({}, 'linux', '/h')).toBe(
+      path.join('/h', '.local', 'share', 'kubectlman', 'token'),
+    );
   });
 });
 

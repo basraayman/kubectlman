@@ -1,13 +1,20 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 
 /**
- * Generate a fresh 256-bit token, persist it (mode 0600, never overwriting an
- * existing file) and return it. The caller needs the value itself: later it
- * is also used as an HMAC key for command-approval tokens.
+ * Generate a fresh 256-bit token, persist it (mode 0600) and return it. Each
+ * launch replaces any previous token. The caller needs the value itself:
+ * later it is also used as an HMAC key for command-approval tokens.
+ *
+ * The old file is removed first and the new one is created with `wx`
+ * (O_CREAT|O_EXCL), which refuses to follow a symlink planted at the path in
+ * the gap between the two steps, so the write can never clobber its target.
  */
 export async function issueToken(tokenPath: string): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
+  await fs.mkdir(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
+  await fs.rm(tokenPath, { force: true });
   await fs.writeFile(tokenPath, token, { mode: 0o600, flag: 'wx' });
   return token;
 }
