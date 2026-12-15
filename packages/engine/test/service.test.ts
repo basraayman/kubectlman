@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
 import { freeze } from '../src/command.js';
+import { approvalToken, checkApproval } from '../src/gate.js';
 import { readTargets } from '../src/kubeconfig.js';
 import { createService, type BinariesReport, type ViewDeps } from '../src/service.js';
 
@@ -307,5 +308,77 @@ describe('the served page', () => {
     // Command output is inserted as text. Nothing in the page assigns markup.
     expect(js.body).not.toContain('.innerHTML');
     expect(js.body).not.toContain('insertAdjacentHTML(');
+  });
+});
+
+describe('the page’s copy of the approval encoding', () => {
+  /**
+   * The page computes its own approvals, because the service never hands one out — so the browser
+   * holds a third copy of `encodeArgv`, and until this test nothing executed it. The CLI's copy is
+   * pinned by a test; this one was pinned by a comment. A drift would fail closed, into a 409 that
+   * never clears, appearing only when a human clicks Confirm on a real destructive command: the
+   * worst possible moment to discover a typo, and the one place a comment cannot help.
+   *
+   * Serving the encoding from the engine instead was the alternative. Rejected: it would make the
+   * page fetch and evaluate a code fragment, which the CSP story is built on it not doing, and it
+   * would put a network round trip on the approval path — the one path that has to work when
+   * things are already going wrong. A test runs the real bytes and changes no runtime.
+   */
+  const pageSource = async (): Promise<string> =>
+    fs.readFile(fileURLToPath(new URL('../public/app.js', import.meta.url)), 'utf8');
+
+  /** `app.js` is an IIFE, so its functions are extracted by source text and rebuilt here. */
+  function extract(source: string, name: string): string {
+    const head = `async function ${name}(`;
+    const start = source.indexOf(head);
+    expect([name, start]).not.toEqual([name, -1]);
+    let depth = 0;
+    for (let i = source.indexOf('{', start); i < source.length; i++) {
+      if (source[i] === '{') depth++;
+      else if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
+    }
+    throw new Error(`${name} is not brace-balanced`);
+  }
+
+  const browserApproval = async (source: string, token: string): Promise<(argv: string[]) => Promise<string>> =>
+    new Function('token', 'crypto', `${extract(source, 'approvalFor')}; return approvalFor;`)(
+      token, globalThis.crypto,
+    ) as (argv: string[]) => Promise<string>;
+
+  it('computes the same approval the engine checks, for the words that make encodings differ', async () => {
+    const source = await pageSource();
+    const token = 'c'.repeat(64);
+    const approvalFor = await browserApproval(source, token);
+    for (const argv of [
+      ['delete', 'ns', 'prod'],
+      [],
+      [''],
+      ['a', 'b'], ['ab'], ['a b'],                       // the three the length prefix separates
+      ['get', 'pods', '-o', 'jsonpath={.items[0].metadata.name}'],
+      ['annotate', 'pod', 'web-1', 'note=líne\nbreak'],  // multi-byte, and a newline in a word
+      ['apply', '-f', '/work/deploy.yaml'],
+      ['label', 'pod', 'web-1', 'k=🙂'],                 // outside the BMP: bytes, not code units
+      ['exec', 'web-1', '--', 'sh', '-c', 'echo "x"'],
+    ]) {
+      const mine = await approvalFor(argv);
+      expect([argv, mine]).toEqual([argv, approvalToken(argv, token)]);
+      // Through the engine's own checker, which is what actually decides whether a run proceeds.
+      expect([argv, checkApproval(argv, mine, token)]).toEqual([argv, true]);
+    }
+  });
+
+  it('fails this test if the page’s encoding drifts by one character', async () => {
+    // The mutation this test exists to catch, run here so the test is not trusted on faith: the
+    // colon the length prefix ends with, removed.
+    const source = (await pageSource()).replace("+ ':' + word", "+ word");
+    const approvalFor = await browserApproval(source, 'c'.repeat(64));
+    expect(await approvalFor(['a', 'b'])).not.toBe(approvalToken(['a', 'b'], 'c'.repeat(64)));
+  });
+
+  it('keeps the page’s key the launch token and its digest SHA-256, where the engine has them', async () => {
+    const source = await pageSource();
+    // Named here so a change to either side is a visible edit rather than a silent mismatch.
+    expect(source).toContain("'kubectlman/approval/v1'");
+    expect(source).toContain("hash: 'SHA-256'");
   });
 });
