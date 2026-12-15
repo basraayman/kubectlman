@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { assertStillVerified, installRelease, listReleases, type FetchLike } from '../src/download.js';
-import { sha256Hex, Sha256Verifier } from '../src/verify.js';
+import { sha256Hex, Sha256Verifier, type Verifier } from '../src/verify.js';
 
 const BLOB = Buffer.from('#!/bin/sh\necho fake kubectl\n');
 const BASE = 'https://dl.k8s.io/release';
@@ -78,14 +78,14 @@ describe('installRelease', () => {
         stream: async function* () { for (;;) { pulled++; yield Buffer.alloc(1024); } },
       };
     };
-    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), f, 10 * 1024))
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), f, { maxBytes: 10 * 1024 }))
       .rejects.toThrow(/exceeds/);
     expect(pulled).toBe(11); // aborted right after crossing the cap, not drained
     expect(await fs.readdir(dir)).toEqual([]);
   });
 
   it('rejects an oversized non-streaming body', async () => {
-    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch(), 5))
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch(), { maxBytes: 5 }))
       .rejects.toThrow(/exceeds/);
     expect(await fs.readdir(dir)).toEqual([]);
   });
@@ -122,7 +122,84 @@ describe('installRelease', () => {
   });
 });
 
+describe('installRelease policy and transport safety', () => {
+  const body = (b: Buffer) => ({ ok: true, status: 200, bytes: async () => b });
+
+  it('refuses to install when the verifier reports a failed signature', async () => {
+    const failing: Verifier = { verify: async () => ({ digest: 'ok', signature: 'failed' }) };
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, failing, releaseFetch()))
+      .rejects.toThrow(/signature verification failed/);
+    expect(await fs.readdir(dir)).toEqual([]);
+  });
+
+  it('installs when the signature is ok', async () => {
+    const ok: Verifier = { verify: async () => ({ digest: 'ok', signature: 'ok' }) };
+    const b = await installRelease('v1.34.0', 'linux', 'amd64', dir, ok, releaseFetch());
+    expect(b.signature).toBe('ok');
+  });
+
+  it('times out a fetch that never answers', async () => {
+    const hang: FetchLike = () => new Promise(() => {});
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), hang, { timeoutMs: 50 }))
+      .rejects.toThrow(/timed out/);
+  });
+
+  it('times out a body that stalls mid-stream and passes the abort signal to fetch', async () => {
+    let signal: AbortSignal | undefined;
+    const f: FetchLike = async (url, o) => {
+      signal = o?.signal;
+      if (url.endsWith('.sha256')) return body(Buffer.from(sha256Hex(BLOB)));
+      return {
+        ok: true, status: 200, bytes: async () => BLOB,
+        stream: async function* () { yield BLOB.subarray(0, 3); await new Promise(() => {}); },
+      };
+    };
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), f, { timeoutMs: 50 }))
+      .rejects.toThrow(/timed out/);
+    expect(signal?.aborted).toBe(true);
+    expect(await fs.readdir(dir)).toEqual([]);
+  });
+
+  it('cancels the body of a non-ok response', async () => {
+    let cancelled = false;
+    const f: FetchLike = async () => ({
+      ok: false, status: 503, bytes: async () => Buffer.alloc(0), cancel: async () => { cancelled = true; },
+    });
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), f)).rejects.toThrow(/503/);
+    expect(cancelled).toBe(true);
+  });
+
+  it.each([
+    ['a different host', 'https://evil.example.com/kubectl'],
+    ['plain http', 'http://dl.k8s.io/release/v1.34.0/bin/linux/amd64/kubectl'],
+    ['a lookalike suffix', 'https://evildl.k8s.io.attacker.net/kubectl'],
+  ])('refuses a redirect to %s', async (_n, finalUrl) => {
+    let cancelled = false;
+    const f: FetchLike = async () => ({
+      ok: true, status: 200, url: finalUrl, bytes: async () => BLOB,
+      cancel: async () => { cancelled = true; },
+    });
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), f))
+      .rejects.toThrow(/untrusted download URL/);
+    expect(cancelled).toBe(true);
+    expect(await fs.readdir(dir)).toEqual([]);
+  });
+
+  it('accepts the dl.k8s.io CDN host', async () => {
+    const f: FetchLike = async (url) => {
+      const r = await releaseFetch()(url);
+      return { ...r, url: 'https://cdn.dl.k8s.io/release/v1.34.0/bin/linux/amd64/kubectl' };
+    };
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), f)).resolves.toBeDefined();
+  });
+});
+
 describe('assertStillVerified', () => {
+  it('fails closed for a managed binary that lost its digest', async () => {
+    const p = path.join(dir, 'kubectl');
+    await fs.writeFile(p, 'whatever');
+    await expect(assertStillVerified({ path: p, version: 'v1', managed: true })).rejects.toThrow(/digest missing/);
+  });
   it('passes for an untouched install', async () => {
     const b = await installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch());
     await expect(assertStillVerified(b)).resolves.toBeUndefined();
