@@ -174,6 +174,38 @@ function quoteFor(ctx: Quote, value: string): string {
   return value.replace(/[\\"$`]/g, '\\$&');
 }
 
+export type VerbLocation =
+  | { kind: 'verb'; index: number }
+  /** The verb is at `index` or `index + 1`: a flag of unknown arity precedes `index`. */
+  | { kind: 'ambiguous'; index: number }
+  | { kind: 'none' };
+
+/**
+ * Find the verb in the words that follow `kubectl`: the first word not beginning with `-` and
+ * not consumed as the value of a preceding flag. A preceding flag of unknown arity makes the
+ * position ambiguous (the next word may be its value or the verb), which is reported, never
+ * guessed. This is the one implementation of the rule; callers classifying argv should use it.
+ */
+export function locateVerb(words: readonly string[]): VerbLocation {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!;
+    if (!w.startsWith('-')) return { kind: 'verb', index: i };
+    if (w.startsWith('--') && w.includes('=')) {
+      i++; // `--flag=value` is self-contained
+    } else if (VALUE_FLAGS.has(w) || NAMESPACE_FLAGS.has(w)) {
+      i += 2; // the next word is this flag's value
+    } else if (BOOL_FLAGS.has(w)) {
+      i++;
+    } else {
+      const next = words[i + 1];
+      if (next !== undefined && !next.startsWith('-')) return { kind: 'ambiguous', index: i + 1 };
+      i++;
+    }
+  }
+  return { kind: 'none' };
+}
+
 /** True when the word begins with a literal dash as written (so it is a flag). */
 function startsWithDash(t: Token): boolean {
   const first = t.pieces.find((p) => p.text !== '' || p.variable);
@@ -199,9 +231,12 @@ export function findVariables(text: string): string[] {
  */
 export function interpolate(text: string, vars: Record<string, string>): string {
   const tokens = scan(text, true);
-  // The verb is the first word after `kubectl` that is not a literal flag. Being conservative
-  // here only ever refuses more, so `kubectl -n {{ns}} get pods` is refused: put flags last.
-  const verbIndex = tokens.findIndex((t, k) => k > 0 && !startsWithDash(t));
+  // Words as written (variables as their `{{name}}` text, which never starts with a dash).
+  const located = locateVerb(
+    tokens.slice(1).map((t) => t.pieces.map((p) => p.text).join('')),
+  );
+  const verbIndex = located.kind === 'verb' ? located.index + 1 : -1;
+  const ambiguousIndex = located.kind === 'ambiguous' ? located.index + 1 : -1;
 
   let out = '';
   let prev = 0;
@@ -220,6 +255,11 @@ export function interpolate(text: string, vars: Record<string, string>): string 
       if (!p.variable) return;
       const name = p.variable.name;
       if (k === 0) throw new InterpolationError(`${where(name)} is in the command name`);
+      if (k === ambiguousIndex || k === ambiguousIndex + 1) {
+        throw new InterpolationError(
+          `${where(name)} follows a flag of unknown arity, so it is ambiguous whether it is the verb`,
+        );
+      }
       if (k === verbIndex) throw new InterpolationError(`${where(name)} is in the verb position`);
       const inNamePart = eq === -1 ? dash : idx < eq;
       if (inNamePart) throw new InterpolationError(`${where(name)} is in a flag name`);

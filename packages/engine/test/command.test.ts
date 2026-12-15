@@ -3,6 +3,7 @@ import {
   findVariables,
   freeze,
   interpolate,
+  locateVerb,
   InterpolationError,
   parseCommand,
   ParseError,
@@ -240,6 +241,64 @@ describe('interpolate', () => {
     } catch (e) {
       expect((e as Error).message).not.toContain('s3cret');
     }
+  });
+});
+
+describe('interpolate and the verb position', () => {
+  it.each([
+    ['kubectl -n {{ns}} get pods', 'kubectl -n prod get pods'],
+    ['kubectl --namespace {{ns}} get pods', 'kubectl --namespace prod get pods'],
+    ['kubectl --namespace={{ns}} get pods', 'kubectl --namespace=prod get pods'],
+    ['kubectl --context {{c}} -n {{ns}} get pods', 'kubectl --context prod -n prod get pods'],
+    ['kubectl -A get pods {{ns}}', 'kubectl -A get pods prod'],
+  ])('allows %s', (t, expected) => {
+    expect(interpolate(t, { ns: 'prod', c: 'prod' })).toBe(expected);
+    expect(freeze(expected)).toContain('get');
+  });
+
+  it('still refuses a variable in the verb position with no flag before it', () => {
+    expect(() => interpolate('kubectl {{action}} ns prod', { action: 'delete' })).toThrow(/verb position/);
+  });
+
+  it('still refuses a variable in the verb position after a value flag has its value', () => {
+    expect(() => interpolate('kubectl -n prod {{action}} pods', { action: 'delete' })).toThrow(/verb position/);
+    expect(() => interpolate('kubectl -A {{action}} pods', { action: 'delete' })).toThrow(/verb position/);
+  });
+
+  it('refuses after a flag of unknown arity and says the position is ambiguous', () => {
+    for (const t of ['kubectl --frob {{x}} get pods', 'kubectl --frob {{x}}', 'kubectl --frob y {{x}}']) {
+      expect(() => interpolate(t, { x: 'delete' })).toThrow(/ambiguous/);
+      expect(() => interpolate(t, { x: 'delete' })).not.toThrow(/in the verb position/);
+    }
+  });
+});
+
+describe('locateVerb', () => {
+  it('finds the verb with no flags before it', () => {
+    expect(locateVerb(['get', 'pods'])).toEqual({ kind: 'verb', index: 0 });
+  });
+  it('skips a value flag and its value, in all spellings', () => {
+    expect(locateVerb(['-n', 'prod', 'get', 'pods'])).toEqual({ kind: 'verb', index: 2 });
+    expect(locateVerb(['--namespace', 'prod', 'delete'])).toEqual({ kind: 'verb', index: 2 });
+    expect(locateVerb(['--namespace=prod', 'get'])).toEqual({ kind: 'verb', index: 1 });
+    expect(locateVerb(['--context', 'a', '-n', 'b', 'get'])).toEqual({ kind: 'verb', index: 4 });
+  });
+  it('does not consume a word after a boolean flag', () => {
+    expect(locateVerb(['-A', 'get', 'pods'])).toEqual({ kind: 'verb', index: 1 });
+    expect(locateVerb(['--all-namespaces', '--show-labels', 'get'])).toEqual({ kind: 'verb', index: 2 });
+  });
+  it('reports ambiguity after a flag of unknown arity instead of guessing', () => {
+    expect(locateVerb(['--frob', 'delete', 'pods'])).toEqual({ kind: 'ambiguous', index: 1 });
+    expect(locateVerb(['-x', 'delete'])).toEqual({ kind: 'ambiguous', index: 1 });
+  });
+  it('treats an unknown flag followed by another flag, or nothing, as unambiguous', () => {
+    expect(locateVerb(['--frob', '-A', 'get'])).toEqual({ kind: 'verb', index: 2 });
+    expect(locateVerb(['--frob=1', 'get'])).toEqual({ kind: 'verb', index: 1 });
+    expect(locateVerb(['--frob'])).toEqual({ kind: 'none' });
+    expect(locateVerb([])).toEqual({ kind: 'none' });
+  });
+  it('returns none when a value flag swallows the last word', () => {
+    expect(locateVerb(['-n', 'prod'])).toEqual({ kind: 'none' });
   });
 });
 
