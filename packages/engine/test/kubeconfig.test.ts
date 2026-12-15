@@ -43,8 +43,8 @@ describe('readTargets', () => {
     const { targets, refusedContexts, warnings } = await readTargets([fixture('exec-relative.yaml')]);
     expect(targets).toHaveLength(0);
     expect(refusedContexts).toEqual(['payload']);
-    expect(warnings[0].kind).toBe('relative-command');
-    expect(warnings[0].context).toBe('payload');
+    expect(warnings[0]?.kind).toBe('relative-command');
+    expect(warnings[0]?.context).toBe('payload');
   });
 
   it('warns but keeps a context whose helper declares interactiveMode: Always', async () => {
@@ -52,8 +52,8 @@ describe('readTargets', () => {
     expect(targets.map((t) => t.context)).toEqual(['sso']);
     expect(refusedContexts).toEqual([]);
     expect(warnings).toHaveLength(1);
-    expect(warnings[0].kind).toBe('interactive');
-    expect(warnings[0].context).toBe('sso');
+    expect(warnings[0]?.kind).toBe('interactive');
+    expect(warnings[0]?.context).toBe('sso');
   });
 
   it('keeps a context whose exec command is absolute', async () => {
@@ -69,6 +69,6 @@ describe('readTargets', () => {
     expect(json).not.toContain('hunter2');
     expect(json).not.toContain('static-bearer-value');
     expect(json).not.toMatch(/token/i);
-    expect(Object.keys(result.targets[0]).sort()).toEqual(['context', 'id', 'namespace', 'server']);
+    expect(Object.keys(result.targets[0] ?? {}).sort()).toEqual(['context', 'id', 'namespace', 'server']);
   });
 });
