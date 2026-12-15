@@ -123,8 +123,18 @@ const GLOBAL_SHORTHANDS: ReadonlySet<string> = new Set(['n', 's', 'v', 'h']);
  * gate cannot see whether it is a Secret: `get -f secret.yaml -o yaml` prints live Secret data.
  */
 const FILE_FLAGS: ReadonlySet<string> = new Set(['-f', '--filename', '-k', '--kustomize']);
-/** The read verbs that accept them. */
-const FILE_READ_VERBS: ReadonlySet<string> = new Set(['get', 'describe', 'diff']);
+/**
+ * The verbs where a file flag is an EVASION of a rule that has a non-evasive spelling:
+ * `get secret` and `describe secret` are caught by name, so closing the `-f` path costs nothing
+ * and every legitimate use survives.
+ *
+ * `diff` is deliberately absent. `-f`/`-k` is the only way to call it, so confirming on them
+ * would confirm every diff and delete a feature the spec names first-class. diff is a dry run
+ * that mutates nothing; its hazard is disclosure to the screen of a user who already holds the
+ * credentials, and the boundaries that matter — the stored trace and the MCP response — are
+ * redacted at capture (Task 7), which owns that hazard properly. Please do not "fix" this back.
+ */
+const FILE_READ_VERBS: ReadonlySet<string> = new Set(['get', 'describe']);
 
 /** Interactive-session flags, in both spellings. */
 const TTY_FLAGS: ReadonlySet<string> = new Set(['--stdin', '--tty']);

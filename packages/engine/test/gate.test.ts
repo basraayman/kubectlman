@@ -200,16 +200,29 @@ describe('secret reads', () => {
   it.each([
     [['get', '-f', 'secret.yaml', '-o', 'yaml']],
     [['get', '--filename=secret.yaml']],
-    [['describe', '-f', 'x.yaml']],
-    [['diff', '-f', 'x.yaml']],
     [['get', '-k', './overlay']],
-    [['diff', '--kustomize=./overlay']],
-  ])('confirms a read whose resource comes from a file: %s', (argv) => {
+    [['describe', '-f', 'x.yaml']],
+    [['describe', '--kustomize=./overlay']],
+  ])('confirms a get or describe whose resource comes from a file: %s', (argv) => {
     // A filename is not a resource kind — which means the kind is unknown, and unknown is the
     // thing this module answers with confirm everywhere else. `get -f secret.yaml -o yaml`
-    // returns live Secret data.
+    // returns live Secret data, and `get secret` is the non-evasive spelling of the same read.
     expect(decisionOf(argv)).toBe('confirm');
     expect(reasonOf(argv)).toMatch(/comes from a file/);
+  });
+
+  it('allows diff from a file, because a file is the only way to call diff', () => {
+    // Confirming here would confirm every diff and delete a first-class feature. diff is a dry
+    // run; its disclosure hazard belongs to capture-time redaction (Task 7), not to the gate.
+    for (const argv of [
+      ['diff', '-f', 'x.yaml'],
+      ['diff', '-f', 'secret.yaml'],
+      ['diff', '-k', './overlay'],
+      ['diff', '--kustomize=./overlay'],
+      ['diff', '--filename=secret.yaml', '--server-side'],
+    ]) {
+      expect([argv.join(' '), decisionOf(argv)]).toEqual([argv.join(' '), 'allow']);
+    }
   });
 
   it('still reads the kind when no file flag is present', () =>
