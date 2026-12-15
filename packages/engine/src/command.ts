@@ -180,6 +180,15 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+/**
+ * The command line for a frozen argv: the exact inverse of `freeze`, so `freeze(quoteCommand(a))`
+ * is `a` for every array. Quoting lives here with `freeze` and nowhere else, so a receipt showing
+ * a command cannot drift from the words that were executed.
+ */
+export function quoteCommand(argv: readonly string[]): string {
+  return ['kubectl', ...argv].map(shellQuote).join(' ');
+}
+
 /** Like shellQuote, but a template variable stays visible so the text remains a template. */
 function renderWord(value: string): string {
   return SAFE_WORD.test(value.replace(VARIABLE_ALL, 'x')) ? value : shellQuote(value);

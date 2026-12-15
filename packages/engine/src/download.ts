@@ -1,4 +1,5 @@
-import fs from 'node:fs/promises';
+import { constants as fsc } from 'node:fs';
+import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { Binary } from './binaries.js';
 import { parseSha256, sha256Hex, type VerifyResult, type Verifier } from './verify.js';
@@ -167,14 +168,38 @@ export async function installRelease(
   return { path: dest, version, managed: true, sha256, signature: result.signature };
 }
 
-/** Re-hash an installed binary. Binaries we never verified (no sha256) have nothing to re-check. */
+/**
+ * Re-hash an installed binary, immediately before it is executed. Binaries we never verified
+ * (no sha256) have nothing to re-check.
+ *
+ * The file is opened ONCE and both the type check and the read come off that handle: an lstat
+ * followed by a separate read is a window in which the path can be repointed between the two, so
+ * the bytes hashed would not be the bytes stat'ed. `O_NOFOLLOW` refuses a symlink at the path
+ * itself (POSIX only; on Windows it is not defined, and the stat below still rejects anything
+ * that is not a regular file). The remaining window — between this read and the exec, which
+ * resolves the path again — cannot be closed without exec'ing the handle, which Node cannot do.
+ */
 export async function assertStillVerified(binary: Binary): Promise<void> {
   // A PATH binary was never verified by us: nothing to re-check. A managed one
   // must carry its digest; losing it must fail closed, not pass.
   if (!binary.managed) return;
   if (!binary.sha256) throw new Error(`digest missing for managed binary ${binary.path}; cannot re-verify`);
-  if ((await fs.lstat(binary.path)).isSymbolicLink()) throw new Error(`digest check failed: ${binary.path} is a symlink`);
-  if (sha256Hex(await fs.readFile(binary.path)) !== binary.sha256.toLowerCase()) {
-    throw new Error(`digest mismatch: ${binary.path} changed since it was verified`);
+  const nofollow = fsc.O_NOFOLLOW ?? 0;
+  let handle: FileHandle;
+  try {
+    handle = await fs.open(binary.path, fsc.O_RDONLY | nofollow);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP' || code === 'EMLINK') throw new Error(`digest check failed: ${binary.path} is a symlink`);
+    throw new Error(`digest check failed: ${binary.path} could not be opened (${code ?? 'unknown'})`);
+  }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error(`digest check failed: ${binary.path} is not a regular file`);
+    if (sha256Hex(await handle.readFile()) !== binary.sha256.toLowerCase()) {
+      throw new Error(`digest mismatch: ${binary.path} changed since it was verified`);
+    }
+  } finally {
+    await handle.close();
   }
 }

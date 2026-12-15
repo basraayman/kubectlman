@@ -25,18 +25,33 @@
 import crypto from 'node:crypto';
 import { KUBECTL_VERBS, locateCommandName, locateVerb, shortFlagTakesValue } from './command.js';
 
-export type Classification =
+/**
+ * Whether a command's output can carry Secret material, per stream. Not optional, and not a
+ * default: `redactText` cannot infer it, because a `-o jsonpath='{.data.password}'` stream is
+ * bare Secret values with no structure to recognise, so the caller's knowledge of the argv is
+ * the only defence. Per stream because `--v>=6` puts response bodies on stderr while stdout
+ * stays benign, and one bit would withhold the whole of `get pods --v=8`.
+ *
+ * True means "do not retain this stream": the runner passes it to `redactText` as
+ * `secretContext`, which withholds the stream from the trace. It never means "do not show it".
+ */
+export type SecretExposure = { readonly stdout: boolean; readonly stderr: boolean };
+
+/** What the gate decided, before the exposure bits are attached. */
+type Decision =
   | { decision: 'allow' }
   | { decision: 'confirm'; reason: string }
   | { decision: 'reject'; reason: string };
+
+export type Classification = Decision & { touchesSecrets: SecretExposure };
 
 /** Trust the user granted explicitly, once per krew plugin. Never covers a built-in verb. */
 export type Grants = { plugins: readonly string[] };
 
 /** Frozen: it is returned from every allow, so a caller mutating it would re-decide the rest. */
-const ALLOW: Classification = Object.freeze({ decision: 'allow' });
-const confirm = (reason: string): Classification => ({ decision: 'confirm', reason });
-const reject = (reason: string): Classification => ({ decision: 'reject', reason });
+const ALLOW: Decision = Object.freeze({ decision: 'allow' });
+const confirm = (reason: string): Decision => ({ decision: 'confirm', reason });
+const reject = (reason: string): Decision => ({ decision: 'reject', reason });
 
 /**
  * Rejected outright for this milestone, with the reason the user sees. `config` and `kuberc`
@@ -343,7 +358,7 @@ function namesSecrets(kind: string): boolean {
  * itself is never quoted into the reason — it is caller-controlled text that a dialog would
  * render, and the dialog already shows the command it came from.
  */
-function classifyRaw(path: string): Classification {
+function classifyRaw(path: string): Decision {
   const route = path.split('?')[0]!;
   if (route.includes('/secrets')) {
     return confirm('--raw reads a path under /secrets, which returns Secret data');
@@ -379,11 +394,237 @@ function strandedPositional(argv: readonly string[], nameIndex: number): boolean
   return at.kind !== 'verb' || at.index !== nameIndex;
 }
 
+/* ------------------------------------------------------------------ secret exposure */
+
 /**
- * Decide what the frozen argv needs. `grants` names krew plugins the user has trusted once and
- * for all; a grant never covers a built-in verb, a denied flag, or an argv the gate cannot read.
+ * Per verb: can THIS VERB'S OWN output carry Secret material, with nothing in the argv saying
+ * so? `[stdout, stderr]`. The flag-driven exposure (`-o jsonpath`, `-f`, `--raw`, a Secret
+ * resource argument, `--v>=6`) is added on top of this in `secretExposure`.
+ *
+ * Every command in `kubectl --help` (v1.36.1) is listed, and a test pins this table against
+ * `KUBECTL_VERBS` key by key: a verb added to the command model must state its answer here
+ * rather than inherit a default. The default for a verb NOT in the table is both-true, because
+ * that is a krew plugin — `kubectl view-secret` is a real one, and a third-party binary's
+ * output cannot be reasoned about at all.
+ *
+ * Notes on the true entries, which are the ones worth arguing about:
+ *   config       the densest credential command there is; `config view` and `config view --raw`
+ *                print the whole kubeconfig, tokens and client keys included. Rejected outright
+ *                this milestone, and marked anyway so that is not what is protecting anyone.
+ *   kuberc       rewrites the credential-plugin policy and prints it back.
+ *   kubectl      the help alias; it is refused, and an argv naming it is not understood.
+ *   plugin, proxy  a third-party binary, and an unauthenticated API listener.
+ *   edit         dumps the live object into an editor buffer; refused for other reasons.
+ *   exec, attach, debug, port-forward  both streams belong to the workload, which may print a
+ *                mounted service-account token or `env` on either one.
+ *   cp           `kubectl cp pod:/var/run/secrets/... -` writes container files to stdout.
+ *   kustomize    renders local manifests, `secretGenerator` output included, from a directory
+ *                the gate never saw and no `-f`/`-k` names.
+ *
+ * Stated limit: `logs` is false. An application that prints its own credentials puts them in a
+ * log stream, and the gate cannot see that; marking every log stream would leave the trace with
+ * nothing in it, which is the cost that is not worth paying for a guess.
+ */
+const VERB_OUTPUT: Readonly<Record<string, readonly [stdout: boolean, stderr: boolean]>> = {
+  'annotate': [false, false],
+  'api-resources': [false, false],
+  'api-versions': [false, false],
+  'apply': [false, false],
+  'attach': [true, true],
+  'auth': [false, false],
+  'autoscale': [false, false],
+  'certificate': [false, false],
+  'cluster-info': [false, false],
+  'completion': [false, false],
+  'config': [true, true],
+  'cordon': [false, false],
+  'cp': [true, false],
+  'create': [false, false],
+  'debug': [true, true],
+  'delete': [false, false],
+  'describe': [false, false],
+  'diff': [false, false],
+  'drain': [false, false],
+  'edit': [true, true],
+  'events': [false, false],
+  'exec': [true, true],
+  'explain': [false, false],
+  'expose': [false, false],
+  'get': [false, false],
+  'kubectl': [true, true],
+  'kuberc': [true, true],
+  'kustomize': [true, false],
+  'label': [false, false],
+  'logs': [false, false],
+  'patch': [false, false],
+  'plugin': [true, true],
+  'port-forward': [true, true],
+  'proxy': [true, true],
+  'replace': [false, false],
+  'rollout': [false, false],
+  'run': [false, false],
+  'scale': [false, false],
+  'set': [false, false],
+  'taint': [false, false],
+  'top': [false, false],
+  'uncordon': [false, false],
+  'version': [false, false],
+  'wait': [false, false],
+};
+
+/** Nothing about this argv is understood, so neither stream can be shown to be safe. */
+const EXPOSED: SecretExposure = { stdout: true, stderr: true };
+/** A krew plugin: a third-party binary whose output cannot be reasoned about. */
+const EXPOSED_PLUGIN: readonly [boolean, boolean] = [true, true];
+
+/**
+ * Verbs whose stdout is API schema documentation rather than object data, which no flag of
+ * theirs can change: `explain` has no `--raw`, no `-f` and no template output (its `-o` takes
+ * `plaintext` or `plaintext-openapiv2`), and its argument is a resource TYPE, never a live
+ * object — `kubectl explain secret` prints the Secret schema and not one Secret. So the flag
+ * rules below are skipped for it, instead of marking every `explain secret` as Secret output.
+ */
+const DOCUMENTATION_VERBS: ReadonlySet<string> = new Set(['explain']);
+
+/**
+ * Output formats the redactor can reduce, because the text is a document with field names in
+ * it. Every other format — `jsonpath`, `jsonpath-file`, `jsonpath-as-json`, `go-template`,
+ * `go-template-file`, `custom-columns`, `custom-columns-file`, `--template`, and any format
+ * this list has not met — prints bare values with no structure, so there is nothing for the
+ * redactor to recognise and caller context is the only defence. Unknown formats count as bare.
+ */
+const STRUCTURED_FORMATS: ReadonlySet<string> = new Set(['json', 'yaml', 'wide', 'name', 'table', '']);
+
+/**
+ * The value glued to the end of a shorthand cluster (`-ojson`, `-o=json`, `-Av9`), or undefined
+ * when the cluster carries none and the value is the next word. Counted from the letters, not
+ * searched for: `-ojson` contains a second `o` inside `json`, and looking for the last one read
+ * the format as `n`.
+ */
+function gluedValue(word: string, letterCount: number): string | undefined {
+  const glued = word.slice(1 + letterCount).replace(/^=/, '');
+  return glued === '' ? undefined : glued;
+}
+
+/** The value of `-o`/`--output` in any spelling, or `undefined` when the word is not one. */
+function outputValue(argv: readonly string[], i: number): string | undefined {
+  const word = argv[i]!;
+  const name = longFlagName(word);
+  if (name === '--output' || name === '-o') {
+    return word.includes('=') ? word.slice(word.indexOf('=') + 1) : argv[i + 1];
+  }
+  if (word.startsWith('--')) return undefined;
+  const letters = shorthandLetters(word);
+  // `-o` takes a value, so shorthandLetters stops at it: it can only be the last letter.
+  if (letters[letters.length - 1] !== 'o') return undefined;
+  return gluedValue(word, letters.length) ?? argv[i + 1];
+}
+
+/** True when the command's stdout is bare values rather than a document. Scans past `--` too. */
+function bareValueOutput(argv: readonly string[]): boolean {
+  for (let i = 0; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (!isFlag(word)) continue;
+    // `--template` is go-template's other spelling and carries the template itself.
+    if (longFlagName(word) === '--template') return true;
+    const value = outputValue(argv, i);
+    if (value === undefined) continue;
+    if (!STRUCTURED_FORMATS.has(value.split('=')[0]!.trim().toLowerCase())) return true;
+  }
+  return false;
+}
+
+/**
+ * klog verbosity high enough to put wire data on stderr. 6 logs request URLs, 7 logs request
+ * headers and 8 logs response bodies, so 6 is the conservative threshold rather than 8.
+ * `--vmodule` sets per-file levels this cannot evaluate, and a level that will not parse is
+ * unreadable: both count as high. Scans the whole argv, `--` included, which over-withholds
+ * only a trace's stderr for a `-v 9` meant for a program inside a container.
+ */
+const VERBOSE_STDERR_AT = 6;
+
+function verboseStderr(argv: readonly string[]): boolean {
+  for (let i = 0; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (!isFlag(word)) continue;
+    const name = longFlagName(word);
+    if (name === '--vmodule') return true;
+    let value: string | undefined;
+    if (name === '--v' || name === '-v') {
+      value = word.includes('=') ? word.slice(word.indexOf('=') + 1) : argv[i + 1];
+    } else if (!word.startsWith('--')) {
+      const letters = shorthandLetters(word);
+      if (letters[letters.length - 1] !== 'v') continue;
+      value = gluedValue(word, letters.length) ?? argv[i + 1];
+    }
+    if (value === undefined) continue;
+    const level = Number(value.trim());
+    if (!Number.isFinite(level) || level >= VERBOSE_STDERR_AT) return true;
+  }
+  return false;
+}
+
+/** True when `--raw` reads anything beyond the endpoints that are known to carry no object data. */
+function rawTouchesSecrets(argv: readonly string[]): boolean {
+  const raws = rawPaths(argv);
+  if (raws.length === 0) return false;
+  if (raws.length !== 1) return true; // kubectl reads the last; which one that is, is the hazard
+  const path = raws[0]!;
+  return path === '' || classifyRaw(path).decision !== 'allow';
+}
+
+/**
+ * Whether this argv's output may carry Secret material, per stream. Computed across every
+ * branch the gate has, because `namesSecrets` alone misses `--raw /…/secrets/…`, `-f
+ * secret.yaml`, a template format and a krew plugin, all of which the gate decides elsewhere.
+ */
+function secretExposure(argv: readonly string[]): SecretExposure {
+  const at = locateCommandName(argv);
+  if (at.kind === 'none') return EXPOSED;
+  const verb = argv[at.index]!;
+  if (!COMMAND_NAME.test(verb)) return EXPOSED;
+
+  const own = VERB_OUTPUT[verb] ?? EXPOSED_PLUGIN;
+  const stderr = own[1] || verboseStderr(argv);
+  if (own[0]) return { stdout: true, stderr };
+  if (DOCUMENTATION_VERBS.has(verb)) return { stdout: false, stderr };
+
+  // `cluster-info dump` writes every namespace's state, and a subcommand the gate cannot read
+  // is not a plain cluster-info either.
+  const dumping = verb === 'cluster-info' && subcommandAfterVerb(argv, at.index) !== 'none';
+  const kind = kindAfterVerb(argv, at.index);
+  const stdout = dumping
+    || bareValueOutput(argv)
+    // The resource comes from a file or kustomization nobody read: `get -f secret.yaml -o yaml`.
+    || fileFlag(argv) !== undefined
+    || rawTouchesSecrets(argv)
+    // A Secret resource argument, for ANY verb: `create secret generic … -o yaml` and
+    // `patch secret db … -o yaml` echo the object they wrote, data included.
+    || (kind !== 'none' && (kind === 'unknown' || namesSecrets(kind)))
+    // A word kubectl hands to the verb as a resource argument hides what is being read.
+    || strandedPositional(argv, at.index);
+  return { stdout, stderr };
+}
+
+/**
+ * Decide what the frozen argv needs, and say whether its output may carry Secret material.
+ * `grants` names krew plugins the user has trusted once and for all; a grant never covers a
+ * built-in verb, a denied flag, or an argv the gate cannot read.
+ *
+ * `touchesSecrets` is computed from the argv alone, independently of the decision, so it is
+ * right for a reject too: a verb this milestone refuses outright (`config view --raw`) must
+ * still be marked, or un-rejecting it later would silently start retaining credentials.
  */
 export function classify(argv: readonly string[], grants: Grants): Classification {
+  return attach(decide(argv, grants), secretExposure(argv));
+}
+
+/** Frozen, like the decisions: a caller must not be able to re-decide anyone else's answer. */
+function attach(d: Decision, touchesSecrets: SecretExposure): Classification {
+  return Object.freeze({ ...d, touchesSecrets: Object.freeze(touchesSecrets) }) as Classification;
+}
+
+function decide(argv: readonly string[], grants: Grants): Decision {
   const denied = deniedFlag(argv);
   if (denied !== undefined) {
     return reject(`${denied} is rejected for every caller; the app supplies the target and its credentials`);
@@ -421,7 +662,7 @@ function classifyVerb(
   verbIndex: number,
   verb: string,
   grants: Grants,
-): Classification {
+): Decision {
   if (SESSION_VERBS.has(verb)) {
     const tty = terminalFlag(argv);
     if (tty !== undefined) {

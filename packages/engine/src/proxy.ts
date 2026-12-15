@@ -25,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { stringify } from 'yaml';
 import type { Binary } from './binaries.js';
+import { kubercArgs } from './childenv.js';
 import type { Target } from './kubeconfig.js';
 import { credentialHelperPaths, redact, redactText } from './trace.js';
 
@@ -137,8 +138,12 @@ export function guardLateErrors(child: ChildProcess): void {
   child.on('error', () => {});
 }
 
-/** Credential helper commands from the kubeconfig(s) kubectl will read, so they can be removed by exact string. */
-async function helperLiterals(env: NodeJS.ProcessEnv): Promise<string[]> {
+/**
+ * Credential helper commands from the kubeconfig(s) kubectl will read, so they can be removed by
+ * exact string. Exported because the runner needs the same literals for the child's own output:
+ * the child's KUBECONFIG is the credential-free generated one, so it cannot compute them itself.
+ */
+export async function helperLiterals(env: NodeJS.ProcessEnv): Promise<string[]> {
   const files = (env.KUBECONFIG ?? '').split(path.delimiter).filter(Boolean);
   const out: string[] = [];
   for (const f of files) {
@@ -151,13 +156,25 @@ async function helperLiterals(env: NodeJS.ProcessEnv): Promise<string[]> {
   return out;
 }
 
-export async function startProxySession(target: Target, binary: Binary, env: NodeJS.ProcessEnv): Promise<ProxySession> {
+/**
+ * @param kubercPath the app-managed kuberc. Layer A is the kubectl invocation that actually runs
+ *   credential plugins, so it is the one that most needs the managed policy; it travels in argv
+ *   because KUBERC in the environment and `--kuberc` are mutually exclusive (see childenv.ts).
+ */
+export async function startProxySession(
+  target: Target,
+  binary: Binary,
+  env: NodeJS.ProcessEnv,
+  kubercPath?: string,
+): Promise<ProxySession> {
   const literals = await helperLiterals(env);
   // Layer A. `--reject-paths=` (empty) is a deliberate relaxation of kubectl proxy's default
   // reject list (which blocks exec/attach/portforward style paths) so that streaming verbs can
   // work in milestone 4 (see the milestone-1 plan, Task 7). It is safe only because the listener
   // is loopback and is fronted by layer B, which is the only thing that ever connects to it.
-  const child = spawn(binary.path, ['proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0', '--reject-paths='], {
+  const args = ['proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0', '--reject-paths='];
+  if (kubercPath !== undefined) args.push(...kubercArgs(kubercPath));
+  const child = spawn(binary.path, args, {
     env, stdio: ['ignore', 'pipe', 'pipe'],
   });
   // Before anything can fail: readPort's failure path kills the child after detaching its own listener,

@@ -384,3 +384,46 @@ describe('fix round 5', () => {
     expect(rt('KIND: Secret\nVERSION: v1\ndata:\n  password: hunter2\n').text).not.toContain('hunter2');
   });
 });
+
+describe('documentation, stated by the caller', () => {
+  const explain = [
+    'KIND:       Secret',
+    'VERSION:    v1',
+    '',
+    'DESCRIPTION:',
+    '    Secret holds secret data of a certain type.',
+    '',
+    'FIELDS:',
+    '  data\t<map[string]string>',
+    '    Data contains the secret data.',
+    '',
+  ].join('\n');
+
+  it('keeps an explain page that the document reducers would have withheld', () => {
+    // Without the caller saying so, this is a kind-ful document that cannot be read: withheld.
+    const guessed = rt(explain);
+    expect(guessed.text).not.toContain('Data contains the secret data.');
+    // With the caller saying so, it survives whole.
+    const stated = rt(explain, { documentation: true });
+    expect(stated.text).toBe(explain);
+    expect(stated.withheld).toBeUndefined();
+  });
+
+  it('does not turn the scrubs off: a prefix cannot smuggle the rest of a stream past them', () => {
+    const token = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6';
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----';
+    const r = rt(`${explain}\n${token}\n${pem}\n/Users/jane.doe/secrets\n`, { documentation: true, literals: ['/opt/acct-123/login'] });
+    expect(r.text).not.toContain(token);
+    expect(r.text).not.toContain('MIIBOgIBAAJBAK');
+    expect(r.text).not.toContain('jane.doe');
+    expect(r.redacted).toEqual(expect.arrayContaining(['token', 'pem', 'home-path']));
+    expect(rt(`${explain}\n/opt/acct-123/login\n`, { documentation: true, literals: ['/opt/acct-123/login'] }).text)
+      .not.toContain('acct-123');
+  });
+
+  it('never outranks secretContext, which is decided first', () => {
+    const r = rt(explain, { documentation: true, secretContext: true });
+    expect(r.withheld).toBe('secret-context');
+    expect(r.text).not.toContain('FIELDS');
+  });
+});

@@ -1,0 +1,351 @@
+/**
+ * Run one frozen command and assemble the receipt: what was executed, in what environment, and
+ * what came back.
+ *
+ * The order is fixed and load-bearing, and nothing re-resolves after it starts:
+ *
+ *   interpolate -> freeze -> classify -> approve -> re-verify the binary -> proxy session -> exec
+ *
+ * The first two belong to the caller (`interpolate` and `freeze` in command.ts; the HTTP route
+ * does them), because a variable that becomes a verb must be refused before anything here sees
+ * it. From `classify` on, this file executes EXACTLY the argv it classified, with the app's own
+ * `--request-timeout` and `--kuberc` appended afterwards — they are appended after, and not
+ * before, because the gate rejects both flags for every caller and would refuse its own.
+ *
+ * ## Show versus store
+ *
+ * In a workbench the response body is the deliverable, and the user already holds the credentials
+ * the command reads: redaction's boundaries are the STORED TRACE and the MCP RESPONSE, not the
+ * user's own screen. So the receipt carries both, under names that say which is which:
+ *
+ *   `stdout` / `stderr`   redacted, or a marker plus a reason. Store this. Send this onward.
+ *   `display`             the child's own bytes. Show this. Never store it, never hand it to a
+ *                         model, and `storable()` is what drops it.
+ *
+ * An over-cap or withheld stream therefore still reaches the caller for display, while the trace
+ * records the marker and `redaction.<stream>.withheld` says which of the three reasons applied.
+ * They are not interchangeable: `oversize` is benign, `secret-context` is not, and a caller that
+ * acts on one must not be able to mistake it for the other.
+ */
+
+import { execFile, type ChildProcess, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
+import path from 'node:path';
+import type { Binary, ResolvedPath } from './binaries.js';
+import { childEnv, kubercArgs } from './childenv.js';
+import { locateCommandName, quoteCommand } from './command.js';
+import { assertStillVerified } from './download.js';
+import { checkApproval, classify, type Classification, type Grants } from './gate.js';
+import type { Target } from './kubeconfig.js';
+import { helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
+import { redactText, type WithheldReason } from './trace.js';
+
+/** What a stream lost on its way into the receipt, and why nothing of it was kept. */
+export type StreamRedaction = {
+  /** Field paths and categories removed, as `redactText` reported them. */
+  redacted: string[];
+  /**
+   * Set only when the stream was not retained at all. The three reasons are distinct because a
+   * caller treats them differently: `oversize` means "too big to scan, and the bytes are in
+   * `display`"; `secret-context` means "this command reads Secrets, so nothing is kept";
+   * `unscannable` means "it looked like a document and could not be read".
+   */
+  withheld?: WithheldReason;
+};
+
+/**
+ * The child's own bytes. For the user's screen only: the receipt's `stdout`/`stderr` are what
+ * may be stored or sent onward. `storable()` removes this.
+ */
+export type Display = { stdout: string; stderr: string };
+
+/**
+ * What is actually known about the binary that ran. Deliberately not a single "verified" flag:
+ * signature verification is blocked upstream (`@sigstore/verify` needs a timestamp that
+ * `dl.k8s.io` does not publish), so `signature: 'unavailable'` means only the checksum was
+ * checked — and that checksum comes from the same origin as the binary, which detects corruption
+ * and not a compromised origin. `summary` is one sentence a UI may show verbatim; it must never
+ * read as "verified publisher".
+ */
+export type Provenance = {
+  source: 'managed' | 'path';
+  /** `rechecked`: re-hashed against the install-time digest immediately before this exec. */
+  digest: 'rechecked' | 'not-recorded';
+  signature: 'ok' | 'unavailable' | 'failed' | 'not-recorded';
+  summary: string;
+};
+
+export type Receipt = {
+  /** The command as the user resolved it, after interpolation. Re-freezes to `argv` minus the app's flags. */
+  command: string;
+  /** Exactly what was executed, the app's appended `--request-timeout` and `--kuberc` included. */
+  argv: string[];
+  binary: Binary;
+  provenance: Provenance;
+  target: Target;
+  path: string[];
+  pathSource: ResolvedPath['source'];
+  /** The child environment, built from scratch. Carries no KUBERC, no KUBECTL_*, no credentials. */
+  env: Record<string, string>;
+  pid?: number;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  timedOut: boolean;
+  /** The child outgrew the output buffer and was stopped; what is here is the beginning of it. */
+  truncated: boolean;
+  durationMs: number;
+  /** Redacted. Safe to store and to send onward. See "Show versus store" above. */
+  stdout: string;
+  stderr: string;
+  redaction: { stdout: StreamRedaction; stderr: StreamRedaction };
+  /** NOT for storage: see `Display`. */
+  display: Display;
+  calls: WireCall[];
+};
+
+/** The receipt without the bytes that must not be stored. Run history writes this, never the receipt. */
+export function storable(r: Receipt): Omit<Receipt, 'display'> {
+  const { display: _display, ...rest } = r;
+  return rest;
+}
+
+export type RunRequest = {
+  /** The frozen argv: interpolated, `kubectl` already removed, and not re-resolved after this. */
+  argv: string[];
+  target: Target;
+  binary: Binary;
+  resolved: ResolvedPath;
+  /** The app-managed kuberc. Travels in argv, never in the environment. */
+  kubercPath: string;
+  /** The user's kubeconfig file(s). Only the proxy's layer A reads them; the child never does. */
+  kubeconfigPaths: readonly string[];
+  /** The launch secret an approval is keyed by, which is the service's own token. */
+  secret: string;
+  approval?: string;
+  grants?: Grants;
+  /** The bound on this run. `--request-timeout` is derived from it; the SIGKILL comes after. */
+  timeoutMs: number;
+  /** The command text the argv came from, for the receipt. Reconstructed from the argv if absent. */
+  command?: string;
+  /** The parent environment: HOME, USER, TMPDIR and the user's KUBECONFIG are read from it. */
+  env?: NodeJS.ProcessEnv;
+  /** A proxy session to reuse. One started here is stopped here; one passed in is left alone. */
+  session?: ProxySession;
+};
+
+/** Why a command did not run. `kind` is machine-readable because the HTTP status depends on it. */
+export class RefusedError extends Error {
+  constructor(
+    readonly kind: 'rejected' | 'confirmation-required' | 'unverified',
+    readonly reason: string,
+    readonly argv: readonly string[],
+  ) {
+    super(reason);
+    this.name = 'RefusedError';
+  }
+}
+
+/**
+ * How long after its own deadline a child is SIGKILLed. kubectl's `--request-timeout` is the
+ * polite bound and normally produces a clean error with a readable message; the kill is the
+ * backstop for a child that ignores it, so it has to come slightly later or it would race the
+ * very error it exists to allow.
+ */
+const KILL_GRACE_MS = 1000;
+/** Node's own timeout, as a second backstop in case the timer above is starved. */
+const TIMEOUT_BACKSTOP_MS = 1000;
+/** Twice the redaction cap: above the cap nothing is retained anyway, so more buffer buys nothing. */
+const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+/** kubectl parses a Go duration; whole seconds, and never zero, which means "no timeout". */
+function requestTimeoutArg(timeoutMs: number): string {
+  return `--request-timeout=${Math.max(1, Math.round(timeoutMs / 1000))}s`;
+}
+
+/**
+ * Whether the approval presented authorises this exact argv. An absent, empty or malformed
+ * approval is a DENIAL on this branch, not an exception: `checkApproval` throws when the launch
+ * secret is missing or too short to be one, and a thrown TypeError is not an authorization
+ * decision. Nothing downstream may depend on a caller remembering to wrap this in a try.
+ */
+function approved(argv: readonly string[], approval: unknown, secret: string): boolean {
+  if (typeof approval !== 'string' || approval === '') return false;
+  try {
+    return checkApproval(argv, approval, secret);
+  } catch {
+    return false;
+  }
+}
+
+function provenanceOf(binary: Binary): Provenance {
+  if (!binary.managed) {
+    return {
+      source: 'path',
+      digest: 'not-recorded',
+      signature: 'not-recorded',
+      summary: 'found on PATH and never verified by this app',
+    };
+  }
+  const signature = binary.signature ?? 'not-recorded';
+  return {
+    source: 'managed',
+    digest: 'rechecked',
+    signature,
+    summary:
+      signature === 'ok'
+        ? 'installed by this app, re-checked against its recorded digest before running, and its signature was verified at install time'
+        : 'installed by this app and re-checked against the SHA-256 published beside it; the signature was not verified, so this detects corruption of the download, not a compromised origin',
+  };
+}
+
+/** SIGKILL, because a hung child ignores SIGTERM and would sit out the rest of its deadline. */
+function kill(child: ChildProcess): void {
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    /* already gone */
+  }
+}
+
+type ChildResult = {
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  timedOut: boolean;
+  truncated: boolean;
+  pid?: number;
+  /** The child never started (ENOENT, EACCES): there is no run to write a receipt about. */
+  startFailure?: string;
+};
+
+/**
+ * One `execFile` with an argv array and an absolute path. Never a shell, in any form: no
+ * `shell: true`, no command string, and nothing that would re-split the words `freeze` settled.
+ *
+ * The child is SIGKILLed at its deadline. `killSignal: 'SIGKILL'` is not a detail: with the
+ * default SIGTERM a hung kubectl was measured running 8035 ms past a 1000 ms deadline, against
+ * 1004 ms with it. Only the child is signalled, not its process group — `execFile` does not
+ * forward `detached` to `spawn` (verified), so the child shares this process's group and killing
+ * that group would kill the service. A grandchild would therefore survive, which this child
+ * cannot have: its kubeconfig is the generated credential-free one, so it runs no credential
+ * plugin. Layer A, which does, is the proxy session's own child.
+ */
+function spawnChild(file: string, argv: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ChildResult> {
+  return new Promise((resolve) => {
+    let killedByDeadline = false;
+    const options: ExecFileOptionsWithStringEncoding = {
+      encoding: 'utf8',
+      env,
+      timeout: timeoutMs + TIMEOUT_BACKSTOP_MS,
+      killSignal: 'SIGKILL',
+      maxBuffer: MAX_OUTPUT_BYTES,
+      windowsHide: true,
+    };
+    const child = execFile(file, argv, options, (error, stdout, stderr) => {
+      clearTimeout(deadline);
+      const err = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+      // A maxBuffer stop also arrives as `killed`, so it is checked first: it is truncation, not
+      // a timeout, and reporting it as a timeout would misstate why the output is short.
+      const truncated = err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+      resolve({
+        stdout,
+        stderr,
+        exitCode: child.exitCode,
+        signal: child.signalCode,
+        timedOut: killedByDeadline || (err?.killed === true && !truncated),
+        truncated,
+        ...(child.pid !== undefined && { pid: child.pid }),
+        // No pid and an error means the binary never ran: not an exit code of any kind.
+        ...(child.pid === undefined && err !== null && { startFailure: err.code ?? 'unknown' }),
+      });
+    });
+    const deadline = setTimeout(() => {
+      killedByDeadline = true;
+      kill(child);
+    }, timeoutMs);
+    // An ENOENT or EACCES on the binary arrives here as well as in the callback; the callback
+    // settles the promise, so this only keeps the event from going unhandled.
+    child.on('error', () => {});
+  });
+}
+
+/**
+ * Run a classified command and return its receipt. Throws `RefusedError` instead of running when
+ * the gate rejects the argv, when a command needing confirmation has no valid approval, or when
+ * the binary no longer matches the digest recorded when it was installed.
+ */
+export async function runCommand(req: RunRequest): Promise<Receipt> {
+  const argv = [...req.argv];
+  const grants = req.grants ?? { plugins: [] };
+  const decision: Classification = classify(argv, grants);
+
+  if (decision.decision === 'reject') {
+    throw new RefusedError('rejected', decision.reason, argv);
+  }
+  if (decision.decision === 'confirm' && !approved(argv, req.approval, req.secret)) {
+    throw new RefusedError('confirmation-required', decision.reason, argv);
+  }
+
+  // Immediately before exec, so a binary swapped after it was verified does not run.
+  try {
+    await assertStillVerified(req.binary);
+  } catch (e) {
+    throw new RefusedError('unverified', (e as Error).message, argv);
+  }
+
+  const parentEnv = req.env ?? process.env;
+  // Layer A is the only process that reads the user's kubeconfig, and the only one that may run
+  // a credential plugin; it gets the managed kuberc for exactly that reason.
+  const proxyEnv = childEnv(req.resolved, req.kubercPath, req.kubeconfigPaths.join(path.delimiter), parentEnv);
+  const ownSession = req.session === undefined;
+  const session = req.session ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath));
+
+  try {
+    const executed = [...argv, requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)];
+    const env = childEnv(req.resolved, req.kubercPath, session.kubeconfigPath, parentEnv);
+    const started = performance.now();
+    const child = await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS);
+    const durationMs = Math.round(performance.now() - started);
+    if (child.startFailure !== undefined) {
+      // A receipt would claim a run that never happened, with an exit code of null and no output.
+      throw new Error(`could not run ${req.binary.path} (${child.startFailure})`);
+    }
+
+    // The credential helper named in the user's own kubeconfig, for removal by exact string: the
+    // child's KUBECONFIG is the credential-free one, so it cannot be computed from the child's env.
+    const literals = await helperLiterals(parentEnv);
+    const at = locateCommandName(argv);
+    // Stated from the argv, never recognised from the bytes: `kubectl explain` prints the schema
+    // of a resource type, so its output is documentation and is not reduced as a document.
+    const documentation = decision.decision === 'allow' && at.kind === 'name' && argv[at.index] === 'explain';
+    const out = redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation });
+    const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
+
+    return {
+      command: req.command ?? quoteCommand(argv),
+      argv: executed,
+      binary: req.binary,
+      provenance: provenanceOf(req.binary),
+      target: req.target,
+      path: [...req.resolved.path],
+      pathSource: req.resolved.source,
+      env: Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined)) as Record<string, string>,
+      ...(child.pid !== undefined && { pid: child.pid }),
+      exitCode: child.exitCode,
+      signal: child.signal,
+      timedOut: child.timedOut,
+      truncated: child.truncated,
+      durationMs,
+      stdout: out.text,
+      stderr: err.text,
+      redaction: {
+        stdout: { redacted: out.redacted, ...(out.withheld !== undefined && { withheld: out.withheld }) },
+        stderr: { redacted: err.redacted, ...(err.withheld !== undefined && { withheld: err.withheld }) },
+      },
+      display: { stdout: child.stdout, stderr: child.stderr },
+      calls: session.calls(),
+    };
+  } finally {
+    if (ownSession) await session.stop();
+  }
+}

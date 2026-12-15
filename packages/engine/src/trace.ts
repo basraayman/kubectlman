@@ -468,6 +468,19 @@ export type RedactTextOptions = {
    * so context is the only thing that can protect it: the whole stream is withheld.
    */
   secretContext: boolean;
+  /**
+   * The caller knows FROM THE ARGV that this stream is API schema documentation — `kubectl
+   * explain`, whose argument is a resource type and never a live object — so the document
+   * reducers are skipped and an explain page is not withheld for looking like a truncated
+   * Secret. Everything else still runs: the literals, the credential-helper shapes, home paths,
+   * PEM blocks and the opaque-token scrub.
+   *
+   * Never inferred from the bytes. An earlier attempt recognised explain output by its shape,
+   * and a two-line prefix was then enough to turn the scrub off for the rest of a stream. Only
+   * a caller that resolved the verb itself may set this, and `secretContext` still wins: it is
+   * checked first.
+   */
+  documentation?: boolean;
 };
 
 /**
@@ -509,6 +522,11 @@ function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextRes
     removed.add('pem');
     return WITHHELD;
   });
+
+  // Stated by the caller from the argv, never recognised from the bytes: see `documentation`.
+  if (opts.documentation === true) {
+    return { text: scrubOpaque(text, removed), redacted: [...removed].sort() };
+  }
 
   const structured = redactJson(text, removed) ?? redactDiff(text, removed) ?? redactYaml(text, removed);
   if (structured === undefined) return { text: scrubFreeText(text, removed), redacted: [...removed].sort() };

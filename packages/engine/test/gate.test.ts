@@ -639,3 +639,153 @@ describe('approval binding', () => {
     expect(token).not.toContain(SECRET);
   });
 });
+
+describe('touchesSecrets', () => {
+  const touches = (argv: string[], grants = NO_GRANTS) => classify(argv, grants).touchesSecrets;
+  const stdout = (argv: string[]) => touches(argv).stdout;
+  const stderr = (argv: string[]) => touches(argv).stderr;
+
+  /**
+   * Every command in `kubectl --help` (v1.36.1) and whether its OWN output can carry Secret
+   * material with nothing in the argv saying so, as [stdout, stderr]. Pinned against
+   * KUBECTL_VERBS below, so a verb added to the command model has to state its answer rather
+   * than inherit one.
+   */
+  const VERB_EXPOSURE: Record<string, [boolean, boolean]> = {
+    'annotate': [false, false], 'api-resources': [false, false], 'api-versions': [false, false],
+    'apply': [false, false], 'attach': [true, true], 'auth': [false, false],
+    'autoscale': [false, false], 'certificate': [false, false], 'cluster-info': [false, false],
+    'completion': [false, false], 'config': [true, true], 'cordon': [false, false],
+    'cp': [true, false], 'create': [false, false], 'debug': [true, true],
+    'delete': [false, false], 'describe': [false, false], 'diff': [false, false],
+    'drain': [false, false], 'edit': [true, true], 'events': [false, false],
+    'exec': [true, true], 'explain': [false, false], 'expose': [false, false],
+    'get': [false, false], 'kubectl': [true, true], 'kuberc': [true, true],
+    'kustomize': [true, false], 'label': [false, false], 'logs': [false, false],
+    'patch': [false, false], 'plugin': [true, true], 'port-forward': [true, true],
+    'proxy': [true, true], 'replace': [false, false], 'rollout': [false, false],
+    'run': [false, false], 'scale': [false, false], 'set': [false, false],
+    'taint': [false, false], 'top': [false, false], 'uncordon': [false, false],
+    'version': [false, false], 'wait': [false, false],
+  };
+
+  it('states an answer for every kubectl verb, with no default to forget', () => {
+    expect(Object.keys(VERB_EXPOSURE).sort()).toEqual([...KUBECTL_VERBS].sort());
+    for (const [verb, expected] of Object.entries(VERB_EXPOSURE)) {
+      const t = touches([verb]);
+      expect([verb, t.stdout, t.stderr]).toEqual([verb, expected[0], expected[1]]);
+    }
+  });
+
+  it('marks a verb it refuses outright, so un-refusing it later cannot start retaining output', () => {
+    // The densest credential command there is, named rather than left to a catch-all.
+    expect(decisionOf(['config', 'view'])).toBe('reject');
+    expect(touches(['config', 'view'])).toEqual({ stdout: true, stderr: true });
+    expect(touches(['config', 'view', '--raw'])).toEqual({ stdout: true, stderr: true });
+  });
+
+  it('marks a plugin, whose binary could be kubectl-view-secret', () => {
+    expect(touches(['view-secret', 'db'])).toEqual({ stdout: true, stderr: true });
+    // Even one the user granted: a grant is about running it, not about storing its output.
+    expect(touches(['view-secret', 'db'], { plugins: ['view-secret'] })).toEqual({ stdout: true, stderr: true });
+  });
+
+  it('leaves an ordinary read retained on both streams', () => {
+    expect(touches(['get', 'pods'])).toEqual({ stdout: false, stderr: false });
+    expect(touches(['get', 'pods', '-o', 'yaml'])).toEqual({ stdout: false, stderr: false });
+    expect(touches(['get', 'pods', '-o', 'json', '-n', 'prod'])).toEqual({ stdout: false, stderr: false });
+    expect(touches(['logs', 'web-1'])).toEqual({ stdout: false, stderr: false });
+    expect(touches(['describe', 'pod', 'web-1'])).toEqual({ stdout: false, stderr: false });
+  });
+
+  it('marks a Secret resource argument, for any verb and in any spelling', () => {
+    for (const argv of [
+      ['get', 'secret'], ['get', 'secrets'], ['get', 'secret/db'], ['describe', 'secrets', 'db'],
+      ['get', 'pods,secrets'], ['get', 'secrets.v1.'], ['delete', 'secret', 'db'],
+      ['create', 'secret', 'generic', 'db', '--from-literal=p=x'],
+      ['patch', 'secret', 'db', '-p', '{}'], ['get', '-o', 'yaml', 'secret', 'db'],
+    ]) expect([argv.join(' '), stdout(argv)]).toEqual([argv.join(' '), true]);
+  });
+
+  it('marks output that is bare values, because there is no structure to recognise', () => {
+    for (const argv of [
+      ['get', 'pods', '-o', "jsonpath={.items[0].metadata.name}"],
+      ['get', 'pods', '-o=jsonpath={.x}'], ['get', 'pods', '-ojsonpath={.x}'],
+      ['get', 'pods', '-o', 'go-template={{.x}}'], ['get', 'pods', '--template={{.x}}'],
+      ['get', 'pods', '-o', 'custom-columns=NAME:.metadata.name'],
+      ['get', 'pods', '-o', 'jsonpath-file=/tmp/t'], ['get', 'pods', '-o', 'go-template-file=/tmp/t'],
+      ['get', 'pods', '-A', '-o', 'jsonpath={.x}'],
+      ['get', 'pods', '-o', 'a-format-nobody-has-met'],
+    ]) expect([argv.join(' '), stdout(argv)]).toEqual([argv.join(' '), true]);
+    // The formats the redactor can reduce stay retained, glued spellings included: `-ojson`
+    // holds a second `o`, and reading the format from the last one made it `n`.
+    for (const argv of [
+      ['get', 'pods', '-o', 'json'], ['get', 'pods', '-ojson'], ['get', 'pods', '-o=json'],
+      ['get', 'pods', '-oyaml'], ['get', 'pods', '-Aojson'], ['get', 'pods', '--output=json'],
+      ['get', 'pods', '-o', 'JSON'], ['get', 'pods', '-o', 'wide'], ['get', 'pods', '-o', 'name'],
+    ]) expect([argv.join(' '), stdout(argv)]).toEqual([argv.join(' '), false]);
+  });
+
+  it('marks a resource that comes from a file or kustomization nobody read', () => {
+    expect(stdout(['get', '-f', 'secret.yaml', '-o', 'yaml'])).toBe(true);
+    expect(stdout(['get', '--filename=secret.yaml'])).toBe(true);
+    expect(stdout(['apply', '-f', 'secret.yaml'])).toBe(true);
+    expect(stdout(['diff', '-f', 'secret.yaml'])).toBe(true);
+    expect(stdout(['describe', '-k', './overlay'])).toBe(true);
+  });
+
+  it('marks a --raw path that is not one of the endpoints known to carry no object data', () => {
+    expect(stdout(['get', '--raw=/api/v1/namespaces/kube-system/secrets'])).toBe(true);
+    expect(stdout(['get', '--raw', '/api/v1/namespaces/default/pods'])).toBe(true);
+    expect(stdout(['get', '--raw'])).toBe(true);
+    expect(stdout(['get', '--raw=/version', '--raw=/api/v1/namespaces/x/secrets'])).toBe(true);
+    expect(stdout(['get', '--raw=/version'])).toBe(false);
+    expect(stdout(['get', '--raw=/openapi/v3/api/v1'])).toBe(false);
+  });
+
+  it('marks an argv the gate cannot read, on both streams', () => {
+    expect(touches([])).toEqual({ stdout: true, stderr: true });
+    expect(touches(['--show-labels'])).toEqual({ stdout: true, stderr: true });
+    expect(touches(['/etc/passwd'])).toEqual({ stdout: true, stderr: true });
+    // A word kubectl hands to the verb as a resource argument hides what is being read.
+    expect(stdout(['-A', 'secrets', 'get', '-o', 'yaml'])).toBe(true);
+    // A flag of unknown arity hides the kind.
+    expect(stdout(['get', '--unknown-flag', 'secrets'])).toBe(true);
+  });
+
+  it('marks cluster-info dump, which writes every namespace’s state', () => {
+    expect(stdout(['cluster-info'])).toBe(false);
+    expect(stdout(['cluster-info', 'dump'])).toBe(true);
+  });
+
+  it('keeps explain retained: its argument is a type, not an object', () => {
+    expect(touches(['explain', 'secret'])).toEqual({ stdout: false, stderr: false });
+    expect(touches(['explain', 'secret', '--recursive'])).toEqual({ stdout: false, stderr: false });
+    expect(touches(['explain', 'secret', '-o', 'plaintext'])).toEqual({ stdout: false, stderr: false });
+  });
+
+  it('marks stderr, and only stderr, when klog verbosity puts wire data on it', () => {
+    for (const argv of [
+      ['get', 'pods', '--v=6'], ['get', 'pods', '--v', '8'], ['get', 'pods', '-v=9'],
+      ['get', 'pods', '-v8'], ['get', 'pods', '-v', '9'], ['get', 'pods', '-Av9'],
+      ['get', 'pods', '--vmodule=request=8'], ['get', 'pods', '--v=lots'],
+    ]) expect([argv.join(' '), touches(argv)]).toEqual([argv.join(' '), { stdout: false, stderr: true }]);
+    for (const argv of [['get', 'pods', '--v=5'], ['get', 'pods', '-v', '0'], ['get', 'pods', '-nv5']]) {
+      expect([argv.join(' '), touches(argv)]).toEqual([argv.join(' '), { stdout: false, stderr: false }]);
+    }
+  });
+
+  it('keeps the two streams independent, so --v=8 does not withhold a benign stdout', () => {
+    expect(touches(['get', 'pods', '--v=8'])).toEqual({ stdout: false, stderr: true });
+    expect(touches(['get', 'secrets'])).toEqual({ stdout: true, stderr: false });
+    expect(touches(['get', 'secrets', '--v=8'])).toEqual({ stdout: true, stderr: true });
+  });
+
+  it('is frozen with the decision it came with', () => {
+    const c = classify(['get', 'pods'], NO_GRANTS);
+    expect(Object.isFrozen(c.touchesSecrets)).toBe(true);
+    expect(() => {
+      (c.touchesSecrets as { stdout: boolean }).stdout = true;
+    }).toThrow(TypeError);
+  });
+});

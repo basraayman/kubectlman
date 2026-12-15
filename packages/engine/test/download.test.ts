@@ -214,4 +214,26 @@ describe('assertStillVerified', () => {
     await fs.writeFile(p, 'whatever');
     await expect(assertStillVerified({ path: p, version: 'v1', managed: false })).resolves.toBeUndefined();
   });
+
+  // Symlink creation needs elevated privilege on Windows.
+  it.skipIf(process.platform === 'win32')(
+    'refuses a managed binary whose path became a symlink, even one pointing at the right bytes',
+    async () => {
+      const real = path.join(dir, 'real');
+      await fs.writeFile(real, BLOB);
+      const link = path.join(dir, 'kubectl');
+      await fs.symlink(real, link);
+      await expect(
+        assertStillVerified({ path: link, version: 'v1', managed: true, sha256: sha256Hex(BLOB) }),
+      ).rejects.toThrow(/symlink/);
+    },
+  );
+
+  it('refuses a managed binary whose path is a directory', async () => {
+    const p = path.join(dir, 'kubectl-dir');
+    await fs.mkdir(p);
+    await expect(
+      assertStillVerified({ path: p, version: 'v1', managed: true, sha256: sha256Hex(BLOB) }),
+    ).rejects.toThrow(/digest check failed/);
+  });
 });
