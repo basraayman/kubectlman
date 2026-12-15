@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { installRecordPath, readInstallRecord } from '../src/binaries.js';
 import { assertStillVerified, installRelease, listReleases, type FetchLike } from '../src/download.js';
 import { sha256Hex, Sha256Verifier, type Verifier } from '../src/verify.js';
 
@@ -58,6 +59,43 @@ describe('installRelease', () => {
     expect(b).toMatchObject({ managed: true, version: 'v1.34.0', sha256: sha256Hex(BLOB) });
     expect(await fs.readFile(b.path)).toEqual(BLOB);
     expect(await fs.readdir(dir)).toEqual(['v1.34.0']); // staging dir cleaned up
+  });
+
+  /**
+   * The seam the whole-branch review found open: three tasks each did the right thing and nobody
+   * carried the digest between them. This asserts the round trip end to end — install, then
+   * discover, then re-verify — because every one of those three passed on its own while the chain
+   * was broken.
+   */
+  it('writes an install record that discovery reads back as managed, so a run can re-verify it', async () => {
+    const b = await installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch());
+    const recorded: unknown = JSON.parse(await fs.readFile(installRecordPath(b.path), 'utf8'));
+    expect(recorded).toMatchObject({ schema: 1, version: 'v1.34.0', sha256: b.sha256, signature: 'unavailable' });
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(installRecordPath(b.path))).mode & 0o077).toBe(0);
+    }
+
+    // Discovery cannot run the fake blob to read a version, so the record is read directly: it is
+    // the same function `discoverBinaries` calls, and the version it is asked about is the cache
+    // directory's, which is where a copied record would be caught.
+    const read = await readInstallRecord(b.path, 'v1.34.0');
+    expect(read).toEqual({ record: expect.objectContaining({ sha256: b.sha256, signature: 'unavailable' }) });
+    await expect(assertStillVerified({ ...b, sha256: b.sha256 })).resolves.toBeUndefined();
+
+    // And the record cannot launder a different binary into managed status.
+    await fs.writeFile(b.path, 'other bytes', { mode: 0o700 });
+    expect(await readInstallRecord(b.path, 'v1.34.0')).toEqual({ unverifiable: 'digest-mismatch' });
+  });
+
+  it('refuses a signature state its policy table does not say to install', async () => {
+    // The table is exhaustive at compile time only. A state from outside the type reads as
+    // `undefined` in the table, and a check written as `=== "refuse"` would have installed it.
+    const rogue: Verifier = {
+      async verify() { return { digest: 'ok', signature: 'probably-fine' as 'ok' }; },
+    };
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, rogue, releaseFetch()))
+      .rejects.toThrow(/signature verification failed/);
+    expect(await fs.readdir(dir)).toEqual([]);
   });
 
   it('records that the signature was not verified, so absence cannot read as success', async () => {

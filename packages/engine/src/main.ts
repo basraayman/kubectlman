@@ -13,7 +13,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { issueToken } from './auth.js';
 import {
-  discoverBinaries, managedKuberc, resolvePath, type Binary, type ResolvedPath,
+  discoverBinaries, managedKuberc, pickBinary, resolvePath, type ResolvedPath,
 } from './binaries.js';
 import { readTargets } from './kubeconfig.js';
 import { dataDir, defaultPortPath, defaultTokenPath, historyDir } from './paths.js';
@@ -23,16 +23,6 @@ import { start, type BinariesReport, type ViewDeps } from './service.js';
 export function kubeconfigPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
   const fromEnv = (env.KUBECONFIG ?? '').split(path.delimiter).filter(Boolean);
   return fromEnv.length > 0 ? fromEnv : [path.join(home, '.kube', 'config')];
-}
-
-/**
- * Prefer a binary this app installed and verified over one found on PATH: a managed binary is
- * re-hashed against its recorded digest immediately before every exec, and a PATH binary carries
- * no digest at all. The receipt says which, every time, so the choice is visible rather than
- * assumed.
- */
-export function pickBinary(binaries: readonly Binary[]): Binary | undefined {
-  return binaries.find((b) => b.managed) ?? binaries[0];
 }
 
 /** The ceiling for one run. A caller may ask for less, never for more. */

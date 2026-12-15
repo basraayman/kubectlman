@@ -4,8 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
 import {
-  cachedLoginShell, discoverBinaries, isSystemDefaultPath, managedKuberc, resolvePath, runLoginShell,
+  cachedLoginShell, discoverBinaries, installRecordPath, isSystemDefaultPath, managedKuberc,
+  pickBinary, resolvePath, runLoginShell, type Binary,
 } from '../src/binaries.js';
+import { assertStillVerified } from '../src/download.js';
+import { sha256File } from '../src/verify.js';
 
 describe('isSystemDefaultPath', () => {
   it.each([
@@ -181,14 +184,83 @@ describe.skipIf(process.platform === 'win32')('discoverBinaries', () => {
     } finally { process.chdir(cwd); }
   });
 
-  it('lists managed binaries from the cache directory and marks them managed', async () => {
+  /** The install record `installRelease` writes beside a binary it put in the cache. */
+  const record = async (binary: string, over: Record<string, unknown> = {}) => {
+    const body = {
+      schema: 1,
+      version: path.basename(path.dirname(binary)),
+      sha256: await sha256File(binary),
+      signature: 'unavailable',
+      installedAt: new Date().toISOString(),
+      ...over,
+    };
+    await fs.writeFile(installRecordPath(binary), JSON.stringify(body), { mode: 0o600 });
+  };
+
+  it('lists a cached binary as managed, with its digest, when the install record checks out', async () => {
     const m = await fake(path.join(dir, 'cache', 'v1.29.0'), 'v1.29.0');
+    await record(m);
     const p = await fake(path.join(dir, 'p'), 'v1.31.0');
     const found = await discoverBinaries({ path: [path.join(dir, 'p')], source: 'process' }, path.join(dir, 'cache'));
     expect(found).toEqual([
       { path: p, version: 'v1.31.0', managed: false },
-      { path: m, version: 'v1.29.0', managed: true },
+      { path: m, version: 'v1.29.0', managed: true, sha256: await sha256File(m), signature: 'unavailable' },
     ]);
+    // The digest survives the restart, which is the whole point: without it `assertStillVerified`
+    // refuses a managed binary and every run answers 403.
+    await expect(assertStillVerified(found[1]!)).resolves.toBeUndefined();
+  });
+
+  it('marks a cached binary with no install record unverifiable, not managed', async () => {
+    const m = await fake(path.join(dir, 'cache', 'v1.29.0'), 'v1.29.0');
+    const found = await discoverBinaries({ path: [], source: 'process' }, path.join(dir, 'cache'));
+    expect(found).toEqual([
+      { path: m, version: 'v1.29.0', managed: false, unverifiable: 'no-install-record' },
+    ]);
+    // Not managed, so the pre-exec re-check has nothing to refuse: it is runnable, and the
+    // receipt is what says it was never verified.
+    await expect(assertStillVerified(found[0]!)).resolves.toBeUndefined();
+  });
+
+  it('refuses to call a cached binary managed when the record does not match the file beside it', async () => {
+    const m = await fake(path.join(dir, 'cache', 'v1.29.0'), 'v1.29.0');
+    await record(m);
+    // The laundering attempt: swap the binary and leave the record that vouched for the old one.
+    await fs.writeFile(m, `#!/bin/sh\necho '{"clientVersion":{"gitVersion":"v1.29.0"}}'\n# swapped\n`, { mode: 0o755 });
+    const found = await discoverBinaries({ path: [], source: 'process' }, path.join(dir, 'cache'));
+    expect(found).toEqual([
+      { path: m, version: 'v1.29.0', managed: false, unverifiable: 'digest-mismatch' },
+    ]);
+  });
+
+  it('rejects a malformed, oversized, or wrong-version install record', async () => {
+    const cases: [string, () => Promise<void>][] = [
+      ['v1.1.0', async () => { await fs.writeFile(installRecordPath(bin), 'not json'); }],
+      ['v1.1.0', async () => { await record(bin, { schema: 2 }); }],
+      ['v1.1.0', async () => { await record(bin, { version: 'v9.9.9' }); }],
+      ['v1.1.0', async () => { await record(bin, { sha256: 'short' }); }],
+      ['v1.1.0', async () => { await record(bin, { signature: 'totally-fine' }); }],
+      ['v1.1.0', async () => { await fs.writeFile(installRecordPath(bin), 'x'.repeat(5000)); }],
+    ];
+    let bin = await fake(path.join(dir, 'cache', 'v1.1.0'), 'v1.1.0');
+    for (const [, write] of cases) {
+      await fs.rm(installRecordPath(bin), { force: true });
+      await write();
+      const found = await discoverBinaries({ path: [], source: 'process' }, path.join(dir, 'cache'));
+      expect(found[0]).toEqual({ path: bin, version: 'v1.1.0', managed: false, unverifiable: 'install-record-unreadable' });
+    }
+  });
+
+  it('prefers PATH over a cache binary it cannot vouch for, and a verified one over both', async () => {
+    const p: Binary = { path: '/p/kubectl', version: 'v1', managed: false };
+    const u: Binary = { path: '/c/kubectl', version: 'v1', managed: false, unverifiable: 'no-install-record' };
+    const m: Binary = { path: '/c2/kubectl', version: 'v1', managed: true, sha256: 'a'.repeat(64) };
+    expect(pickBinary([u, p])).toBe(p);
+    expect(pickBinary([u, p, m])).toBe(m);
+    // An unverifiable binary is still returned when it is all there is: refusing it would leave
+    // a user whose only kubectl is in the cache unable to run anything.
+    expect(pickBinary([u])).toBe(u);
+    expect(pickBinary([])).toBeUndefined();
   });
 
   it('skips candidates that fail to report a version and de-duplicates PATH entries', async () => {

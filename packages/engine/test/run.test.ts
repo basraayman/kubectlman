@@ -353,6 +353,18 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(spawnCalls).toHaveLength(0);
   });
 
+  it('runs a cache binary with no install record, and says plainly that nothing was verified', async () => {
+    // Before the install record existed, such a binary was discovered as `managed` with no
+    // digest, `assertStillVerified` refused it, and every run answered 403. It must run — and the
+    // provenance must not read like either a verified install or an ordinary PATH find.
+    const binary = await fakeKubectl({});
+    const r = await runCommand(request({ ...binary, managed: false, unverifiable: 'no-install-record' }));
+    expect(r.exitCode).toBe(0);
+    expect(r.provenance).toMatchObject({ source: 'unverifiable', digest: 'not-recorded', signature: 'not-recorded' });
+    expect(r.provenance.summary).toMatch(/no usable install record/);
+    expect(r.provenance.summary).not.toMatch(/\bverified publisher|signature (is )?(ok|valid)/i);
+  });
+
   it('refuses to execute a managed binary that changed after it was verified', async () => {
     const binary = await fakeKubectl({});
     const managed: Binary = {

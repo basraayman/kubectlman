@@ -84,7 +84,13 @@ export type Display = {
  * read as "verified publisher".
  */
 export type Provenance = {
-  source: 'managed' | 'path';
+  /**
+   * `unverifiable`: found in this app's own download cache with no usable install record, so it
+   * is neither something we can vouch for nor something the user put on their PATH. Named rather
+   * than folded into `path`, because "the app's cache holds a kubectl it has no record of" is a
+   * different fact about the machine from "you have a kubectl on your PATH".
+   */
+  source: 'managed' | 'path' | 'unverifiable';
   /** `rechecked`: re-hashed against the install-time digest immediately before this exec. */
   digest: 'rechecked' | 'not-recorded';
   signature: 'ok' | 'unavailable' | 'failed' | 'not-recorded';
@@ -247,6 +253,16 @@ function approved(argv: readonly string[], approval: unknown, secret: string): b
 }
 
 function provenanceOf(binary: Binary): Provenance {
+  if (binary.unverifiable !== undefined) {
+    return {
+      source: 'unverifiable',
+      digest: 'not-recorded',
+      signature: 'not-recorded',
+      summary:
+        `found in this app's download cache with no usable install record (${binary.unverifiable}),`
+        + ' so nothing about it was verified by this app and its digest could not be re-checked',
+    };
+  }
   if (!binary.managed) {
     return {
       source: 'path',

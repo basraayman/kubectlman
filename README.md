@@ -43,17 +43,22 @@ Read this part first.
   retiring the cost of repeated credential-helper invocations (about 94 per schema load, measured
   on a stub). It has not been measured against a real EKS or GKE context, and with the item above
   it cannot be yet.
+- **The service cannot download a kubectl for you.** The download-and-verify code exists
+  (`packages/engine/src/download.ts`) but nothing in the running service calls it, so the only
+  kubectl the service will ever use is one already on your machine. If you want a specific
+  version, install it yourself.
 - **Binary provenance is weaker than it sounds.** Sigstore signature verification is blocked
-  upstream, so a downloaded kubectl is checked against a checksum served from the same origin,
-  which catches corruption, not a compromised origin. A kubectl found on your PATH is used as it
-  is and the receipt says it was never verified.
+  upstream, so a kubectl this app installed is checked against a checksum served from the same
+  origin, which catches corruption, not a compromised origin. A kubectl found on your PATH is used
+  as it is and the receipt says it was never verified. A kubectl sitting in the app's own cache
+  directory with no install record beside it is reported as unverifiable: it will run, but it is
+  never preferred over the one on your PATH.
 - The automated tests (`npm test`) cover the engine and the CLI. They are not a substitute for the
   platform runs above.
 
 ## Requirements
 
-Node 22 or newer, and a `kubectl` on your PATH (the service can also use one it has downloaded and
-checksummed itself). A kubeconfig at `~/.kube/config`, or `KUBECONFIG`.
+Node 22 or newer, and a `kubectl` on your PATH. A kubeconfig at `~/.kube/config`, or `KUBECONFIG`.
 
 ```
 npm install

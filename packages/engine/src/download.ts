@@ -1,7 +1,7 @@
 import { constants as fsc } from 'node:fs';
 import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import type { Binary } from './binaries.js';
+import { installRecordPath, type Binary, type InstallRecord } from './binaries.js';
 import { parseSha256, sha256Hex, type VerifyResult, type Verifier } from './verify.js';
 
 export type FetchLike = (url: string, opts?: { signal?: AbortSignal }) => Promise<{
@@ -142,7 +142,11 @@ export async function installRelease(
   const policy: Record<VerifyResult['signature'], 'install' | 'refuse'> = {
     ok: 'install', unavailable: 'install', failed: 'refuse',
   };
-  if (policy[result.signature] === 'refuse') {
+  // Tested for the one value that INSTALLS, not for the one that refuses. The table is exhaustive
+  // at compile time only: a signature state from outside the type reads as `undefined` here, and
+  // `=== 'refuse'` would then have been false and installed it. At the supply-chain boundary the
+  // default must be the refusal.
+  if (policy[result.signature] !== 'install') {
     throw new Error(`signature verification failed for kubectl ${version}; not installing`);
   }
 
@@ -156,12 +160,25 @@ export async function installRelease(
   try {
     const staged = path.join(tmp, exe);
     await fs.writeFile(staged, blob, { mode: 0o700, flag: 'wx' });
+    // The install record, written beside the binary: the ONLY thing that carries this digest past
+    // the end of this process. `discoverBinaries` reads it back and re-checks it against the file;
+    // without it a cached binary is discovered with no digest at all, and the re-verification
+    // before exec — which must fail closed — then refuses every run.
+    const record: InstallRecord = {
+      schema: 1, version, sha256, signature: result.signature, installedAt: new Date().toISOString(),
+    };
+    const stagedRecord = path.join(tmp, `${exe}.install.json`);
+    await fs.writeFile(stagedRecord, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
     try {
       if ((await fs.lstat(dest)).isSymbolicLink()) throw new Error(`refusing to install over a symlink: ${dest}`);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     }
     await fs.rename(staged, dest);
+    // After the binary, deliberately. If this rename fails the install throws, and what is left
+    // behind is a binary with no record: discovery then calls it unverifiable, which is the safe
+    // direction. The other order would leave a record vouching for a file that is not there.
+    await fs.rename(stagedRecord, installRecordPath(dest));
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -182,6 +199,12 @@ export async function installRelease(
 export async function assertStillVerified(binary: Binary): Promise<void> {
   // A PATH binary was never verified by us: nothing to re-check. A managed one
   // must carry its digest; losing it must fail closed, not pass.
+  //
+  // A cached binary whose install record is gone (`unverifiable`) arrives here as NOT managed, so
+  // it returns early like a PATH find. That is deliberate: it was never verified either, the
+  // receipt says so, and `pickBinary` never prefers it. Throwing instead would mean a user whose
+  // only kubectl is in the cache could not run anything at all — which is the failure this whole
+  // record exists to end, not one to re-create one layer down.
   if (!binary.managed) return;
   if (!binary.sha256) throw new Error(`digest missing for managed binary ${binary.path}; cannot re-verify`);
   const nofollow = fsc.O_NOFOLLOW ?? 0;

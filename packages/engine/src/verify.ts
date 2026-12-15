@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 
 export type VerifyResult = { digest: 'ok'; signature: 'ok' | 'unavailable' | 'failed' };
+
+/** Signature state as it was known at install time. Never widened by anything later. */
+export type SignatureState = VerifyResult['signature'];
 
 export interface Verifier {
   /** Throws when the digest does not match. Signature problems are reported in the result. */
@@ -8,6 +13,17 @@ export interface Verifier {
 }
 
 export const sha256Hex = (data: Buffer): string => createHash('sha256').update(data).digest('hex');
+
+/**
+ * Hex SHA-256 of a file, read as a stream. A kubectl binary is ~60 MB, and discovery hashes one
+ * per cached version at startup, so this never holds the whole file in memory the way
+ * `sha256Hex(await readFile(p))` does.
+ */
+export async function sha256File(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(file), hash);
+  return hash.digest('hex');
+}
 
 /** Parse the first token of a published `.sha256` file; it may carry a filename. */
 export function parseSha256(text: string): string {
