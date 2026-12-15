@@ -240,3 +240,14 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .danger { background: var(--bad); border: none; color: #fff; border-radius: 5px;
           padding: .35rem 1rem; font: inherit; font-weight: 600; cursor: pointer; }
 .danger:hover { filter: brightness(1.08); }
+
+/* ------------------------------------------------------------------ rail tabs and history */
+.railtabs { display: flex; gap: .6rem; }
+.railtab { background: none; border: none; padding: 0 0 .15rem; font: inherit; letter-spacing: inherit;
+           text-transform: inherit; color: var(--faint); cursor: pointer; border-bottom: 2px solid transparent; }
+.railtab:hover { color: var(--text); }
+.railtab.on { color: var(--text); border-bottom-color: var(--accent); }
+.tree[hidden] { display: none; }
+.hist-ok { color: #6fcf97; font-size: 9px; }
+.hist-bad { color: #eb5757; font-size: 9px; }
+.hist-cmd { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }

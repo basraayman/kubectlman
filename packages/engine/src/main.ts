@@ -15,7 +15,7 @@ import {
   discoverBinaries, managedKuberc, resolvePath, type Binary, type ResolvedPath,
 } from './binaries.js';
 import { readTargets } from './kubeconfig.js';
-import { dataDir, defaultTokenPath } from './paths.js';
+import { dataDir, defaultTokenPath, historyDir } from './paths.js';
 import { start, type BinariesReport, type ViewDeps } from './service.js';
 
 /** kubectl's own precedence: `KUBECONFIG` when it is set, otherwise `~/.kube/config`. */
@@ -68,6 +68,7 @@ async function main(): Promise<void> {
     bindHost: '127.0.0.1',
     port: Number(process.env.KUBECTLMAN_PORT ?? 0) || 0,
     view,
+    historyDir: historyDir(),
     // Without a kubectl there is nothing to run: `POST /v1/run` then answers 503 and the page says
     // so, which is better than a service that accepts a command and fails on exec.
     ...(selected !== undefined && {

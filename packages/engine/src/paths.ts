@@ -28,3 +28,12 @@ export function defaultTokenPath(
 ): string {
   return path.join(dataDir(env, platform, home), 'token');
 }
+
+/** Run history: command output, so it lives with the token and never in a repo or collection. */
+export function historyDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = os.homedir(),
+): string {
+  return path.join(dataDir(env, platform, home), 'runs');
+}

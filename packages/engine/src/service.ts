@@ -11,6 +11,7 @@ import {
 import type { Grants } from './gate.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
 import { RefusedError, runCommand, type Receipt } from './run.js';
+import { appendRun, DEFAULT_LIST, listRuns, readRun } from './store.js';
 
 /**
  * What `POST /v1/run` needs in order to run anything. Supplied by whoever starts the service, so
@@ -65,6 +66,12 @@ export interface ServiceOptions {
   run?: RunDeps;
   /** Omit to serve a service with no views: the two read-only routes then answer 503. */
   view?: ViewDeps;
+  /**
+   * Where run history is kept (see `historyDir()`). Omit and nothing is recorded and the history
+   * routes answer 503: there is deliberately no default, because any default would be a path
+   * this module chose.
+   */
+  historyDir?: string;
 }
 
 type Body = {
@@ -412,7 +419,31 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       }
       throw e;
     }
+    if (opts.historyDir !== undefined) {
+      // The run has happened; failing to remember it must not hide its result.
+      await appendRun(opts.historyDir, receipt).catch((e: unknown) => {
+        app.log.warn({ err: e }, 'run history could not be written');
+      });
+    }
     return reply.code(200).send(receipt);
+  });
+
+  /** Recent runs, newest first. Summaries only: no env, no PATH, no output. */
+  app.get('/v1/history', async (req, reply) => {
+    if (opts.historyDir === undefined) return reply.code(503).send({ error: 'history-not-configured' });
+    const raw = Number((req.query as { limit?: string }).limit);
+    const limit = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_LIST;
+    return reply.code(200).send({ runs: await listRuns(opts.historyDir, limit) });
+  });
+
+  /** One stored run. It carries the receipt's env and PATH (home paths): local UI only. */
+  app.get('/v1/runs/:id', async (req, reply) => {
+    if (opts.historyDir === undefined) return reply.code(503).send({ error: 'history-not-configured' });
+    try {
+      return reply.code(200).send(await readRun(opts.historyDir, (req.params as { id: string }).id));
+    } catch {
+      return reply.code(404).send({ error: 'unknown-run' });
+    }
   });
 
   return app;

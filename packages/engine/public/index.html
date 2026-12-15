@@ -27,9 +27,15 @@
       <div class="notes" id="treeNotes"></div>
     </section>
     <section class="rail-sec collections">
-      <h2>Collections</h2>
+      <h2>
+        <span class="railtabs">
+          <button class="railtab on" id="tabCollections" data-rail="collections">Collections</button>
+          <button class="railtab" id="tabHistory" data-rail="history">History</button>
+        </span>
+      </h2>
       <div class="tree" id="collections"></div>
-      <p class="hint">Examples, not saved work: this slice stores nothing.</p>
+      <div class="tree" id="history" hidden></div>
+      <p class="hint" id="railHint">Collections are examples. Runs you send are kept under History, on this machine only.</p>
     </section>
   </aside>
 

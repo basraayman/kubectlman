@@ -1,0 +1,163 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { issueToken } from '../src/auth.js';
+import { historyDir } from '../src/paths.js';
+import type { Receipt } from '../src/run.js';
+import { createService, type RunDeps } from '../src/service.js';
+import { appendRun, listRuns, MAX_LIST, readRun } from '../src/store.js';
+
+const DIRTY = 'hunter2-the-childs-own-bytes';
+
+const receipt = (over: Partial<Receipt> = {}): Receipt => ({
+  command: 'kubectl get pods',
+  argv: ['get', 'pods'],
+  binary: { path: '/usr/bin/kubectl', version: 'v1.36.1', managed: false },
+  provenance: { source: 'path', digest: 'not-recorded', signature: 'not-recorded', summary: 's' },
+  target: { id: 'prod', context: 'prod', namespace: 'default', server: 'https://example.invalid' },
+  path: ['/Users/someone/bin'],
+  pathSource: 'login-shell',
+  env: { HOME: '/Users/someone' },
+  exitCode: 0,
+  signal: null,
+  timedOut: false,
+  truncated: false,
+  durationMs: 12,
+  stdout: 'ok\n',
+  stderr: '',
+  redaction: { stdout: { redacted: [] }, stderr: { redacted: [] } },
+  display: { command: 'kubectl get pods', argv: ['get', 'pods'], stdout: DIRTY, stderr: DIRTY },
+  calls: [],
+  ...over,
+} as Receipt);
+
+let tmp: string;
+beforeEach(async () => { tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-store-')); });
+afterEach(async () => { await fs.rm(tmp, { recursive: true, force: true }); });
+
+describe('run history store', () => {
+  it('round-trips an entry', async () => {
+    const dir = path.join(tmp, 'runs');
+    const id = await appendRun(dir, receipt());
+    const back = await readRun(dir, id);
+    expect(back.command).toBe('kubectl get pods');
+    expect(back.stdout).toBe('ok\n');
+    expect(back.env).toEqual({ HOME: '/Users/someone' }); // kept: reproducibility, on this machine
+    expect((await listRuns(dir, 10))[0]).toMatchObject({
+      id, command: 'kubectl get pods', targetId: 'prod', exitCode: 0, timedOut: false, durationMs: 12, callCount: 0,
+    });
+  });
+
+  it('puts the history under dataDir() on every platform, never under the working directory or repo', () => {
+    const home = '/h';
+    expect(historyDir({}, 'darwin', home)).toBe('/h/Library/Application Support/kubectlman/runs');
+    expect(historyDir({ XDG_DATA_HOME: '/x' }, 'linux', home)).toBe('/x/kubectlman/runs');
+    expect(historyDir({ LOCALAPPDATA: 'C:\\L' }, 'win32', home)).toContain('kubectlman');
+    const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    for (const p of ['darwin', 'linux', 'win32'] as const) {
+      expect(path.resolve(historyDir({}, p, os.homedir())).startsWith(repo + path.sep)).toBe(false);
+    }
+  });
+
+  it('never writes the child\'s own bytes (Receipt.display)', async () => {
+    const dir = path.join(tmp, 'runs');
+    await appendRun(dir, receipt());
+    for (const f of await fs.readdir(dir)) {
+      expect(await fs.readFile(path.join(dir, f), 'utf8')).not.toContain(DIRTY);
+    }
+  });
+
+  it('re-redacts a command a caller assembled by hand', async () => {
+    const dir = path.join(tmp, 'runs');
+    const id = await appendRun(dir, receipt({
+      command: 'kubectl create secret generic s --from-literal=password=hunter2',
+      argv: ['create', 'secret', 'generic', 's', '--from-literal=password=hunter2'],
+    }));
+    expect(JSON.stringify(await readRun(dir, id))).not.toContain('hunter2');
+  });
+
+  it('writes a .gitignore of "*" and restrictive permissions', async () => {
+    const dir = path.join(tmp, 'runs');
+    const id = await appendRun(dir, receipt());
+    expect(await fs.readFile(path.join(dir, '.gitignore'), 'utf8')).toBe('*\n');
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(dir)).mode & 0o777).toBe(0o700);
+      expect((await fs.stat(path.join(dir, `${id}.json`))).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it('lists newest first and honours the cap at its boundary', async () => {
+    const dir = path.join(tmp, 'runs');
+    for (let i = 0; i < 5; i++) {
+      await appendRun(dir, receipt({ command: `kubectl get pods # ${i}` }), new Date(1_700_000_000_000 + i));
+    }
+    expect((await listRuns(dir, 5)).map((r) => r.command.slice(-1))).toEqual(['4', '3', '2', '1', '0']);
+    expect(await listRuns(dir, 4)).toHaveLength(4);
+    expect(await listRuns(dir, 1)).toHaveLength(1);
+    expect(await listRuns(dir, 0)).toHaveLength(0);
+    expect(await listRuns(dir, 6)).toHaveLength(5);
+    expect(await listRuns(path.join(tmp, 'nothing-here'), 5)).toEqual([]);
+    expect(MAX_LIST).toBe(200);
+  });
+
+  it('refuses an id that names a path', async () => {
+    await expect(readRun(tmp, '../token')).rejects.toThrow();
+  });
+});
+
+describe('history routes', () => {
+  let app: FastifyInstance;
+  let token: string;
+  const host = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
+  const get = (url: string, headers: Record<string, string> = {}) =>
+    app.inject({ method: 'GET', url, headers: { host: host(), authorization: `Bearer ${token}`, ...headers } });
+  const run: RunDeps = {
+    targets: () => [receipt().target],
+    binaryFor: () => receipt().binary,
+    resolvedPath: () => ({ path: [], source: 'login-shell' } as never),
+    kubercPath: () => '/k',
+    kubeconfigPaths: () => [],
+    timeoutMs: 1000,
+    run: async () => receipt(),
+  };
+  const serve = async (historyDirOpt?: string) => {
+    const tokenPath = path.join(tmp, 'token');
+    token = await issueToken(tokenPath);
+    app = createService({ tokenPath, bindHost: '127.0.0.1', run, ...(historyDirOpt && { historyDir: historyDirOpt }) });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+  };
+  afterEach(async () => { await app?.close(); });
+
+  it('requires the bearer', async () => {
+    await serve(path.join(tmp, 'runs'));
+    expect((await get('/v1/history', { authorization: 'Bearer wrong' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/v1/history', headers: { host: host() } })).statusCode).toBe(401);
+    expect((await get('/v1/runs/1700000000000-deadbeef', { authorization: 'Bearer wrong' })).statusCode).toBe(401);
+  });
+
+  it('records a run and lists it without env, PATH or output', async () => {
+    await serve(path.join(tmp, 'runs'));
+    const r = await app.inject({
+      method: 'POST', url: '/v1/run',
+      headers: { host: host(), authorization: `Bearer ${token}` },
+      payload: { text: 'kubectl get pods', vars: {} },
+    });
+    expect(r.statusCode).toBe(200);
+    const list = await get('/v1/history');
+    const body = list.json() as { runs: { id: string; command: string }[] };
+    expect(body.runs).toHaveLength(1);
+    expect(list.body).not.toContain('/Users/someone');
+    expect(list.body).not.toContain(DIRTY);
+    expect((await get(`/v1/runs/${body.runs[0]!.id}`)).statusCode).toBe(200);
+    expect((await get('/v1/runs/..%2Ftoken')).statusCode).toBe(404);
+    expect(((await get('/v1/history?limit=1')).json() as { runs: unknown[] }).runs).toHaveLength(1);
+  });
+
+  it('answers 503 when no history directory is configured', async () => {
+    await serve();
+    expect((await get('/v1/history')).statusCode).toBe(503);
+  });
+});

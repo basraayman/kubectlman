@@ -390,6 +390,45 @@
     }
   }
 
+  /* ------------------------------------------------------------------ history */
+
+  /**
+   * Every field of an entry is untrusted (it is command text from a file on disk): it reaches the
+   * DOM through textContent and `title` only. Clicking loads the stored command into the bar; it
+   * does not run it.
+   */
+  async function loadHistory() {
+    const box = $('history');
+    const r = await api('GET', '/v1/history?limit=100');
+    clear(box);
+    if (r.status !== 200) {
+      box.append(el('p', 'hint', r.status === 503 ? 'History is not enabled on this service.' : 'History: the service answered ' + r.status));
+      return;
+    }
+    const runs = r.body.runs || [];
+    if (runs.length === 0) box.append(el('p', 'hint', 'Nothing yet. Send a command and it appears here.'));
+    for (const run of runs) {
+      const b = el('button', 'node leaf');
+      const ok = run.exitCode === 0 && !run.timedOut;
+      b.append(el('span', ok ? 'hist-ok' : 'hist-bad', ok ? '●' : '✕'));
+      b.append(el('span', 'hist-cmd', run.command.replace(/^kubectl\s+/, '')));
+      b.append(el('span', 'kind', new Date(run.at).toLocaleTimeString()));
+      b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at;
+      b.addEventListener('click', () => load(run.command));
+      box.append(b);
+    }
+  }
+
+  function showRail(which) {
+    for (const t of document.querySelectorAll('.railtab')) t.classList.toggle('on', t.dataset.rail === which);
+    $('collections').hidden = which !== 'collections';
+    $('history').hidden = which !== 'history';
+    if (which === 'history') loadHistory();
+  }
+  for (const t of document.querySelectorAll('.railtab')) {
+    t.addEventListener('click', () => showRail(t.dataset.rail));
+  }
+
   /* ------------------------------------------------------------------ binaries */
 
   async function loadBinaries() {
@@ -427,7 +466,7 @@
     state.sending = false;
     $('send').disabled = false;
 
-    if (r.status === 200) { showReceipt(r.body); return; }
+    if (r.status === 200) { showReceipt(r.body); loadHistory(); return; }
     if (r.status === 409) { openConfirm(r.body); return; }
     showFailure(r);
   };
@@ -653,6 +692,7 @@
   }
 
   renderCollections();
+  loadHistory();
   load('kubectl get pods -n kube-system');
   loadTargets().then(renderNamespaceList);
   loadBinaries();
