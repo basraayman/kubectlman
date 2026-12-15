@@ -1,3 +1,5 @@
+> **Superseded** by the [kubectlman design](2026-12-15-kubectlman-design.md) of 2026-12-15. The project pivoted from a read-only cluster browser to a Postman-style request workbench, and the stack changed with it. Kept for history.
+
 # Kubernetes desktop client: v0.1 design
 
 ## Goal
