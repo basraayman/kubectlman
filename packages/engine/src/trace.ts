@@ -230,7 +230,8 @@ const BARE_FLAG = /^--?[A-Za-z][A-Za-z-]*$/;
 
 /**
  * Strings in a kubeconfig that name the credential helper or identify the account it logs in
- * to, for removal by exact match: `exec.command`, `exec.args` (AWS and GKE carry account ids
+ * to, for removal by exact match: `exec.command` (only if it looks like a path or identifier: a bare
+ * `aws` or `kubectl` is not a literal, and the error-shape rules cover it), `exec.args` (AWS and GKE carry account ids
  * and role ARNs there), `exec.env` values, and the legacy `auth-provider` `cmd-path`/`cmd-args`.
  * Unparseable input yields nothing.
  */
@@ -384,21 +385,6 @@ function redactYaml(text: string, removed: Set<string>): string | undefined {
   return parts.length === 0 ? undefined : parts.join('---\n');
 }
 
-const EXPLAIN_KEYS = /^(?:KIND|GROUP|VERSION|RESOURCE|FIELD|FIELDS|DESCRIPTION|TYPE|ENUM|REQUIRED):/;
-
-/**
- * `kubectl explain` prints API documentation: `KIND: Secret` / `VERSION: v1` / `DESCRIPTION:`. It
- * parses as a document of kind Secret and would be gutted. Recognised by shape: it opens with
- * KIND then VERSION (optionally GROUP between), and every column-0 line is one of the explain
- * section headings. A real object always has `apiVersion`/`metadata`/`data` at column 0.
- * Pattern limit: output a user can make look exactly like this passes; it holds no cluster data
- * unless the caller already vouched for the command (secretContext false).
- */
-function looksLikeExplain(text: string): boolean {
-  if (!/^KIND:[ \t]+\S+\n(?:GROUP:[^\n]*\n)?VERSION:/.test(text)) return false;
-  return text.split('\n').every((l) => l === '' || /^\s/.test(l) || EXPLAIN_KEYS.test(l));
-}
-
 const STRUCTURE_AT = /\{|\[\s*["{]/;
 const KEY_LINE = /^[+-]?\s*(?:-\s+)?(?:"[^"]*"|'[^']*'|[\w.\-/]+)\s*:(?:\s|$)/;
 
@@ -524,7 +510,6 @@ function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextRes
     return WITHHELD;
   });
 
-  if (looksLikeExplain(text)) return { text, redacted: [...removed].sort() };
   const structured = redactJson(text, removed) ?? redactDiff(text, removed) ?? redactYaml(text, removed);
   if (structured === undefined) return { text: scrubFreeText(text, removed), redacted: [...removed].sort() };
   // A document we did not change keeps its original bytes; re-serialising is only for output we altered.

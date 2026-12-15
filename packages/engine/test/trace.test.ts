@@ -379,9 +379,8 @@ describe('fix round 5', () => {
     expect(credentialHelperPaths(stringify({ users: [{ name: 'u', user: { exec: { command: '/usr/local/bin/aws' } } }] }))).toEqual(['/usr/local/bin/aws']);
     expect(rt('x /Users/jane.doe/bin/acct-123-login failed', { literals: credentialHelperPaths(stringify({ users: [{ name: 'u', user: { exec: { command: 'acct-123-login' } } }] })) }).text).not.toContain('acct-123');
   });
-  it('passes kubectl explain through, but not a document that merely starts like one', () => {
-    const e = 'KIND:       Secret\nVERSION:    v1\n\nDESCRIPTION:\n    Secret holds secret data of a certain type.\n\nFIELDS:\n  data\t<map[string]string>\n    Data contains the secret data.\n';
-    expect(rt(e)).toEqual({ text: e, redacted: [] });
+  it('does not let an explain-looking header exempt what follows it', () => {
+    expect(rt('KIND: Secret\nVERSION: v1\n data:\n   password: hunter2\n').text).not.toContain('hunter2');
     expect(rt('KIND: Secret\nVERSION: v1\ndata:\n  password: hunter2\n').text).not.toContain('hunter2');
   });
 });
