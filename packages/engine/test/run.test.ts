@@ -431,6 +431,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     const session = {
       capturePort: upstreamPort,
       kubeconfigPath,
+      sessionSecret: 'reused-session-secret',
       calls: () => [{ id: 'a', verb: 'GET', path: '/version', status: 200, ms: 1, redacted: [] }],
       stop: async () => {
         stopped = true;

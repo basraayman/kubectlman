@@ -6,9 +6,18 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Binary } from '../src/binaries.js';
 import type { Target } from '../src/kubeconfig.js';
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { guardLateErrors, readPort, startProxySession, type ProxySession } from '../src/proxy.js';
+import { guardLateErrors, readPort, splitSessionPath, startProxySession, type ProxySession } from '../src/proxy.js';
+
+/**
+ * Every layer-A stand-in below is a `#!/bin/sh` script, which Windows cannot execute. Guarded at
+ * the file level rather than per describe: this was the one test file in the tree with no
+ * platform guard at all, and the Windows leg of CI has never run, so it would have been the first
+ * thing to fail. `splitSessionPath` is pure and is tested outside the guard.
+ */
+const posixOnly = process.platform !== 'win32';
 
 const target: Target = { id: 't', context: 'ctx', namespace: 'default', server: 'https://example.invalid' };
 const PW = 'aHVudGVyMg==';
@@ -46,7 +55,8 @@ const kubercPath = () => path.join(dir, 'kuberc');
 const start = async () =>
   (session = await startProxySession(target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }, kubercPath()));
 
-function get(port: number, p: string, opts: http.RequestOptions = {}, body?: string): Promise<{ status: number; body: string }> {
+/** A request exactly as sent, with no session secret and no Host fixed up: the attacker's view. */
+function raw(port: number, p: string, opts: http.RequestOptions = {}, body?: string): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port, path: p, method: body ? 'POST' : 'GET', ...opts }, (res) => {
       const chunks: Buffer[] = [];
@@ -56,6 +66,14 @@ function get(port: number, p: string, opts: http.RequestOptions = {}, body?: str
     req.on('error', reject);
     req.end(body);
   });
+}
+
+/** A request the way the session's own kubectl sends one: secret in the path, loopback Host. */
+function get(s: ProxySession, p: string, opts: http.RequestOptions = {}, body?: string) {
+  return raw(s.capturePort, `/${s.sessionSecret}${p}`, {
+    ...opts,
+    headers: { host: `127.0.0.1:${s.capturePort}`, ...opts.headers },
+  }, body);
 }
 
 beforeEach(async () => {
@@ -86,22 +104,22 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-describe('startProxySession', () => {
+describe.skipIf(!posixOnly)('startProxySession', () => {
   it('forwards a request to the upstream and records one call with a real status and duration', async () => {
     const s = await start();
-    const r = await get(s.capturePort, '/slow');
+    const r = await get(s, '/slow');
     expect(r.status).toBe(200);
     const [c] = s.calls();
     expect(s.calls()).toHaveLength(1);
     expect(c).toMatchObject({ verb: 'GET', path: '/slow', status: 200, responseBody: {} });
     expect(c!.ms).toBeGreaterThanOrEqual(50);
-    await get(s.capturePort, '/notfound');
+    await get(s, '/notfound');
     expect(s.calls().find((x) => x.path === '/notfound')?.status).toBe(404);
   });
 
   it('correlates concurrent requests independently', async () => {
     const s = await start();
-    await Promise.all(['/api/v1/namespaces', '/api/v1/nodes', '/version'].map((p) => get(s.capturePort, p)));
+    await Promise.all(['/api/v1/namespaces', '/api/v1/nodes', '/version'].map((p) => get(s, p)));
     const calls = s.calls();
     expect(calls.map((c) => c.path).sort()).toEqual(['/api/v1/namespaces', '/api/v1/nodes', '/version']);
     expect(new Set(calls.map((c) => c.id)).size).toBe(3);
@@ -110,7 +128,7 @@ describe('startProxySession', () => {
 
   it('redacts a Secret response before it is recorded, but still delivers it to the client', async () => {
     const s = await start();
-    const r = await get(s.capturePort, '/api/v1/namespaces/x/secrets/y');
+    const r = await get(s, '/api/v1/namespaces/x/secrets/y');
     expect(r.body).toContain(PW);
     const [c] = s.calls();
     expect(JSON.stringify(c)).not.toContain(PW);
@@ -119,13 +137,13 @@ describe('startProxySession', () => {
 
   it('redacts a Secret request body', async () => {
     const s = await start();
-    await get(s.capturePort, '/api/v1/namespaces/x/secrets', { headers: { 'content-type': 'application/json' } }, JSON.stringify({ kind: 'Secret', data: { p: PW } }));
+    await get(s, '/api/v1/namespaces/x/secrets', { headers: { 'content-type': 'application/json' } }, JSON.stringify({ kind: 'Secret', data: { p: PW } }));
     expect(JSON.stringify(s.calls())).not.toContain(PW);
   });
 
   it('withholds a body it cannot parse rather than recording it', async () => {
     const s = await start();
-    await get(s.capturePort, '/text');
+    await get(s, '/text');
     const [c] = s.calls();
     expect(JSON.stringify(c)).not.toContain(PW);
     expect(c!.redacted).toContain('body');
@@ -133,7 +151,7 @@ describe('startProxySession', () => {
 
   it('does not forward credential or impersonation headers upstream', async () => {
     const s = await start();
-    await get(s.capturePort, '/version', { headers: { Authorization: 'Bearer t', 'Impersonate-User': 'root', Cookie: 'c', Accept: 'application/json' } });
+    await get(s, '/version', { headers: { Authorization: 'Bearer t', 'Impersonate-User': 'root', Cookie: 'c', Accept: 'application/json' } });
     const h = seen[0]!.headers;
     expect(h.authorization).toBeUndefined();
     expect(h['impersonate-user']).toBeUndefined();
@@ -141,12 +159,20 @@ describe('startProxySession', () => {
     expect(h.accept).toBe('application/json');
   });
 
-  it('writes a generated kubeconfig containing no credentials', async () => {
+  it('writes a generated kubeconfig with this session secret and no cluster credentials', async () => {
     const s = await start();
     const text = await fs.readFile(s.kubeconfigPath, 'utf8');
-    expect(text).toContain(`http://127.0.0.1:${s.capturePort}`);
+    expect(text).toContain(`http://127.0.0.1:${s.capturePort}/${s.sessionSecret}`);
     expect(text).not.toMatch(/token|client-key|exec|password/);
     expect((await fs.stat(s.kubeconfigPath)).mode & 0o077).toBe(0);
+    // Long enough that it cannot be guessed, and fresh per session.
+    expect(s.sessionSecret).toMatch(/^[0-9a-f]{64}$/);
+    const other = await startProxySession(target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }, kubercPath());
+    try {
+      expect(other.sessionSecret).not.toBe(s.sessionSecret);
+    } finally {
+      await other.stop();
+    }
   });
 
   it('binds the capture listener to 127.0.0.1 only', async () => {
@@ -158,7 +184,7 @@ describe('startProxySession', () => {
         sock.on('error', rej);
       })).rejects.toBeDefined();
     }
-    await expect(get(s.capturePort, '/version')).resolves.toBeDefined();
+    await expect(get(s, '/version')).resolves.toBeDefined();
   });
 
   it('pipes an upgrade request through to the upstream', async () => {
@@ -169,13 +195,113 @@ describe('startProxySession', () => {
     });
     const s = await start();
     const echoed = await new Promise<string>((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port: s.capturePort, path: '/api/v1/namespaces/x/pods/p/exec', headers: { Connection: 'Upgrade', Upgrade: 'SPDY/3.1' } });
+      const req = http.request({ host: '127.0.0.1', port: s.capturePort, path: `/${s.sessionSecret}/api/v1/namespaces/x/pods/p/exec`, headers: { host: `127.0.0.1:${s.capturePort}`, Connection: 'Upgrade', Upgrade: 'SPDY/3.1' } });
       req.on('upgrade', (_res, sock) => { sock.write('ping'); sock.on('data', (d) => { sock.destroy(); resolve(d.toString()); }); });
       req.on('error', reject);
       req.end();
     });
     expect(echoed).toBe('ping');
     expect(s.calls().find((c) => c.path.endsWith('/exec'))?.status).toBe(101);
+  });
+
+  /**
+   * The whole-branch review's second blocker. Layer B accepted any request from any local process
+   * and forwarded it to layer A, which attaches the user's real credentials: a DELETE of a
+   * production pod, a read of kube-system Secrets and a pod exec were all served with no auth at
+   * all. These assert the refusal, which is behaviour that did not exist before, so there was
+   * nothing to test.
+   */
+  describe('refuses what it should', () => {
+    const upstreamSaw = () => seen.map((r) => r.url);
+
+    it('refuses a request with no session secret, and neither forwards nor records it', async () => {
+      const s = await start();
+      for (const p of [
+        '/api/v1/namespaces/prod/pods/web-1',
+        '/api/v1/namespaces/kube-system/secrets',
+        '/version',
+        '/',
+      ]) {
+        const r = await raw(s.capturePort, p, { headers: { host: `127.0.0.1:${s.capturePort}` } });
+        expect([p, r.status]).toEqual([p, 403]);
+      }
+      expect(upstreamSaw()).toEqual([]);
+      expect(s.calls()).toEqual([]);
+    });
+
+    it('refuses every method, not only reads', async () => {
+      const s = await start();
+      for (const method of ['DELETE', 'POST', 'PUT', 'PATCH']) {
+        const r = await raw(s.capturePort, '/api/v1/namespaces/prod/pods/web-1', {
+          method, headers: { host: `127.0.0.1:${s.capturePort}` },
+        });
+        expect([method, r.status]).toEqual([method, 403]);
+      }
+      expect(upstreamSaw()).toEqual([]);
+    });
+
+    it('refuses a wrong secret, a truncated one, and one that is merely a prefix of the path', async () => {
+      const s = await start();
+      const wrong = [
+        `/${'0'.repeat(64)}/version`,
+        `/${s.sessionSecret.slice(0, -1)}/version`,
+        `/${s.sessionSecret}x/version`,
+        `/x${s.sessionSecret}/version`,
+        // Not a segment boundary: the secret is the FIRST segment or nothing.
+        `/api/${s.sessionSecret}/version`,
+        // Percent-encoding is not decoded before the comparison, so it cannot sneak past it.
+        `/${encodeURIComponent(s.sessionSecret)}%2fversion`,
+      ];
+      for (const p of wrong) {
+        const r = await raw(s.capturePort, p, { headers: { host: `127.0.0.1:${s.capturePort}` } });
+        expect([p, r.status]).toEqual([p, 403]);
+      }
+      expect(upstreamSaw()).toEqual([]);
+    });
+
+    it('applies the service’s own Host check, so a rebound name reaches neither layer', async () => {
+      const s = await start();
+      for (const host of ['localhost:1', `localhost:${s.capturePort}`, 'evil.example', `evil.example:${s.capturePort}`, '127.0.0.1']) {
+        const r = await raw(s.capturePort, `/${s.sessionSecret}/version`, { headers: { host } });
+        expect([host, r.status]).toEqual([host, 403]);
+      }
+      expect(upstreamSaw()).toEqual([]);
+    });
+
+    it('refuses an unauthenticated upgrade rather than piping it to the credentials', async () => {
+      const s = await start();
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = http.request({
+          host: '127.0.0.1', port: s.capturePort, path: '/api/v1/namespaces/prod/pods/web-1/exec',
+          headers: { host: `127.0.0.1:${s.capturePort}`, Connection: 'Upgrade', Upgrade: 'SPDY/3.1' },
+        });
+        req.on('upgrade', () => resolve(101));
+        req.on('response', (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+        req.on('error', reject);
+        req.end();
+      });
+      expect(status).toBe(403);
+      expect(upstreamSaw()).toEqual([]);
+      expect(s.calls()).toEqual([]);
+    });
+
+    it('strips the secret before forwarding and before recording it', async () => {
+      const s = await start();
+      await get(s, '/api/v1/nodes?watch=true');
+      expect(seen[0]!.url).toBe('/api/v1/nodes?watch=true');
+      expect(JSON.stringify(s.calls())).not.toContain(s.sessionSecret);
+      expect(s.calls()[0]!.path).toBe('/api/v1/nodes');
+    });
+  });
+
+  it('narrows layer A past kubectl proxy’s defaults instead of switching its filter off', async () => {
+    await start();
+    const argv = await proxyArgv();
+    // `--reject-paths=` (empty) turned OFF kubectl's own exec/attach filter. It must not come back
+    // without the authentication above; an empty value is the one spelling that disables it.
+    expect(argv.filter((a) => a.startsWith('--reject-paths'))).toEqual([]);
+    // And the accepted host set is narrowed to the single address layer B forwards with.
+    expect(argv).toContain('--accept-hosts=^127\\.0\\.0\\.1$');
   });
 
   it('starts layer A with the managed kuberc, which is the invocation that runs credential plugins', async () => {
@@ -241,6 +367,71 @@ describe('startProxySession', () => {
     const err = await startProxySession(target, bin, { KUBECONFIG: kc }, kubercPath()).then(() => undefined, (e: Error) => e);
     expect(err!.message).toContain('blew up');
     expect(err!.message).not.toContain('acct-123456789');
+  });
+});
+
+/**
+ * The generated kubeconfig has to work with a REAL client-go, because the mechanism carrying the
+ * session secret was chosen against measured kubectl behaviour and not from the docs: a `token:`
+ * in the user entry is silently dropped over plain HTTP (clientmd only reads the user block when
+ * the transport is TLS), so the secret rides the server URL's path instead. A stand-in client
+ * would happily send either, which is exactly why one cannot settle this.
+ */
+const realKubectl = await (async (): Promise<string | undefined> => {
+  if (!posixOnly) return undefined;
+  for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!entry) continue;
+    const candidate = path.join(entry, 'kubectl');
+    try {
+      if ((await fs.stat(candidate)).isFile()) return candidate;
+    } catch { /* not here */ }
+  }
+  return undefined;
+})();
+
+describe.skipIf(realKubectl === undefined)('the generated kubeconfig, driven by a real kubectl', () => {
+  it('authenticates to the capture listener and is forwarded with the secret removed', async () => {
+    const s = await start();
+    await new Promise<void>((resolve) => {
+      execFile(
+        realKubectl!,
+        ['get', 'pods', '--request-timeout=5s'],
+        { env: { PATH: '/usr/bin:/bin', KUBECONFIG: s.kubeconfigPath, HOME: os.tmpdir() } },
+        () => resolve(),
+      );
+    });
+    // It reached the listener, was admitted, and arrived upstream without the secret in the path.
+    expect(seen.length).toBeGreaterThan(0);
+    for (const r of seen) {
+      expect(r.url!.startsWith('/')).toBe(true);
+      expect(r.url).not.toContain(s.sessionSecret);
+    }
+    expect(seen.some((r) => r.url!.startsWith('/api'))).toBe(true);
+    expect(s.calls().length).toBeGreaterThan(0);
+    expect(JSON.stringify(s.calls())).not.toContain(s.sessionSecret);
+  }, 20_000);
+});
+
+describe('splitSessionPath', () => {
+  it.each([
+    ['/abc/api/v1/pods', 'abc', '/api/v1/pods'],
+    ['/abc/api?timeout=5s', 'abc', '/api?timeout=5s'],
+    ['/abc', 'abc', '/'],
+    ['/abc/', 'abc', '/'],
+    ['/abc?x=1', 'abc', '/?x=1'],
+    ['/', '', '/'],
+    // The query may itself contain a slash; only the path is split.
+    ['/abc/api?fieldSelector=a/b', 'abc', '/api?fieldSelector=a/b'],
+  ])('splits %j into %j + %j', (url, segment, rest) => {
+    expect(splitSessionPath(url)).toEqual({ segment, rest });
+  });
+
+  it('understands origin-form only, so anything else fails closed', () => {
+    // An absolute-form or authority-form request line never yields a segment, so it can never
+    // match the secret. Refusing beats parsing a form this listener has no business serving.
+    for (const url of ['http://127.0.0.1:1/abc/api', '127.0.0.1:1', '', 'abc/api', '*']) {
+      expect(splitSessionPath(url)).toBeUndefined();
+    }
   });
 });
 

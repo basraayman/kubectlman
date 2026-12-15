@@ -27,10 +27,11 @@ Read this part first.
   cluster. Linux and Windows are untested. The code is written to be portable (paths, data
   directories and modes are chosen per platform), but "written to be portable" is a claim, not a
   result.
-- **A Windows failure is already known.** `packages/engine/test/proxy.test.ts` writes four
-  `#!/bin/sh` stand-ins for kubectl with no platform guard, while every other test file guards its
-  own. The Windows leg of CI will fail on these the first time it runs. They are test-only; the
-  engine does not need `sh`.
+- **The known Windows test failure is fixed, but still unverified there.**
+  `packages/engine/test/proxy.test.ts` used to write `#!/bin/sh` stand-ins for kubectl with no
+  platform guard, while every other test file guarded its own; it now guards them like the rest.
+  That removes the one failure we knew about. It does not make the Windows leg green, because no
+  leg has ever run.
 - **Exec credential plugins do not work.** `packages/engine/src/main.ts` builds the managed kuberc
   with an empty allowlist (`managedKuberc(dir, [])`), which means deny-all, and the grants system
   only covers krew plugins, so there is currently no path by which a credential helper can run.
@@ -39,6 +40,17 @@ Read this part first.
   Clusters that authenticate with a client certificate or a static token in the kubeconfig work;
   that is what the docker-desktop cluster uses. If your work cluster is on a cloud provider, this
   will look broken, and it is not your setup.
+- **`kubectl exec` does not reach the cluster, even non-interactively.** The capture proxy's lower
+  half is `kubectl proxy`, which refuses the pod `exec` and `attach` subresources by default. The
+  app used to switch that refusal off ahead of a later milestone's streaming support, which meant
+  anything that found the port could exec into a pod as you; the override is gone. So the gate
+  will ask you to confirm `kubectl exec web-1 -- ls` and the proxy will then refuse it. Use your
+  terminal for exec until streaming lands properly.
+- **The capture proxy's lower half has no authentication of its own.** The listener your kubectl
+  talks to requires a per-session secret and checks the `Host` header; the `kubectl proxy` behind
+  it cannot require anything, because it has no mechanism to. It binds loopback on an
+  OS-assigned port and exists only for the length of one run, which bounds the exposure rather
+  than removing it. See the comment at `startProxySession` for what is and is not closed.
 - **The design's open question is still open.** The transport design rests on a proxy chain
   retiring the cost of repeated credential-helper invocations (about 94 per schema load, measured
   on a stub). It has not been measured against a real EKS or GKE context, and with the item above

@@ -387,9 +387,14 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
   // `~/.kube/config` and no exported KUBECONFIG — the default, and the GUI-launch case — reading
   // the parent gave an empty list, and every exact-string removal of a helper path, an account
   // id or a static token/password silently did nothing.
-  const literals = await helperLiterals(proxyEnv);
+  const helpers = await helperLiterals(proxyEnv);
   const ownSession = req.session === undefined;
   const session = req.session ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath));
+  // The capture listener's own secret goes in too. kubectl prints the URL it could not reach —
+  // `Get "http://127.0.0.1:1234/<secret>/api?timeout=5s": dial tcp ...` — and that stderr is
+  // stored. The secret dies with the session, so this is tidiness rather than a leak, but a
+  // stored trace should not carry a secret just because it expired a second later.
+  const literals = [...helpers, session.sessionSecret];
 
   try {
     // Before the first `--`, or kubectl never sees them: see insertFlags.

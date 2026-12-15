@@ -4,10 +4,16 @@
  *
  *   kubectl --kubeconfig <generated> ──► layer B (this file, records) ──► layer A (kubectl proxy) ──► cluster
  *
- * The generated kubeconfig has no credentials at all: they stay where kubectl keeps them, in the
- * user's own kubeconfig, read only by layer A. Layer B records a WireCall per exchange, with each
- * body passed through `redact` first. What the client receives is never altered; only what is
- * remembered is.
+ * The generated kubeconfig has no cluster credentials at all: they stay where kubectl keeps them,
+ * in the user's own kubeconfig, read only by layer A. Layer B records a WireCall per exchange,
+ * with each body passed through `redact` first. What the client receives is never altered; only
+ * what is remembered is.
+ *
+ * Layer B is AUTHENTICATED. It requires this session's own secret as the first path segment of
+ * every request (see `splitSessionPath` for why it travels there and not in a header), checks the
+ * `Host` header exactly as the main service does, and refuses anything else with a 403 that is
+ * neither forwarded nor recorded. Without that, any process on the machine could send layer B a
+ * request and have layer A attach the user's real credentials to it.
  *
  * Bodies are recorded only if they are complete JSON under the size cap. Anything else (text
  * logs, a body cut off by the cap, a stream that does not parse) is withheld: the call is still
@@ -24,6 +30,7 @@ import type { Duplex } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import { stringify } from 'yaml';
+import { isAllowedHost, secretMatches } from './auth.js';
 import type { Binary } from './binaries.js';
 import { kubercArgs } from './childenv.js';
 import type { Target } from './kubeconfig.js';
@@ -38,6 +45,12 @@ export type WireCall = {
 export type ProxySession = {
   capturePort: number;
   kubeconfigPath: string;
+  /**
+   * The per-session secret the capture listener requires, as the first path segment of every
+   * request. Exposed so the runner can remove it from the child's own output: kubectl prints the
+   * URL it failed to reach, secret included, and that output is stored.
+   */
+  sessionSecret: string;
   calls(): WireCall[];
   stop(): Promise<void>;
 };
@@ -49,6 +62,46 @@ const BODY_WITHHELD = '[withheld: body was not complete JSON within the size cap
 /** Never passed upstream: layer A owns the credentials, and a caller must not be able to add or swap any. */
 const STRIPPED_REQUEST = /^(authorization|proxy-authorization|cookie|impersonate-.*|x-remote-.*)$/i;
 const HOP = new Set(['host', 'accept-encoding']);
+
+/* --------------------------------------------------------- authenticating the capture listener */
+
+/**
+ * The capture listener's secret travels as the FIRST PATH SEGMENT of the request, and the
+ * generated kubeconfig's `server` carries it: `http://127.0.0.1:<port>/<secret>`. This is not the
+ * obvious place for it, and the obvious places were measured not to work.
+ *
+ * client-go only reads a user's credentials when the transport is TLS — `clientcmd`'s
+ * `ClientConfig()` guards the whole user block with "only try to read the auth information if we
+ * are secure". Verified against kubectl v1.36.1 at `-v=9` against a logging listener: a generated
+ * kubeconfig with `user: {token: …}` sends NO `Authorization` header over `http://`, and the same
+ * is true of `username`/`password`. Over plain loopback HTTP there is no user-entry mechanism that
+ * reaches the wire at all. Serving layer B over TLS instead would need a per-session certificate,
+ * which Node cannot generate without hand-rolling X.509.
+ *
+ * A path segment does reach the wire — the same probe showed `GET /sess-abc123/api?timeout=2s`,
+ * so kubectl joins the server URL's path with the API path exactly as it does for a hosted
+ * control plane behind a path prefix. It is also the one mechanism that covers the UPGRADE path
+ * (exec, attach, port-forward), where the request head is assembled by hand.
+ *
+ * The secret is stripped before the request is forwarded and before the path is recorded, so it
+ * reaches neither layer A nor the trace.
+ */
+const SESSION_SECRET_BYTES = 32;
+
+/** A request's first path segment and everything after it, query string included. */
+export function splitSessionPath(url: string): { segment: string; rest: string } | undefined {
+  // Only origin-form (`/path`) is understood. An absolute-form or authority-form request line
+  // never matches, which is the fail-closed answer rather than a parse to get wrong.
+  if (!url.startsWith('/')) return undefined;
+  const q = url.indexOf('?');
+  const route = q === -1 ? url : url.slice(0, q);
+  const query = q === -1 ? '' : url.slice(q);
+  const next = route.indexOf('/', 1);
+  return {
+    segment: next === -1 ? route.slice(1) : route.slice(1, next),
+    rest: (next === -1 ? '/' : route.slice(next)) + query,
+  };
+}
 
 class Capture {
   private chunks: Buffer[] = [];
@@ -225,12 +278,43 @@ export async function startProxySession(
   kubercPath: string,
 ): Promise<ProxySession> {
   const literals = await helperLiterals(env);
-  // Layer A. `--reject-paths=` (empty) is a deliberate relaxation of kubectl proxy's default
-  // reject list (which blocks exec/attach/portforward style paths) so that streaming verbs can
-  // work in milestone 4 (see the milestone-1 plan, Task 7). It is safe only because the listener
-  // is loopback and is fronted by layer B, which is the only thing that ever connects to it.
+  const sessionSecret = crypto.randomBytes(SESSION_SECRET_BYTES).toString('hex');
+  /**
+   * Layer A, narrowed as far as it can be narrowed.
+   *
+   * `--reject-paths=` (empty) used to be here, to relax kubectl proxy's own default reject list
+   * (which blocks the pod `exec` and `attach` subresources) ahead of milestone 4's streaming
+   * verbs. It is gone. Milestone 1 has no streaming verb — every interactive form is refused —
+   * so it bought nothing, while switching off the one path filter kubectl ships with. Whoever
+   * needs streaming later must re-open it deliberately, WITH the capture listener's
+   * authentication in place, and not by blanking the list.
+   *
+   * `--accept-hosts` is narrowed from kubectl's default (`localhost`, `127.0.0.1`, `[::1]`) to the
+   * single literal address layer B forwards with. Measured against v1.36.1: the pattern is matched
+   * against the host WITHOUT its port, `localhost` is then refused with 403, and layer B's own
+   * forward (which always sets `Host: 127.0.0.1:<upstream>`) still passes.
+   *
+   * ## The residual, stated plainly
+   *
+   * Layer A HAS NO AUTHENTICATION OF ITS OWN. `kubectl proxy` attaches the user's real credentials
+   * to whatever reaches it and offers no way to require anything in return. Everything above
+   * reduces the window; it does not close the class. What still holds:
+   *
+   *   - any process that can connect to layer A's loopback port and send `Host: 127.0.0.1` can
+   *     read and write the cluster as the user, for the lifetime of one run;
+   *   - the port is chosen by the OS (`--port=0`) and never written down anywhere, so it has to
+   *     be found, but a loopback port scan is cheap;
+   *   - `/api/.../pods/.../portforward` is NOT in kubectl's default reject list, so it remains
+   *     reachable. It is left reachable deliberately: the gate confirms `port-forward` rather
+   *     than refusing it, and extending the list here would refuse a command the product offers.
+   *
+   * The thing that actually shrinks this is layer A's lifetime — it exists for one run — and the
+   * loopback bind. A real answer needs either a credential layer A will demand (it has none) or
+   * no layer A at all, which is the transport question the design still has open.
+   */
   const args = [
-    'proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0', '--reject-paths=',
+    'proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0',
+    '--accept-hosts=^127\\.0\\.0\\.1$',
     ...kubercArgs(kubercPath),
   ];
   const child = spawn(binary.path, args, {
@@ -246,10 +330,42 @@ export async function startProxySession(
   const recorded: WireCall[] = [];
   const sockets = new Set<Duplex>();
 
+  /**
+   * Whether this request may be forwarded, and the upstream URL with the session secret removed.
+   *
+   * Layer B used to accept any request from any local process and forward it verbatim to layer A,
+   * which attaches the user's real credentials — so `DELETE /api/v1/namespaces/prod/pods/web-1`
+   * and `GET /api/v1/namespaces/kube-system/secrets` were served to anything that found the port.
+   * The plan called that safe "because layer B is the only thing that ever connects to layer A",
+   * which was circular: layer B restricted nothing, it only recorded. The gate refuses the user
+   * the `proxy` verb for opening "a second, unauthenticated loopback listener", and this was the
+   * first one.
+   *
+   * Two checks, both the ones the main service already applies. The `Host` check is `isAllowedHost`
+   * itself, so a rebound DNS name reaches neither layer. `capturePort` is read late because the
+   * port is not known until `listen` resolves.
+   */
+  let capturePort = -1;
+  const admit = (req: http.IncomingMessage): { url: string; route: string } | undefined => {
+    if (!isAllowedHost(req.headers.host, capturePort)) return undefined;
+    const split = splitSessionPath(req.url ?? '');
+    if (split === undefined || !secretMatches(split.segment, sessionSecret)) return undefined;
+    return { url: split.rest, route: split.rest.split('?')[0]! };
+  };
+
   const server = http.createServer((req, res) => {
+    const admitted = admit(req);
+    if (admitted === undefined) {
+      // Nothing is recorded: the request never reached the cluster, and a path an unknown caller
+      // chose is not something to write into the trace. Nothing is said about which check failed.
+      req.resume();
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      res.end('forbidden');
+      return;
+    }
     const id = crypto.randomUUID();
     const started = performance.now();
-    const urlPath = (req.url ?? '/').split('?')[0]!;
+    const urlPath = admitted.route;
     const reqCap = new Capture();
     const resCap = new Capture();
     let status = 0;
@@ -265,7 +381,7 @@ export async function startProxySession(
       if (rs.body !== undefined) call.responseBody = rs.body;
       recorded.push(call);
     };
-    const up = http.request({ host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers: forwardHeaders(req.headers, upstreamPort) }, (ures) => {
+    const up = http.request({ host: '127.0.0.1', port: upstreamPort, method: req.method, path: admitted.url, headers: forwardHeaders(req.headers, upstreamPort) }, (ures) => {
       status = ures.statusCode ?? 0;
       res.writeHead(status, ures.headers);
       ures.on('data', (c: Buffer) => resCap.push(c));
@@ -289,6 +405,14 @@ export async function startProxySession(
   // Upgrade (exec, attach, port-forward, and anything else that switches protocol): replay the
   // request head with credentials stripped, then pipe the two sockets. Bodies are not recorded.
   server.on('upgrade', (req, client, head) => {
+    const admitted = admit(req);
+    if (admitted === undefined) {
+      // An upgrade cannot be answered with a tidy response once the socket is this far along; the
+      // honest end is a refusal line and a closed socket, and nothing recorded.
+      client.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      client.destroy();
+      return;
+    }
     const id = crypto.randomUUID();
     const started = performance.now();
     const upstream = net.connect(upstreamPort, '127.0.0.1');
@@ -297,11 +421,11 @@ export async function startProxySession(
     const finish = () => {
       if (done) return;
       done = true;
-      recorded.push({ id, verb: req.method ?? 'GET', path: (req.url ?? '/').split('?')[0]!, status,
+      recorded.push({ id, verb: req.method ?? 'GET', path: admitted.route, status,
         ms: Math.round(performance.now() - started), redacted: [] });
     };
     const headers = forwardHeaders(req.headers, upstreamPort);
-    const lines = [`${req.method} ${req.url} HTTP/1.1`];
+    const lines = [`${req.method} ${admitted.url} HTTP/1.1`];
     for (const [k, v] of Object.entries(headers)) for (const x of Array.isArray(v) ? v : [String(v)]) lines.push(`${k}: ${x}`);
     upstream.write(lines.join('\r\n') + '\r\n\r\n');
     if (head.length > 0) upstream.write(head);
@@ -323,14 +447,17 @@ export async function startProxySession(
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
-  const capturePort = (server.address() as net.AddressInfo).port;
+  capturePort = (server.address() as net.AddressInfo).port;
 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-capture-'));
   const kubeconfigPath = path.join(dir, 'kubeconfig');
-  // No credentials by construction: the user entry is empty, and nothing here reads the real kubeconfig.
+  // No CLUSTER credentials by construction: the user entry is empty, and nothing here reads the
+  // real kubeconfig. The secret in the server path is this session's own, not the user's: it
+  // authenticates the child to the capture listener and is never forwarded to layer A, so holding
+  // it grants nothing beyond talking to a listener that lives for one run.
   await fs.writeFile(kubeconfigPath, stringify({
     apiVersion: 'v1', kind: 'Config', 'current-context': 'capture',
-    clusters: [{ name: 'capture', cluster: { server: `http://127.0.0.1:${capturePort}` } }],
+    clusters: [{ name: 'capture', cluster: { server: `http://127.0.0.1:${capturePort}/${sessionSecret}` } }],
     users: [{ name: 'capture', user: {} }],
     contexts: [{ name: 'capture', context: { cluster: 'capture', user: 'capture', namespace: target.namespace } }],
   }), { mode: 0o600 });
@@ -338,6 +465,7 @@ export async function startProxySession(
   return {
     capturePort,
     kubeconfigPath,
+    sessionSecret,
     calls: () => recorded.slice(),
     async stop() {
       // Awaited, and before the removal below: that directory holds the kubeconfig this child may

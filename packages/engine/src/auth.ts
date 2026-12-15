@@ -20,13 +20,24 @@ export async function issueToken(tokenPath: string): Promise<string> {
   return token;
 }
 
+/**
+ * Constant-time equality for a secret presented by a caller. Both sides are hashed first, so a
+ * value of the wrong length compares in constant time instead of throwing, and no comparison in
+ * this codebase leaks a prefix length through timing. Every secret check goes through here;
+ * `===` on a secret is the kind of thing that is correct until someone moves it.
+ */
+export function secretMatches(given: string | undefined, want: string): boolean {
+  if (typeof given !== 'string' || want === '') return false;
+  const a = crypto.createHash('sha256').update(given).digest();
+  const b = crypto.createHash('sha256').update(want).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 /** Constant-time check of an `Authorization: Bearer <token>` header. */
 export function bearerMatches(header: string | undefined, token: string): boolean {
   const prefix = 'Bearer ';
   if (header === undefined || !header.startsWith(prefix)) return false;
-  const given = crypto.createHash('sha256').update(header.slice(prefix.length)).digest();
-  const want = crypto.createHash('sha256').update(token).digest();
-  return crypto.timingSafeEqual(given, want);
+  return secretMatches(header.slice(prefix.length), token);
 }
 
 /**
