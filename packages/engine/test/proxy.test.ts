@@ -164,4 +164,13 @@ describe('startProxySession', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err!.message).not.toContain('jane.doe');
   });
+
+  it('removes helper commands from the user kubeconfig out of a startup error', async () => {
+    const kc = path.join(dir, 'user-config');
+    await fs.writeFile(kc, 'users:\n- name: u\n  user:\n    exec:\n      command: aws-acct-123456789-login\n');
+    const bin = await fakeKubectl('#!/bin/sh\necho "getting credentials: aws-acct-123456789-login blew up" >&2\nexit 3\n');
+    const err = await startProxySession(target, bin, { KUBECONFIG: kc }).then(() => undefined, (e: Error) => e);
+    expect(err!.message).toContain('blew up');
+    expect(err!.message).not.toContain('acct-123456789');
+  });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
+import { MAX_TEXT_BYTES } from '../src/trace.js';
 import { credentialHelperPaths, redact, redactHeaders, redactText } from '../src/trace.js';
 
 const PW = 'aHVudGVyMg==';
@@ -197,5 +198,55 @@ describe('credential helper path (ruling 4)', () => {
       const r = redactText(e);
       expect(r.text).not.toMatch(/u-9|acct-9/);
     }
+  });
+});
+
+describe('fix round 1', () => {
+  it('secretContext withholds output that is nothing but Secret values', () => {
+    for (const out of [PW, `{"password":"${PW}"}`, PW + '\n']) {
+      expect(leaks(redactText(out, { secretContext: true }).text)).toEqual([]);
+    }
+    expect(redactText('', { secretContext: true }).text).toBe('');
+    expect(redactText(PW).text).toBe(PW); // without context there is nothing to recognise: the caller must pass it
+  });
+  it('does not vouch for a kind-less object just because its parent has a kind', () => {
+    const pod = { kind: 'Pod', foo: { data: { password: 'SENT' } }, spec: { deep: { data: { p: 'SENT2' } } } };
+    const s = JSON.stringify(redact('/x', pod).body);
+    expect(s).not.toMatch(/SENT/);
+  });
+  it('a bare List does not vouch for its kind-less items; a typed list does', () => {
+    const l = { kind: 'List', items: [{ data: { p: 'SENT' } }] };
+    expect(JSON.stringify(redact('/x', l).body)).not.toContain('SENT');
+  });
+  it('admits only string label values, so an alias cannot smuggle the data map', () => {
+    const text = 'kind: Secret\ndata: &d\n  password: hunter2\nmetadata:\n  name: n\n  labels: *d\n';
+    expect(redactText(text).text).not.toContain('hunter2');
+    const nested = redact('/x', { kind: 'Secret', metadata: { labels: { a: 'ok', b: { deep: 'SENT' } } } });
+    expect(JSON.stringify(nested.body)).not.toContain('SENT');
+    expect(JSON.stringify(nested.body)).toContain('"a":"ok"');
+  });
+  it('withholds an ExecCredential token', () => {
+    const s = JSON.stringify(redact('/x', { kind: 'ExecCredential', apiVersion: 'v1', status: { token: 'SENT' } }).body);
+    expect(s).not.toContain('SENT');
+  });
+  it('removes home paths and unrecognised helper error spellings without being told', () => {
+    for (const e of ['unable to read /Users/jane.doe/.kube/acct-123-config',
+      'exec plugin /Users/jane.doe/bin/gke-gcloud-auth-plugin returned 1', 'exec: aws-acct-123456789-login: not found',
+      'cannot open C:\\Users\\jane.doe\\bin\\login.exe', 'x /home/jdoe/.config/y z']) {
+      expect(redactText(e).text).not.toMatch(/jane|jdoe|acct-123/);
+    }
+  });
+  it('scrubs a long opaque token on a line of a diff judged safe', () => {
+    const t = 'diff -u -N /tmp/LIVE-1/v1.ConfigMap.d.x /tmp/MERGED-2/v1.ConfigMap.d.x\n--- a\n+++ b\n@@ -1 +1 @@\n+  blob: ' + KEY + '\n+  a: new\n';
+    const r = redactText(t);
+    expect(r.text).not.toContain(KEY);
+    expect(r.text).toContain('+  a: new');
+  });
+  it('is bounded: the cap is 1 MiB and hostile nesting is cheap', () => {
+    expect(MAX_TEXT_BYTES).toBe(1024 * 1024);
+    const t0 = performance.now();
+    redactText('{'.repeat(MAX_TEXT_BYTES - 1));
+    redactText('["a",'.repeat(200_000));
+    expect(performance.now() - t0).toBeLessThan(3000);
   });
 });

@@ -27,12 +27,13 @@
  *     lowercase or all digits.
  */
 
-import { parse as parseYaml, parseAllDocuments, stringify as stringifyYaml } from 'yaml';
+import os from 'node:os';
+import { parse as parseYaml, parseAllDocuments, stringify as stringifyYaml, visit } from 'yaml';
 
 export const WITHHELD = '[redacted]';
 
 /** Above this a text stream is withheld outright rather than scanned. */
-export const MAX_TEXT_BYTES = 4 * 1024 * 1024;
+export const MAX_TEXT_BYTES = 1024 * 1024;
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -51,10 +52,23 @@ function kindOf(o: Obj): string | undefined {
   return undefined;
 }
 
+/** Kubernetes label syntax. A base64 value ends in `=` or contains `+`/`/`, so a smuggled Secret value mostly fails it. */
+const LABEL_KEY = /^(?:[A-Za-z0-9.-]{1,253}\/)?[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/;
+const LABEL_VALUE = /^(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$/;
+
 function keepOnly(o: Obj, allowed: ReadonlySet<string>, removed: Set<string>, prefix = ''): Obj {
   const out: Obj = {};
   for (const [k, v] of Object.entries(o)) {
-    if (allowed.has(k) && (typeof v !== 'object' || v === null || k === 'labels')) out[k] = v;
+    if (k === 'labels' && allowed.has(k) && isObj(v)) {
+      // Allowlisted by name, so the contents still have to be shown to be what the name says:
+      // string values only. An alias or a nested object here would carry the whole data map.
+      const labels: Obj = {};
+      for (const [lk, lv] of Object.entries(v)) {
+        if (typeof lv === 'string' && LABEL_KEY.test(lk) && LABEL_VALUE.test(lv)) labels[lk] = lv;
+        else removed.add(`${prefix}labels.${lk}`);
+      }
+      out[k] = labels;
+    } else if (allowed.has(k) && k !== 'labels' && (typeof v !== 'object' || v === null)) out[k] = v;
     else removed.add(prefix + k);
   }
   return out;
@@ -129,13 +143,14 @@ function walk(node: unknown, removed: Set<string>, known: boolean): unknown {
   const k = kind?.toLowerCase();
   if (k !== undefined) {
     if (k.includes('secret')) return k.endsWith('list') ? secretList(node, removed) : secretView(node, removed);
-    if (k === 'tokenrequest' || k === 'tokenreview') {
+    if (k === 'tokenrequest' || k === 'tokenreview' || k === 'execcredential') {
       const out = keepOnly(node, new Set(['apiVersion', 'kind', 'metadata']), removed);
       if (isObj(node.metadata)) out.metadata = keepOnly(node.metadata, new Set(['name', 'namespace']), removed, 'metadata.');
       return out;
     }
   }
-  const listItemsKnown = k !== undefined && k.endsWith('list');
+  // A bare `List` says nothing about its items; only a typed list (ConfigMapList) vouches for them.
+  const listItemsKnown = k !== undefined && k !== 'list' && k.endsWith('list');
   const out: Obj = {};
   for (const [key, v] of Object.entries(node)) {
     if (k === undefined && !known && (key === 'data' || key === 'stringData') && v !== undefined) {
@@ -147,7 +162,7 @@ function walk(node: unknown, removed: Set<string>, known: boolean): unknown {
       out[key] = v.map((u) => (isObj(u) ? { name: u.name } : WITHHELD));
       continue;
     }
-    out[key] = walk(v, removed, key === 'items' ? listItemsKnown : k !== undefined);
+    out[key] = walk(v, removed, key === 'items' && listItemsKnown);
   }
   return out;
 }
@@ -216,10 +231,17 @@ const HELPER_SHAPES: readonly RegExp[] = [
   /(exec: executable )("[^"]*"|\S+)/g,
   /(fork\/exec )([^\n]*?)(: )/g,
   /(exec: )("[^"]*")(: executable file not found)/g,
+  /(exec: )([^\s"]+)(: (?:not found|no such file))/g,
+  /(exec plugin:? )(\S+)( returned| failed| not found)/g,
 ];
 
 /* ---------------------------------------------------------------- text */
 
+/** An absolute path under a user's home names the user. Credential-plugin errors are full of them. */
+const HOME_PATHS: readonly RegExp[] = [
+  /\/(?:Users|home)\/[^/\s:'"]+(?:\/[^\s:'"]*)?/g,
+  /[A-Za-z]:\\Users\\[^\\\s]+(?:\\[^\s:'"]*)?/g,
+];
 const PEM = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g;
 const OPAQUE = /[A-Za-z0-9+/_=-]{32,}/g;
 
@@ -254,6 +276,8 @@ function redactJson(text: string, removed: Set<string>): string | undefined {
 }
 
 function redactYaml(text: string, removed: Set<string>): string | undefined {
+  // The YAML parser allocates per nesting level; a megabyte of `{{{{` is hundreds of MB. No real document nests like this.
+  if (/[{[]{32}/.test(text)) return undefined;
   let docs;
   try {
     docs = parseAllDocuments(text, { prettyErrors: false });
@@ -263,6 +287,10 @@ function redactYaml(text: string, removed: Set<string>): string | undefined {
   const parts: string[] = [];
   for (const d of docs) {
     if (d.errors.length > 0 || d.warnings.length > 0) return undefined;
+    // An alias lets one value appear somewhere the walk treats as harmless. kubectl never emits one.
+    let aliased = false;
+    visit(d, { Alias() { aliased = true; return visit.BREAK; } });
+    if (aliased) return undefined;
     const v: unknown = d.toJS({ maxAliasCount: 50 });
     if (v === null || v === undefined) continue;
     if (typeof v !== 'object') return undefined; // a bare scalar is prose, not a document
@@ -307,7 +335,11 @@ function scrubFreeText(text: string, removed: Set<string>): string {
     if (structural) removed.add('line');
     push(line, structural);
   }
-  return out.join('\n').replace(OPAQUE, (m) => {
+  return scrubOpaque(out.join('\n'), removed);
+}
+
+function scrubOpaque(text: string, removed: Set<string>): string {
+  return text.replace(OPAQUE, (m) => {
     if (!isOpaque(m)) return m;
     removed.add('token');
     return WITHHELD;
@@ -336,24 +368,38 @@ function redactDiff(text: string, removed: Set<string>): string | undefined {
       const m = /\/(?:LIVE|MERGED)-[^/\s]*\/(\S+)/.exec(head[0] ?? '');
       const kind = m ? KIND_IN_HEADER.exec(m[1]!)?.[1] : undefined;
       const safe = kind !== undefined && !/secret/i.test(sec.join('\n'));
-      if (safe) return sec.join('\n');
+      if (safe) return scrubOpaque(sec.join('\n'), removed);
       removed.add('diff');
       return [...head, '[redacted: diff body withheld, it may contain Secret values]', ''].join('\n');
     })
     .join('\n');
 }
 
+export type RedactTextOptions = {
+  /** Exact strings to remove wherever they occur: the credential helper paths. */
+  literals?: readonly string[];
+  /**
+   * The command read, or may have read, Secrets (`namesSecrets` in the gate). Output that is
+   * nothing but Secret values (`-o jsonpath='{.data.password}'`) has no structure to recognise,
+   * so context is the only thing that can protect it: the whole stream is withheld.
+   */
+  secretContext?: boolean;
+};
+
 /**
  * Redact a raw output stream. `literals` are exact strings to remove wherever they occur: pass
  * the credential helper paths from credentialHelperPaths.
  */
-function redactTextUnsafe(input: string, opts: { literals?: readonly string[] }): { text: string; redacted: string[] } {
+function redactTextUnsafe(input: string, opts: RedactTextOptions): { text: string; redacted: string[] } {
   if (input.length > MAX_TEXT_BYTES) {
     return { text: `[redacted: ${input.length} characters withheld, over the ${MAX_TEXT_BYTES} cap]`, redacted: ['oversize'] };
   }
+  if (opts.secretContext && input.length > 0) {
+    return { text: '[redacted: output of a command that reads Secrets is not stored]', redacted: ['secret-context'] };
+  }
   const removed = new Set<string>();
   let text = input;
-  for (const lit of opts.literals ?? []) {
+  for (const lit of [...(opts.literals ?? []), os.homedir()]) {
     if (lit.length >= 2 && text.includes(lit)) {
       text = text.split(lit).join(WITHHELD);
       removed.add('credential-helper');
@@ -364,6 +410,12 @@ function redactTextUnsafe(input: string, opts: { literals?: readonly string[] })
       if (b === WITHHELD || b === `"${WITHHELD}"`) return _m;
       removed.add('credential-helper');
       return `${a}${WITHHELD}${c ?? ''}`;
+    });
+  }
+  for (const re of HOME_PATHS) {
+    text = text.replace(re, () => {
+      removed.add('home-path');
+      return WITHHELD;
     });
   }
   text = text.replace(PEM, () => {
@@ -378,7 +430,7 @@ function redactTextUnsafe(input: string, opts: { literals?: readonly string[] })
 }
 
 /** Fail closed: any exception while scanning withholds the whole stream. */
-export function redactText(input: string, opts: { literals?: readonly string[] } = {}): { text: string; redacted: string[] } {
+export function redactText(input: string, opts: RedactTextOptions = {}): { text: string; redacted: string[] } {
   try {
     return redactTextUnsafe(input, opts);
   } catch {

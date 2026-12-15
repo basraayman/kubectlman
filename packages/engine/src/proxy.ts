@@ -26,7 +26,7 @@ import path from 'node:path';
 import { stringify } from 'yaml';
 import type { Binary } from './binaries.js';
 import type { Target } from './kubeconfig.js';
-import { redact, redactText } from './trace.js';
+import { credentialHelperPaths, redact, redactText } from './trace.js';
 
 export { redact } from './trace.js';
 
@@ -92,29 +92,62 @@ function forwardHeaders(h: http.IncomingHttpHeaders, upstreamPort: number): http
   return out;
 }
 
-/** Resolves with the port `kubectl proxy` chose, read from its "Starting to serve on" line. */
-function readPort(child: ChildProcess): Promise<number> {
+/**
+ * Resolves with the port `kubectl proxy` chose, read from its "Starting to serve on" line. The
+ * listeners come off as soon as it settles: stderr is kept only while it can still go into an
+ * error, never for the life of the session.
+ */
+function readPort(child: ChildProcess, literals: readonly string[]): Promise<number> {
   return new Promise((resolve, reject) => {
     let out = '';
     let err = '';
-    const fail = (why: string) => {
-      child.kill();
-      // stderr from a credential plugin can name the helper; it must not travel in an Error.
-      reject(new Error(`kubectl proxy ${why}: ${redactText(err).text.trim().slice(0, 500)}`));
+    const settle = () => {
+      clearTimeout(timer);
+      child.stdout!.off('data', onOut);
+      child.stderr!.off('data', onErr);
+      child.off('error', onError);
+      child.off('exit', onExit);
+      out = err = '';
     };
-    const timer = setTimeout(() => fail('did not report a port in time'), PORT_TIMEOUT_MS);
-    child.stdout!.on('data', (d: Buffer) => {
+    const fail = (why: string) => {
+      // stderr from a credential plugin can name the helper; it must not travel in an Error.
+      const detail = redactText(err, { literals }).text.trim().slice(0, 500);
+      settle();
+      child.kill();
+      reject(new Error(`kubectl proxy ${why}: ${detail}`));
+    };
+    const onOut = (d: Buffer) => {
       out += d.toString();
       const m = /Starting to serve on 127\.0\.0\.1:(\d+)/.exec(out);
-      if (m) { clearTimeout(timer); resolve(Number(m[1])); }
-    });
-    child.stderr!.on('data', (d: Buffer) => { err += d.toString(); });
-    child.on('error', (e) => { clearTimeout(timer); fail(`failed to start (${e.message})`); });
-    child.on('exit', (code) => { clearTimeout(timer); fail(`exited with code ${code} before reporting a port`); });
+      if (m) { settle(); resolve(Number(m[1])); }
+    };
+    const onErr = (d: Buffer) => { if (err.length < 64 * 1024) err += d.toString(); };
+    const onError = (e: Error) => fail(`failed to start (${e.message})`);
+    const onExit = (code: number | null) => fail(`exited with code ${code} before reporting a port`);
+    const timer = setTimeout(() => fail('did not report a port in time'), PORT_TIMEOUT_MS);
+    child.stdout!.on('data', onOut);
+    child.stderr!.on('data', onErr);
+    child.on('error', onError);
+    child.on('exit', onExit);
   });
 }
 
+/** Credential helper commands from the kubeconfig(s) kubectl will read, so they can be removed by exact string. */
+async function helperLiterals(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const files = (env.KUBECONFIG ?? '').split(path.delimiter).filter(Boolean);
+  const out: string[] = [];
+  for (const f of files) {
+    try {
+      out.push(...credentialHelperPaths(await fs.readFile(f, 'utf8')));
+    } catch {
+      /* unreadable: the home-path rule and error-shape rules still apply */
+    }
+  }
+  return out;
+}
+
 export async function startProxySession(target: Target, binary: Binary, env: NodeJS.ProcessEnv): Promise<ProxySession> {
+  const literals = await helperLiterals(env);
   // Layer A. `--reject-paths=` (empty) is a deliberate relaxation of kubectl proxy's default
   // reject list (which blocks exec/attach/portforward style paths) so that streaming verbs can
   // work in milestone 4 (see the milestone-1 plan, Task 7). It is safe only because the listener
@@ -122,7 +155,7 @@ export async function startProxySession(target: Target, binary: Binary, env: Nod
   const child = spawn(binary.path, ['proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0', '--reject-paths='], {
     env, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const upstreamPort = await readPort(child);
+  const upstreamPort = await readPort(child, literals);
   child.stdout!.resume();
   child.stderr!.resume();
 
