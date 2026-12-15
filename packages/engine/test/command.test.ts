@@ -280,6 +280,36 @@ describe('interpolate and the verb position', () => {
       expect(() => interpolate(t, { x: 'delete' })).not.toThrow(/in the verb position/);
     }
   });
+
+  it.each([
+    'kubectl --force events {{x}} --all',
+    'kubectl -A events {{x}} --all',
+    'kubectl -w events {{x}} --all',
+    'kubectl --recursive events {{x}} --all',
+    'kubectl --show-labels events {{x}} --all',
+  ])('refuses a variable where cobra would dispatch, in %s', (t) => {
+    // `--force` is a boolean to the verb, so locateVerb reads the verb as `events` and this
+    // variable as a resource kind — but cobra eats `events` and dispatches on the variable, so
+    // `x=delete` would hide a delete inside a template that reads as a list of events.
+    expect(() => interpolate(t, { x: 'delete' })).toThrow(InterpolationError);
+    expect(() => interpolate(t, { x: 'delete' })).toThrow(/would dispatch on/);
+    // Distinct from the verb-position message, which would not match the words the user counts.
+    expect(() => interpolate(t, { x: 'delete' })).not.toThrow(/in the verb position/);
+  });
+
+  it('does not refuse after a boolean flag root does define', () => {
+    expect(interpolate('kubectl --warnings-as-errors get {{kind}}', { kind: 'pods' })).toBe(
+      'kubectl --warnings-as-errors get pods',
+    );
+    expect(interpolate('kubectl --insecure-skip-tls-verify get {{kind}}', { kind: 'pods' })).toBe(
+      'kubectl --insecure-skip-tls-verify get pods',
+    );
+  });
+
+  it('still calls it the verb position when both rules name the same word', () => {
+    expect(() => interpolate('kubectl --warnings-as-errors {{action}} ns', { action: 'delete' }))
+      .toThrow(/in the verb position/);
+  });
 });
 
 describe('global flags of known arity', () => {

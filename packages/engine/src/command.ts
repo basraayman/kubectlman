@@ -316,22 +316,28 @@ export function findVariables(text: string): string[] {
 }
 
 /**
- * Substitute `{{name}}` with values. Refuses by token position, before anything is
- * substituted, any variable that is the binary, the verb, or part of a flag name; and refuses
- * a value that would turn an argument into a flag. Values are quoted so they stay one word.
- * Unknown variables are left in place (see findVariables).
+ * Substitute `{{name}}` with values. Refuses by token position, before anything is substituted,
+ * any variable that is the binary, the verb, the word cobra would dispatch on, or part of a flag
+ * name; and refuses a value that would turn an argument into a flag. Values are quoted so they
+ * stay one word. Unknown variables are left in place (see findVariables).
+ *
+ * The verb and the dispatched name are two positions, not one: in
+ * `kubectl --force events {{x}} --all` the verb is `events` and the name cobra resolves is
+ * `{{x}}`, because `--force` is a boolean to the verb and eats a word at root. Both are refused,
+ * so "a variable may never expand into a verb position" holds whichever rule names the verb.
  */
 export function interpolate(text: string, vars: Record<string, string>): string {
   const tokens = scan(text, true);
   // Words as written (variables as their `{{name}}` text, which never starts with a dash).
-  const located = locateVerb(
-    tokens.slice(1).map((t) => t.pieces.map((p) => p.text).join('')),
-  );
+  const words = tokens.slice(1).map((t) => t.pieces.map((p) => p.text).join(''));
+  const located = locateVerb(words);
   const verbIndex = located.kind === 'verb' ? located.index + 1 : -1;
   // `+ 1`: located indices are relative to the words after `kubectl`.
   const ambiguous = new Set(
     located.kind === 'ambiguous' ? located.candidates.map((c) => c + 1) : [],
   );
+  const dispatched = locateCommandName(words);
+  const nameIndex = dispatched.kind === 'name' ? dispatched.index + 1 : -1;
 
   let out = '';
   let prev = 0;
@@ -356,6 +362,13 @@ export function interpolate(text: string, vars: Record<string, string>): string 
         );
       }
       if (k === verbIndex) throw new InterpolationError(`${where(name)} is in the verb position`);
+      // Checked after the verb position so that the familiar message wins when the two agree.
+      // Worded to explain the word count, since the flag before it takes the preceding word.
+      if (k === nameIndex) {
+        throw new InterpolationError(
+          `${where(name)} is the word kubectl would dispatch on, because a flag before it takes the word in between`,
+        );
+      }
       const inNamePart = eq === -1 ? dash : idx < eq;
       if (inNamePart) throw new InterpolationError(`${where(name)} is in a flag name`);
     });
