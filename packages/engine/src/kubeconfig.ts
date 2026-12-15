@@ -1,13 +1,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { parse } from 'yaml';
+import { parseDocument } from 'yaml';
 
 export type Target = { id: string; context: string; namespace: string; server: string };
 export type TargetWarning = {
   context: string;
-  kind: 'relative-command' | 'interactive' | 'no-server';
+  kind: 'relative-command' | 'interactive' | 'no-server' | 'userinfo-stripped';
   detail: string;
 };
+
+/** A whole file that could not be used. `reason` is a fixed category, never parser text. */
+export type FileError = { file: string; reason: string; line?: number; col?: number };
 
 type Obj = Record<string, unknown>;
 
@@ -50,16 +53,52 @@ function pickExec(user: Obj): { exec?: ExecFacts } {
   };
 }
 
-async function readOne(file: string): Promise<Obj | undefined> {
+/**
+ * Never propagate or embed a parser error's message: YAMLParseError.message
+ * contains a code frame of the source, which can include exec args, env values
+ * and tokens. Only the numeric position is taken from it.
+ */
+async function readOne(
+  file: string,
+): Promise<{ doc?: Obj; error?: FileError }> {
   let text: string;
   try {
     text = await fs.readFile(file, 'utf8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw err;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    return { error: { file, reason: 'unreadable file' } };
   }
-  const doc: unknown = parse(text);
-  return isObj(doc) ? doc : undefined;
+  // parseDocument never throws on syntax errors (and `logLevel: 'silent'`
+  // keeps warnings off stderr); errors are inspected as data instead.
+  let parsed: ReturnType<typeof parseDocument>;
+  try {
+    parsed = parseDocument(text, { logLevel: 'silent' });
+  } catch {
+    return { error: { file, reason: 'malformed YAML' } };
+  }
+  const first = parsed.errors[0];
+  if (first !== undefined) {
+    const error: FileError = { file, reason: 'malformed YAML' };
+    const pos = first.linePos?.[0];
+    if (typeof pos?.line === 'number') error.line = pos.line;
+    if (typeof pos?.col === 'number') error.col = pos.col;
+    return { error };
+  }
+  const doc: unknown = parsed.toJS();
+  return isObj(doc) ? { doc } : {};
+}
+
+/** Drop any username/password from an http(s)-style server URL. Non-URLs pass through. */
+function stripUserinfo(server: string): { server: string; stripped: boolean } {
+  let url: URL;
+  try {
+    url = new URL(server);
+  } catch {
+    return { server, stripped: false };
+  }
+  if (url.username === '' && url.password === '') return { server, stripped: false };
+  const rest = (url.pathname === '/' ? '' : url.pathname) + url.search + url.hash;
+  return { server: `${url.protocol}//${url.host}${rest}`, stripped: true };
 }
 
 /**
@@ -80,10 +119,17 @@ function isRelativePath(command: string): boolean {
  */
 export async function readTargets(
   kubeconfigPaths: string[],
-): Promise<{ targets: Target[]; warnings: TargetWarning[]; refusedContexts: string[] }> {
+): Promise<{
+  targets: Target[];
+  warnings: TargetWarning[];
+  refusedContexts: string[];
+  fileErrors: FileError[];
+}> {
+  const fileErrors: FileError[] = [];
   const merged: Merged = { contexts: new Map(), clusters: new Map(), users: new Map() };
   for (const file of kubeconfigPaths) {
-    const doc = await readOne(file);
+    const { doc, error } = await readOne(file);
+    if (error !== undefined) fileErrors.push(error);
     if (doc === undefined) continue;
     addFirstWins(
       merged.contexts,
@@ -130,7 +176,15 @@ export async function readTargets(
         detail: 'credential helper may prompt the user (interactiveMode: Always)',
       });
     }
-    targets.push({ id: name, context: name, namespace: ctx.namespace ?? 'default', server });
+    const clean = stripUserinfo(server);
+    if (clean.stripped) {
+      warnings.push({
+        context: name,
+        kind: 'userinfo-stripped',
+        detail: 'credentials embedded in the server URL were removed from the displayed server',
+      });
+    }
+    targets.push({ id: name, context: name, namespace: ctx.namespace ?? 'default', server: clean.server });
   }
-  return { targets, warnings, refusedContexts };
+  return { targets, warnings, refusedContexts, fileErrors };
 }

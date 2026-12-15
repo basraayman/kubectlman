@@ -92,4 +92,28 @@ describe('readTargets', () => {
     expect(warnings[0]?.context).toBe('serverless');
     expect(warnings[0]?.detail).toContain('has no server');
   });
+
+  it('survives malformed YAML without leaking its contents, and keeps other files', async () => {
+    const result = await readTargets([fixture('malformed.yaml'), fixture('basic.yaml')]);
+    const json = JSON.stringify(result);
+    expect(json).not.toContain('AKIA-SUPER-SECRET-VALUE');
+    expect(json).not.toContain('hunter2-REAL-TOKEN');
+    expect(json).not.toContain('secret-key');
+    expect(result.fileErrors).toHaveLength(1);
+    expect(result.fileErrors[0]?.reason).toBe('malformed YAML');
+    expect(result.fileErrors[0]?.file).toBe(fixture('malformed.yaml'));
+    expect(typeof result.fileErrors[0]?.line).toBe('number');
+    expect(result.targets.map((t) => t.context)).toEqual(['dev', 'prod']);
+  });
+
+  it('strips userinfo from the server URL and warns', async () => {
+    const { targets, warnings } = await readTargets([fixture('userinfo.yaml')]);
+    expect(targets).toEqual([
+      { id: 'creds', context: 'creds', namespace: 'default', server: 'https://host.example:6443' },
+    ]);
+    expect(targets[0]?.server).not.toMatch(/[up]@|u:p/);
+    expect(warnings.map((w) => w.kind)).toEqual(['userinfo-stripped']);
+    expect(warnings[0]?.context).toBe('creds');
+    expect(JSON.stringify(warnings)).not.toContain('u:p');
+  });
 });
