@@ -32,8 +32,17 @@ import { parse as parseYaml, parseAllDocuments, stringify as stringifyYaml, visi
 
 export const WITHHELD = '[redacted]';
 
-/** Above this a text stream is withheld outright rather than scanned. */
-export const MAX_TEXT_BYTES = 1024 * 1024;
+/**
+ * Above this a stream is not scanned, and so is not retained: the trace gets a marker and
+ * `withheld: 'oversize'`. The cap bounds retention, not the data path: the caller still holds
+ * the original output and may show it to the user, who owns those credentials. It must never
+ * store or send it onward (trace file, MCP response).
+ */
+export const MAX_TEXT_BYTES = 4 * 1024 * 1024;
+
+/** Why a stream was not retained. Distinct reasons, because the caller treats them differently. */
+export type WithheldReason = 'secret-context' | 'oversize' | 'unscannable';
+export type RedactTextResult = { text: string; redacted: string[]; withheld?: WithheldReason };
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -280,7 +289,7 @@ function redactYaml(text: string, removed: Set<string>): string | undefined {
   if (/[{[]{32}/.test(text)) return undefined;
   let docs;
   try {
-    docs = parseAllDocuments(text, { prettyErrors: false });
+    docs = parseAllDocuments(text, { prettyErrors: false, uniqueKeys: false }) // duplicate-key checking is quadratic;
   } catch {
     return undefined;
   }
@@ -390,12 +399,12 @@ export type RedactTextOptions = {
  * Redact a raw output stream. `literals` are exact strings to remove wherever they occur: pass
  * the credential helper paths from credentialHelperPaths.
  */
-function redactTextUnsafe(input: string, opts: RedactTextOptions): { text: string; redacted: string[] } {
+function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextResult {
   if (input.length > MAX_TEXT_BYTES) {
-    return { text: `[redacted: ${input.length} characters withheld, over the ${MAX_TEXT_BYTES} cap]`, redacted: ['oversize'] };
+    return { text: `[redacted: ${input.length} characters withheld, over the ${MAX_TEXT_BYTES} cap]`, redacted: ['oversize'], withheld: 'oversize' };
   }
   if (opts.secretContext && input.length > 0) {
-    return { text: '[redacted: output of a command that reads Secrets is not stored]', redacted: ['secret-context'] };
+    return { text: '[redacted: output of a command that reads Secrets is not stored]', redacted: ['secret-context'], withheld: 'secret-context' };
   }
   const removed = new Set<string>();
   let text = input;
@@ -430,10 +439,10 @@ function redactTextUnsafe(input: string, opts: RedactTextOptions): { text: strin
 }
 
 /** Fail closed: any exception while scanning withholds the whole stream. */
-export function redactText(input: string, opts: RedactTextOptions = {}): { text: string; redacted: string[] } {
+export function redactText(input: string, opts: RedactTextOptions = {}): RedactTextResult {
   try {
     return redactTextUnsafe(input, opts);
   } catch {
-    return { text: '[redacted: output could not be scanned and was withheld]', redacted: ['unscannable'] };
+    return { text: '[redacted: output could not be scanned and was withheld]', redacted: ['unscannable'], withheld: 'unscannable' };
   }
 }

@@ -97,7 +97,7 @@ function forwardHeaders(h: http.IncomingHttpHeaders, upstreamPort: number): http
  * listeners come off as soon as it settles: stderr is kept only while it can still go into an
  * error, never for the life of the session.
  */
-function readPort(child: ChildProcess, literals: readonly string[]): Promise<number> {
+export function readPort(child: ChildProcess, literals: readonly string[]): Promise<number> {
   return new Promise((resolve, reject) => {
     let out = '';
     let err = '';

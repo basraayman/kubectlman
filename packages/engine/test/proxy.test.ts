@@ -6,7 +6,9 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Binary } from '../src/binaries.js';
 import type { Target } from '../src/kubeconfig.js';
-import { startProxySession, type ProxySession } from '../src/proxy.js';
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import { readPort, startProxySession, type ProxySession } from '../src/proxy.js';
 
 const target: Target = { id: 't', context: 'ctx', namespace: 'default', server: 'https://example.invalid' };
 const PW = 'aHVudGVyMg==';
@@ -172,5 +174,33 @@ describe('startProxySession', () => {
     const err = await startProxySession(target, bin, { KUBECONFIG: kc }).then(() => undefined, (e: Error) => e);
     expect(err!.message).toContain('blew up');
     expect(err!.message).not.toContain('acct-123456789');
+  });
+});
+
+describe('readPort listener cleanup', () => {
+  const fakeChild = () => {
+    const c = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true });
+    return c as unknown as ChildProcess & { stdout: EventEmitter; stderr: EventEmitter };
+  };
+  const counts = (c: ReturnType<typeof fakeChild>) =>
+    [c.stdout.listenerCount('data'), c.stderr.listenerCount('data'), c.listenerCount('error'), c.listenerCount('exit')];
+
+  it('removes every listener once the port is read, so later stderr is not retained', async () => {
+    const c = fakeChild();
+    const p = readPort(c, []);
+    expect(counts(c)).toEqual([1, 1, 1, 1]);
+    c.stderr.emit('data', Buffer.from('exec: executable /Users/jane.doe/helper failed'));
+    c.stdout.emit('data', Buffer.from('Starting to serve on 127.0.0.1:4321\n'));
+    await expect(p).resolves.toBe(4321);
+    expect(counts(c)).toEqual([0, 0, 0, 0]);
+  });
+  it('removes every listener when it fails, and the error carries no helper path', async () => {
+    const c = fakeChild();
+    const p = readPort(c, ['/opt/acct-9/helper']);
+    c.stderr.emit('data', Buffer.from('exec: executable /opt/acct-9/helper failed'));
+    c.emit('exit', 1);
+    const err = await p.then(() => undefined, (e: Error) => e);
+    expect(err!.message).not.toContain('acct-9');
+    expect(counts(c)).toEqual([0, 0, 0, 0]);
   });
 });

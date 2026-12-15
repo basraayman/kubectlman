@@ -242,11 +242,33 @@ describe('fix round 1', () => {
     expect(r.text).not.toContain(KEY);
     expect(r.text).toContain('+  a: new');
   });
-  it('is bounded: the cap is 1 MiB and hostile nesting is cheap', () => {
-    expect(MAX_TEXT_BYTES).toBe(1024 * 1024);
+  it('is bounded: the cap is 4 MiB and hostile nesting is cheap', () => {
+    expect(MAX_TEXT_BYTES).toBe(4 * 1024 * 1024);
     const t0 = performance.now();
     redactText('{'.repeat(MAX_TEXT_BYTES - 1));
     redactText('["a",'.repeat(200_000));
-    expect(performance.now() - t0).toBeLessThan(3000);
+    expect(performance.now() - t0).toBeLessThan(6000);
+  });
+});
+
+describe('withheld reason', () => {
+  it('distinguishes oversize from secret-context, and neither is set for ordinary output', () => {
+    const big = redactText('x '.repeat(MAX_TEXT_BYTES) + KEY);
+    expect(big).toMatchObject({ withheld: 'oversize', redacted: ['oversize'] });
+    expect(big.text).not.toContain(KEY);
+    const sec = redactText(PW, { secretContext: true });
+    expect(sec).toMatchObject({ withheld: 'secret-context' });
+    expect(big.withheld).not.toBe(sec.withheld);
+    expect(redactText('Error from server: boom').withheld).toBeUndefined();
+    expect(redactText(stringify(secretObj())).withheld).toBeUndefined();
+  });
+  it('scans a multi-megabyte, realistic document under the cap rather than withholding it', () => {
+    const pod = (i: number) => ({ apiVersion: 'v1', kind: 'Pod', metadata: { name: 'p' + i, namespace: 'd' }, spec: { containers: [{ name: 'c', image: 'nginx:1' }] }, status: { phase: 'Running' } });
+    const t = stringify({ apiVersion: 'v1', kind: 'List', items: Array.from({ length: 12000 }, (_, i) => pod(i)) });
+    expect(t.length).toBeGreaterThan(2 * 1024 * 1024);
+    expect(t.length).toBeLessThan(MAX_TEXT_BYTES);
+    const r = redactText(t);
+    expect(r.withheld).toBeUndefined();
+    expect(r.text).toBe(t);
   });
 });
