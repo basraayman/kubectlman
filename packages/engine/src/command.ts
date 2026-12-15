@@ -32,7 +32,7 @@ export class InterpolationError extends Error {}
 export class ParseError extends Error {}
 
 /** Every verb in `kubectl --help` (v1.36.1). A verb outside this list is "unknown". */
-const KUBECTL_VERBS: ReadonlySet<string> = new Set(
+export const KUBECTL_VERBS: ReadonlySet<string> = new Set(
   (
     'annotate api-resources api-versions apply attach auth autoscale certificate cluster-info ' +
     'completion config cordon cp create debug delete describe diff drain edit events exec ' +
@@ -65,6 +65,16 @@ const BOOL_FLAGS: ReadonlySet<string> = new Set([
   '--warnings-as-errors',
 ]);
 const NAMESPACE_FLAGS: ReadonlySet<string> = new Set(['-n', '--namespace']);
+
+/**
+ * True when the one-letter flag takes a value, so a caller reading a cluster of shorthands
+ * (`-As`, `-nsecrets`) knows where the letters stop and a glued value begins. Flag arity lives
+ * here, with the tables above; nobody else should keep a second copy of it.
+ */
+export function shortFlagTakesValue(letter: string): boolean {
+  const flag = `-${letter}`;
+  return VALUE_FLAGS.has(flag) || NAMESPACE_FLAGS.has(flag);
+}
 
 type Quote = 'none' | 'single' | 'double';
 
