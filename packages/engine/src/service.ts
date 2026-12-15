@@ -1,10 +1,15 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { bearerMatches, isAllowedHost } from './auth.js';
+import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
-import { freeze, InterpolationError, interpolate, ParseError } from './command.js';
+import {
+  findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb,
+  parseCommand, ParseError, renderCommand, type Flag, type Parsed, type Structured,
+} from './command.js';
 import type { Grants } from './gate.js';
-import type { Target } from './kubeconfig.js';
+import type { Target, TargetsReport } from './kubeconfig.js';
 import { RefusedError, runCommand, type Receipt } from './run.js';
 
 /**
@@ -28,6 +33,29 @@ export interface RunDeps {
   run?: typeof runCommand;
 }
 
+/**
+ * What the read-only views answer with. Separate from `RunDeps` because a service that cannot run
+ * a command can still say what the kubeconfig offers and which kubectl it found — and because
+ * nothing here executes anything, so the two capabilities are configured independently.
+ *
+ * `targets()` returns `readTargets`' whole report rather than its targets, so a refused context
+ * reaches the page with its reason instead of vanishing. Whoever supplies it must derive
+ * `RunDeps.targets` from the SAME call, or the list a user picks from and the list a run resolves
+ * against can drift.
+ */
+export interface ViewDeps {
+  targets(): Promise<TargetsReport> | TargetsReport;
+  binaries(): Promise<BinariesReport> | BinariesReport;
+}
+
+/** `discoverBinaries`' output, the PATH it was found on, and the one a run would use. */
+export type BinariesReport = {
+  binaries: Binary[];
+  resolved: ResolvedPath;
+  /** Path of the binary `RunDeps.binaryFor` would return, when there is one. */
+  selected?: string;
+};
+
 export interface ServiceOptions {
   tokenPath: string;
   bindHost: '127.0.0.1';
@@ -35,6 +63,8 @@ export interface ServiceOptions {
   port?: number;
   /** Omit to serve a service that cannot run commands: `POST /v1/run` then answers 503. */
   run?: RunDeps;
+  /** Omit to serve a service with no views: the two read-only routes then answer 503. */
+  view?: ViewDeps;
 }
 
 type Body = {
@@ -73,27 +103,234 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   };
 }
 
+/* -------------------------------------------------------------------------- the served page */
+
+/**
+ * The page's own files, as an allowlist rather than a directory walk: no URL ever becomes part of
+ * a filesystem path, so there is no traversal to get wrong. Read per request on purpose — the
+ * point of a page with no build step is that editing it and reloading is the whole edit cycle.
+ */
+const PAGE: ReadonlyMap<string, { file: string; type: string }> = new Map([
+  ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
+  ['/app.css', { file: 'app.css', type: 'text/css; charset=utf-8' }],
+  ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
+]);
+
+const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
+const pageFile = (name: string): string => fs.readFileSync(path.join(publicDir, name), 'utf8');
+
+/**
+ * Headers for every byte of the page. The page fetches its own CSS and JS as text and inserts
+ * them as inline elements, because a browser cannot put a bearer on a `<link>` or a
+ * `<script src>`; so `'unsafe-inline'` is not avoidable here. What the policy still buys is the
+ * part that matters for a workbench that renders command output: with `default-src 'none'` and
+ * `connect-src 'self'`, nothing the page displays can fetch, frame or beacon to another origin.
+ */
+const PAGE_HEADERS: Readonly<Record<string, string>> = {
+  'content-security-policy':
+    "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; " +
+    "style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; " +
+    "frame-ancestors 'none'",
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+};
+
+/* ------------------------------------------------------------ the structured/literal binding */
+
+/** What the page is told about one command text. Everything here comes from `command.ts`. */
+type CommandView = {
+  /** The text analysed: echoed for `text`, the canonical rendering for `structured`. */
+  text: string;
+  parsed: Parsed;
+  /** `{{names}}` the text still contains, in order. */
+  variables: string[];
+  /** The frozen argv (`kubectl` dropped), or null with `freezeError` when the text is not one. */
+  argv: string[] | null;
+  freezeError?: string;
+  /** Where `locateVerb` puts the verb: the word a reader of the argv would call the verb. */
+  verb:
+    | { kind: 'verb'; index: number; word: string }
+    | { kind: 'ambiguous'; candidates: string[] }
+    | { kind: 'none' };
+  /**
+   * Where `locateCommandName` puts the word cobra actually dispatches on, which is not always the
+   * one above — and the one the gate classifies. A page that showed only the first is a page that
+   * can disagree with what runs.
+   */
+  dispatched: { kind: 'name'; index: number; word: string } | { kind: 'none' };
+};
+
+function viewOf(text: string): CommandView {
+  const parsed = parseCommand(text);
+  let argv: string[] | null = null;
+  let variables: string[] = [];
+  let freezeError: string | undefined;
+  try {
+    argv = freeze(text);
+    // Inside the same try as `freeze`: `findVariables` scans the text too, so unbalanced quoting
+    // throws out of it as well. A half-typed quote is the normal state of a line being typed, and
+    // it must answer "not a command line yet", not 500.
+    variables = findVariables(text);
+  } catch (e) {
+    if (!(e instanceof ParseError)) throw e;
+    freezeError = e.message;
+  }
+  const words = argv ?? [];
+  // Resolved twice on purpose: the first pass has no verb to read per-verb flag arity with, and
+  // `logs -f web-1` needs the verb before `-f` reads as a boolean. This is the pattern the gate
+  // uses, so the page agrees with the classifier rather than with a simpler rule.
+  const first = locateVerb(words);
+  const located = first.kind === 'verb' ? locateVerb(words, words[first.index]) : first;
+  const name = locateCommandName(words);
+  return {
+    text,
+    parsed,
+    variables,
+    argv,
+    ...(freezeError !== undefined && { freezeError }),
+    verb:
+      located.kind === 'verb'
+        ? { kind: 'verb', index: located.index, word: words[located.index]! }
+        : located.kind === 'ambiguous'
+          ? { kind: 'ambiguous', candidates: located.candidates.map((i) => words[i]!) }
+          : { kind: 'none' },
+    dispatched:
+      name.kind === 'name'
+        ? { kind: 'name', index: name.index, word: words[name.index]! }
+        : { kind: 'none' },
+  };
+}
+
+const isString = (v: unknown): v is string => typeof v === 'string';
+
+/** Validate a `Structured` arriving from a client. Field by field: nothing here may be assumed. */
+function readStructured(raw: unknown): { value: Structured } | { error: string } {
+  if (!isRecord(raw)) return { error: 'structured must be an object' };
+  const { verb, kind, name, namespace, flags } = raw;
+  if (!isString(verb)) return { error: 'structured.verb must be a string' };
+  for (const [k, v] of [['kind', kind], ['name', name], ['namespace', namespace]] as const) {
+    if (v !== undefined && !isString(v)) return { error: `structured.${k} must be a string` };
+  }
+  const list: Flag[] = [];
+  if (flags !== undefined) {
+    if (!Array.isArray(flags)) return { error: 'structured.flags must be an array' };
+    for (const f of flags) {
+      if (!isRecord(f) || !isString(f.name)) return { error: 'every flag needs a name' };
+      if (f.value !== undefined && !isString(f.value)) return { error: 'a flag value must be a string' };
+      if (typeof f.enabled !== 'boolean') return { error: 'every flag needs an enabled boolean' };
+      list.push({ name: f.name, ...(f.value !== undefined && { value: f.value }), enabled: f.enabled });
+    }
+  }
+  return {
+    value: {
+      verb,
+      ...(kind !== undefined && { kind: kind as string }),
+      ...(name !== undefined && { name: name as string }),
+      ...(namespace !== undefined && { namespace: namespace as string }),
+      flags: list,
+    },
+  };
+}
+
 export function createService(opts: ServiceOptions): FastifyInstance {
   const token = fs.readFileSync(opts.tokenPath, 'utf8').trim();
   const app = Fastify();
 
+  // Read from the listening server so that listening on port 0 works.
+  const boundPort = (): number => {
+    const addr = app.server.address();
+    return addr !== null && typeof addr === 'object' ? addr.port : -1;
+  };
+
   app.addHook('onRequest', async (req, reply) => {
     if (!bearerMatches(req.headers.authorization, token)) {
+      /**
+       * The ONE response in this service that a request without the bearer is answered with in
+       * something other than JSON — and it is still a 401, and it is still not the page.
+       *
+       * A browser cannot put a header on a top-level navigation, and the fragment that carries
+       * the token is by definition never sent to a server; so the first `GET /` of a launch
+       * always arrives with no bearer. The body here is the authentication challenge: it holds
+       * no markup of the app, no cluster name, no binary, nothing but the few lines that read
+       * `#token=` out of the address bar and ask for `/` again with `Authorization: Bearer`.
+       * The app itself — its markup, its CSS, its JS — is served only to that second request.
+       *
+       * Host is checked before the HTML body is chosen (the status would be 401 either way), so
+       * a rebound name gets the same JSON as every other unauthenticated request.
+       */
+      if (req.method === 'GET' && req.url === '/' && isAllowedHost(req.headers.host, boundPort())) {
+        return reply.code(401).headers(PAGE_HEADERS).type('text/html; charset=utf-8')
+          .send(pageFile('bootstrap.html'));
+      }
       return reply.code(401).send({ error: 'unauthorized' });
     }
-    // Read from the listening server so that listening on port 0 works.
-    const addr = app.server.address();
-    const port = addr !== null && typeof addr === 'object' ? addr.port : -1;
-    if (!isAllowedHost(req.headers.host, port)) {
+    if (!isAllowedHost(req.headers.host, boundPort())) {
       return reply.code(403).send({ error: 'forbidden host' });
     }
-    const origin = req.headers.origin;
-    if (origin !== undefined && origin !== 'null') {
+    if (!isAllowedOrigin(req.headers.origin, boundPort())) {
       return reply.code(403).send({ error: 'forbidden origin' });
     }
   });
 
   app.get('/healthz', async () => ({ ok: true }));
+
+  // The page. Behind the same hook as everything else: see the comment in it.
+  for (const [url, { file, type }] of PAGE) {
+    app.get(url, async (_req, reply) =>
+      reply.headers(PAGE_HEADERS).type(type).send(pageFile(file)));
+  }
+
+  /**
+   * What the kubeconfig offers. `readTargets`' whole report, which carries context names,
+   * namespaces and server URLs and NOTHING a credential could be reconstructed from: no `users`
+   * block, no exec command, no args, no env. That is a property of `readTargets`, and this route
+   * adds no field of its own.
+   */
+  app.get('/v1/targets', async (_req, reply) => {
+    const view = opts.view;
+    if (view === undefined) return reply.code(503).send({ error: 'views-not-configured' });
+    return reply.code(200).send(await view.targets());
+  });
+
+  /** Which kubectl binaries were found, with the version each one reported. */
+  app.get('/v1/binaries', async (_req, reply) => {
+    const view = opts.view;
+    if (view === undefined) return reply.code(503).send({ error: 'views-not-configured' });
+    return reply.code(200).send(await view.binaries());
+  });
+
+  /**
+   * Parse a command line into fields, or render fields into a command line — whichever the body
+   * asks for, with the answer always describing the resulting TEXT. Pure: it reads no file, runs
+   * nothing, and resolves no target.
+   *
+   * It exists because the two-way binding in the page must agree with what the engine will
+   * actually execute, and the only way to guarantee that without a bundler is for the page to ask
+   * the engine. A second parser in JavaScript would be a second answer to "what is the verb".
+   */
+  app.post('/v1/command', async (req, reply) => {
+    const raw: unknown = req.body;
+    if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    if (raw.structured !== undefined) {
+      const s = readStructured(raw.structured);
+      if ('error' in s) return reply.code(400).send({ error: 'bad-request', reason: s.error });
+      let text: string;
+      try {
+        text = renderCommand(s.value);
+      } catch (e) {
+        // renderCommand refuses a field that would not survive the round trip (empty, or starting
+        // with a dash, or a name with no kind). That is a message for the field, not a protocol
+        // error the page can do nothing with.
+        if (!(e instanceof TypeError)) throw e;
+        return reply.code(400).send({ error: 'bad-structure', reason: e.message });
+      }
+      return reply.code(200).send(viewOf(text));
+    }
+    if (!isString(raw.text)) {
+      return reply.code(400).send({ error: 'bad-request', reason: 'give either text (a string) or structured (an object)' });
+    }
+    return reply.code(200).send(viewOf(raw.text));
+  });
 
   /**
    * Run a command. The order here is the whole point: interpolate, then freeze, then classify —

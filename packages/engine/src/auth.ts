@@ -37,3 +37,21 @@ export function bearerMatches(header: string | undefined, token: string): boolea
 export function isAllowedHost(host: string | undefined, port: number): boolean {
   return host === `127.0.0.1:${port}`;
 }
+
+/**
+ * The one web origin allowed to talk to the service is the page the service
+ * itself serves. A browser attaches `Origin` to every POST, a same-origin one
+ * included, so refusing every Origin outright refuses the service's own page;
+ * accepting the literal bound origin and nothing else keeps every other page
+ * out. This is not the defence against DNS rebinding — `isAllowedHost` is, and
+ * it still runs first; after rebinding the browser believes it is same-origin
+ * and would send a matching Origin.
+ *
+ * An absent Origin (a non-browser client, or a same-origin GET) and the opaque
+ * `null` (a sandboxed frame, a `file://` page) are accepted exactly as before.
+ * Neither can do anything without the bearer, which only the launch URL carries.
+ */
+export function isAllowedOrigin(origin: string | undefined, port: number): boolean {
+  if (origin === undefined || origin === 'null') return true;
+  return origin === `http://127.0.0.1:${port}`;
+}

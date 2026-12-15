@@ -12,6 +12,20 @@ export type TargetWarning = {
 /** A whole file that could not be used. `reason` is a fixed category, never parser text. */
 export type FileError = { file: string; reason: string; line?: number; col?: number };
 
+/**
+ * Everything `readTargets` learned from a kubeconfig list: what can be targeted, and what could
+ * not be, with the reason. Named so that a route or a UI can state the whole of it rather than
+ * only the targets — a context that was refused is reported, never dropped silently.
+ *
+ * It carries NO credentials, by construction: see the field allowlist in `readTargets`.
+ */
+export type TargetsReport = {
+  targets: Target[];
+  warnings: TargetWarning[];
+  refusedContexts: string[];
+  fileErrors: FileError[];
+};
+
 type Obj = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -117,14 +131,7 @@ function isRelativePath(command: string): boolean {
  * exec command and interactiveMode. Pure file reading: no network, no
  * subprocess, and no credential field is copied into the result.
  */
-export async function readTargets(
-  kubeconfigPaths: string[],
-): Promise<{
-  targets: Target[];
-  warnings: TargetWarning[];
-  refusedContexts: string[];
-  fileErrors: FileError[];
-}> {
+export async function readTargets(kubeconfigPaths: string[]): Promise<TargetsReport> {
   const fileErrors: FileError[] = [];
   const merged: Merged = { contexts: new Map(), clusters: new Map(), users: new Map() };
   for (const file of kubeconfigPaths) {

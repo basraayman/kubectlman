@@ -9,6 +9,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "start": "npm start --workspace @kubectlman/engine",
     "test": "vitest run",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },

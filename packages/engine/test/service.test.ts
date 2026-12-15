@@ -1,0 +1,292 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { issueToken } from '../src/auth.js';
+import { freeze } from '../src/command.js';
+import { readTargets } from '../src/kubeconfig.js';
+import { createService, type BinariesReport, type ViewDeps } from '../src/service.js';
+
+const fixture = (name: string) =>
+  path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
+
+const binaries: BinariesReport = {
+  binaries: [
+    { path: '/usr/local/bin/kubectl', version: 'v1.36.1', managed: false },
+    { path: '/cache/v1.35.0/kubectl', version: 'v1.35.0', managed: true, sha256: 'ab'.repeat(32), signature: 'unavailable' },
+  ],
+  resolved: { path: ['/usr/local/bin', '/usr/bin'], source: 'login-shell', shell: '/bin/zsh' },
+  selected: '/cache/v1.35.0/kubectl',
+};
+
+const view: ViewDeps = {
+  // The real reader over a real file: the no-credentials property below is only worth asserting
+  // against the thing that actually parses a kubeconfig.
+  targets: () => readTargets([
+    fixture('exec-secrets.yaml'), fixture('no-cluster.yaml'), fixture('malformed.yaml'),
+  ]),
+  binaries: () => binaries,
+};
+
+let tmp: string;
+let app: FastifyInstance;
+let token: string;
+
+const host = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
+const origin = () => `http://${host()}`;
+
+const serve = async (opts: { view?: ViewDeps } = { view }) => {
+  const tokenPath = path.join(tmp, 'token');
+  token = await issueToken(tokenPath);
+  app = createService({ tokenPath, bindHost: '127.0.0.1', ...opts });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+};
+
+const get = (url: string, headers: Record<string, string> = {}) =>
+  app.inject({ method: 'GET', url, headers: { host: host(), authorization: `Bearer ${token}`, ...headers } });
+
+const post = (url: string, payload: unknown, headers: Record<string, string> = {}) =>
+  app.inject({
+    method: 'POST',
+    url,
+    headers: { host: host(), authorization: `Bearer ${token}`, ...headers },
+    payload: payload as object,
+  });
+
+beforeEach(async () => {
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-service-'));
+});
+afterEach(async () => {
+  await app?.close();
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+describe('GET /v1/targets', () => {
+  it('answers 401 without the bearer token', async () => {
+    await serve();
+    expect((await get('/v1/targets', { authorization: 'Bearer wrong' })).statusCode).toBe(401);
+    const bare = await app.inject({ method: 'GET', url: '/v1/targets', headers: { host: host() } });
+    expect(bare.statusCode).toBe(401);
+  });
+
+  it('answers 403 for a foreign Host and for any origin but its own', async () => {
+    await serve();
+    expect((await get('/v1/targets', { host: 'evil.example' })).statusCode).toBe(403);
+    expect((await get('/v1/targets', { origin: 'https://evil.example' })).statusCode).toBe(403);
+    // The page the service serves is the one origin that may call it. A browser attaches this
+    // header to every POST, same-origin included.
+    expect((await get('/v1/targets', { origin: origin() })).statusCode).toBe(200);
+    expect((await post('/v1/command', { text: 'kubectl get pods' }, { origin: origin() })).statusCode).toBe(200);
+  });
+
+  it('answers with readTargets’ whole report: targets, warnings, refusals and file errors', async () => {
+    await serve();
+    const res = await get('/v1/targets');
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.targets).toEqual([
+      { id: 'cloud', context: 'cloud', namespace: 'default', server: 'https://x.example:6443' },
+    ]);
+    // A context that cannot be targeted is reported with its reason, never dropped silently.
+    expect(body.refusedContexts).toEqual(['orphan']);
+    expect(body.warnings[0]).toMatchObject({ context: 'orphan', kind: 'no-server' });
+    // So is a file that could not be read at all — with a category, never the parser's own text,
+    // which would quote the kubeconfig back at the page.
+    expect(body.fileErrors).toEqual([
+      { file: fixture('malformed.yaml'), reason: 'malformed YAML', line: 12, col: 9 },
+    ]);
+    expect((await get('/v1/targets')).body).not.toContain('AKIA-SUPER-SECRET-VALUE');
+  });
+
+  it('sends the browser no credential from the kubeconfig, and no field one could come from', async () => {
+    await serve();
+    const text = (await get('/v1/targets')).body;
+    // The fixture's user block holds a static token, an exec helper, its args and its env.
+    for (const secret of ['static-bearer-value', 'AKIA-NOT-REAL', 'hunter2', '/usr/local/bin/helper']) {
+      expect(text).not.toContain(secret);
+    }
+    for (const field of ['users', 'user', 'exec', 'token', 'client-certificate', 'client-key']) {
+      expect(text).not.toContain(`"${field}"`);
+    }
+    expect(Object.keys((await get('/v1/targets')).json().targets[0]).sort())
+      .toEqual(['context', 'id', 'namespace', 'server']);
+  });
+
+  it('answers 503 when the service was started with no views', async () => {
+    await serve({});
+    expect((await get('/v1/targets')).statusCode).toBe(503);
+    expect((await get('/v1/targets')).json()).toEqual({ error: 'views-not-configured' });
+  });
+});
+
+describe('GET /v1/binaries', () => {
+  it('answers 401 without the bearer token', async () => {
+    await serve();
+    expect((await get('/v1/binaries', { authorization: 'Bearer wrong' })).statusCode).toBe(401);
+  });
+
+  it('answers with every binary found, the version each reported, and the PATH behind them', async () => {
+    await serve();
+    const res = await get('/v1/binaries');
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.binaries.map((b: { path: string; version: string }) => [b.path, b.version])).toEqual([
+      ['/usr/local/bin/kubectl', 'v1.36.1'],
+      ['/cache/v1.35.0/kubectl', 'v1.35.0'],
+    ]);
+    // A managed binary's signature state travels with it: a UI must not present 'unavailable'
+    // as a verified publisher, and it cannot do that without being told.
+    expect(body.binaries[1]).toMatchObject({ managed: true, signature: 'unavailable' });
+    expect(body.resolved).toMatchObject({ source: 'login-shell', path: ['/usr/local/bin', '/usr/bin'] });
+    expect(body.selected).toBe('/cache/v1.35.0/kubectl');
+  });
+
+  it('answers 403 for a foreign Host and 503 with no views', async () => {
+    await serve();
+    expect((await get('/v1/binaries', { host: 'evil.example' })).statusCode).toBe(403);
+    await app.close();
+    await serve({});
+    expect((await get('/v1/binaries')).statusCode).toBe(503);
+  });
+});
+
+describe('POST /v1/command', () => {
+  it('answers 401 without the bearer token', async () => {
+    await serve();
+    expect((await post('/v1/command', { text: 'kubectl get pods' }, { authorization: 'Bearer no' })).statusCode)
+      .toBe(401);
+  });
+
+  it('parses a command line into the fields, with the argv it freezes to', async () => {
+    await serve();
+    const res = await post('/v1/command', { text: 'kubectl get pods web-1 -n prod -o json' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      parsed: {
+        kind: 'structured',
+        value: { verb: 'get', kind: 'pods', name: 'web-1', namespace: 'prod', flags: [{ name: '-o', value: 'json', enabled: true }] },
+      },
+      argv: ['get', 'pods', 'web-1', '-n', 'prod', '-o', 'json'],
+      verb: { kind: 'verb', index: 0, word: 'get' },
+      dispatched: { kind: 'name', index: 0, word: 'get' },
+      variables: [],
+    });
+  });
+
+  it('renders the fields into a command line that freezes to the same words', async () => {
+    await serve();
+    const res = await post('/v1/command', {
+      structured: { verb: 'get', kind: 'pods', namespace: 'kube-system', flags: [{ name: '-o', value: 'wide', enabled: true }] },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.text).toBe('kubectl get pods -n kube-system -o wide');
+    // The binding is only worth anything if the text it produces freezes to the argv the engine
+    // would execute: assert that here rather than trusting the two to agree.
+    expect(freeze(body.text)).toEqual(body.argv);
+  });
+
+  it('says why a line has no field view, and names the word kubectl would dispatch on', async () => {
+    await serve();
+    const res = await post('/v1/command', { text: 'kubectl --force events delete --all' });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.parsed).toEqual({
+      kind: 'unstructured',
+      reason: 'has flags before the verb, which the structured view does not model',
+    });
+    // The two positions differ, which is the whole reason the page is told both: a reader of the
+    // argv calls `events` the verb, and cobra dispatches on `delete`.
+    expect(body.verb).toMatchObject({ kind: 'verb', word: 'events' });
+    expect(body.dispatched).toMatchObject({ kind: 'name', word: 'delete' });
+  });
+
+  it('reports unbalanced quoting as a freeze error rather than throwing', async () => {
+    await serve();
+    const res = await post('/v1/command', { text: "kubectl get 'pods" });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ argv: null, freezeError: expect.stringContaining('unbalanced quoting') });
+    expect(res.json().parsed.kind).toBe('unstructured');
+  });
+
+  it('keeps the variables visible instead of resolving them', async () => {
+    await serve();
+    const res = await post('/v1/command', { text: 'kubectl get pod {{pod}} -n {{ns}}' });
+    expect(res.json().variables).toEqual(['pod', 'ns']);
+    expect(res.json().text).toBe('kubectl get pod {{pod}} -n {{ns}}');
+  });
+
+  it('answers 400 for a body that is neither text nor a structure it can render', async () => {
+    await serve();
+    for (const payload of [{}, { text: 42 }, { structured: { verb: 42 } }, { structured: { verb: 'get', flags: [{}] } }]) {
+      const res = await post('/v1/command', payload);
+      expect([JSON.stringify(payload), res.statusCode]).toEqual([JSON.stringify(payload), 400]);
+    }
+    // A field that would not survive the round trip is a message for that field, not a 500.
+    const res = await post('/v1/command', { structured: { verb: 'get', name: 'web-1' } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: 'bad-structure', reason: 'cannot render: a name needs a kind' });
+  });
+});
+
+describe('the served page', () => {
+  it('serves no byte of the workbench without the bearer token', async () => {
+    await serve();
+    for (const url of ['/', '/app.css', '/app.js']) {
+      const res = await app.inject({ method: 'GET', url, headers: { host: host() } });
+      expect([url, res.statusCode]).toEqual([url, 401]);
+      expect(res.body).not.toContain('id="literal"');
+    }
+  });
+
+  it('answers an unauthenticated GET / with the challenge, which is not the page', async () => {
+    await serve();
+    const res = await app.inject({ method: 'GET', url: '/', headers: { host: host() } });
+    expect(res.statusCode).toBe(401);
+    expect(res.headers['content-type']).toContain('text/html');
+    // The challenge reads the token out of the fragment and asks again. It carries no part of the
+    // workbench: no command bar, no tree, no target, no binary.
+    expect(res.body).toContain('location.hash');
+    expect(res.body).not.toContain('id="literal"');
+    expect(res.body).not.toContain('app.js');
+  });
+
+  it('answers an unauthenticated GET / with JSON when the Host is not the bound one', async () => {
+    await serve();
+    const res = await app.inject({ method: 'GET', url: '/', headers: { host: 'evil.example' } });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: 'unauthorized' });
+  });
+
+  it('serves the page, its CSS and its JS to a request that carries the bearer', async () => {
+    await serve();
+    const page = await get('/');
+    expect(page.statusCode).toBe(200);
+    expect(page.headers['content-type']).toContain('text/html');
+    // The stacked command bar: both rows, always.
+    for (const id of ['id="fieldsRow"', 'id="literal"', 'id="confirmDialog"', 'id="tree"']) {
+      expect(page.body).toContain(id);
+    }
+    expect(page.headers['content-security-policy']).toContain("default-src 'none'");
+    expect(page.headers['x-content-type-options']).toBe('nosniff');
+
+    const css = await get('/app.css');
+    expect(css.statusCode).toBe(200);
+    expect(css.headers['content-type']).toContain('text/css');
+
+    const js = await get('/app.js');
+    expect(js.statusCode).toBe(200);
+    expect(js.headers['content-type']).toContain('javascript');
+    // The token may not be written anywhere a later visit could read it. Matched with a trailing
+    // dot so the page's own comment about never doing it is not the thing that passes the test.
+    for (const sink of ['localStorage.', 'sessionStorage.', 'document.cookie', 'indexedDB']) {
+      expect(js.body).not.toContain(sink);
+      expect(page.body).not.toContain(sink);
+    }
+    // Command output is inserted as text. Nothing in the page assigns markup.
+    expect(js.body).not.toContain('.innerHTML');
+    expect(js.body).not.toContain('insertAdjacentHTML(');
+  });
+});

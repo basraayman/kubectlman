@@ -5,6 +5,7 @@
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
+    "start": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./loader.mjs src/main.ts",
     "test": "vitest run --root ../.. packages/engine",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },

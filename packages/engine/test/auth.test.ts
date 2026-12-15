@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { issueToken, isAllowedHost } from '../src/auth.js';
+import { issueToken, isAllowedHost, isAllowedOrigin } from '../src/auth.js';
 import { dataDir, defaultTokenPath } from '../src/paths.js';
 import { createService, start } from '../src/service.js';
 
@@ -85,6 +85,23 @@ describe('isAllowedHost', () => {
     ['127.0.0.1:9999', false],
     [undefined, false],
   ])('%s -> %s', (host, ok) => expect(isAllowedHost(host as string, 7777)).toBe(ok));
+});
+
+describe('isAllowedOrigin', () => {
+  it.each([
+    // The service's own page, which is the only web origin that may call it.
+    ['http://127.0.0.1:7777', true],
+    // Absent (a non-browser client, or a same-origin GET) and opaque, as before.
+    [undefined, true],
+    ['null', true],
+    // Everything else, including the same page over https, another port, and the name form that
+    // a DNS rebind would present.
+    ['https://127.0.0.1:7777', false],
+    ['http://127.0.0.1:9999', false],
+    ['http://localhost:7777', false],
+    ['https://evil.example', false],
+    ['http://127.0.0.1:7777.evil.example', false],
+  ])('%s -> %s', (origin, ok) => expect(isAllowedOrigin(origin as string, 7777)).toBe(ok));
 });
 
 describe('service auth', () => {
