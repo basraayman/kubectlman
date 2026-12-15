@@ -3,9 +3,9 @@ import path from 'node:path';
 import { parse } from 'yaml';
 
 export type Target = { id: string; context: string; namespace: string; server: string };
-export type ExecWarning = {
+export type TargetWarning = {
   context: string;
-  kind: 'relative-command' | 'interactive';
+  kind: 'relative-command' | 'interactive' | 'no-server';
   detail: string;
 };
 
@@ -80,7 +80,7 @@ function isRelativePath(command: string): boolean {
  */
 export async function readTargets(
   kubeconfigPaths: string[],
-): Promise<{ targets: Target[]; warnings: ExecWarning[]; refusedContexts: string[] }> {
+): Promise<{ targets: Target[]; warnings: TargetWarning[]; refusedContexts: string[] }> {
   const merged: Merged = { contexts: new Map(), clusters: new Map(), users: new Map() };
   for (const file of kubeconfigPaths) {
     const doc = await readOne(file);
@@ -96,7 +96,7 @@ export async function readTargets(
   }
 
   const targets: Target[] = [];
-  const warnings: ExecWarning[] = [];
+  const warnings: TargetWarning[] = [];
   const refusedContexts: string[] = [];
 
   for (const [name, ctx] of merged.contexts) {
@@ -110,6 +110,19 @@ export async function readTargets(
       });
       continue;
     }
+    const clusterEntry = ctx.cluster === undefined ? undefined : merged.clusters.get(ctx.cluster);
+    const server = clusterEntry?.server;
+    if (server === undefined) {
+      // A context we cannot target is reported, never dropped silently. No
+      // interactive warning here: it would describe a helper we will never run.
+      refusedContexts.push(name);
+      const detail =
+        clusterEntry === undefined
+          ? `context names cluster "${ctx.cluster ?? ''}" which no kubeconfig file defines`
+          : `cluster "${ctx.cluster}" is defined but has no server`;
+      warnings.push({ context: name, kind: 'no-server', detail });
+      continue;
+    }
     if (exec?.interactive) {
       warnings.push({
         context: name,
@@ -117,8 +130,6 @@ export async function readTargets(
         detail: 'credential helper may prompt the user (interactiveMode: Always)',
       });
     }
-    const server = ctx.cluster === undefined ? undefined : merged.clusters.get(ctx.cluster)?.server;
-    if (server === undefined) continue; // nothing to target
     targets.push({ id: name, context: name, namespace: ctx.namespace ?? 'default', server });
   }
   return { targets, warnings, refusedContexts };

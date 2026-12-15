@@ -71,4 +71,25 @@ describe('readTargets', () => {
     expect(json).not.toMatch(/token/i);
     expect(Object.keys(result.targets[0] ?? {}).sort()).toEqual(['context', 'id', 'namespace', 'server']);
   });
+
+  it('refuses and warns about a context naming a cluster no file defines', async () => {
+    const { targets, refusedContexts, warnings } = await readTargets([fixture('no-cluster.yaml')]);
+    expect(targets).toEqual([]);
+    expect(refusedContexts).toEqual(['orphan']);
+    // Only the no-server warning: the dropped context's helper is never run, so no interactive warning.
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.kind).toBe('no-server');
+    expect(warnings[0]?.context).toBe('orphan');
+    expect(warnings[0]?.detail).toContain('no kubeconfig file defines');
+  });
+
+  it('refuses and warns about a context whose cluster has no server', async () => {
+    const { targets, refusedContexts, warnings } = await readTargets([fixture('no-server.yaml')]);
+    expect(targets).toEqual([]);
+    expect(refusedContexts).toEqual(['serverless']);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.kind).toBe('no-server');
+    expect(warnings[0]?.context).toBe('serverless');
+    expect(warnings[0]?.detail).toContain('has no server');
+  });
 });
