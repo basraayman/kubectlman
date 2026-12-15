@@ -8,7 +8,7 @@ import { issueToken } from '../src/auth.js';
 import { historyDir } from '../src/paths.js';
 import type { Receipt } from '../src/run.js';
 import { createService, type RunDeps } from '../src/service.js';
-import { appendRun, listRuns, MAX_LIST, readRun } from '../src/store.js';
+import { appendRun, listRuns, MAX_KEEP, MAX_LIST, readRun } from '../src/store.js';
 
 const DIRTY = 'hunter2-the-childs-own-bytes';
 
@@ -103,6 +103,18 @@ describe('run history store', () => {
     expect(MAX_LIST).toBe(200);
   });
 
+  it('keeps only the newest MAX_KEEP runs, deleting the rest on write', async () => {
+    const dir = path.join(tmp, 'runs');
+    for (let i = 0; i < MAX_KEEP + 3; i++) {
+      await appendRun(dir, receipt({ command: `kubectl get pods # ${i}` }), new Date(1_700_000_000_000 + i));
+    }
+    const files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
+    expect(files).toHaveLength(MAX_KEEP);
+    const names = files.sort();
+    expect(names[0]!.startsWith(String(1_700_000_000_000 + 3))).toBe(true); // oldest three gone
+    expect(await fs.readdir(dir)).toContain('.gitignore');
+  }, 30_000);
+
   it('refuses an id that names a path', async () => {
     await expect(readRun(tmp, '../token')).rejects.toThrow();
   });
@@ -133,8 +145,8 @@ describe('history routes', () => {
 
   it('requires the bearer', async () => {
     await serve(path.join(tmp, 'runs'));
-    expect((await get('/v1/history', { authorization: 'Bearer wrong' })).statusCode).toBe(401);
-    expect((await app.inject({ method: 'GET', url: '/v1/history', headers: { host: host() } })).statusCode).toBe(401);
+    expect((await get('/v1/runs', { authorization: 'Bearer wrong' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/v1/runs', headers: { host: host() } })).statusCode).toBe(401);
     expect((await get('/v1/runs/1700000000000-deadbeef', { authorization: 'Bearer wrong' })).statusCode).toBe(401);
   });
 
@@ -146,18 +158,18 @@ describe('history routes', () => {
       payload: { text: 'kubectl get pods', vars: {} },
     });
     expect(r.statusCode).toBe(200);
-    const list = await get('/v1/history');
+    const list = await get('/v1/runs');
     const body = list.json() as { runs: { id: string; command: string }[] };
     expect(body.runs).toHaveLength(1);
     expect(list.body).not.toContain('/Users/someone');
     expect(list.body).not.toContain(DIRTY);
     expect((await get(`/v1/runs/${body.runs[0]!.id}`)).statusCode).toBe(200);
     expect((await get('/v1/runs/..%2Ftoken')).statusCode).toBe(404);
-    expect(((await get('/v1/history?limit=1')).json() as { runs: unknown[] }).runs).toHaveLength(1);
+    expect(((await get('/v1/runs?limit=1')).json() as { runs: unknown[] }).runs).toHaveLength(1);
   });
 
   it('answers 503 when no history directory is configured', async () => {
     await serve();
-    expect((await get('/v1/history')).statusCode).toBe(503);
+    expect((await get('/v1/runs')).statusCode).toBe(503);
   });
 });

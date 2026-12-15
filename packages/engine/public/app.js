@@ -203,6 +203,29 @@
     applyView(r.body, false);
   }
 
+  /**
+   * The engine's own marker for a value it did not keep (trace.ts WITHHELD). History stores
+   * commands with credential values replaced by it; sending one back would transmit the word
+   * itself, silently creating something other than what the user meant to repeat. Detected by
+   * the marker, not by guessing which flags carry credentials, so a new credential flag is
+   * covered without a change here. Checked on every change to the line, so retyping the value
+   * lifts the block, and again in send() as the last word.
+   */
+  const MARKER = '[redacted]';
+  function checkUnstored() {
+    const hit = literal.value.includes(MARKER);
+    literal.classList.toggle('unstored-field', hit);
+    $('send').disabled = hit || state.sending;
+    const n = $('unstored');
+    n.hidden = !hit;
+    n.textContent = hit
+      ? 'This command contains ' + MARKER + ': a value that was deliberately not stored in history. '
+        + 'Replace it with the real value before sending; Send is blocked until you do.'
+      : '';
+    return hit;
+  }
+  literal.addEventListener('input', checkUnstored);
+
   let literalTimer = 0;
   function fromLiteral() {
     if (binding) return;
@@ -237,6 +260,7 @@
     literal.value = text;
     binding = false;
     fromLiteral();
+    checkUnstored();
     literal.focus();
   }
 
@@ -399,7 +423,7 @@
    */
   async function loadHistory() {
     const box = $('history');
-    const r = await api('GET', '/v1/history?limit=100');
+    const r = await api('GET', '/v1/runs?limit=100');
     clear(box);
     if (r.status !== 200) {
       box.append(el('p', 'hint', r.status === 503 ? 'History is not enabled on this service.' : 'History: the service answered ' + r.status));
@@ -455,7 +479,7 @@
   /* ------------------------------------------------------------------ sending */
 
   const send = async (approval) => {
-    if (state.sending) return;
+    if (state.sending || checkUnstored()) return;
     state.sending = true;
     $('send').disabled = true;
     setStatus('running…', null);
@@ -464,7 +488,7 @@
     if (approval) body.approval = approval;
     const r = await api('POST', '/v1/run', body);
     state.sending = false;
-    $('send').disabled = false;
+    checkUnstored();
 
     if (r.status === 200) { showReceipt(r.body); loadHistory(); return; }
     if (r.status === 409) { openConfirm(r.body); return; }

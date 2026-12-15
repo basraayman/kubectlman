@@ -429,7 +429,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   });
 
   /** Recent runs, newest first. Summaries only: no env, no PATH, no output. */
-  app.get('/v1/history', async (req, reply) => {
+  app.get('/v1/runs', async (req, reply) => {
     if (opts.historyDir === undefined) return reply.code(503).send({ error: 'history-not-configured' });
     const raw = Number((req.query as { limit?: string }).limit);
     const limit = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_LIST;

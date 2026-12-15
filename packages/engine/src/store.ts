@@ -35,6 +35,8 @@ export type StoredRun = Omit<Receipt, 'display'> & { id: string; at: string };
 /** Hard ceiling on one listing, whatever a caller asks for. */
 export const MAX_LIST = 200;
 export const DEFAULT_LIST = 50;
+/** Runs kept on disk. Older ones are deleted on write; 500 is days of use and a few MB. */
+export const MAX_KEEP = 500;
 
 /** `<UTC millisecond timestamp>-<random>`: sorts by time, and cannot name a path. */
 const ID = /^\d{13}-[0-9a-f]{8}$/;
@@ -58,7 +60,15 @@ export async function appendRun(dir: string, r: Receipt, now: Date = new Date())
   const tmp = `${file}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(stored), { mode: 0o600 });
   await fs.rename(tmp, file);
+  await prune(dir);
   return id;
+}
+
+async function prune(dir: string): Promise<void> {
+  const ids = (await fs.readdir(dir)).filter((f) => f.endsWith('.json') && ID.test(f.slice(0, -5))).sort();
+  for (const f of ids.slice(0, Math.max(0, ids.length - MAX_KEEP))) {
+    await fs.rm(path.join(dir, f), { force: true });
+  }
 }
 
 export async function listRuns(dir: string, limit: number): Promise<RunSummary[]> {
