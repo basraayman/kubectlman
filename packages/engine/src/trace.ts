@@ -162,7 +162,7 @@ function walk(node: unknown, removed: Set<string>, known: boolean): unknown {
   const listItemsKnown = k !== undefined && k !== 'list' && k.endsWith('list');
   const out: Obj = {};
   for (const [key, v] of Object.entries(node)) {
-    if (k === undefined && !known && (key === 'data' || key === 'stringData') && v !== undefined) {
+    if (k === undefined && !known && (key.toLowerCase() === 'data' || key.toLowerCase() === 'stringdata') && v !== undefined) {
       removed.add(key); // a kind-less object cannot be shown not to be a Secret
       continue;
     }
@@ -189,6 +189,15 @@ const isTokenPath = (segs: string[]) =>
  * hidden rather than hiding that it hid something.
  */
 export function redact(path: string, body: unknown): { body: unknown; redacted: string[] } {
+  try {
+    return redactUnsafe(path, body);
+  } catch {
+    // Fail closed, as redactText does: this runs inside an HTTP handler, and `walk` recurses.
+    return { body: WITHHELD, redacted: ['unscannable'] };
+  }
+}
+
+function redactUnsafe(path: string, body: unknown): { body: unknown; redacted: string[] } {
   const removed = new Set<string>();
   const segs = pathSegments(path);
   let out: unknown;
@@ -219,7 +228,15 @@ export function redactHeaders(headers: Record<string, unknown>): { headers: Reco
 
 /* ---------------------------------------------------------------- credential helper */
 
-/** `users[].user.exec.command` from a kubeconfig. Unparseable input yields nothing. */
+/** Args that are only a flag name carry nothing and would be replaced everywhere they occur. */
+const BARE_FLAG = /^--?[A-Za-z][A-Za-z-]*$/;
+
+/**
+ * Strings in a kubeconfig that name the credential helper or identify the account it logs in
+ * to, for removal by exact match: `exec.command`, `exec.args` (AWS and GKE carry account ids
+ * and role ARNs there), `exec.env` values, and the legacy `auth-provider` `cmd-path`/`cmd-args`.
+ * Unparseable input yields nothing.
+ */
 export function credentialHelperPaths(kubeconfigText: string): string[] {
   let doc: unknown;
   try {
@@ -229,15 +246,29 @@ export function credentialHelperPaths(kubeconfigText: string): string[] {
   }
   if (!isObj(doc) || !Array.isArray(doc.users)) return [];
   const out: string[] = [];
+  const add = (v: unknown) => {
+    if (typeof v === 'string' && v.length >= 2 && !BARE_FLAG.test(v)) out.push(v);
+  };
   for (const u of doc.users) {
-    const exec = isObj(u) && isObj(u.user) ? u.user.exec : undefined;
-    if (isObj(exec) && typeof exec.command === 'string' && exec.command !== '') out.push(exec.command);
+    const user = isObj(u) && isObj(u.user) ? u.user : undefined;
+    if (!user) continue;
+    const exec = user.exec;
+    if (isObj(exec)) {
+      add(exec.command);
+      if (Array.isArray(exec.args)) exec.args.forEach(add);
+      if (Array.isArray(exec.env)) for (const e of exec.env) if (isObj(e)) add(e.value);
+    }
+    const cfg = isObj(user['auth-provider']) ? (user['auth-provider'] as Obj).config : undefined;
+    if (isObj(cfg)) {
+      add(cfg['cmd-path']);
+      for (const a of String(cfg['cmd-args'] ?? '').split(/\s+/)) add(a);
+    }
   }
   return out;
 }
 
 const HELPER_SHAPES: readonly RegExp[] = [
-  /(exec: executable )("[^"]*"|\S+)/g,
+  /(exec: executable )("[^"]*"|\S+)()/g,
   /(fork\/exec )([^\n]*?)(: )/g,
   /(exec: )("[^"]*")(: executable file not found)/g,
   /(exec: )([^\s"]+)(: (?:not found|no such file))/g,
@@ -289,7 +320,7 @@ function redactYaml(text: string, removed: Set<string>): string | undefined {
   if (/[{[]{32}/.test(text)) return undefined;
   let docs;
   try {
-    docs = parseAllDocuments(text, { prettyErrors: false, uniqueKeys: false }) // duplicate-key checking is quadratic;
+    docs = parseAllDocuments(text, { prettyErrors: false });
   } catch {
     return undefined;
   }
@@ -299,7 +330,8 @@ function redactYaml(text: string, removed: Set<string>): string | undefined {
     // An alias lets one value appear somewhere the walk treats as harmless. kubectl never emits one.
     let aliased = false;
     visit(d, { Alias() { aliased = true; return visit.BREAK; } });
-    if (aliased) return undefined;
+    // Not `undefined`: that routes to the free-text scrub, which keeps unindented lines, a weaker path.
+    if (aliased) throw new Error('YAML alias: cannot be scanned');
     const v: unknown = d.toJS({ maxAliasCount: 50 });
     if (v === null || v === undefined) continue;
     if (typeof v !== 'object') return undefined; // a bare scalar is prose, not a document
@@ -400,25 +432,28 @@ export type RedactTextOptions = {
  * the credential helper paths from credentialHelperPaths.
  */
 function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextResult {
-  if (input.length > MAX_TEXT_BYTES) {
-    return { text: `[redacted: ${input.length} characters withheld, over the ${MAX_TEXT_BYTES} cap]`, redacted: ['oversize'], withheld: 'oversize' };
-  }
+  // Secret context first: an over-cap stream from a command that reads Secrets must not carry the benign reason.
   if (opts.secretContext && input.length > 0) {
     return { text: '[redacted: output of a command that reads Secrets is not stored]', redacted: ['secret-context'], withheld: 'secret-context' };
   }
+  const bytes = Buffer.byteLength(input, 'utf8');
+  if (bytes > MAX_TEXT_BYTES) {
+    return { text: `[redacted: ${bytes} bytes withheld, over the ${MAX_TEXT_BYTES} byte cap]`, redacted: ['oversize'], withheld: 'oversize' };
+  }
   const removed = new Set<string>();
   let text = input;
-  for (const lit of [...(opts.literals ?? []), os.homedir()]) {
+  // Longest first: a short literal (`aws`) must not break up a longer one that contains it.
+  for (const lit of [...(opts.literals ?? []), os.homedir()].sort((x, y) => y.length - x.length)) {
     if (lit.length >= 2 && text.includes(lit)) {
       text = text.split(lit).join(WITHHELD);
       removed.add('credential-helper');
     }
   }
   for (const re of HELPER_SHAPES) {
-    text = text.replace(re, (_m, a: string, b: string, c: string | undefined) => {
+    text = text.replace(re, (_m, a: string, b: string, c: string) => {
       if (b === WITHHELD || b === `"${WITHHELD}"`) return _m;
       removed.add('credential-helper');
-      return `${a}${WITHHELD}${c ?? ''}`;
+      return `${a}${WITHHELD}${c}`;
     });
   }
   for (const re of HOME_PATHS) {

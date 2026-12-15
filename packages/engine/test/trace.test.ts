@@ -272,3 +272,50 @@ describe('withheld reason', () => {
     expect(r.text).toBe(t);
   });
 });
+
+describe('fix round 3', () => {
+  it('withholds a document with duplicate keys instead of trusting either one', () => {
+    const t = 'kind: Secret\ndata:\n  password: hunter2\nkind: ConfigMap\n';
+    expect(redactText(t).text).not.toContain('hunter2');
+    expect(redactText('kind: ConfigMap\ndata:\n  p: hunter2\nkind: Secret\n').text).not.toContain('hunter2');
+  });
+  it('withholds, rather than downgrades, a document with an alias', () => {
+    const t = 'kind: Secret\npassword: hunter2\ndummy: &a 1\nref: *a\n';
+    const r = redactText(t);
+    expect(r.text).not.toContain('hunter2');
+    expect(r.withheld).toBe('unscannable');
+  });
+  it('reports secret-context before oversize', () => {
+    expect(redactText('x'.repeat(MAX_TEXT_BYTES + 1), { secretContext: true }).withheld).toBe('secret-context');
+  });
+  it('measures the cap in UTF-8 bytes', () => {
+    const r = redactText('\u20ac'.repeat(1_500_000)); // 1.5M code units, 4.5 MB
+    expect(r.withheld).toBe('oversize');
+    expect(r.text).toContain('bytes');
+  });
+  it('redact never throws, even on a body nested past the stack', () => {
+    let deep: unknown = { data: { p: 'SENT' } };
+    for (let i = 0; i < 100_000; i++) deep = { a: deep };
+    const r = redact('/api/v1/x', deep);
+    expect(JSON.stringify(r.body)).not.toContain('SENT');
+    expect(r.redacted).toContain('unscannable');
+  });
+  it('does not inject a match offset into redacted helper errors', () => {
+    expect(redactText('exec: executable /opt/u-9/helper failed').text).toBe('exec: executable [redacted] failed');
+  });
+  it('strips a kind-less Data/STRINGDATA in any case', () => {
+    expect(JSON.stringify(redact('/x', { Data: { password: 'SENT' } }).body)).not.toContain('SENT');
+    expect(JSON.stringify(redact('/x', { STRINGDATA: { password: 'SENT' } }).body)).not.toContain('SENT');
+  });
+  it('collects exec args and env, and auth-provider cmd-path, as account-identifying literals', () => {
+    const kc = stringify({ users: [
+      { name: 'a', user: { exec: { command: 'aws', args: ['--region', 'eks', 'get-token', '--role-arn', 'arn:aws:iam::123456789012:role/x'], env: [{ name: 'P', value: 'acct-prod-77' }] } } },
+      { name: 'b', user: { 'auth-provider': { name: 'gcp', config: { 'cmd-path': '/opt/gcloud/bin/gcloud', 'cmd-args': 'config config-helper' } } } },
+    ] });
+    const l = credentialHelperPaths(kc);
+    expect(l).toEqual(expect.arrayContaining(['arn:aws:iam::123456789012:role/x', 'acct-prod-77', '/opt/gcloud/bin/gcloud']));
+    expect(l).not.toContain('--region');
+    const r = redactText('failed: assume arn:aws:iam::123456789012:role/x for acct-prod-77', { literals: l });
+    expect(r.text).not.toMatch(/123456789012|acct-prod-77/);
+  });
+});

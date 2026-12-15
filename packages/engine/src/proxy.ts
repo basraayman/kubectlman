@@ -132,6 +132,11 @@ export function readPort(child: ChildProcess, literals: readonly string[]): Prom
   });
 }
 
+/** readPort detaches its own listeners when it settles; an unhandled 'error' event would take the process down. */
+export function guardLateErrors(child: ChildProcess): void {
+  child.on('error', () => {});
+}
+
 /** Credential helper commands from the kubeconfig(s) kubectl will read, so they can be removed by exact string. */
 async function helperLiterals(env: NodeJS.ProcessEnv): Promise<string[]> {
   const files = (env.KUBECONFIG ?? '').split(path.delimiter).filter(Boolean);
@@ -156,6 +161,7 @@ export async function startProxySession(target: Target, binary: Binary, env: Nod
     env, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const upstreamPort = await readPort(child, literals);
+  guardLateErrors(child);
   child.stdout!.resume();
   child.stderr!.resume();
 

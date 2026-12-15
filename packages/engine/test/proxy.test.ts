@@ -8,7 +8,7 @@ import type { Binary } from '../src/binaries.js';
 import type { Target } from '../src/kubeconfig.js';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { readPort, startProxySession, type ProxySession } from '../src/proxy.js';
+import { guardLateErrors, readPort, startProxySession, type ProxySession } from '../src/proxy.js';
 
 const target: Target = { id: 't', context: 'ctx', namespace: 'default', server: 'https://example.invalid' };
 const PW = 'aHVudGVyMg==';
@@ -202,5 +202,17 @@ describe('readPort listener cleanup', () => {
     const err = await p.then(() => undefined, (e: Error) => e);
     expect(err!.message).not.toContain('acct-9');
     expect(counts(c)).toEqual([0, 0, 0, 0]);
+  });
+});
+
+describe('late child errors', () => {
+  it('a child error after the port was read does not throw as an unhandled event', async () => {
+    const c = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true }) as unknown as ChildProcess;
+    const p = readPort(c, []);
+    c.stdout!.emit('data', Buffer.from('Starting to serve on 127.0.0.1:1\n'));
+    await p;
+    expect(() => c.emit('error', new Error('late'))).toThrow(); // readPort alone leaves it unhandled
+    guardLateErrors(c);
+    expect(() => c.emit('error', new Error('late'))).not.toThrow();
   });
 });
