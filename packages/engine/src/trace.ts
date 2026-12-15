@@ -1,0 +1,387 @@
+/**
+ * What the app is allowed to remember. Every byte of command output and every wire body passes
+ * through here before it is stored, shown to an LLM, or written to a trace file.
+ *
+ * The design rule is: redact a whole region whose contents are untrusted, never recognise a
+ * secret by what it looks like. A Secret is therefore reduced to an ALLOWLIST of fields (name,
+ * namespace, type, labels, ...); everything else is dropped, whatever it is called. `data`,
+ * `stringData`, `.dockerconfigjson`, `tls.key`, a key a user invented, the last-applied
+ * annotation that carries a second copy of the data, and fields no one has thought of yet all
+ * go the same way, because none of them is on the list.
+ *
+ * Two entry points:
+ *
+ *   redact      a parsed wire body (the proxy's view), keyed by request path
+ *   redactText  a raw byte stream, stdout or stderr (the runner's view)
+ *
+ * The text path FAILS CLOSED. It can be handed truncated documents, diffs, klog output with a
+ * response body inline, binary, or something enormous. "Cannot parse this" means "withhold it".
+ * The only way text survives untouched is by parsing as a document with nothing to remove, or by
+ * showing no structure at all (prose, such as an error message).
+ *
+ * Pattern matching is used in exactly these places, and they are backstops, not the rule:
+ *   - the shape of exec-credential-plugin errors (the helper path is also replaced by exact
+ *     string when the caller supplies it: see credentialHelperPaths);
+ *   - PEM blocks and long base64-looking tokens in text that did not parse. This cannot catch a
+ *     short secret in unstructured prose (`the password is hunter2`), or a long one that is all
+ *     lowercase or all digits.
+ */
+
+import { parse as parseYaml, parseAllDocuments, stringify as stringifyYaml } from 'yaml';
+
+export const WITHHELD = '[redacted]';
+
+/** Above this a text stream is withheld outright rather than scanned. */
+export const MAX_TEXT_BYTES = 4 * 1024 * 1024;
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/* ---------------------------------------------------------------- structured bodies */
+
+const SECRET_TOP = new Set(['apiVersion', 'kind', 'type', 'immutable']);
+const SECRET_META = new Set([
+  'name', 'namespace', 'uid', 'resourceVersion', 'creationTimestamp', 'deletionTimestamp', 'generation', 'labels',
+]);
+const LIST_META = new Set(['resourceVersion', 'continue', 'remainingItemCount']);
+
+/** The `kind` of an object, matched case-insensitively because Go's decoder is. */
+function kindOf(o: Obj): string | undefined {
+  for (const [k, v] of Object.entries(o)) if (k.toLowerCase() === 'kind' && typeof v === 'string') return v.trim();
+  return undefined;
+}
+
+function keepOnly(o: Obj, allowed: ReadonlySet<string>, removed: Set<string>, prefix = ''): Obj {
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (allowed.has(k) && (typeof v !== 'object' || v === null || k === 'labels')) out[k] = v;
+    else removed.add(prefix + k);
+  }
+  return out;
+}
+
+function secretView(o: Obj, removed: Set<string>): Obj {
+  const out = keepOnly(o, new Set([...SECRET_TOP, 'metadata']), removed);
+  if (isObj(o.metadata)) out.metadata = keepOnly(o.metadata, SECRET_META, removed, 'metadata.');
+  else if ('metadata' in o) removed.add('metadata');
+  return out;
+}
+
+function secretList(o: Obj, removed: Set<string>): Obj {
+  const out = keepOnly(o, new Set(['apiVersion', 'kind', 'metadata', 'items']), removed);
+  if (isObj(o.metadata)) out.metadata = keepOnly(o.metadata, LIST_META, removed, 'metadata.');
+  if (Array.isArray(o.items)) out.items = o.items.map((i) => forceSecret(i, removed));
+  return out;
+}
+
+/** Treat `node` as Secret content regardless of what it says it is. */
+function forceSecret(node: unknown, removed: Set<string>): unknown {
+  if (Array.isArray(node)) {
+    removed.add('body');
+    return node.map((n) => forceSecret(n, removed));
+  }
+  if (!isObj(node)) {
+    if (node !== null && node !== undefined && node !== '') removed.add('body');
+    return node === null || node === undefined ? node : WITHHELD;
+  }
+  if (kindOf(node)?.toLowerCase() === 'status') return walk(node, removed, false);
+  if (Array.isArray(node.items)) return secretList(node, removed);
+  if (typeof node.type === 'string' && isObj(node.object) && Object.keys(node).length <= 2) {
+    return { type: node.type, object: forceSecret(node.object, removed) }; // watch event
+  }
+  return secretView(node, removed);
+}
+
+const JSONISH = /[{[]\s*"/;
+const SECRET_KIND_TEXT = /kind["']?\s*[:=]\s*["']?[A-Za-z]*secret/i;
+
+function walkString(s: string, removed: Set<string>): string {
+  if (JSONISH.test(s)) {
+    const before = removed.size;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(s);
+    } catch {
+      removed.add('embedded-json');
+      return WITHHELD; // looks like structure, will not parse: cannot be shown to be safe
+    }
+    const walked = walk(parsed, removed, false);
+    if (removed.size === before) return s;
+    return JSON.stringify(walked);
+  }
+  if (SECRET_KIND_TEXT.test(s)) {
+    removed.add('embedded-secret');
+    return WITHHELD;
+  }
+  return s;
+}
+
+/**
+ * @param known true when a parent list has already said what these items are, which is what
+ *   lets a ConfigMapList's kind-less items keep their data while a bare kind-less object loses it.
+ */
+function walk(node: unknown, removed: Set<string>, known: boolean): unknown {
+  if (typeof node === 'string') return walkString(node, removed);
+  if (Array.isArray(node)) return node.map((n) => walk(n, removed, known));
+  if (!isObj(node)) return node;
+
+  const kind = kindOf(node);
+  const k = kind?.toLowerCase();
+  if (k !== undefined) {
+    if (k.includes('secret')) return k.endsWith('list') ? secretList(node, removed) : secretView(node, removed);
+    if (k === 'tokenrequest' || k === 'tokenreview') {
+      const out = keepOnly(node, new Set(['apiVersion', 'kind', 'metadata']), removed);
+      if (isObj(node.metadata)) out.metadata = keepOnly(node.metadata, new Set(['name', 'namespace']), removed, 'metadata.');
+      return out;
+    }
+  }
+  const listItemsKnown = k !== undefined && k.endsWith('list');
+  const out: Obj = {};
+  for (const [key, v] of Object.entries(node)) {
+    if (k === undefined && !known && (key === 'data' || key === 'stringData') && v !== undefined) {
+      removed.add(key); // a kind-less object cannot be shown not to be a Secret
+      continue;
+    }
+    if (k === 'config' && key === 'users' && Array.isArray(v)) {
+      removed.add('users[].user');
+      out[key] = v.map((u) => (isObj(u) ? { name: u.name } : WITHHELD));
+      continue;
+    }
+    out[key] = walk(v, removed, key === 'items' ? listItemsKnown : k !== undefined);
+  }
+  return out;
+}
+
+/** Resource segments that make everything beneath them untrusted, whatever the body claims. */
+function pathSegments(path: string): string[] {
+  return path.split('?')[0]!.split('#')[0]!.toLowerCase().split('/').filter(Boolean);
+}
+const isSecretPath = (segs: string[]) => segs.some((s) => s === 'secrets' || s.includes('secret'));
+const isTokenPath = (segs: string[]) =>
+  segs.includes('token') || segs.includes('tokenreviews') || segs.includes('tokenrequests') || segs.includes('authentication.k8s.io');
+
+/**
+ * Redact a parsed wire body. `redacted` names what was removed, so the receipt can say what was
+ * hidden rather than hiding that it hid something.
+ */
+export function redact(path: string, body: unknown): { body: unknown; redacted: string[] } {
+  const removed = new Set<string>();
+  const segs = pathSegments(path);
+  let out: unknown;
+  if (isTokenPath(segs) && body !== undefined && body !== null) {
+    removed.add('body');
+    out = WITHHELD;
+  } else if (isSecretPath(segs)) {
+    out = forceSecret(body, removed);
+  } else {
+    out = walk(body, removed, false);
+  }
+  return { body: out, redacted: [...removed].sort() };
+}
+
+const HEADER_ALLOW = new Set(['accept', 'content-type', 'content-length', 'user-agent']);
+
+/** Allowlist, not denylist: a header nobody anticipated is dropped. */
+export function redactHeaders(headers: Record<string, unknown>): { headers: Record<string, string>; redacted: string[] } {
+  const out: Record<string, string> = {};
+  const removed: string[] = [];
+  for (const [name, v] of Object.entries(headers)) {
+    const n = name.toLowerCase();
+    if (HEADER_ALLOW.has(n) && typeof v === 'string') out[n] = v;
+    else removed.push(n);
+  }
+  return { headers: out, redacted: removed.sort() };
+}
+
+/* ---------------------------------------------------------------- credential helper */
+
+/** `users[].user.exec.command` from a kubeconfig. Unparseable input yields nothing. */
+export function credentialHelperPaths(kubeconfigText: string): string[] {
+  let doc: unknown;
+  try {
+    doc = parseYaml(kubeconfigText);
+  } catch {
+    return [];
+  }
+  if (!isObj(doc) || !Array.isArray(doc.users)) return [];
+  const out: string[] = [];
+  for (const u of doc.users) {
+    const exec = isObj(u) && isObj(u.user) ? u.user.exec : undefined;
+    if (isObj(exec) && typeof exec.command === 'string' && exec.command !== '') out.push(exec.command);
+  }
+  return out;
+}
+
+const HELPER_SHAPES: readonly RegExp[] = [
+  /(exec: executable )("[^"]*"|\S+)/g,
+  /(fork\/exec )([^\n]*?)(: )/g,
+  /(exec: )("[^"]*")(: executable file not found)/g,
+];
+
+/* ---------------------------------------------------------------- text */
+
+const PEM = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g;
+const OPAQUE = /[A-Za-z0-9+/_=-]{32,}/g;
+
+function isOpaque(tok: string): boolean {
+  return /[a-z]/.test(tok) && /[A-Z]/.test(tok) && /[0-9]/.test(tok);
+}
+
+function parseJsonLines(text: string): unknown[] | undefined {
+  const lines = text.split('\n').filter((l) => l.trim() !== '');
+  if (lines.length < 2) return undefined;
+  const out: unknown[] = [];
+  for (const l of lines) {
+    try {
+      out.push(JSON.parse(l));
+    } catch {
+      return undefined;
+    }
+  }
+  return out;
+}
+
+function redactJson(text: string, removed: Set<string>): string | undefined {
+  const t = text.trim();
+  if (!/^[{[]/.test(t)) return undefined;
+  try {
+    return JSON.stringify(walk(JSON.parse(t), removed, false), null, 2) + '\n';
+  } catch {
+    /* fall through to JSON lines */
+  }
+  const lines = parseJsonLines(t);
+  return lines && lines.map((l) => JSON.stringify(walk(l, removed, false))).join('\n') + '\n';
+}
+
+function redactYaml(text: string, removed: Set<string>): string | undefined {
+  let docs;
+  try {
+    docs = parseAllDocuments(text, { prettyErrors: false });
+  } catch {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const d of docs) {
+    if (d.errors.length > 0 || d.warnings.length > 0) return undefined;
+    const v: unknown = d.toJS({ maxAliasCount: 50 });
+    if (v === null || v === undefined) continue;
+    if (typeof v !== 'object') return undefined; // a bare scalar is prose, not a document
+    // A kind-less map cannot be shown not to be a fragment of a Secret (a tail cut off a stream).
+    if (isObj(v) && kindOf(v) === undefined) return undefined;
+    parts.push(stringifyYaml(walk(v, removed, false)));
+  }
+  return parts.length === 0 ? undefined : parts.join('---\n');
+}
+
+const STRUCTURE_AT = /\{|\[\s*["{]/;
+const KEY_LINE = /^[+-]?\s*(?:-\s+)?(?:"[^"]*"|'[^']*'|[\w.\-/]+)\s*:(?:\s|$)/;
+
+/** Free text: scrub what looks like structure, leave prose. Used only when nothing parsed. */
+function scrubFreeText(text: string, removed: Set<string>): string {
+  const out: string[] = [];
+  let withheld = false;
+  const push = (line: string, w: boolean) => {
+    if (w) {
+      if (!withheld) out.push('[redacted: unparsed structure]');
+      withheld = true;
+    } else {
+      out.push(line);
+      withheld = false;
+    }
+  };
+  for (let line of text.split('\n')) {
+    const at = line.search(STRUCTURE_AT);
+    if (at >= 0) {
+      const tail = line.slice(at).trimEnd();
+      let replacement: string;
+      try {
+        replacement = JSON.stringify(walk(JSON.parse(tail), removed, false));
+      } catch {
+        replacement = '[redacted: unparsed structure]';
+        removed.add('line');
+      }
+      line = line.slice(0, at) + replacement;
+    }
+    const indented = /^[+-]|^\s/.test(line);
+    const structural = indented && (KEY_LINE.test(line) || /^\s+(?:-\s+\S|["{}[\]])/.test(line));
+    if (structural) removed.add('line');
+    push(line, structural);
+  }
+  return out.join('\n').replace(OPAQUE, (m) => {
+    if (!isOpaque(m)) return m;
+    removed.add('token');
+    return WITHHELD;
+  });
+}
+
+const DIFF_HEAD = /^(?:diff |--- |\+\+\+ |index |new file|deleted file|similarity|rename |old mode|new mode)/;
+const KIND_IN_HEADER = /(?:^|\.)v\d+(?:(?:alpha|beta)\d+)?\.([A-Z][A-Za-z0-9]*)\./;
+
+function redactDiff(text: string, removed: Set<string>): string | undefined {
+  const lines = text.split('\n');
+  if (!lines.some((l) => /^@@ /.test(l) || /^diff /.test(l))) return undefined;
+  const sections: string[][] = [[]];
+  for (const l of lines) {
+    if (l.startsWith('diff ') && sections[sections.length - 1]!.length > 0) sections.push([]);
+    sections[sections.length - 1]!.push(l);
+  }
+  return sections
+    .map((sec) => {
+      let h = 0;
+      while (h < sec.length && DIFF_HEAD.test(sec[h]!)) h++;
+      const head = sec.slice(0, h);
+      const body = sec.slice(h);
+      if (body.every((l) => l === '')) return sec.join('\n');
+      // kubectl names the files <group>.<version>.<Kind>.<namespace>.<name> under LIVE-*/MERGED-*.
+      const m = /\/(?:LIVE|MERGED)-[^/\s]*\/(\S+)/.exec(head[0] ?? '');
+      const kind = m ? KIND_IN_HEADER.exec(m[1]!)?.[1] : undefined;
+      const safe = kind !== undefined && !/secret/i.test(sec.join('\n'));
+      if (safe) return sec.join('\n');
+      removed.add('diff');
+      return [...head, '[redacted: diff body withheld, it may contain Secret values]', ''].join('\n');
+    })
+    .join('\n');
+}
+
+/**
+ * Redact a raw output stream. `literals` are exact strings to remove wherever they occur: pass
+ * the credential helper paths from credentialHelperPaths.
+ */
+function redactTextUnsafe(input: string, opts: { literals?: readonly string[] }): { text: string; redacted: string[] } {
+  if (input.length > MAX_TEXT_BYTES) {
+    return { text: `[redacted: ${input.length} characters withheld, over the ${MAX_TEXT_BYTES} cap]`, redacted: ['oversize'] };
+  }
+  const removed = new Set<string>();
+  let text = input;
+  for (const lit of opts.literals ?? []) {
+    if (lit.length >= 2 && text.includes(lit)) {
+      text = text.split(lit).join(WITHHELD);
+      removed.add('credential-helper');
+    }
+  }
+  for (const re of HELPER_SHAPES) {
+    text = text.replace(re, (_m, a: string, b: string, c: string | undefined) => {
+      if (b === WITHHELD || b === `"${WITHHELD}"`) return _m;
+      removed.add('credential-helper');
+      return `${a}${WITHHELD}${c ?? ''}`;
+    });
+  }
+  text = text.replace(PEM, () => {
+    removed.add('pem');
+    return WITHHELD;
+  });
+
+  const structured = redactJson(text, removed) ?? redactDiff(text, removed) ?? redactYaml(text, removed);
+  if (structured === undefined) return { text: scrubFreeText(text, removed), redacted: [...removed].sort() };
+  // A document we did not change keeps its original bytes; re-serialising is only for output we altered.
+  return { text: removed.size === 0 ? text : structured, redacted: [...removed].sort() };
+}
+
+/** Fail closed: any exception while scanning withholds the whole stream. */
+export function redactText(input: string, opts: { literals?: readonly string[] } = {}): { text: string; redacted: string[] } {
+  try {
+    return redactTextUnsafe(input, opts);
+  } catch {
+    return { text: '[redacted: output could not be scanned and was withheld]', redacted: ['unscannable'] };
+  }
+}

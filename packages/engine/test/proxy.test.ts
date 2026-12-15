@@ -1,0 +1,167 @@
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Binary } from '../src/binaries.js';
+import type { Target } from '../src/kubeconfig.js';
+import { startProxySession, type ProxySession } from '../src/proxy.js';
+
+const target: Target = { id: 't', context: 'ctx', namespace: 'default', server: 'https://example.invalid' };
+const PW = 'aHVudGVyMg==';
+
+let upstream: http.Server;
+let upstreamPort: number;
+let seen: http.IncomingMessage[];
+let dir: string;
+let session: ProxySession | undefined;
+let upgraded: { destroy(): unknown }[];
+
+async function fakeKubectl(script: string): Promise<Binary> {
+  const p = path.join(dir, 'kubectl');
+  await fs.writeFile(p, script, { mode: 0o755 });
+  return { path: p, version: 'v0', managed: false };
+}
+const okBinary = () => fakeKubectl('#!/bin/sh\necho "Starting to serve on 127.0.0.1:$STUB_PORT"\nexec sleep 600\n');
+const start = async () => (session = await startProxySession(target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }));
+
+function get(port: number, p: string, opts: http.RequestOptions = {}, body?: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: p, method: body ? 'POST' : 'GET', ...opts }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString() }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'proxytest-'));
+  seen = [];
+  upgraded = [];
+  upstream = http.createServer((req, res) => {
+    seen.push(req);
+    if (req.url?.startsWith('/slow')) return void setTimeout(() => res.end('{}'), 60);
+    if (req.url?.includes('/secrets')) {
+      res.setHeader('content-type', 'application/json');
+      return void res.end(JSON.stringify({ kind: 'Secret', metadata: { name: 'y' }, data: { password: PW } }));
+    }
+    if (req.url === '/notfound') { res.statusCode = 404; return void res.end('{"kind":"Status"}'); }
+    if (req.url === '/text') return void res.end('plain text ' + PW);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ path: req.url }));
+  });
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  upstreamPort = (upstream.address() as net.AddressInfo).port;
+});
+afterEach(async () => {
+  await session?.stop();
+  session = undefined;
+  for (const u of upgraded) u.destroy();
+  upstream.closeAllConnections();
+  await new Promise((r) => upstream.close(r));
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+describe('startProxySession', () => {
+  it('forwards a request to the upstream and records one call with a real status and duration', async () => {
+    const s = await start();
+    const r = await get(s.capturePort, '/slow');
+    expect(r.status).toBe(200);
+    const [c] = s.calls();
+    expect(s.calls()).toHaveLength(1);
+    expect(c).toMatchObject({ verb: 'GET', path: '/slow', status: 200, responseBody: {} });
+    expect(c!.ms).toBeGreaterThanOrEqual(50);
+    await get(s.capturePort, '/notfound');
+    expect(s.calls().find((x) => x.path === '/notfound')?.status).toBe(404);
+  });
+
+  it('correlates concurrent requests independently', async () => {
+    const s = await start();
+    await Promise.all(['/api/v1/namespaces', '/api/v1/nodes', '/version'].map((p) => get(s.capturePort, p)));
+    const calls = s.calls();
+    expect(calls.map((c) => c.path).sort()).toEqual(['/api/v1/namespaces', '/api/v1/nodes', '/version']);
+    expect(new Set(calls.map((c) => c.id)).size).toBe(3);
+    for (const c of calls) expect(c.responseBody).toEqual({ path: c.path });
+  });
+
+  it('redacts a Secret response before it is recorded, but still delivers it to the client', async () => {
+    const s = await start();
+    const r = await get(s.capturePort, '/api/v1/namespaces/x/secrets/y');
+    expect(r.body).toContain(PW);
+    const [c] = s.calls();
+    expect(JSON.stringify(c)).not.toContain(PW);
+    expect(c!.redacted).toContain('data');
+  });
+
+  it('redacts a Secret request body', async () => {
+    const s = await start();
+    await get(s.capturePort, '/api/v1/namespaces/x/secrets', { headers: { 'content-type': 'application/json' } }, JSON.stringify({ kind: 'Secret', data: { p: PW } }));
+    expect(JSON.stringify(s.calls())).not.toContain(PW);
+  });
+
+  it('withholds a body it cannot parse rather than recording it', async () => {
+    const s = await start();
+    await get(s.capturePort, '/text');
+    const [c] = s.calls();
+    expect(JSON.stringify(c)).not.toContain(PW);
+    expect(c!.redacted).toContain('body');
+  });
+
+  it('does not forward credential or impersonation headers upstream', async () => {
+    const s = await start();
+    await get(s.capturePort, '/version', { headers: { Authorization: 'Bearer t', 'Impersonate-User': 'root', Cookie: 'c', Accept: 'application/json' } });
+    const h = seen[0]!.headers;
+    expect(h.authorization).toBeUndefined();
+    expect(h['impersonate-user']).toBeUndefined();
+    expect(h.cookie).toBeUndefined();
+    expect(h.accept).toBe('application/json');
+  });
+
+  it('writes a generated kubeconfig containing no credentials', async () => {
+    const s = await start();
+    const text = await fs.readFile(s.kubeconfigPath, 'utf8');
+    expect(text).toContain(`http://127.0.0.1:${s.capturePort}`);
+    expect(text).not.toMatch(/token|client-key|exec|password/);
+    expect((await fs.stat(s.kubeconfigPath)).mode & 0o077).toBe(0);
+  });
+
+  it('binds the capture listener to 127.0.0.1 only', async () => {
+    const s = await start();
+    const others = Object.values(os.networkInterfaces()).flat().filter((i) => i && !i.internal && i.family === 'IPv4');
+    for (const i of others) {
+      await expect(new Promise((res, rej) => {
+        const sock = net.connect({ host: i!.address, port: s.capturePort }, () => { sock.destroy(); res('connected'); });
+        sock.on('error', rej);
+      })).rejects.toBeDefined();
+    }
+    await expect(get(s.capturePort, '/version')).resolves.toBeDefined();
+  });
+
+  it('pipes an upgrade request through to the upstream', async () => {
+    upstream.on('upgrade', (req, sock) => {
+      upgraded.push(sock);
+      sock.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: SPDY/3.1\r\n\r\n');
+      sock.on('data', (d) => sock.write(d));
+    });
+    const s = await start();
+    const echoed = await new Promise<string>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: s.capturePort, path: '/api/v1/namespaces/x/pods/p/exec', headers: { Connection: 'Upgrade', Upgrade: 'SPDY/3.1' } });
+      req.on('upgrade', (_res, sock) => { sock.write('ping'); sock.on('data', (d) => { sock.destroy(); resolve(d.toString()); }); });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(echoed).toBe('ping');
+    expect(s.calls().find((c) => c.path.endsWith('/exec'))?.status).toBe(101);
+  });
+
+  it('rejects when kubectl proxy exits without announcing a port, and does not echo its stderr unredacted', async () => {
+    const bin = await fakeKubectl('#!/bin/sh\necho "exec: executable /Users/jane.doe/helper failed" >&2\nexit 3\n');
+    const err = await startProxySession(target, bin, {}).then(() => undefined, (e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).not.toContain('jane.doe');
+  });
+});

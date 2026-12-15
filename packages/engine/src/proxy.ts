@@ -1,0 +1,233 @@
+/**
+ * The proxy chain: kubectl talks to a loopback listener we own, which forwards to
+ * `kubectl proxy`, which holds the credentials.
+ *
+ *   kubectl --kubeconfig <generated> ──► layer B (this file, records) ──► layer A (kubectl proxy) ──► cluster
+ *
+ * The generated kubeconfig has no credentials at all: they stay where kubectl keeps them, in the
+ * user's own kubeconfig, read only by layer A. Layer B records a WireCall per exchange, with each
+ * body passed through `redact` first. What the client receives is never altered; only what is
+ * remembered is.
+ *
+ * Bodies are recorded only if they are complete JSON under the size cap. Anything else (text
+ * logs, a body cut off by the cap, a stream that does not parse) is withheld: the call is still
+ * recorded, with the body replaced by a marker and `redacted` naming `body`. The query string is
+ * not recorded, because it can carry field selectors and continue tokens.
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import type { Duplex } from 'node:stream';
+import os from 'node:os';
+import path from 'node:path';
+import { stringify } from 'yaml';
+import type { Binary } from './binaries.js';
+import type { Target } from './kubeconfig.js';
+import { redact, redactText } from './trace.js';
+
+export { redact } from './trace.js';
+
+export type WireCall = {
+  id: string; verb: string; path: string; status: number; ms: number;
+  requestBody?: unknown; responseBody?: unknown; redacted: string[];
+};
+export type ProxySession = {
+  capturePort: number;
+  kubeconfigPath: string;
+  calls(): WireCall[];
+  stop(): Promise<void>;
+};
+
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const PORT_TIMEOUT_MS = 15_000;
+const BODY_WITHHELD = '[withheld: body was not complete JSON within the size cap]';
+
+/** Never passed upstream: layer A owns the credentials, and a caller must not be able to add or swap any. */
+const STRIPPED_REQUEST = /^(authorization|proxy-authorization|cookie|impersonate-.*|x-remote-.*)$/i;
+const HOP = new Set(['host', 'accept-encoding']);
+
+class Capture {
+  private chunks: Buffer[] = [];
+  private size = 0;
+  overflow = false;
+  push(c: Buffer): void {
+    if (this.overflow) return;
+    this.size += c.length;
+    if (this.size > MAX_BODY_BYTES) { this.overflow = true; this.chunks = []; return; }
+    this.chunks.push(c);
+  }
+  /** `undefined` means there was no body to record. */
+  record(urlPath: string): { body?: unknown; redacted: string[] } {
+    if (this.size === 0) return { redacted: [] };
+    if (this.overflow) return { body: BODY_WITHHELD, redacted: ['body'] };
+    const parsed = parseJsonBody(Buffer.concat(this.chunks).toString('utf8'));
+    if (parsed === undefined) return { body: BODY_WITHHELD, redacted: ['body'] };
+    const r = redact(urlPath, parsed.value);
+    return { body: r.body, redacted: r.redacted };
+  }
+}
+
+/** One JSON document, or a stream of them one per line (a watch). Anything else is not recorded. */
+function parseJsonBody(text: string): { value: unknown } | undefined {
+  try {
+    return { value: JSON.parse(text) };
+  } catch {
+    const lines = text.split('\n').filter((l) => l.trim() !== '');
+    if (lines.length < 2) return undefined;
+    try {
+      return { value: lines.map((l) => JSON.parse(l) as unknown) };
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+function forwardHeaders(h: http.IncomingHttpHeaders, upstreamPort: number): http.OutgoingHttpHeaders {
+  const out: http.OutgoingHttpHeaders = {};
+  for (const [k, v] of Object.entries(h)) if (!STRIPPED_REQUEST.test(k) && !HOP.has(k.toLowerCase())) out[k] = v;
+  out.host = `127.0.0.1:${upstreamPort}`;
+  return out;
+}
+
+/** Resolves with the port `kubectl proxy` chose, read from its "Starting to serve on" line. */
+function readPort(child: ChildProcess): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let out = '';
+    let err = '';
+    const fail = (why: string) => {
+      child.kill();
+      // stderr from a credential plugin can name the helper; it must not travel in an Error.
+      reject(new Error(`kubectl proxy ${why}: ${redactText(err).text.trim().slice(0, 500)}`));
+    };
+    const timer = setTimeout(() => fail('did not report a port in time'), PORT_TIMEOUT_MS);
+    child.stdout!.on('data', (d: Buffer) => {
+      out += d.toString();
+      const m = /Starting to serve on 127\.0\.0\.1:(\d+)/.exec(out);
+      if (m) { clearTimeout(timer); resolve(Number(m[1])); }
+    });
+    child.stderr!.on('data', (d: Buffer) => { err += d.toString(); });
+    child.on('error', (e) => { clearTimeout(timer); fail(`failed to start (${e.message})`); });
+    child.on('exit', (code) => { clearTimeout(timer); fail(`exited with code ${code} before reporting a port`); });
+  });
+}
+
+export async function startProxySession(target: Target, binary: Binary, env: NodeJS.ProcessEnv): Promise<ProxySession> {
+  // Layer A. `--reject-paths=` (empty) is a deliberate relaxation of kubectl proxy's default
+  // reject list (which blocks exec/attach/portforward style paths) so that streaming verbs can
+  // work in milestone 4 (see the milestone-1 plan, Task 7). It is safe only because the listener
+  // is loopback and is fronted by layer B, which is the only thing that ever connects to it.
+  const child = spawn(binary.path, ['proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0', '--reject-paths='], {
+    env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const upstreamPort = await readPort(child);
+  child.stdout!.resume();
+  child.stderr!.resume();
+
+  const recorded: WireCall[] = [];
+  const sockets = new Set<Duplex>();
+
+  const server = http.createServer((req, res) => {
+    const id = crypto.randomUUID();
+    const started = performance.now();
+    const urlPath = (req.url ?? '/').split('?')[0]!;
+    const reqCap = new Capture();
+    const resCap = new Capture();
+    let status = 0;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      const rq = reqCap.record(urlPath);
+      const rs = resCap.record(urlPath);
+      const call: WireCall = { id, verb: req.method ?? 'GET', path: urlPath, status, ms: Math.round(performance.now() - started),
+        redacted: [...new Set([...rq.redacted, ...rs.redacted])].sort() };
+      if (rq.body !== undefined) call.requestBody = rq.body;
+      if (rs.body !== undefined) call.responseBody = rs.body;
+      recorded.push(call);
+    };
+    const up = http.request({ host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers: forwardHeaders(req.headers, upstreamPort) }, (ures) => {
+      status = ures.statusCode ?? 0;
+      res.writeHead(status, ures.headers);
+      ures.on('data', (c: Buffer) => resCap.push(c));
+      ures.on('end', finish);
+      ures.on('aborted', finish);
+      ures.pipe(res);
+    });
+    up.on('error', () => {
+      status ||= 502;
+      if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
+      res.end('upstream unavailable');
+      finish();
+    });
+    res.on('close', finish);
+    req.on('data', (c: Buffer) => reqCap.push(c));
+    req.pipe(up);
+  });
+
+  server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+
+  // Upgrade (exec, attach, port-forward, and anything else that switches protocol): replay the
+  // request head with credentials stripped, then pipe the two sockets. Bodies are not recorded.
+  server.on('upgrade', (req, client, head) => {
+    const id = crypto.randomUUID();
+    const started = performance.now();
+    const upstream = net.connect(upstreamPort, '127.0.0.1');
+    let status = 0;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      recorded.push({ id, verb: req.method ?? 'GET', path: (req.url ?? '/').split('?')[0]!, status,
+        ms: Math.round(performance.now() - started), redacted: [] });
+    };
+    const headers = forwardHeaders(req.headers, upstreamPort);
+    const lines = [`${req.method} ${req.url} HTTP/1.1`];
+    for (const [k, v] of Object.entries(headers)) for (const x of Array.isArray(v) ? v : [String(v)]) lines.push(`${k}: ${x}`);
+    upstream.write(lines.join('\r\n') + '\r\n\r\n');
+    if (head.length > 0) upstream.write(head);
+    upstream.once('data', (first: Buffer) => {
+      status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(first.toString('latin1', 0, 32))?.[1] ?? 0);
+      finish();
+      client.write(first);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    for (const s of [client, upstream]) {
+      sockets.add(s);
+      s.on('close', () => { sockets.delete(s); finish(); (s === client ? upstream : client).destroy(); });
+      s.on('error', () => s.destroy());
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const capturePort = (server.address() as net.AddressInfo).port;
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-capture-'));
+  const kubeconfigPath = path.join(dir, 'kubeconfig');
+  // No credentials by construction: the user entry is empty, and nothing here reads the real kubeconfig.
+  await fs.writeFile(kubeconfigPath, stringify({
+    apiVersion: 'v1', kind: 'Config', 'current-context': 'capture',
+    clusters: [{ name: 'capture', cluster: { server: `http://127.0.0.1:${capturePort}` } }],
+    users: [{ name: 'capture', user: {} }],
+    contexts: [{ name: 'capture', context: { cluster: 'capture', user: 'capture', namespace: target.namespace } }],
+  }), { mode: 0o600 });
+
+  return {
+    capturePort,
+    kubeconfigPath,
+    calls: () => recorded.slice(),
+    async stop() {
+      child.kill();
+      for (const s of sockets) s.destroy();
+      await new Promise<void>((r) => server.close(() => r()));
+      await fs.rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
