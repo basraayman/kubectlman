@@ -28,6 +28,14 @@ export type Binary = {
    * binaries discovered on PATH, which we never verified.
    */
   sha256?: string;
+  /**
+   * Signature state recorded at install time. 'unavailable' means only the
+   * checksum was verified: it comes from the same origin as the binary, so it
+   * detects corruption but not a compromised origin. Absent for PATH binaries.
+   * Anything that displays a managed binary must not present 'unavailable' as
+   * full verification.
+   */
+  signature?: 'ok' | 'unavailable' | 'failed';
 };
 
 export type LoginShellResult = { shell: string; path: string };

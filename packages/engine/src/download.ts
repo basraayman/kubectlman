@@ -3,13 +3,28 @@ import path from 'node:path';
 import type { Binary } from './binaries.js';
 import { parseSha256, sha256Hex, type Verifier } from './verify.js';
 
-export type FetchLike = (url: string) => Promise<{ ok: boolean; status: number; bytes(): Promise<Buffer> }>;
+export type FetchLike = (url: string) => Promise<{
+  ok: boolean;
+  status: number;
+  bytes(): Promise<Buffer>;
+  /** Preferred when present: lets the size cap abort before the whole body is read. */
+  stream?(): AsyncIterable<Uint8Array>;
+}>;
+
+/** Real kubectl is ~60 MB; this leaves headroom while bounding memory and disk. */
+export const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
+const MAX_SMALL_BYTES = 4096;
 
 const RELEASE_BASE = 'https://dl.k8s.io/release';
 
 export const defaultFetch: FetchLike = async (url) => {
   const res = await fetch(url, { redirect: 'follow' });
-  return { ok: res.ok, status: res.status, bytes: async () => Buffer.from(await res.arrayBuffer()) };
+  return {
+    ok: res.ok,
+    status: res.status,
+    bytes: async () => Buffer.from(await res.arrayBuffer()),
+    ...(res.body ? { stream: () => res.body as unknown as AsyncIterable<Uint8Array> } : {}),
+  };
 };
 
 const OS_NAMES: Partial<Record<NodeJS.Platform, string>> = {
@@ -17,10 +32,23 @@ const OS_NAMES: Partial<Record<NodeJS.Platform, string>> = {
 };
 const ARCH_NAMES: Partial<Record<NodeJS.Architecture, string>> = { x64: 'amd64', arm64: 'arm64' };
 
-async function get(fetchLike: FetchLike, url: string): Promise<Buffer> {
+async function get(fetchLike: FetchLike, url: string, maxBytes = MAX_SMALL_BYTES): Promise<Buffer> {
   const res = await fetchLike(url);
   if (!res.ok) throw new Error(`download failed (${res.status}): ${url}`);
-  return res.bytes();
+  const tooBig = () => new Error(`download exceeds ${maxBytes} bytes, aborted: ${url}`);
+  if (!res.stream) {
+    const all = await res.bytes();
+    if (all.length > maxBytes) throw tooBig();
+    return all;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of res.stream()) {
+    total += chunk.length;
+    if (total > maxBytes) throw tooBig(); // leaving the loop cancels the stream
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
 }
 
 export async function listReleases(
@@ -48,6 +76,7 @@ export async function installRelease(
   cacheDir: string,
   v: Verifier,
   fetchLike: FetchLike = defaultFetch,
+  maxBytes: number = MAX_DOWNLOAD_BYTES,
 ): Promise<Binary> {
   // These become URL and path segments: allowlist them, never sanitise.
   if (!/^v\d+\.\d+\.\d+$/.test(version)) throw new Error(`invalid kubectl version: ${version}`);
@@ -57,8 +86,9 @@ export async function installRelease(
   const url = `${RELEASE_BASE}/${version}/bin/${os}/${arch}/${exe}`;
 
   const sha256 = parseSha256((await get(fetchLike, `${url}.sha256`)).toString('utf8'));
-  const blob = await get(fetchLike, url);
-  await v.verify(blob, { sha256 });
+  // Held in memory (bounded by maxBytes) so nothing touches disk before it is verified.
+  const blob = await get(fetchLike, url, maxBytes);
+  const result = await v.verify(blob, { sha256 });
 
   await fs.mkdir(cacheDir, { recursive: true, mode: 0o700 });
   const versionDir = path.join(cacheDir, version);
@@ -79,7 +109,7 @@ export async function installRelease(
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
-  return { path: dest, version, managed: true, sha256 };
+  return { path: dest, version, managed: true, sha256, signature: result.signature };
 }
 
 /** Re-hash an installed binary. Binaries we never verified (no sha256) have nothing to re-check. */

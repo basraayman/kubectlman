@@ -60,6 +60,36 @@ describe('installRelease', () => {
     expect(await fs.readdir(dir)).toEqual(['v1.34.0']); // staging dir cleaned up
   });
 
+  it('records that the signature was not verified, so absence cannot read as success', async () => {
+    const b = await installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch());
+    expect(b.signature).toBe('unavailable');
+    expect(b.signature).not.toBe('ok');
+  });
+
+  it('rejects an oversized stream and leaves nothing in the cache', async () => {
+    let pulled = 0;
+    const f: FetchLike = async (url) => {
+      if (url.endsWith('.sha256')) {
+        const d = Buffer.from(`${sha256Hex(BLOB)}\n`);
+        return { ok: true, status: 200, bytes: async () => d };
+      }
+      return {
+        ok: true, status: 200, bytes: async () => { throw new Error('must stream'); },
+        stream: async function* () { for (;;) { pulled++; yield Buffer.alloc(1024); } },
+      };
+    };
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), f, 10 * 1024))
+      .rejects.toThrow(/exceeds/);
+    expect(pulled).toBe(11); // aborted right after crossing the cap, not drained
+    expect(await fs.readdir(dir)).toEqual([]);
+  });
+
+  it('rejects an oversized non-streaming body', async () => {
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch(), 5))
+      .rejects.toThrow(/exceeds/);
+    expect(await fs.readdir(dir)).toEqual([]);
+  });
+
   it('requests the .exe on windows', async () => {
     const urls: string[] = [];
     const f: FetchLike = (u) => { urls.push(u); return releaseFetch()(u); };
