@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import { MAX_TEXT_BYTES } from '../src/trace.js';
-import { credentialHelperPaths, redact, redactHeaders, redactText, type RedactTextOptions } from '../src/trace.js';
+import { credentialHelperPaths, redact, redactText, type RedactTextOptions } from '../src/trace.js';
 
 const rt = (t: string, o: Partial<RedactTextOptions> = {}) => redactText(t, { secretContext: false, ...o });
 const PW = 'aHVudGVyMg==';
@@ -89,15 +89,6 @@ describe('redact (ruling 1: by field path, never by key name)', () => {
   it('keeps a ConfigMap string that merely looks like JSON', () => {
     const cm = { kind: 'ConfigMap', data: { 'a.json': '{ "a": 1 }' } };
     expect(redact('/x', cm).body).toEqual(cm);
-  });
-});
-
-describe('redactHeaders', () => {
-  it('drops Impersonate-*, Cookie, Authorization and anything not allowlisted', () => {
-    const r = redactHeaders({ 'Impersonate-User': 'root', 'impersonate-group': 'g', Cookie: 'c', Authorization: 'Bearer t',
-      'X-Custom-Token': 't', Accept: 'application/json', 'User-Agent': 'kubectl' });
-    expect(r.headers).toEqual({ accept: 'application/json', 'user-agent': 'kubectl' });
-    expect(r.redacted.sort()).toEqual(['authorization', 'cookie', 'impersonate-group', 'impersonate-user', 'x-custom-token']);
   });
 });
 
@@ -356,8 +347,8 @@ describe('fix round 4', () => {
     const lits = credentialHelperPaths(kc);
     expect(lits).toContain('arn:aws:iam::123456789012:role/x');
     for (const w of ['prod', 'eks', 'json', 'get-token', 'eu-west-1']) expect(lits).not.toContain(w);
-    const out = 'pod/prod-api-7c9 in namespace prod\nconfigmaps "eks-config" not found';
-    const r = rt(out, { literals: lits.filter((l) => l !== 'aws') });
+    const out = 'pod/prod-api-7c9 in namespace prod\nconfigmaps "eks-config" not found\naws-node-7x9d2 1/1 Running\nvolume "aws-iam-token"\nkubectl.kubernetes.io/last-applied-configuration';
+    const r = rt(out, { literals: lits });
     expect(r.text).toBe(out);
     expect(r.redacted).toEqual([]);
   });
@@ -369,5 +360,28 @@ describe('fix round 4', () => {
     const l = credentialHelperPaths(kc);
     expect(l).toEqual(expect.arrayContaining(['tok-abc', 'pw12', 'KEYDATA', 'refresh-1', 'cs-123']));
     expect(rt('refresh failed: refresh-1 for cs-123', { literals: l }).text).not.toMatch(/refresh-1|cs-123/);
+  });
+});
+
+describe('fix round 5', () => {
+  it('a decoy-cased kind key cannot hide a Secret, in text and on the wire', () => {
+    const y = 'KIND: ConfigMap\nkind: Secret\ndata:\n  password: hunter2\n';
+    expect(rt(y).text).not.toContain('hunter2');
+    expect(rt(JSON.stringify({ KIND: 'ConfigMap', kind: 'Secret', data: { password: 'hunter2' } })).text).not.toContain('hunter2');
+    expect(JSON.stringify(redact('/apis/x/v1/crs/y', { Kind: 'Foo', kind: 'Secret', data: { p: 'hunter2' } }).body)).not.toContain('hunter2');
+    const nested = { kind: 'MyCR', spec: { KIND: 'ConfigMap', kind: 'Secret', data: { p: 'hunter2' } } };
+    expect(JSON.stringify(redact('/apis/x/v1/crs/y', nested).body)).not.toContain('hunter2');
+  });
+  it('a command named `aws` or `kubectl` is not a global literal', () => {
+    for (const command of ['aws', 'kubectl', 'gke-gcloud-auth-plugin']) {
+      expect(credentialHelperPaths(stringify({ users: [{ name: 'u', user: { exec: { command } } }] }))).toEqual([]);
+    }
+    expect(credentialHelperPaths(stringify({ users: [{ name: 'u', user: { exec: { command: '/usr/local/bin/aws' } } }] }))).toEqual(['/usr/local/bin/aws']);
+    expect(rt('x /Users/jane.doe/bin/acct-123-login failed', { literals: credentialHelperPaths(stringify({ users: [{ name: 'u', user: { exec: { command: 'acct-123-login' } } }] })) }).text).not.toContain('acct-123');
+  });
+  it('passes kubectl explain through, but not a document that merely starts like one', () => {
+    const e = 'KIND:       Secret\nVERSION:    v1\n\nDESCRIPTION:\n    Secret holds secret data of a certain type.\n\nFIELDS:\n  data\t<map[string]string>\n    Data contains the secret data.\n';
+    expect(rt(e)).toEqual({ text: e, redacted: [] });
+    expect(rt('KIND: Secret\nVERSION: v1\ndata:\n  password: hunter2\n').text).not.toContain('hunter2');
   });
 });

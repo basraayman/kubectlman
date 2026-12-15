@@ -55,10 +55,19 @@ const SECRET_META = new Set([
 ]);
 const LIST_META = new Set(['resourceVersion', 'continue', 'remainingItemCount']);
 
-/** The `kind` of an object, matched case-insensitively because Go's decoder is. */
+/**
+ * The `kind` of an object, matched case-insensitively because Go's decoder is. When more than one
+ * key folds to `kind` (`KIND: ConfigMap` beside `kind: Secret`) the decoder and this function could
+ * disagree about which one counts, and a decoy is the only reason to write that: treat it as a Secret.
+ */
 function kindOf(o: Obj): string | undefined {
-  for (const [k, v] of Object.entries(o)) if (k.toLowerCase() === 'kind' && typeof v === 'string') return v.trim();
-  return undefined;
+  let found: string | undefined;
+  for (const [k, v] of Object.entries(o)) {
+    if (k.toLowerCase() !== 'kind' || typeof v !== 'string') continue;
+    if (found !== undefined) return 'Secret';
+    found = v.trim();
+  }
+  return found;
 }
 
 /** Kubernetes label syntax. A base64 value ends in `=` or contains `+`/`/`, so a smuggled Secret value mostly fails it. */
@@ -212,25 +221,11 @@ function redactUnsafe(path: string, body: unknown): { body: unknown; redacted: s
   return { body: out, redacted: [...removed].sort() };
 }
 
-const HEADER_ALLOW = new Set(['accept', 'content-type', 'content-length', 'user-agent']);
-
-/** Allowlist, not denylist: a header nobody anticipated is dropped. */
-export function redactHeaders(headers: Record<string, unknown>): { headers: Record<string, string>; redacted: string[] } {
-  const out: Record<string, string> = {};
-  const removed: string[] = [];
-  for (const [name, v] of Object.entries(headers)) {
-    const n = name.toLowerCase();
-    if (HEADER_ALLOW.has(n) && typeof v === 'string') out[n] = v;
-    else removed.push(n);
-  }
-  return { headers: out, redacted: removed.sort() };
-}
-
 /* ---------------------------------------------------------------- credential helper */
 
-/** Args that are only a flag name carry nothing and would be replaced everywhere they occur. */
 /** A cloud region is not an account identifier, and is a word in ordinary output. */
 const REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+/** Args that are only a flag name carry nothing and would be replaced everywhere they occur. */
 const BARE_FLAG = /^--?[A-Za-z][A-Za-z-]*$/;
 
 /**
@@ -248,12 +243,8 @@ export function credentialHelperPaths(kubeconfigText: string): string[] {
   }
   if (!isObj(doc) || !Array.isArray(doc.users)) return [];
   const out: string[] = [];
-  /** The command itself: any non-flag string. */
-  const add = (v: unknown) => {
-    if (typeof v === 'string' && v.length >= 2 && !BARE_FLAG.test(v)) out.push(v);
-  };
   /**
-   * An argument or env value is a literal replaced everywhere, so it has to look like an account
+   * A command, argument or env value is a literal replaced everywhere, so it has to look like an account
    * identifier (a digit, `:`, `/`, `@` or `.`) and be long enough not to be a word: `prod`, `eks`,
    * `get-token` and `eu-west-1` would otherwise shred namespace and resource names in ordinary output.
    */
@@ -270,13 +261,13 @@ export function credentialHelperPaths(kubeconfigText: string): string[] {
     for (const k of ['token', 'password', 'client-key-data']) addCred(user[k]);
     const exec = user.exec;
     if (isObj(exec)) {
-      add(exec.command);
+      addArg(exec.command);
       if (Array.isArray(exec.args)) exec.args.forEach(addArg);
       if (Array.isArray(exec.env)) for (const e of exec.env) if (isObj(e)) addArg(e.value);
     }
     const cfg = isObj(user['auth-provider']) ? (user['auth-provider'] as Obj).config : undefined;
     if (isObj(cfg)) {
-      add(cfg['cmd-path']);
+      addArg(cfg['cmd-path']);
       for (const a of String(cfg['cmd-args'] ?? '').split(/\s+/)) addArg(a);
       for (const k of ['id-token', 'refresh-token', 'access-token', 'client-secret']) addCred(cfg[k]);
     }
@@ -391,6 +382,21 @@ function redactYaml(text: string, removed: Set<string>): string | undefined {
     parts.push(stringifyYaml(walk(v, removed, false)));
   }
   return parts.length === 0 ? undefined : parts.join('---\n');
+}
+
+const EXPLAIN_KEYS = /^(?:KIND|GROUP|VERSION|RESOURCE|FIELD|FIELDS|DESCRIPTION|TYPE|ENUM|REQUIRED):/;
+
+/**
+ * `kubectl explain` prints API documentation: `KIND: Secret` / `VERSION: v1` / `DESCRIPTION:`. It
+ * parses as a document of kind Secret and would be gutted. Recognised by shape: it opens with
+ * KIND then VERSION (optionally GROUP between), and every column-0 line is one of the explain
+ * section headings. A real object always has `apiVersion`/`metadata`/`data` at column 0.
+ * Pattern limit: output a user can make look exactly like this passes; it holds no cluster data
+ * unless the caller already vouched for the command (secretContext false).
+ */
+function looksLikeExplain(text: string): boolean {
+  if (!/^KIND:[ \t]+\S+\n(?:GROUP:[^\n]*\n)?VERSION:/.test(text)) return false;
+  return text.split('\n').every((l) => l === '' || /^\s/.test(l) || EXPLAIN_KEYS.test(l));
 }
 
 const STRUCTURE_AT = /\{|\[\s*["{]/;
@@ -518,6 +524,7 @@ function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextRes
     return WITHHELD;
   });
 
+  if (looksLikeExplain(text)) return { text, redacted: [...removed].sort() };
   const structured = redactJson(text, removed) ?? redactDiff(text, removed) ?? redactYaml(text, removed);
   if (structured === undefined) return { text: scrubFreeText(text, removed), redacted: [...removed].sort() };
   // A document we did not change keeps its original bytes; re-serialising is only for output we altered.
