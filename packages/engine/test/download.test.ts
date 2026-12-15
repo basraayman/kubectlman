@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { assertStillVerified, installRelease, listReleases, type FetchLike } from '../src/download.js';
+import { sha256Hex, Sha256Verifier } from '../src/verify.js';
+
+const BLOB = Buffer.from('#!/bin/sh\necho fake kubectl\n');
+const BASE = 'https://dl.k8s.io/release';
+
+function stubFetch(routes: Record<string, string | Buffer>): FetchLike {
+  return async (url) => {
+    const hit = Object.entries(routes).find(([suffix]) => url.endsWith(suffix));
+    const body = hit ? Buffer.from(hit[1]) : undefined;
+    return { ok: !!body, status: body ? 200 : 404, bytes: async () => body ?? Buffer.alloc(0) };
+  };
+}
+const releaseFetch = (blob: Buffer = BLOB, digest = sha256Hex(BLOB)) =>
+  stubFetch({ '.sha256': `${digest}  kubectl\n`, '/kubectl': blob, '/kubectl.exe': blob });
+
+let dir: string;
+beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kcm-dl-')); });
+afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+describe('listReleases', () => {
+  it('resolves the stable channel and the host os/arch', async () => {
+    const r = await listReleases(stubFetch({ '/release/stable.txt': 'v1.37.4\n' }));
+    expect(r.stable).toBe('v1.37.4');
+    expect(r.hostOs).toBe(process.platform === 'win32' ? 'windows' : process.platform);
+    expect(['amd64', 'arm64']).toContain(r.hostArch);
+  });
+  it('maps win32/x64 to windows/amd64', async () => {
+    const r = await listReleases(stubFetch({ '/stable.txt': 'v1.2.3' }), 'win32', 'x64');
+    expect([r.hostOs, r.hostArch]).toEqual(['windows', 'amd64']);
+  });
+  it('rejects a stable channel that is not a version', async () => {
+    await expect(listReleases(stubFetch({ '/stable.txt': '<html>' }))).rejects.toThrow(/unexpected version/);
+  });
+  it('fails on an HTTP error', async () => {
+    await expect(listReleases(stubFetch({}))).rejects.toThrow(/404/);
+  });
+});
+
+describe('installRelease', () => {
+  it('rejects a blob whose sha256 does not match, and installs nothing', async () => {
+    const f = releaseFetch(Buffer.from('evil'));
+    await expect(installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), f)).rejects.toThrow(/digest/i);
+    expect(await fs.readdir(dir)).toEqual([]);
+  });
+
+  it('installs atomically into a 0700 directory and records the digest', async () => {
+    const b = await installRelease('v1.34.0', 'darwin', 'arm64', dir, new Sha256Verifier(), releaseFetch());
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(path.dirname(b.path))).mode & 0o777).toBe(0o700);
+    }
+    expect(b.path.startsWith(dir)).toBe(true);
+    expect(b.path).toBe(path.join(dir, 'v1.34.0', 'kubectl'));
+    expect(b).toMatchObject({ managed: true, version: 'v1.34.0', sha256: sha256Hex(BLOB) });
+    expect(await fs.readFile(b.path)).toEqual(BLOB);
+    expect(await fs.readdir(dir)).toEqual(['v1.34.0']); // staging dir cleaned up
+  });
+
+  it('requests the .exe on windows', async () => {
+    const urls: string[] = [];
+    const f: FetchLike = (u) => { urls.push(u); return releaseFetch()(u); };
+    const b = await installRelease('v1.34.0', 'windows', 'amd64', dir, new Sha256Verifier(), f);
+    expect(urls).toContain(`${BASE}/v1.34.0/bin/windows/amd64/kubectl.exe`);
+    expect(path.basename(b.path)).toBe('kubectl.exe');
+  });
+
+  it.runIf(process.platform !== 'win32')('refuses to install over a symlink', async () => {
+    const target = path.join(dir, 'victim');
+    await fs.writeFile(target, 'precious');
+    await fs.mkdir(path.join(dir, 'v1.34.0'));
+    await fs.symlink(target, path.join(dir, 'v1.34.0', 'kubectl'));
+    await expect(
+      installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch()),
+    ).rejects.toThrow(/symlink/);
+    expect(await fs.readFile(target, 'utf8')).toBe('precious');
+    expect((await fs.lstat(path.join(dir, 'v1.34.0', 'kubectl'))).isSymbolicLink()).toBe(true);
+  });
+
+  it.each([
+    ['../evil', 'linux', 'amd64'],
+    ['v1.34.0', 'linux/../x', 'amd64'],
+    ['v1.34.0', 'linux', 'amd64;rm'],
+  ])('rejects unsafe version/os/arch %j %j %j before any request', async (v, o, a) => {
+    let called = false;
+    const f: FetchLike = async () => { called = true; throw new Error('should not fetch'); };
+    await expect(installRelease(v, o, a, dir, new Sha256Verifier(), f)).rejects.toThrow(/invalid/);
+    expect(called).toBe(false);
+  });
+});
+
+describe('assertStillVerified', () => {
+  it('passes for an untouched install', async () => {
+    const b = await installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch());
+    await expect(assertStillVerified(b)).resolves.toBeUndefined();
+  });
+  it('throws when the cached binary changed after install', async () => {
+    const b = await installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch());
+    await fs.writeFile(b.path, 'tampered');
+    await expect(assertStillVerified(b)).rejects.toThrow(/digest/i);
+  });
+  it('returns without error for a PATH binary that was never verified', async () => {
+    const p = path.join(dir, 'kubectl');
+    await fs.writeFile(p, 'whatever');
+    await expect(assertStillVerified({ path: p, version: 'v1', managed: false })).resolves.toBeUndefined();
+  });
+});

@@ -19,7 +19,16 @@ export type ResolvedPath = {
   recoveryFailed?: { shell?: string; reason: LoginShellFailureReason };
 };
 
-export type Binary = { path: string; version: string; managed: boolean };
+export type Binary = {
+  path: string;
+  version: string;
+  managed: boolean;
+  /**
+   * Hex SHA-256 recorded when we installed and verified the binary. Absent for
+   * binaries discovered on PATH, which we never verified.
+   */
+  sha256?: string;
+};
 
 export type LoginShellResult = { shell: string; path: string };
 export type LoginShellFailureReason = 'timeout' | 'error' | 'empty' | 'unavailable';
