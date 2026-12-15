@@ -8,6 +8,7 @@ import type { FastifyInstance } from 'fastify';
 import { issueToken } from '../src/auth.js';
 import type { Binary, ResolvedPath } from '../src/binaries.js';
 import { freeze } from '../src/command.js';
+import { redactArgv } from '../src/trace.js';
 import { approvalToken } from '../src/gate.js';
 import type { Target } from '../src/kubeconfig.js';
 import { sha256Hex } from '../src/verify.js';
@@ -546,12 +547,64 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
     expect(r.redaction.stderr.withheld).toBeUndefined();
   });
 
+  it('remembers a credential the user typed as a key and a marker, and still runs the real one', async () => {
+    const argv = ['create', 'secret', 'generic', 'db', '--from-literal=password=hunter2', '--from-literal', 'user=admin'];
+    const r = await run({ stdout: 'secret/db created\n' }, { argv, approval: approvalToken(argv, SECRET) });
+
+    // Stored and sent onward: the keys readable, the values gone.
+    expect(r.argv).toContain('--from-literal=password=[redacted]');
+    expect(r.argv).toContain('user=[redacted]');
+    // The marker's brackets are shell globs, so the rendering quotes them: noisier than the
+    // user's own line, and it still freezes back to exactly the argv stored beside it.
+    expect(freeze(r.command)).toEqual(r.argv.filter((w) => !w.startsWith('--request-timeout') && !w.startsWith('--kuberc')));
+    expect(r.command).toContain('password=[redacted]');
+    expect(JSON.stringify(storable(r))).not.toMatch(/hunter2|admin/);
+
+    // On the user's screen: verbatim, both the words and their own command text.
+    expect(r.display.argv).toContain('--from-literal=password=hunter2');
+    expect(r.display.command).toContain('hunter2');
+
+    // And the child was handed the real value, not the marker: redaction is about what is
+    // remembered, never about what runs.
+    const ran = await ranWith();
+    expect(ran[0]?.argv).toContain('--from-literal=password=hunter2');
+    expect(ran[0]?.argv.join(' ')).not.toContain('[redacted]');
+  });
+
+  it('redacts the command text through the argv, so the two can never disagree', async () => {
+    const argv = ['create', 'secret', 'docker-registry', 'reg', '--docker-server=registry.example.com', '--docker-password=hunter2'];
+    const r = await run({ stdout: 'secret/reg created\n' }, {
+      argv,
+      command: "kubectl create secret docker-registry reg --docker-server=registry.example.com --docker-password='hunter2'",
+      approval: approvalToken(argv, SECRET),
+    });
+    expect(r.command).not.toContain('hunter2');
+    expect(r.command).toContain('--docker-server=registry.example.com');
+    expect(freeze(r.command)).toEqual(redactArgv(argv));
+    expect(r.display.command).toContain("'hunter2'");
+  });
+
+  it('splices its own flags before a `--` without separating a value flag from its value', async () => {
+    // -k takes a value, and the app's flags go in before the separator: if they went in after
+    // `./overlay` kubectl would read our `--request-timeout` as the kustomize directory.
+    const argv = ['diff', '-k', './overlay', '--', 'extra'];
+    const r = await run({ stdout: '' }, { argv, timeoutMs: 5000 });
+    expect(r.display.argv).toEqual([
+      'diff', '-k', './overlay', '--request-timeout=5s', `--kuberc=${kubercPath}`, '--', 'extra',
+    ]);
+    expect(r.display.argv[r.display.argv.indexOf('-k') + 1]).toBe('./overlay');
+    expect(flagRegion(r.display.argv)).toContain('--request-timeout=5s');
+    const ran = await ranWith();
+    expect(flagRegion(ran[0]?.argv ?? [])).toContain(`--kuberc=${kubercPath}`);
+  });
+
   it('storable() drops the bytes that must not be stored and keeps everything else', async () => {
     const r = await run({ stdout: 'hello\n' });
     const s = storable(r) as Record<string, unknown>;
     expect(s.display).toBeUndefined();
     expect(s.argv).toEqual(r.argv);
     expect(s.stdout).toBe(r.stdout);
+    expect(s.command).toBe(r.command);
     expect(Object.keys(r).filter((k) => k !== 'display').sort()).toEqual(Object.keys(s).sort());
   });
 });

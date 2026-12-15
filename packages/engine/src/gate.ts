@@ -23,7 +23,10 @@
  */
 
 import crypto from 'node:crypto';
-import { KUBECTL_VERBS, locateCommandName, locateVerb, shortFlagTakesValue } from './command.js';
+import {
+  flagValueAt, isFlag, KUBECTL_VERBS, locateCommandName, locateVerb, longFlagName,
+  shortFlagTakesValue, shorthandLetters,
+} from './command.js';
 
 /**
  * Whether a command's output can carry Secret material, per stream. Not optional, and not a
@@ -170,32 +173,6 @@ const RAW_ALLOWED_PREFIXES: readonly string[] = ['/openapi/v3/'];
 
 /** A kubectl command or krew plugin name. Rules out a path, and an empty word. */
 const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
-
-/** The name part of a long flag word: `--as=root` -> `--as`. */
-function longFlagName(word: string): string {
-  const eq = word.indexOf('=');
-  return eq === -1 ? word : word.slice(0, eq);
-}
-
-/**
- * The one-letter flags a cluster of shorthands actually sets. kubectl reads a cluster letter by
- * letter and treats the remainder as the value of the first letter that takes one, so `-As x`
- * sets both `-A` and `-s`, while in `-nsecrets` the `s` is part of the namespace, not `--server`.
- */
-function shorthandLetters(word: string): string[] {
-  const letters: string[] = [];
-  for (const ch of word.slice(1)) {
-    if (ch === '=') break;
-    letters.push(ch);
-    if (shortFlagTakesValue(ch)) break;
-  }
-  return letters;
-}
-
-/** True when the word is a flag rather than a positional argument or the `--` separator. */
-function isFlag(word: string): boolean {
-  return word.startsWith('-') && word !== '-' && word !== '--';
-}
 
 /**
  * The first denied flag anywhere in the argv, in either spelling, or undefined. Scanned before
@@ -495,31 +472,6 @@ const DOCUMENTATION_VERBS: ReadonlySet<string> = new Set(['explain']);
  */
 const STRUCTURED_FORMATS: ReadonlySet<string> = new Set(['json', 'yaml', 'wide', 'name', 'table', '']);
 
-/**
- * The value glued to the end of a shorthand cluster (`-ojson`, `-o=json`, `-Av9`), or undefined
- * when the cluster carries none and the value is the next word. Counted from the letters, not
- * searched for: `-ojson` contains a second `o` inside `json`, and looking for the last one read
- * the format as `n`.
- */
-function gluedValue(word: string, letterCount: number): string | undefined {
-  const glued = word.slice(1 + letterCount).replace(/^=/, '');
-  return glued === '' ? undefined : glued;
-}
-
-/** The value of `-o`/`--output` in any spelling, or `undefined` when the word is not one. */
-function outputValue(argv: readonly string[], i: number): string | undefined {
-  const word = argv[i]!;
-  const name = longFlagName(word);
-  if (name === '--output' || name === '-o') {
-    return word.includes('=') ? word.slice(word.indexOf('=') + 1) : argv[i + 1];
-  }
-  if (word.startsWith('--')) return undefined;
-  const letters = shorthandLetters(word);
-  // `-o` takes a value, so shorthandLetters stops at it: it can only be the last letter.
-  if (letters[letters.length - 1] !== 'o') return undefined;
-  return gluedValue(word, letters.length) ?? argv[i + 1];
-}
-
 /** True when the command's stdout is bare values rather than a document. Scans past `--` too. */
 function bareValueOutput(argv: readonly string[]): boolean {
   for (let i = 0; i < argv.length; i++) {
@@ -527,7 +479,7 @@ function bareValueOutput(argv: readonly string[]): boolean {
     if (!isFlag(word)) continue;
     // `--template` is go-template's other spelling and carries the template itself.
     if (longFlagName(word) === '--template') return true;
-    const value = outputValue(argv, i);
+    const value = flagValueAt(argv, i, '--output', 'o');
     if (value === undefined) continue;
     if (!STRUCTURED_FORMATS.has(value.split('=')[0]!.trim().toLowerCase())) return true;
   }
@@ -547,16 +499,9 @@ function verboseStderr(argv: readonly string[]): boolean {
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
     if (!isFlag(word)) continue;
-    const name = longFlagName(word);
-    if (name === '--vmodule') return true;
-    let value: string | undefined;
-    if (name === '--v' || name === '-v') {
-      value = word.includes('=') ? word.slice(word.indexOf('=') + 1) : argv[i + 1];
-    } else if (!word.startsWith('--')) {
-      const letters = shorthandLetters(word);
-      if (letters[letters.length - 1] !== 'v') continue;
-      value = gluedValue(word, letters.length) ?? argv[i + 1];
-    }
+    // Checked before the value read: `--vmodule` is not a spelling of `--v`.
+    if (longFlagName(word) === '--vmodule') return true;
+    const value = flagValueAt(argv, i, '--v', 'v');
     if (value === undefined) continue;
     const level = Number(value.trim());
     if (!Number.isFinite(level) || level >= VERBOSE_STDERR_AT) return true;
@@ -569,12 +514,22 @@ function verboseStderr(argv: readonly string[]): boolean {
  * and for the same reason: telling Go's `--attach=0`/`f`/`FALSE` from an enabled one is more
  * machinery than the case is worth. Stops at `--`, after which the words are the container's.
  */
-function attachFlag(argv: readonly string[]): boolean {
+function attachFlag(argv: readonly string[]): string | undefined {
   for (const word of argv) {
-    if (word === '--') return false;
-    if (isFlag(word) && word.startsWith('--') && longFlagName(word) === '--attach') return true;
+    if (word === '--') return undefined;
+    if (isFlag(word) && word.startsWith('--') && longFlagName(word) === '--attach') return '--attach';
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * The refusal an interactive flag earns, in one place so the two sites that issue it cannot drift
+ * apart: `exec`/`attach`/`debug`/`port-forward` with `-i`/`-t`, and `run` with either of those or
+ * `--attach`. The hazard is identical — the child waits forever on a pipe nothing is attached to —
+ * and so is the honest answer, which is to say so rather than hang until the execution timeout.
+ */
+function interactiveRefusal(flag: string): Decision {
+  return reject(`${flag} asks for a terminal, and interactive sessions are not supported in this milestone`);
 }
 
 /** True when `--raw` reads anything beyond the endpoints that are known to carry no object data. */
@@ -600,8 +555,9 @@ function secretExposure(argv: readonly string[]): SecretExposure {
   const own = VERB_OUTPUT[verb] ?? EXPOSED_PLUGIN;
   // `kubectl run -i` attaches: kubectl's own help says --attach defaults to TRUE when --stdin is
   // set, so from here it is `attach` by another name, and both streams become the workload's.
-  // `run` is not in SESSION_VERBS, so nothing refuses the -i either (noted in the report).
-  const attaching = verb === 'run' && (terminalFlag(argv) !== undefined || attachFlag(argv));
+  // classifyVerb refuses this argv outright; the marking is kept anyway, because a classification
+  // that is only correct while a refusal stands is a trap for whoever lifts the refusal.
+  const attaching = verb === 'run' && (terminalFlag(argv) ?? attachFlag(argv)) !== undefined;
   const stderr = own[1] || attaching || verboseStderr(argv);
   if (own[0]) return { stdout: true, stderr };
   if (DOCUMENTATION_VERBS.has(verb)) return { stdout: false, stderr };
@@ -696,12 +652,23 @@ function classifyVerb(
 ): Decision {
   if (SESSION_VERBS.has(verb)) {
     const tty = terminalFlag(argv);
-    if (tty !== undefined) {
-      return reject(
-        `${tty} asks for a terminal, and interactive sessions are not supported in this milestone`,
-      );
-    }
+    if (tty !== undefined) return interactiveRefusal(tty);
     return confirm(`kubectl ${verb} acts directly on a live workload`);
+  }
+
+  /**
+   * `kubectl run -i` is an interactive session wearing a different verb. kubectl's own help says
+   * `--attach` defaults to TRUE when `--stdin` is set, so the command creates the pod and then
+   * waits on a pipe nothing is attached to until the SIGKILL — the same hazard `exec -i` is
+   * refused for, and `run` is simply absent from SESSION_VERBS. Refused with the same words, and
+   * the cost is the same one `exec -i` already pays: that form belongs in the user's terminal.
+   *
+   * `touchesSecrets` marks both streams for this argv as well. Refusal and marking are
+   * independent on purpose: if `run -i` is ever made dispatchable, the marking is already right.
+   */
+  if (verb === 'run') {
+    const session = terminalFlag(argv) ?? attachFlag(argv);
+    if (session !== undefined) return interactiveRefusal(session);
   }
 
   if (verb === 'auth') {

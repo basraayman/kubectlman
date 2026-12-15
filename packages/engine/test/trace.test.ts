@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import { MAX_TEXT_BYTES } from '../src/trace.js';
-import { credentialHelperPaths, redact, redactText, type RedactTextOptions } from '../src/trace.js';
+import { credentialHelperPaths, redact, redactArgv, redactText, type RedactTextOptions } from '../src/trace.js';
 
 const rt = (t: string, o: Partial<RedactTextOptions> = {}) => redactText(t, { secretContext: false, ...o });
 const PW = 'aHVudGVyMg==';
@@ -425,5 +425,64 @@ describe('documentation, stated by the caller', () => {
     const r = rt(explain, { documentation: true, secretContext: true });
     expect(r.withheld).toBe('secret-context');
     expect(r.text).not.toContain('FIELDS');
+  });
+});
+
+describe('redactArgv', () => {
+  it('replaces the value and keeps the key, in both spellings', () => {
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-literal=password=hunter2']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-literal=password=[redacted]']);
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-literal', 'password=hunter2']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-literal', 'password=[redacted]']);
+  });
+
+  it('replaces every occurrence, not the first', () => {
+    const argv = ['create', 'secret', 'generic', 'db',
+      '--from-literal=user=admin', '--from-literal', 'password=hunter2', '--from-literal=token=t0ken'];
+    expect(redactArgv(argv)).toEqual(['create', 'secret', 'generic', 'db',
+      '--from-literal=user=[redacted]', '--from-literal', 'password=[redacted]', '--from-literal=token=[redacted]']);
+    expect(redactArgv(argv).join(' ')).not.toMatch(/admin|hunter2|t0ken/);
+  });
+
+  it('replaces a whole value that carries no key, such as a path', () => {
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-file=/Users/jane.doe/.ssh/id_rsa']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-file=[redacted]']);
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-env-file', '/Users/jane.doe/.env']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-env-file', '[redacted]']);
+    // `key=path` keeps the key, which says what the secret is for.
+    expect(redactArgv(['--from-file=ssh-privatekey=/Users/jane.doe/.ssh/id_rsa']))
+      .toEqual(['--from-file=ssh-privatekey=[redacted]']);
+  });
+
+  it('covers the whole docker-registry credential, but not the registry itself', () => {
+    expect(redactArgv(['create', 'secret', 'docker-registry', 'reg', '--docker-server=registry.example.com',
+      '--docker-username=jane', '--docker-password', 'hunter2', '--docker-email=jane@example.com']))
+      .toEqual(['create', 'secret', 'docker-registry', 'reg', '--docker-server=registry.example.com',
+        '--docker-username=[redacted]', '--docker-password', '[redacted]', '--docker-email=[redacted]']);
+  });
+
+  it('leaves every other word alone, shorthands and separators included', () => {
+    const argv = ['get', 'secret', 'db', '-o', 'jsonpath={.data.password}', '--', '--from-literal'];
+    expect(redactArgv(argv)).toEqual(argv);
+    expect(redactArgv(['apply', '-f', './deploy.yaml', '-n', 'prod'])).toEqual(['apply', '-f', './deploy.yaml', '-n', 'prod']);
+  });
+
+  it('does not stop at `--`: a credential on a command line is a credential', () => {
+    expect(redactArgv(['exec', 'web-1', '--', 'app', '--from-literal=p=hunter2']))
+      .toEqual(['exec', 'web-1', '--', 'app', '--from-literal=p=[redacted]']);
+  });
+
+  it('takes the next word whatever it looks like, because pflag does', () => {
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-literal', '--dry-run=client']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-literal', '--dry-run=[redacted]']);
+    // Nothing follows it at all: there is no value to replace and nothing to drop.
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-literal']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-literal']);
+    expect(redactArgv(['--from-literal='])).toEqual(['--from-literal=[redacted]']);
+  });
+
+  it('is idempotent, so a receipt redacted twice is unchanged', () => {
+    const once = redactArgv(['--from-literal=password=hunter2', '--docker-password', 'hunter2']);
+    expect(redactArgv(once)).toEqual(once);
   });
 });

@@ -174,6 +174,80 @@ export function freeze(text: string): string[] {
   return words.slice(1);
 }
 
+/* ------------------------------------------------------------------ reading a frozen argv */
+
+/**
+ * The lexical rules for reading a frozen argv. They live here, with `shortFlagTakesValue` and the
+ * arity tables above, because that is the one place that knows how kubectl splits a word into a
+ * flag name, a cluster of shorthands and a value — and because a second copy of any of them
+ * drifts. `gate.ts` and `trace.ts` are callers, not owners.
+ */
+
+/** True when the word is a flag rather than a positional argument or the `--` separator. */
+export function isFlag(word: string): boolean {
+  return word.startsWith('-') && word !== '-' && word !== '--';
+}
+
+/** The name part of a long flag word: `--as=root` -> `--as`. */
+export function longFlagName(word: string): string {
+  const eq = word.indexOf('=');
+  return eq === -1 ? word : word.slice(0, eq);
+}
+
+/**
+ * The one-letter flags a cluster of shorthands actually sets. kubectl reads a cluster letter by
+ * letter and treats the remainder as the value of the first letter that takes one, so `-As x`
+ * sets both `-A` and `-s`, while in `-nsecrets` the `s` is part of the namespace, not `--server`.
+ */
+export function shorthandLetters(word: string): string[] {
+  const letters: string[] = [];
+  for (const ch of word.slice(1)) {
+    if (ch === '=') break;
+    letters.push(ch);
+    if (shortFlagTakesValue(ch)) break;
+  }
+  return letters;
+}
+
+/**
+ * The value glued to the end of a shorthand cluster (`-ojson`, `-o=json`, `-Av9`), or undefined
+ * when the cluster carries none and the value is the next word. Counted from the letters, not
+ * searched for: `-ojson` contains a second `o` inside `json`, and looking for the last one read
+ * the format as `n`.
+ */
+export function gluedValue(word: string, letterCount: number): string | undefined {
+  const glued = word.slice(1 + letterCount).replace(/^=/, '');
+  return glued === '' ? undefined : glued;
+}
+
+/**
+ * The value of one flag at position `i`, in every spelling kubectl accepts: `--output json`,
+ * `--output=json`, `-o json`, `-o=json`, `-ojson`, and the glued tail of a cluster (`-Aojson`).
+ * `undefined` when the word at `i` is not that flag.
+ *
+ * `short` is the one-letter spelling without its dash. A shorthand can only be read when it is
+ * the LAST letter of its cluster, which `shorthandLetters` guarantees for any letter that takes a
+ * value. A flag given as two words takes the next word whatever it looks like, because pflag
+ * does: `--output --dry-run` passes `--dry-run` as the format.
+ */
+export function flagValueAt(
+  argv: readonly string[],
+  i: number,
+  long: string,
+  short?: string,
+): string | undefined {
+  const word = argv[i]!;
+  if (!isFlag(word)) return undefined;
+  const name = longFlagName(word);
+  if (name === long || (short !== undefined && name === `-${short}`)) {
+    return word.includes('=') ? word.slice(word.indexOf('=') + 1) : argv[i + 1];
+  }
+  if (short === undefined || word.startsWith('--')) return undefined;
+  const letters = shorthandLetters(word);
+  if (letters[letters.length - 1] !== short) return undefined;
+  return gluedValue(word, letters.length) ?? argv[i + 1];
+}
+
 /**
  * Put the app's own flags where kubectl will actually parse them: BEFORE the first `--`. After
  * that separator every word belongs to the program being run, not to kubectl — so appending

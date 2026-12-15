@@ -30,6 +30,39 @@ describe('read verbs', () => {
   });
 });
 
+describe('kubectl run, which is an interactive session when it attaches', () => {
+  // --attach defaults to TRUE when --stdin is set, so `run -i` waits on a pipe nothing is
+  // attached to until the SIGKILL: the same hazard `exec -i` is refused for.
+  it.each([
+    ['run', 'tmp', '--image=busybox', '-i'],
+    ['run', '-i', 'tmp', '--image=busybox'],
+    ['run', 'tmp', '--image=busybox', '--stdin'],
+    ['run', 'tmp', '--image=busybox', '-it'],
+    ['run', 'tmp', '--image=busybox', '--tty'],
+    ['run', 'tmp', '--image=busybox', '--attach'],
+    ['run', 'tmp', '--image=busybox', '--attach=true'],
+    // Presence decides, as for --tty=false: parsing Go's boolean spellings is more machinery
+    // than the case is worth, and the reason names the flag it saw.
+    ['run', 'tmp', '--image=busybox', '--attach=false'],
+  ])('rejects %s %s %s %s', (...argv) => {
+    expect(decisionOf([...argv])).toBe('reject');
+    expect(reasonOf([...argv])).toMatch(/asks for a terminal, and interactive sessions are not supported/);
+  });
+
+  it('refuses it in the same words as exec, from one place', () => {
+    const run = reasonOf(['run', 'tmp', '--image=busybox', '-i']);
+    const exec = reasonOf(['exec', '-i', 'web-1']);
+    expect(run.replace('-i', 'X')).toBe(exec.replace('-i', 'X'));
+  });
+
+  it('still confirms a plain run, and reads the container’s own flags as the container’s', () => {
+    expect(decisionOf(['run', 'tmp', '--image=busybox'])).toBe('confirm');
+    expect(decisionOf(['run', 'tmp', '--image=busybox', '--', 'sh', '-i'])).toBe('confirm');
+    // -n takes a value, so the `i` in `-ni` is part of the namespace.
+    expect(decisionOf(['run', 'tmp', '--image=busybox', '-ninteractive'])).toBe('confirm');
+  });
+});
+
 describe('destructive verbs', () => {
   it.each([
     'taint', 'rollout', 'replace', 'set', 'label', 'annotate', 'create', 'debug', 'run',
@@ -758,7 +791,7 @@ describe('touchesSecrets', () => {
     expect(touches(['create', 'namespace', 'prod'])).toEqual({ stdout: false, stderr: false });
   });
 
-  it('marks `run -i`, which attaches: kubectl defaults --attach to true with --stdin', () => {
+  it('marks `run -i` as well as refusing it, since the two are independent', () => {
     for (const argv of [
       ['run', 'tmp', '--image=busybox', '-i'], ['run', '-i', 'tmp', '--image=busybox'],
       ['run', 'tmp', '--image=busybox', '--stdin'], ['run', 'tmp', '--image=busybox', '-it'],

@@ -21,8 +21,15 @@
  * user's own screen. So the receipt carries both, under names that say which is which:
  *
  *   `stdout` / `stderr`   redacted, or a marker plus a reason. Store this. Send this onward.
- *   `display`             the child's own bytes. Show this. Never store it, never hand it to a
- *                         model, and `storable()` is what drops it.
+ *   `command` / `argv`    the command line with credential flag values replaced. Store this.
+ *   `display`             the child's own bytes and the verbatim command line. Show this. Never
+ *                         store it, never hand it to a model; `storable()` is what drops it.
+ *
+ * The command line is on that list because `--from-literal=password=hunter2` is a secret the user
+ * typed, and the argv is remembered for every run. It is redacted HERE, as the receipt is built,
+ * rather than inside `storable()`: a boundary one caller can bypass is not a boundary, and this
+ * way the verbatim pair exists in exactly one field, the one field that is documented as unstorable
+ * and that `storable()` drops. `storable()` stays the only function a store needs to call.
  *
  * An over-cap or withheld stream therefore still reaches the caller for display, while the trace
  * records the marker and `redaction.<stream>.withheld` says which of the three reasons applied.
@@ -39,7 +46,7 @@ import { assertStillVerified } from './download.js';
 import { checkApproval, classify, type Classification, type Grants } from './gate.js';
 import type { Target } from './kubeconfig.js';
 import { helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
-import { redactText, type WithheldReason } from './trace.js';
+import { redactArgv, redactText, type WithheldReason } from './trace.js';
 
 /** What a stream lost on its way into the receipt, and why nothing of it was kept. */
 export type StreamRedaction = {
@@ -55,10 +62,18 @@ export type StreamRedaction = {
 };
 
 /**
- * The child's own bytes. For the user's screen only: the receipt's `stdout`/`stderr` are what
- * may be stored or sent onward. `storable()` removes this.
+ * The child's own bytes, and the command line with nothing removed. For the user's screen only:
+ * the receipt's `stdout`/`stderr`/`command`/`argv` are what may be stored or sent onward.
+ * `storable()` removes this.
  */
-export type Display = { stdout: string; stderr: string };
+export type Display = {
+  /** The command as the user wrote it, their own spacing and quoting included. */
+  command: string;
+  /** Exactly what was executed, credential flag values included. */
+  argv: string[];
+  stdout: string;
+  stderr: string;
+};
 
 /**
  * What is actually known about the binary that ran. Deliberately not a single "verified" flag:
@@ -77,9 +92,16 @@ export type Provenance = {
 };
 
 export type Receipt = {
-  /** The command as the user resolved it, after interpolation. Re-freezes to `argv` minus the app's flags. */
+  /**
+   * The command as the user resolved it, after interpolation, with credential flag values replaced
+   * (see `redactArgv`). Rendered from the frozen argv, so it re-freezes to exactly what the gate
+   * classified, minus the app's flags. `display.command` is the user's own text.
+   */
   command: string;
-  /** Exactly what was executed, the app's appended `--request-timeout` and `--kuberc` included. */
+  /**
+   * What was executed, the app's spliced `--request-timeout` and `--kuberc` included, with
+   * credential flag values replaced. `display.argv` is the verbatim line.
+   */
   argv: string[];
   binary: Binary;
   provenance: Provenance;
@@ -104,10 +126,15 @@ export type Receipt = {
   calls: WireCall[];
 };
 
-/** The receipt without the bytes that must not be stored. Run history writes this, never the receipt. */
+/**
+ * The receipt without the bytes that must not be stored. Run history writes this, never the
+ * receipt. The remaining fields are already redacted by construction; this drops the one field
+ * that is not, and re-applies `redactArgv` so that a receipt assembled by hand cannot carry a
+ * credential past this point either (the pass is idempotent).
+ */
 export function storable(r: Receipt): Omit<Receipt, 'display'> {
   const { display: _display, ...rest } = r;
-  return rest;
+  return { ...rest, argv: redactArgv(rest.argv) };
 }
 
 export type RunRequest = {
@@ -126,7 +153,10 @@ export type RunRequest = {
   grants?: Grants;
   /** The bound on this run. `--request-timeout` is derived from it; the SIGKILL comes after. */
   timeoutMs: number;
-  /** The command text the argv came from, for the receipt. Reconstructed from the argv if absent. */
+  /**
+   * The command text the argv came from, kept verbatim under `display.command`; the receipt's own
+   * `command` is rendered from the redacted argv instead. Reconstructed from the argv if absent.
+   */
   command?: string;
   /** The parent environment: HOME, USER, TMPDIR and the user's KUBECONFIG are read from it. */
   env?: NodeJS.ProcessEnv;
@@ -327,8 +357,11 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
 
     return {
-      command: req.command ?? quoteCommand(argv),
-      argv: executed,
+      // Rendered from the redacted argv rather than redacted as text: a canonical rendering cannot
+      // disagree with the argv beside it, and replacing a short value inside free text either
+      // misses it or shreds the line. The user's own text is under `display`.
+      command: quoteCommand(redactArgv(argv)),
+      argv: redactArgv(executed),
       binary: req.binary,
       provenance: provenanceOf(req.binary),
       target: req.target,
@@ -347,7 +380,12 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
         stdout: { redacted: out.redacted, ...(out.withheld !== undefined && { withheld: out.withheld }) },
         stderr: { redacted: err.redacted, ...(err.withheld !== undefined && { withheld: err.withheld }) },
       },
-      display: { stdout: child.stdout, stderr: child.stderr },
+      display: {
+        command: req.command ?? quoteCommand(argv),
+        argv: executed,
+        stdout: child.stdout,
+        stderr: child.stderr,
+      },
       calls: session.calls(),
     };
   } finally {

@@ -9,10 +9,11 @@
  * annotation that carries a second copy of the data, and fields no one has thought of yet all
  * go the same way, because none of them is on the list.
  *
- * Two entry points:
+ * Three entry points:
  *
  *   redact      a parsed wire body (the proxy's view), keyed by request path
  *   redactText  a raw byte stream, stdout or stderr (the runner's view)
+ *   redactArgv  the command line itself, whose credential-bearing flag values the user typed
  *
  * The text path FAILS CLOSED. It can be handed truncated documents, diffs, klog output with a
  * response body inline, binary, or something enormous. "Cannot parse this" means "withhold it".
@@ -28,6 +29,7 @@
  */
 
 import os from 'node:os';
+import { longFlagName } from './command.js';
 import { isScalar, parse as parseYaml, parseAllDocuments, stringify as stringifyYaml, visit } from 'yaml';
 
 export const WITHHELD = '[redacted]';
@@ -541,4 +543,74 @@ export function redactText(input: string, opts: RedactTextOptions): RedactTextRe
   } catch {
     return { text: '[redacted: output could not be scanned and was withheld]', redacted: ['unscannable'], withheld: 'unscannable' };
   }
+}
+
+/* ---------------------------------------------------------------- the command line itself */
+
+/**
+ * Flags whose VALUE the user typed, and whose value is the credential. These are the only way a
+ * secret reaches the cluster from a command line rather than a file, and the argv is remembered
+ * for every run: in the receipt, in history, and in whatever an agent is shown. Nothing
+ * downstream can recover a value removed here, and nothing downstream has to remember to.
+ *
+ *   --from-literal     `key=value`, the value being the secret itself
+ *   --from-file        `key=path` or `path`; a path names the user and the file it reads
+ *   --from-env-file    a path, every line of which is a `KEY=secret` pair
+ *   --docker-password  a registry password, whole
+ *   --docker-username  half of that credential pair
+ *   --docker-email     an email address, which is the user, not the cluster
+ *
+ * Not scoped to `create secret`: the same `--from-literal` on a ConfigMap is a secret the user
+ * typed too, and scoping it would mean a subcommand-resolution bug became a leak. Not stopped at
+ * `--` either, for the same reason — `exec pod -- app --from-literal=p=hunter2` is a credential
+ * on a command line like any other. The cost both ways is a filename missing from a stored
+ * receipt while the verbatim argv is still on screen.
+ *
+ * `--docker-server` is deliberately absent: a registry hostname is infrastructure, it identifies
+ * nobody, and it is what makes the stored command intelligible at all.
+ */
+const CREDENTIAL_FLAGS: ReadonlySet<string> = new Set([
+  '--from-literal', '--from-file', '--from-env-file',
+  '--docker-password', '--docker-username', '--docker-email',
+]);
+
+/** Keep the key side of a `key=value` pair: it names the field, it is not the field's contents. */
+function redactFlagValue(value: string): string {
+  const eq = value.indexOf('=');
+  return eq === -1 ? WITHHELD : `${value.slice(0, eq)}=${WITHHELD}`;
+}
+
+/**
+ * The argv as it may be remembered: the value of every credential-bearing flag replaced, the key
+ * kept readable, every other word untouched. `create secret generic db --from-literal=p=hunter2`
+ * is remembered as `--from-literal=p=[redacted]`, which still says what the command did.
+ *
+ * Every occurrence is replaced, not the first; both spellings are covered. A flag given as two
+ * words takes the next word whatever it looks like, because pflag does — `--from-literal
+ * --dry-run=client` passes `--dry-run=client` as the literal, so that is what gets replaced.
+ *
+ * Idempotent, so a receipt that is redacted twice is unchanged: the value side of
+ * `--from-literal=p=[redacted]` is already the marker.
+ */
+export function redactArgv(argv: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const word = argv[i]!;
+    const name = longFlagName(word);
+    if (!CREDENTIAL_FLAGS.has(name)) {
+      out.push(word);
+      continue;
+    }
+    if (word.includes('=')) {
+      out.push(`${name}=${redactFlagValue(word.slice(name.length + 1))}`);
+      continue;
+    }
+    out.push(word);
+    const value = argv[i + 1];
+    if (value !== undefined) {
+      out.push(redactFlagValue(value));
+      i++;
+    }
+  }
+  return out;
 }
