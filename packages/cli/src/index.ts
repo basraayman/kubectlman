@@ -1,0 +1,321 @@
+#!/usr/bin/env node
+/**
+ * kubectlman: a thin client for the running service. It holds no kubectl logic of its own — the
+ * service parses, gates, runs and records; this prints what came back.
+ *
+ * Streams: the child's stdout goes to this process's stdout and its stderr to stderr, so
+ * `kubectlman run -- kubectl get pods -o json | jq` pipes only kubectl's output. The receipt and
+ * every notice from this program go to stderr.
+ *
+ * Exit codes (kubectl itself uses 1 for nearly every failure, so these avoid the low numbers):
+ *   0..N  the child's own exit code, when it ran      124  the child hit its time limit
+ *   128+n the child died of signal n                   64  usage error
+ *   69    the service is not reachable                 70  the service answered something unexpected
+ *   77    the service refused the command              78  you were asked to confirm and did not
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+export const EXIT = { usage: 64, unreachable: 69, unexpected: 70, refused: 77, declined: 78, timedOut: 124 } as const;
+
+/* ------------------------------------------------------------------------------ small helpers */
+
+/** Same layout as the engine's `dataDir` (packages/engine/src/paths.ts); a test pins the two together. */
+export function dataDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = os.homedir(),
+): string {
+  switch (platform) {
+    case 'darwin': return path.join(home, 'Library', 'Application Support', 'kubectlman');
+    case 'win32': return path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'kubectlman');
+    default: return path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'kubectlman');
+  }
+}
+
+/**
+ * The approval the engine asks for: HMAC-SHA256 over the exact frozen argv, keyed by the launch
+ * token. The encoding MUST match `encodeArgv` in packages/engine/src/gate.ts; a test pins it.
+ */
+export function approvalFor(argv: readonly string[], token: string): string {
+  let encoded = 'kubectlman/approval/v1';
+  for (const word of argv) encoded += `\n${Buffer.byteLength(word, 'utf8')}:${word}`;
+  return crypto.createHmac('sha256', token).update(encoded).digest('hex');
+}
+
+/** Words after `--` back into the one text the service parses. A lone word is taken as the text. */
+export function commandText(words: readonly string[]): string {
+  if (words.length === 1) return words[0]!;
+  return words.map((w) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(w) ? w : `'${w.replaceAll("'", `'\\''`)}'`)).join(' ');
+}
+
+const SIGNALS = os.constants.signals;
+
+export function exitCodeOf(r: { exitCode: number | null; signal: string | null; timedOut: boolean }): number {
+  if (r.timedOut) return EXIT.timedOut;
+  if (r.exitCode !== null) return r.exitCode;
+  const n = r.signal === null ? undefined : (SIGNALS as Record<string, number>)[r.signal];
+  return n === undefined ? EXIT.unexpected : 128 + n;
+}
+
+/* ------------------------------------------------------------------------------------ the shell */
+
+export type Io = {
+  env: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  home?: string;
+  stdout: { write(s: string): unknown };
+  stderr: { write(s: string): unknown };
+  /** Whether a person can answer a question: stdin is a terminal. */
+  interactive: boolean;
+  /** Ask one line on the terminal. Only called when `interactive`. */
+  ask(question: string): Promise<string>;
+  fetch: typeof fetch;
+  readFile(file: string): string;
+};
+
+type Reply = { status: number; body: any };
+
+class Unreachable extends Error {}
+
+const USAGE = `usage: kubectlman <command>
+
+  targets                         list the contexts the service offers
+  run [options] -- <command>      run one kubectl command and print its receipt
+  runs [--limit N]                recent runs, newest first
+  show <id>                       one stored run
+
+run options:
+  --target <id>   which target to run against (required when there is more than one)
+  --explain       also print the resolved PATH and where it came from, and the binary's provenance
+  --yes           approve a confirmation without asking (the frozen command is still printed)
+  --raw           print the child's own bytes instead of the retained (redacted) streams
+  --timeout <ms>  ask for a shorter limit than the service's own
+
+global options: --port <n>   (or KUBECTLMAN_PORT; default: the port file the service writes)
+`;
+
+export async function main(args: string[], io: Io): Promise<number> {
+  const err = (s: string) => void io.stderr.write(s.endsWith('\n') ? s : `${s}\n`);
+  const sep = args.indexOf('--');
+  const before = sep === -1 ? args : args.slice(0, sep);
+  const after = sep === -1 ? [] : args.slice(sep + 1);
+
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: before,
+      allowPositionals: true,
+      options: {
+        target: { type: 'string' }, explain: { type: 'boolean' }, yes: { type: 'boolean' }, raw: { type: 'boolean' },
+        timeout: { type: 'string' }, port: { type: 'string' }, limit: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+      },
+    });
+  } catch (e) {
+    err(`kubectlman: ${(e as Error).message}\n${USAGE}`);
+    return EXIT.usage;
+  }
+  const { values, positionals } = parsed;
+  const [cmd, ...rest] = positionals;
+  if (values.help || cmd === undefined) {
+    (values.help ? io.stdout : io.stderr).write(USAGE);
+    return values.help ? 0 : EXIT.usage;
+  }
+  const usage = (m: string) => { err(`kubectlman: ${m}`); return EXIT.usage; };
+  if (!['targets', 'run', 'runs', 'show'].includes(cmd)) return usage(`unknown command '${cmd}'`);
+  if (cmd === 'run') {
+    if (sep === -1 || after.length === 0) return usage("run needs a command after '--', e.g. kubectlman run -- kubectl get pods");
+    if (rest.length > 0) return usage(`unexpected '${rest[0]}' before '--'`);
+  } else if (sep !== -1) return usage(`'--' only belongs to run`);
+  if (cmd === 'show' && rest.length !== 1) return usage('show needs one run id');
+  if ((cmd === 'targets' || cmd === 'runs') && rest.length > 0) return usage(`unexpected '${rest[0]}'`);
+  let timeoutMs: number | undefined;
+  if (values.timeout !== undefined) {
+    timeoutMs = Number(values.timeout);
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return usage('--timeout must be a positive number of milliseconds');
+  }
+  let limit: number | undefined;
+  if (values.limit !== undefined) {
+    limit = Number(values.limit);
+    if (!Number.isInteger(limit) || limit <= 0) return usage('--limit must be a positive integer');
+  }
+
+  // Where the service is, and the token that opens it: both read from files the service wrote,
+  // never from argv, which every process on the machine can see in `ps`.
+  const dir = dataDir(io.env, io.platform, io.home);
+  const readOr = (f: string): string | undefined => {
+    try { return io.readFile(path.join(dir, f)).trim(); } catch { return undefined; }
+  };
+  const port = Number(values.port ?? io.env.KUBECTLMAN_PORT ?? readOr('port'));
+  const token = readOr('token');
+  if (!Number.isInteger(port) || port <= 0 || token === undefined || token === '') {
+    err(`kubectlman: the service does not look like it is running (no ${token === undefined ? 'token' : 'port'} found in ${dir}).\n`
+      + '  Start it with `npm start` from the repository root, or give --port / KUBECTLMAN_PORT.');
+    return EXIT.unreachable;
+  }
+  const base = `http://127.0.0.1:${port}`;
+  const call = async (method: string, url: string, body?: unknown): Promise<Reply> => {
+    let res: Response;
+    try {
+      res = await io.fetch(base + url, {
+        method,
+        headers: { authorization: `Bearer ${token}`, ...(body !== undefined && { 'content-type': 'application/json' }) },
+        ...(body !== undefined && { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (e) {
+      throw new Unreachable((e as Error).message);
+    }
+    const text = await res.text();
+    let json: unknown;
+    try { json = JSON.parse(text); } catch { json = { error: 'not-json', reason: text.slice(0, 200) }; }
+    return { status: res.status, body: json };
+  };
+  const unexpected = (r: Reply) => {
+    err(`kubectlman: the service answered ${r.status}: ${r.body?.error ?? 'unknown'}${r.body?.reason ? ` — ${r.body.reason}` : ''}`);
+    return r.status === 401 ? EXIT.unreachable : EXIT.unexpected;
+  };
+
+  try {
+    if (cmd === 'targets') {
+      const r = await call('GET', '/v1/targets');
+      if (r.status !== 200) return unexpected(r);
+      for (const t of r.body.targets) io.stdout.write(`${t.id}\t${t.context}\t${t.namespace}\t${t.server}\n`);
+      for (const w of r.body.warnings ?? []) err(`warning: ${w.context}: ${w.kind}: ${w.detail}`);
+      for (const c of r.body.refusedContexts ?? []) err(`refused context: ${c}`);
+      for (const f of r.body.fileErrors ?? []) err(`unreadable kubeconfig: ${f.file}: ${f.reason}`);
+      return 0;
+    }
+    if (cmd === 'runs') {
+      const r = await call('GET', `/v1/runs${limit === undefined ? '' : `?limit=${limit}`}`);
+      if (r.status !== 200) return unexpected(r);
+      for (const s of r.body.runs) {
+        io.stdout.write(`${s.id}\t${s.at}\texit ${s.exitCode ?? '-'}${s.timedOut ? ' (timed out)' : ''}\t${s.durationMs} ms\t${s.callCount} calls\t${s.targetId}\t${s.command}\n`);
+      }
+      return 0;
+    }
+    if (cmd === 'show') {
+      const r = await call('GET', `/v1/runs/${encodeURIComponent(rest[0]!)}`);
+      if (r.status === 404) { err(`kubectlman: no stored run '${rest[0]}'`); return EXIT.usage; }
+      if (r.status !== 200) return unexpected(r);
+      printReceipt(r.body, { explain: values.explain === true, raw: false, id: r.body.id, at: r.body.at }, io);
+      return 0;
+    }
+
+    // run
+    const text = commandText(after);
+    const send = (approval?: string) => call('POST', '/v1/run', {
+      text,
+      ...(values.target !== undefined && { targetId: values.target }),
+      ...(timeoutMs !== undefined && { timeoutMs }),
+      ...(approval !== undefined && { approval }),
+    });
+    let r = await send();
+    if (r.status === 409) {
+      // Show the argv the ENGINE froze, not what was typed: the approval binds to those words.
+      const argv: string[] = r.body.argv;
+      err('kubectlman: this command needs confirmation.');
+      err(`  why:     ${r.body.reason}`);
+      err(`  will run: kubectl ${commandText(argv)}`);
+      if (values.yes === true) {
+        err('  --yes given: approving the command above without asking.');
+      } else if (!io.interactive) {
+        err('kubectlman: refusing to confirm: there is no terminal to ask on. Nothing was run.\n'
+          + '  Run it from a terminal, or pass --yes to approve exactly the command shown above.');
+        return EXIT.declined;
+      } else {
+        // Ctrl-C, Ctrl-D or a closed terminal reject the question: that is a "no", not a crash.
+        const answer = (await io.ask('  run it? type "yes" to confirm: ').catch(() => '')).trim().toLowerCase();
+        if (answer !== 'yes') { err('kubectlman: declined. Nothing was run.'); return EXIT.declined; }
+      }
+      r = await send(approvalFor(argv, token));
+      if (r.status === 409) { err('kubectlman: the service still wants confirmation after approval; nothing was run.'); return EXIT.refused; }
+    }
+    if (r.status === 403) {
+      err(`kubectlman: refused: ${r.body.reason ?? r.body.error}. Nothing was run.`);
+      return EXIT.refused;
+    }
+    if (r.status === 400 || r.status === 404) {
+      err(`kubectlman: ${r.body.reason ?? r.body.error}${r.body.error === 'target-required' ? ' (see `kubectlman targets`, then --target <id>)' : ''}`);
+      return EXIT.usage;
+    }
+    if (r.status !== 200) return unexpected(r);
+    printReceipt(r.body, { explain: values.explain === true, raw: values.raw === true }, io);
+    return exitCodeOf(r.body);
+  } catch (e) {
+    if (!(e instanceof Unreachable)) throw e;
+    err(`kubectlman: cannot reach the service at ${base}: ${e.message}\n  Is it running? Start it with \`npm start\`.`);
+    return EXIT.unreachable;
+  }
+}
+
+/* ----------------------------------------------------------------------------------- the receipt */
+
+type PrintOpts = { explain: boolean; raw: boolean; id?: string; at?: string };
+
+function printReceipt(r: any, o: PrintOpts, io: Io): void {
+  const e: string[] = [];
+  if (o.id !== undefined) e.push(`run      ${o.id}  ${o.at}`);
+  // Resolved command first: what ran, not what was typed.
+  e.push(`command  ${r.command}`);
+  if (r.display?.argv !== undefined && o.raw) e.push(`argv     ${r.display.argv.join(' ')}`);
+  e.push(`target   ${r.target.id}  (context ${r.target.context}, namespace ${r.target.namespace}, ${r.target.server})`);
+  e.push(`binary   ${r.binary.path}  ${r.binary.version}  (${r.provenance.source})`);
+  if (o.explain) {
+    e.push(`path     ${r.path.join(path.delimiter)}`);
+    e.push(`         resolved from: ${r.pathSource}`);
+    e.push(`         ${r.provenance.summary}`);
+    e.push(`argv     ${r.argv.join(' ')}`);
+  }
+  const how = r.timedOut ? 'timed out' : r.exitCode !== null ? `exit ${r.exitCode}` : `killed by ${r.signal}`;
+  e.push(`result   ${how}  ${r.durationMs} ms${r.truncated ? '  (output truncated at the buffer limit)' : ''}`);
+  e.push(`calls    ${r.calls.length}`);
+  for (const c of r.calls) e.push(`  ${c.verb.padEnd(6)} ${String(c.status).padEnd(3)} ${String(c.ms).padStart(5)} ms  ${c.path}`);
+  io.stderr.write(`${e.join('\n')}\n`);
+
+  for (const stream of ['stdout', 'stderr'] as const) {
+    const w = r.redaction?.[stream]?.withheld as string | undefined;
+    const out = stream === 'stdout' ? io.stdout : io.stderr;
+    if (o.raw && r.display !== undefined) {
+      out.write(r.display[stream]);
+      continue;
+    }
+    if (w !== undefined) {
+      // Not empty: withheld. The engine's own text is the marker, and says why.
+      io.stderr.write(`kubectlman: ${stream} WITHHELD (${w}): ${r[stream].trim()}\n`
+        + "  (re-run with --raw to see the child's own bytes)\n");
+      continue;
+    }
+    if ((r.redaction?.[stream]?.redacted?.length ?? 0) > 0) {
+      io.stderr.write(`kubectlman: ${stream}: ${r.redaction[stream].redacted.length} value(s) redacted in what is printed here\n`);
+    }
+    out.write(r[stream]);
+  }
+}
+
+/* ---------------------------------------------------------------------------------- the process */
+
+const isMain = process.argv[1] !== undefined && (() => {
+  try { return fs.realpathSync(process.argv[1]!) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+
+if (isMain) {
+  const { createInterface } = await import('node:readline/promises');
+  const code = await main(process.argv.slice(2), {
+    env: process.env,
+    stdout: process.stdout,
+    stderr: process.stderr,
+    interactive: process.stdin.isTTY === true && process.stderr.isTTY === true,
+    ask: async (q) => {
+      const rl = createInterface({ input: process.stdin, output: process.stderr });
+      try { return await rl.question(q); } finally { rl.close(); }
+    },
+    fetch,
+    readFile: (f) => fs.readFileSync(f, 'utf8'),
+  });
+  process.exitCode = code;
+}

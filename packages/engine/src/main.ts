@@ -9,13 +9,14 @@
  */
 
 import os from 'node:os';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { issueToken } from './auth.js';
 import {
   discoverBinaries, managedKuberc, resolvePath, type Binary, type ResolvedPath,
 } from './binaries.js';
 import { readTargets } from './kubeconfig.js';
-import { dataDir, defaultTokenPath, historyDir } from './paths.js';
+import { dataDir, defaultPortPath, defaultTokenPath, historyDir } from './paths.js';
 import { start, type BinariesReport, type ViewDeps } from './service.js';
 
 /** kubectl's own precedence: `KUBECONFIG` when it is set, otherwise `~/.kube/config`. */
@@ -83,6 +84,10 @@ async function main(): Promise<void> {
       },
     }),
   });
+
+  // So the CLI can find a service that chose its own port. Not secret (the port is in the URL
+  // above); the token file beside it is what opens the door.
+  await fs.writeFile(defaultPortPath(), `${svc.port}\n`, { mode: 0o600 });
 
   const { targets } = await view.targets();
   const where = selected === undefined

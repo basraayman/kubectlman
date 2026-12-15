@@ -37,3 +37,12 @@ export function historyDir(
 ): string {
   return path.join(dataDir(env, platform, home), 'runs');
 }
+
+/** The port the running service chose, written at launch so the CLI can find it. */
+export function defaultPortPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = os.homedir(),
+): string {
+  return path.join(dataDir(env, platform, home), 'port');
+}
