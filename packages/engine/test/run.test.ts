@@ -353,6 +353,42 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(spawnCalls).toHaveLength(0);
   });
 
+  it('says exactly what was checked, in every provenance a run can have', async () => {
+    /*
+     * Asserted as EXACT strings, because the regex these assertions replaced did not forbid what
+     * it was written to forbid: `not.toMatch(/\bverified publisher|signature (is )?(ok|valid)/i)`
+     * passes for a summary reading "signature verified at install time" — the precise
+     * overstatement it existed to catch. A summary is one sentence a UI shows verbatim about how
+     * much trust a binary has earned; an approximate test of it is worse than none, because it
+     * reads as cover.
+     *
+     * Driven through `runCommand` so the MAPPING is pinned too: which binary shape earns which
+     * sentence, not only that the four sentences exist somewhere.
+     */
+    const binary = await fakeKubectl({});
+    const digest = sha256Hex(await fs.readFile(binary.path));
+    const summaryOf = async (b: Binary): Promise<string> =>
+      (await runCommand(request(b))).provenance.summary;
+
+    expect(await summaryOf({ ...binary, managed: false }))
+      .toBe('found on PATH and never verified by this app');
+
+    expect(await summaryOf({ ...binary, managed: false, unverifiable: 'digest-mismatch' }))
+      .toBe("found in this app's download cache with no usable install record (digest-mismatch),"
+        + ' so nothing about it was verified by this app and its digest could not be re-checked');
+
+    expect(await summaryOf({ ...binary, managed: true, sha256: digest, signature: 'unavailable' }))
+      .toBe('installed by this app and re-checked against the SHA-256 published beside it; the'
+        + ' signature was not verified, so this detects corruption of the download, not a'
+        + ' compromised origin');
+
+    // The ONE summary allowed to say a signature was verified, and the only one that claims
+    // anything about the origin rather than about corruption.
+    expect(await summaryOf({ ...binary, managed: true, sha256: digest, signature: 'ok' }))
+      .toBe('installed by this app, re-checked against its recorded digest before running, and its'
+        + ' signature was verified at install time');
+  });
+
   it('runs a cache binary with no install record, and says plainly that nothing was verified', async () => {
     // Before the install record existed, such a binary was discovered as `managed` with no
     // digest, `assertStillVerified` refused it, and every run answered 403. It must run — and the
@@ -360,9 +396,14 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     const binary = await fakeKubectl({});
     const r = await runCommand(request({ ...binary, managed: false, unverifiable: 'no-install-record' }));
     expect(r.exitCode).toBe(0);
-    expect(r.provenance).toMatchObject({ source: 'unverifiable', digest: 'not-recorded', signature: 'not-recorded' });
-    expect(r.provenance.summary).toMatch(/no usable install record/);
-    expect(r.provenance.summary).not.toMatch(/\bverified publisher|signature (is )?(ok|valid)/i);
+    expect(r.provenance).toEqual({
+      source: 'unverifiable',
+      digest: 'not-recorded',
+      signature: 'not-recorded',
+      summary:
+        "found in this app's download cache with no usable install record (no-install-record),"
+        + ' so nothing about it was verified by this app and its digest could not be re-checked',
+    });
   });
 
   it('refuses to execute a managed binary that changed after it was verified', async () => {
@@ -376,9 +417,15 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     // It passes while untouched...
     const ok = await runCommand(request(managed));
     expect(ok.exitCode).toBe(0);
-    expect(ok.provenance).toMatchObject({ source: 'managed', digest: 'rechecked', signature: 'unavailable' });
-    expect(ok.provenance.summary).not.toMatch(/\bverified publisher|signature (is )?(ok|valid)/i);
-    expect(ok.provenance.summary).toMatch(/signature/i);
+    expect(ok.provenance).toEqual({
+      source: 'managed',
+      digest: 'rechecked',
+      signature: 'unavailable',
+      summary:
+        'installed by this app and re-checked against the SHA-256 published beside it; the'
+        + ' signature was not verified, so this detects corruption of the download, not a'
+        + ' compromised origin',
+    });
     // ...and not after a swap.
     execCalls.length = 0;
     spawnCalls.length = 0;

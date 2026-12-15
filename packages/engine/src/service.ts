@@ -250,6 +250,12 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     return addr !== null && typeof addr === 'object' ? addr.port : -1;
   };
 
+  /**
+   * The path of an origin-form request target, with the query and any fragment dropped. Not
+   * decoded: this is only ever compared against a literal, and decoding would make `/%2F` equal.
+   */
+  const pathOf = (url: string | undefined): string => (url ?? '').split(/[?#]/)[0]!;
+
   app.addHook('onRequest', async (req, reply) => {
     if (!bearerMatches(req.headers.authorization, token)) {
       /**
@@ -265,8 +271,13 @@ export function createService(opts: ServiceOptions): FastifyInstance {
        *
        * Host is checked before the HTML body is chosen (the status would be 401 either way), so
        * a rebound name gets the same JSON as every other unauthenticated request.
+       *
+       * The PATH is compared, not the whole request target. `req.url` carries the query string,
+       * so an exact match on `/` answered `/?r=2#token=…` — the shape of a bookmarked or reloaded
+       * launch URL — with the JSON 401 and no way to go on, which is a first-run dead end for
+       * anyone who keeps the link. Only `/` itself gets the challenge; `/anything` does not.
        */
-      if (req.method === 'GET' && req.url === '/' && isAllowedHost(req.headers.host, boundPort())) {
+      if (req.method === 'GET' && pathOf(req.url) === '/' && isAllowedHost(req.headers.host, boundPort())) {
         return reply.code(401).headers(PAGE_HEADERS).type('text/html; charset=utf-8')
           .send(pageFile('bootstrap.html'));
       }

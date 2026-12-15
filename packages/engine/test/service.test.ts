@@ -253,6 +253,25 @@ describe('the served page', () => {
     expect(res.body).not.toContain('app.js');
   });
 
+  it('answers the challenge for a launch URL that carries a query, which a bookmark does', async () => {
+    // `req.url` is the whole request target, so comparing it to `/` answered `/?r=2#token=…` with
+    // the JSON 401 and no way on — a dead end for anyone who bookmarks or reloads the link the
+    // launch printed. The path is what identifies the page; the query and fragment are not.
+    await serve();
+    for (const url of ['/', '/?', '/?r=2', '/?token=x&r=2']) {
+      const res = await app.inject({ method: 'GET', url, headers: { host: host() } });
+      expect([url, res.statusCode, res.headers['content-type']])
+        .toEqual([url, 401, expect.stringContaining('text/html')]);
+      expect([url, res.body.includes('location.hash')]).toEqual([url, true]);
+    }
+    // And only the page's own path gets it: everything else is still the JSON 401, so the
+    // challenge cannot be used to probe which routes exist.
+    for (const url of ['/app.js', '/v1/runs', '/healthz', '/x', '//', '/%2F']) {
+      const res = await app.inject({ method: 'GET', url, headers: { host: host() } });
+      expect([url, res.statusCode, res.json()]).toEqual([url, 401, { error: 'unauthorized' }]);
+    }
+  });
+
   it('answers an unauthenticated GET / with JSON when the Host is not the bound one', async () => {
     await serve();
     const res = await app.inject({ method: 'GET', url: '/', headers: { host: 'evil.example' } });
