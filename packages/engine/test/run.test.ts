@@ -197,7 +197,8 @@ afterEach(async () => {
 describe.skipIf(process.platform === 'win32')('runCommand', () => {
   it('returns a receipt whose argv, binary path, target and resolved PATH are all present', async () => {
     const r = await run({ stdout: 'NAME   READY\nweb-1  1/1\n' });
-    expect(r.argv.slice(0, 2)).toEqual(['get', 'pods']);
+    expect(r.argv[0]).toBe('get');
+    expect(r.argv.at(-1)).toBe('pods');
     expect(r.binary.path).toBe(path.join(dir, 'kubectl'));
     expect(r.target).toEqual(target);
     expect(r.path).toEqual([dir, '/usr/bin', '/bin']);
@@ -229,13 +230,13 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(Object.keys(ran!.env).filter((k) => k.startsWith('KUBECTL'))).toEqual([]);
   });
 
-  it('puts its own flags before a user’s `--`, where kubectl still reads them', async () => {
+  it('puts its own flags right after the command name, never past a user’s `--`', async () => {
     // Appending past the separator made --request-timeout and --kuberc inert — so kubectl
     // discovered ~/.kube/kuberc, whose aliases rewrite the very argv the gate classified — and
     // handed both words to the program inside the container.
     const argv = ['exec', 'web-1', '--', 'printenv'];
     const r = await run({ stdout: 'ok\n' }, { argv, approval: approvalToken(argv, SECRET), timeoutMs: 5000 });
-    expect(r.argv).toEqual(['exec', 'web-1', '--request-timeout=5s', `--kuberc=${kubercPath}`, '--', 'printenv']);
+    expect(r.argv).toEqual(['exec', '--request-timeout=5s', `--kuberc=${kubercPath}`, 'web-1', '--', 'printenv']);
     const [ran] = await ranWith();
     expect(ran!.argv).toEqual(r.argv);
     // Nothing of the app's was handed to the container's program.
@@ -244,9 +245,24 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(freeze(r.command)).toEqual(argv);
   });
 
-  it('puts them at the end when there is no `--`', async () => {
+  it('puts them after the command name when there is no `--` either', async () => {
     const r = await run({}, { argv: ['get', 'pods', '-o', 'yaml'], timeoutMs: 5000 });
-    expect(r.argv).toEqual(['get', 'pods', '-o', 'yaml', '--request-timeout=5s', `--kuberc=${kubercPath}`]);
+    expect(r.argv).toEqual(['get', '--request-timeout=5s', `--kuberc=${kubercPath}`, 'pods', '-o', 'yaml']);
+  });
+
+  it('is not eaten by a value flag that sits last in the flag region', async () => {
+    // The case that moved the splice: a flag taking a value with nothing after it swallows
+    // whatever comes next, so landing immediately before the `--` made --request-timeout the
+    // value of the user's flag. Verified on v1.36.1: `diff -k --request-timeout=notaduration`
+    // reads a DIRECTORY of that name, while `diff --request-timeout=notaduration -k` reports
+    // `flag needs an argument: 'k' in -k` — kubectl's own error about the user's own words.
+    const argv = ['exec', 'web-1', '-c', '--', 'sh'];
+    const r = await run({ stdout: 'ok\n' }, { argv, approval: approvalToken(argv, SECRET), timeoutMs: 5000 });
+    expect(r.argv).toEqual(['exec', '--request-timeout=5s', `--kuberc=${kubercPath}`, 'web-1', '-c', '--', 'sh']);
+    // Neither app flag is the word after a flag that takes a value.
+    expect(r.argv[r.argv.indexOf('-c') + 1]).not.toMatch(/^--(request-timeout|kuberc)=/);
+    const [ran] = await ranWith();
+    expect(ran!.argv).toEqual(r.argv);
   });
 
   it('hands the child a kubeconfig with no credentials in it, not the user’s own', async () => {
@@ -584,13 +600,11 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
     expect(r.display.command).toContain("'hunter2'");
   });
 
-  it('splices its own flags before a `--` without separating a value flag from its value', async () => {
-    // -k takes a value, and the app's flags go in before the separator: if they went in after
-    // `./overlay` kubectl would read our `--request-timeout` as the kustomize directory.
+  it('leaves a value flag next to its own value, and keeps its flags out of the way', async () => {
     const argv = ['diff', '-k', './overlay', '--', 'extra'];
     const r = await run({ stdout: '' }, { argv, timeoutMs: 5000 });
     expect(r.display.argv).toEqual([
-      'diff', '-k', './overlay', '--request-timeout=5s', `--kuberc=${kubercPath}`, '--', 'extra',
+      'diff', '--request-timeout=5s', `--kuberc=${kubercPath}`, '-k', './overlay', '--', 'extra',
     ]);
     expect(r.display.argv[r.display.argv.indexOf('-k') + 1]).toBe('./overlay');
     expect(flagRegion(r.display.argv)).toContain('--request-timeout=5s');
@@ -699,7 +713,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(res.statusCode).toBe(200);
     const body = res.json() as Receipt;
     expect(body.command).toBe('kubectl get pods -n prod');
-    expect(body.argv.slice(0, 4)).toEqual(['get', 'pods', '-n', 'prod']);
+    expect(body.argv.slice(-3)).toEqual(['pods', '-n', 'prod']);
     expect(body.exitCode).toBe(0);
     expect(body.display.stdout).toContain('web-1');
   });

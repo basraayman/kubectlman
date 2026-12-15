@@ -249,10 +249,13 @@ export function flagValueAt(
 }
 
 /**
- * Put the app's own flags where kubectl will actually parse them: BEFORE the first `--`. After
- * that separator every word belongs to the program being run, not to kubectl — so appending
- * there is not "a flag kubectl ignores", it is three distinct failures at once. Measured against
- * v1.36.1 with `exec web-1 -- printenv`:
+ * Put the app's own flags where kubectl will actually parse them: immediately AFTER the
+ * dispatched command name. There are three places they must not land, all measured against
+ * v1.36.1.
+ *
+ * Not at the END, past a user's `--`. After that separator every word belongs to the program
+ * being run, not to kubectl, so appending there is not "a flag kubectl ignores" but three
+ * failures at once (`exec web-1 -- printenv`):
  *
  *   - `--request-timeout` never reaches kubectl, so the only bound left is the SIGKILL;
  *   - `--kuberc` never reaches it either, so kubectl falls back to discovering
@@ -262,10 +265,30 @@ export function flagValueAt(
  *   - both words are handed to the program inside the container, changing the user's command and
  *     disclosing the managed kuberc's path to the workload.
  *
- * `--` at index 0 cannot reach here: cobra resolves no command name past the separator, so the
- * gate has already refused such an argv for having no verb.
+ * Not immediately BEFORE that separator either, which is where that fix first put them: a flag
+ * that takes a value and sits last in the flag region eats whatever follows it, our flag
+ * included. `kubectl diff -k --request-timeout=notaduration` reports
+ * `not a valid directory: ... '--request-timeout=notaduration'` — the timeout was never parsed,
+ * and the user's `-k` lost its value. In the position below the same argv reports
+ * `flag needs an argument: 'k' in -k`: kubectl's own honest error about the user's own words.
+ *
+ * After the command name nothing can eat these flags, because the word before them is a command
+ * name rather than a flag, and they cannot eat a word in the other direction because both are
+ * self-contained `--name=value`. Subcommands still resolve: cobra's `Find` skips a `--name=value`
+ * flag without consuming the next word, so `create --request-timeout=5s --kuberc=P secret
+ * docker-registry reg ...` still dispatches three levels down (verified).
+ *
+ * The caller's flags must therefore stay in `--name=value` form. A bare `--flag value` pair here
+ * would be split by nothing, but would itself swallow the word after it.
  */
 export function insertFlags(argv: readonly string[], flags: readonly string[]): string[] {
+  const at = locateCommandName(argv);
+  if (at.kind === 'name') {
+    return [...argv.slice(0, at.index + 1), ...flags, ...argv.slice(at.index + 1)];
+  }
+  // No command name: the gate has already refused this argv for having no verb, so nothing here
+  // can reach exec. Keep the flags in kubectl's flag region anyway rather than handing them to a
+  // program past the separator, which is the one placement with consequences beyond an error.
   const separator = argv.indexOf('--');
   if (separator === -1) return [...argv, ...flags];
   return [...argv.slice(0, separator), ...flags, ...argv.slice(separator)];

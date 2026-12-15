@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   findVariables,
   freeze,
+  insertFlags,
   interpolate,
   locateCommandName,
   locateVerb,
@@ -478,5 +479,37 @@ describe('freeze', () => {
   it('freezes interpolated text to exactly the words the template showed', () => {
     const argv = freeze(interpolate('kubectl get pods -n {{ns}}', { ns: 'a b' }));
     expect(argv).toEqual(['get', 'pods', '-n', 'a b']);
+  });
+});
+
+describe('insertFlags', () => {
+  const F = ['--request-timeout=5s', '--kuberc=/p/kuberc'];
+
+  it('puts them immediately after the dispatched command name', () => {
+    expect(insertFlags(['get', 'pods'], F)).toEqual(['get', ...F, 'pods']);
+    // A global flag before the verb: the name is not at index 0, and `-n` keeps its own value.
+    expect(insertFlags(['-n', 'prod', 'get', 'pods'], F)).toEqual(['-n', 'prod', 'get', ...F, 'pods']);
+    // Subcommands resolve past a `--name=value` flag, so one splice point serves every depth.
+    expect(insertFlags(['create', 'secret', 'generic', 'db'], F)).toEqual(['create', ...F, 'secret', 'generic', 'db']);
+  });
+
+  it('never lands past a `--`, nor immediately before it', () => {
+    expect(insertFlags(['exec', 'web-1', '--', 'printenv'], F)).toEqual(['exec', ...F, 'web-1', '--', 'printenv']);
+    // The case the position exists for: `-c` takes a value and sits last in the flag region, so
+    // anything inserted after it becomes its value instead of a flag.
+    expect(insertFlags(['exec', 'web-1', '-c', '--', 'sh'], F)).toEqual(['exec', ...F, 'web-1', '-c', '--', 'sh']);
+    expect(insertFlags(['diff', '-k', './overlay', '--', 'x'], F)).toEqual(['diff', ...F, '-k', './overlay', '--', 'x']);
+  });
+
+  it('falls back to the flag region when there is no command name to follow', () => {
+    // The gate refuses both of these for having no verb, so neither reaches a child; the
+    // fallback only has to keep the flags out of the program's own words.
+    expect(insertFlags(['--', 'printenv'], F)).toEqual([...F, '--', 'printenv']);
+    expect(locateCommandName(['-n'])).toEqual({ kind: 'none' });
+    expect(insertFlags(['-n'], F)).toEqual(['-n', ...F]);
+  });
+
+  it('changes nothing when there are no flags to add', () => {
+    expect(insertFlags(['get', 'pods'], [])).toEqual(['get', 'pods']);
   });
 });
