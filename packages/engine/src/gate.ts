@@ -24,8 +24,8 @@
 
 import crypto from 'node:crypto';
 import {
-  flagArity, flagValueAt, isFlag, KUBECTL_VERBS, locateCommandName, locateVerb, longFlagName,
-  shortFlagTakesValue, shorthandLetters,
+  flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, KUBECTL_VERBS, locateCommandName, locateVerb,
+  longFlagName, shortFlagTakesValue, shorthandLetters,
 } from './command.js';
 
 /**
@@ -72,10 +72,19 @@ const REJECTED_VERBS: ReadonlyMap<string, string> = new Map([
   ['edit', 'kubectl edit needs an editor on a terminal, and interactive editing is not supported in this milestone; patch, replace and apply do the same job'],
 ]);
 
-/** Reads cluster or local state and writes nothing. */
+/**
+ * Reads cluster or local state and writes nothing.
+ *
+ * `help` and `options` are kubectl's own built-ins and print text and nothing else. They went
+ * missing from the command list while that list was hand-written, and the consequence was not the
+ * decision — the fallback already confirmed them — but that a plugin GRANT named `help` allowed
+ * them, which is the one property the built-in fallback exists to prevent. They are inert, so
+ * nothing came of it; a grant covering a built-in is the kind of thing that must not be reachable
+ * at all, not the kind that is fine because today's built-in is harmless.
+ */
 const READ_VERBS: ReadonlySet<string> = new Set([
   'api-resources', 'api-versions', 'cluster-info', 'completion', 'describe', 'diff', 'events',
-  'explain', 'get', 'kustomize', 'logs', 'top', 'version',
+  'explain', 'get', 'help', 'kustomize', 'logs', 'options', 'top', 'version',
 ]);
 
 /**
@@ -125,18 +134,33 @@ const DENIED_SHORTHANDS: ReadonlySet<string> = new Set(['s']);
 
 /**
  * kubectl's global flags that are NOT denied outright, by arity — every global flag a subcommand
- * scan can legitimately meet. The other 21 of the 29 in `kubectl options` are in DENIED_FLAGS
- * and are rejected before any scan below runs; a test pins that no global flag of either kind
- * can hide a subcommand. `--help`/`-h` is cobra's, on every command, and takes no value.
+ * scan can legitimately meet. Most of what `kubectl options` lists is in DENIED_FLAGS above and
+ * is rejected before any scan below runs; a test pins that no global flag of either kind can hide
+ * a subcommand.
+ *
+ * DERIVED from the generated flag table and this file's own denial list, not written out. Written
+ * out, these were a third copy of kubectl's global flags, and the test that swept "all 29 global
+ * flags" read from a fourth. Subtracting one hand-written set from another leaves nothing for a
+ * missing flag to be caught by.
  */
-const GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
-  '--cache-dir', '--log-flush-frequency', '--namespace', '--v', '--vmodule',
-]);
-const GLOBAL_BOOL_FLAGS: ReadonlySet<string> = new Set([
-  '--disable-compression', '--match-server-version', '--warnings-as-errors', '--help',
-]);
-/** The one-letter spellings of those global flags (`-s` included, though it never arrives). */
-const GLOBAL_SHORTHANDS: ReadonlySet<string> = new Set(['n', 's', 'v', 'h']);
+const notDenied = (flag: string): boolean =>
+  !DENIED_FLAGS.has(flag) && !(flag.length === 2 && DENIED_SHORTHANDS.has(flag[1]!));
+const globalsOfArity = (want: 'value' | 'bool'): ReadonlySet<string> =>
+  new Set(
+    [...GLOBAL_FLAG_ARITY]
+      .filter(([flag, arity]) => arity === want && flag.startsWith('--') && notDenied(flag))
+      .map(([flag]) => flag),
+  );
+const GLOBAL_VALUE_FLAGS: ReadonlySet<string> = globalsOfArity('value');
+const GLOBAL_BOOL_FLAGS: ReadonlySet<string> = globalsOfArity('bool');
+/**
+ * The one-letter spellings of the global flags, `-s` included although it never arrives: it is
+ * denied before any scan reaches this, and leaving it in keeps the set a statement about kubectl
+ * rather than about this file's policy.
+ */
+const GLOBAL_SHORTHANDS: ReadonlySet<string> = new Set(
+  [...GLOBAL_FLAG_ARITY.keys()].filter((f) => !f.startsWith('--') && f.length === 2).map((f) => f[1]!),
+);
 
 /**
  * Flags that take the resource from a file or a kustomization instead of naming a kind, so the
@@ -175,20 +199,27 @@ const RAW_ALLOWED_PREFIXES: readonly string[] = ['/openapi/v3/'];
 const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 /**
- * The first denied flag anywhere in the argv, in either spelling, or undefined. Scanned before
- * the verb is located, because the worst capabilities are global flags on a read verb and a
- * global flag may precede the verb. Words after a `--` separator are scanned too: kubectl's own
- * parser stops there, so this over-refuses rather than under-refuses — the safe direction, and
- * a credential flag inside an `exec` payload is worth refusing on its own account.
+ * The first denied flag anywhere in the argv, in either spelling, or undefined. The whole argv is
+ * scanned, both sides of the verb, because the worst capabilities are global flags on a read verb
+ * and a global flag may precede the verb. Words after a `--` separator are scanned too: kubectl's
+ * own parser stops there, so this over-refuses rather than under-refuses — the safe direction,
+ * and a credential flag inside an `exec` payload is worth refusing on its own account.
+ *
+ * `verb` is the DISPATCHED command name, which is why this now runs after the name is located
+ * rather than before. Reading a shorthand cluster needs it: in `kubectl logs -ps web-1`, `-p` is
+ * `--previous` — a boolean on `logs` — so the cluster continues and `-s` is `--server`, and a
+ * walker that stopped at `-p` because some OTHER command defines it as value-taking would have
+ * handed a caller-chosen API server straight through. `-ojson` is the mirror image: on `get`, `-o`
+ * takes the glued value and there is no `s` in the cluster at all.
  */
-function deniedFlag(argv: readonly string[]): string | undefined {
+function deniedFlag(argv: readonly string[], verb?: string): string | undefined {
   for (const word of argv) {
     if (!isFlag(word)) continue;
     if (word.startsWith('--')) {
       const name = longFlagName(word);
       if (DENIED_FLAGS.has(name)) return name;
     } else {
-      for (const ch of shorthandLetters(word)) {
+      for (const ch of shorthandLetters(word, verb)) {
         if (DENIED_SHORTHANDS.has(ch)) return `-${ch}`;
       }
     }
@@ -234,7 +265,13 @@ function terminalFlag(argv: readonly string[], verb?: string): string | undefine
 function kindAfterVerb(argv: readonly string[], verbIndex: number): string | 'none' | 'unknown' {
   const tail = argv.slice(verbIndex + 1);
   const at = locateVerb(tail, argv[verbIndex]);
-  if (at.kind === 'verb') return tail[at.index]!;
+  if (at.kind === 'verb') {
+    // An EMPTY word is not a resource kind. `get '' secrets -o yaml` read the kind as `''`, which
+    // names no Secret, so it allowed — and the only thing between that and a dump of every Secret
+    // was kubectl erroring on the empty type before issuing a request. The gate does not get to
+    // rest its answer on another program's error text.
+    return tail[at.index] === '' ? 'unknown' : tail[at.index]!;
+  }
   return at.kind === 'none' ? 'none' : 'unknown';
 }
 
@@ -364,9 +401,30 @@ function classifyRaw(path: string): Decision {
  * Asking it this way rather than "is any word before the name a non-flag" matters: the latter is
  * true of `-n prod get pods`, where `prod` is the namespace's value and nothing is stranded at
  * all. An ambiguous or absent verb counts as stranded, which is the fail-closed answer.
+ *
+ * The walk is done with the DISPATCHED verb's own flag arity, which is the arity kubectl parses
+ * these words with once cobra has resolved the command — so this asks the question it means to
+ * ask. It could not ask it before: `command.ts` held verb-INDEPENDENT tables, so the walk skewed
+ * from the verb's real flags and the guard's soundness rested on that skew being small. Three
+ * instances were recorded. All three come out right here, and each needs a different half of the
+ * answer, which is why nothing narrower works:
+ *
+ *   `-f web-1 logs`       `-f` is `--follow`, a BOOLEAN, on logs, so `web-1` really is stranded
+ *                         as the pod name -> confirm. A root-only view also gets this one, by
+ *                         knowing nothing about `-f`.
+ *   `--raw /openapi/v3 get`  `--raw` takes a value on `get`, so nothing is stranded and the raw
+ *                         allowlist decides -> allow, matching the `--raw=` spelling. A root-only
+ *                         view calls `--raw` unknown and refuses it, which is the inconsistency
+ *                         that was recorded.
+ *   `-nprod get pods`     a glued shorthand is self-contained, so nothing is stranded -> allow,
+ *                         matching `get pods -nprod`. Needs the cluster read letter by letter.
+ *
+ * And the Critical it exists for stays closed: in `-A secrets get -o yaml`, cobra eats `secrets`
+ * and resolves `get`, but `-A` is a boolean to `get`, so `secrets` is the resource argument, the
+ * two locators land on different words, and the dump is refused.
  */
 function strandedPositional(argv: readonly string[], nameIndex: number): boolean {
-  const at = locateVerb(argv);
+  const at = locateVerb(argv, argv[nameIndex]);
   return at.kind !== 'verb' || at.index !== nameIndex;
 }
 
@@ -427,6 +485,9 @@ const VERB_OUTPUT: Readonly<Record<string, readonly [stdout: boolean, stderr: bo
   'explain': [false, false],
   'expose': [false, false],
   'get': [false, false],
+  // Text about commands, from the binary itself. No cluster is contacted and no object is printed.
+  'help': [false, false],
+  'options': [false, false],
   'kubectl': [true, true],
   'kuberc': [true, true],
   'kustomize': [true, false],
@@ -613,14 +674,13 @@ function attach(d: Decision, touchesSecrets: SecretExposure): Classification {
 }
 
 function decide(argv: readonly string[], grants: Grants): Decision {
-  const denied = deniedFlag(argv);
-  if (denied !== undefined) {
-    return reject(`${denied} is rejected for every caller; the app supplies the target and its credentials`);
-  }
-
   // The word cobra will dispatch on, which a flag before the verb can move: see
   // locateCommandName. Classifying locateVerb's answer here let `--force events delete --all`
   // allow, because `--force` is a boolean to the verb and a word-eater to root.
+  //
+  // Resolved FIRST, because the denied-flag scan needs it to read a shorthand cluster the way the
+  // dispatched command's own parser reads one. An argv with no command name never reaches that
+  // scan, which costs nothing: it cannot run either way, and "no verb" is the truer reason.
   const at = locateCommandName(argv);
   if (at.kind === 'none') return reject('the command has no verb, so there is nothing to classify');
   const verb = argv[at.index]!;
@@ -628,6 +688,11 @@ function decide(argv: readonly string[], grants: Grants): Decision {
   // Not echoed into the reason: a word of this shape is the one thing here that may be arbitrary.
   if (!COMMAND_NAME.test(verb)) {
     return reject('the verb is not a valid kubectl command or plugin name');
+  }
+
+  const denied = deniedFlag(argv, verb);
+  if (denied !== undefined) {
+    return reject(`${denied} is rejected for every caller; the app supplies the target and its credentials`);
   }
 
   const never = REJECTED_VERBS.get(verb);

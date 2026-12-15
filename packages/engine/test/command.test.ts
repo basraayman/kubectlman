@@ -39,8 +39,10 @@ describe('parseCommand', () => {
   });
 
   it('parses a name, long and short flags and both value spellings', () => {
-    expect(structured('kubectl describe pod web-1 --namespace=prod -o wide -A --show-labels')).toEqual({
-      verb: 'describe',
+    // `get`, not `describe`: `kubectl describe` has no `-o` at all, which the hand-written flag
+    // table could not say and the generated one does ("unknown shorthand flag: 'o' in -o", v1.36.1).
+    expect(structured('kubectl get pod web-1 --namespace=prod -o wide -A --show-labels')).toEqual({
+      verb: 'get',
       kind: 'pod',
       name: 'web-1',
       namespace: 'prod',
@@ -50,6 +52,12 @@ describe('parseCommand', () => {
         { name: '--show-labels', enabled: true },
       ],
     });
+    // And a flag the verb does not define is refused rather than guessed at, in either spelling.
+    expect(parseCommand('kubectl describe pod web-1 -o wide')).toEqual({
+      kind: 'unstructured',
+      reason: 'the flag -o is not recognised, so it is unclear whether it takes a value',
+    });
+    expect(parseCommand('kubectl get pods --timeout 5s').kind).toBe('unstructured');
     expect(structured('kubectl get pods --output json').flags).toEqual([
       { name: '--output', value: 'json', enabled: true },
     ]);
@@ -285,10 +293,18 @@ describe('interpolate and the verb position', () => {
     }
   });
 
+  it('refuses a variable after a flag whose arity differs between commands', () => {
+    // `-w` is `--watch` (a boolean) on `get` and `events` and `--www` (a value) on `proxy`, so
+    // with no command resolved it has NO arity, and the generated table says so rather than
+    // picking one. Still refused — by the ambiguity rule instead of the dispatch rule.
+    const t = 'kubectl -w events {{x}} --all';
+    expect(() => interpolate(t, { x: 'delete' })).toThrow(InterpolationError);
+    expect(() => interpolate(t, { x: 'delete' })).toThrow(/ambiguous/);
+  });
+
   it.each([
     'kubectl --force events {{x}} --all',
     'kubectl -A events {{x}} --all',
-    'kubectl -w events {{x}} --all',
     'kubectl --recursive events {{x}} --all',
     'kubectl --show-labels events {{x}} --all',
   ])('refuses a variable where cobra would dispatch, in %s', (t) => {
@@ -531,11 +547,14 @@ describe('insertFlags', () => {
 
 describe('per-verb flag arity', () => {
   /**
-   * Enumerated from `kubectl <verb> --help` for all 44 verbs of KUBECTL_VERBS (v1.36.1), keeping
-   * only the letters whose arity DIFFERS between verbs. A flag printed as `--name=''`/`=[]`/`=0`
-   * takes a value; `=false`/`=true` is a boolean. Nothing else differed: `-c`, `-l`, `-o` and `-L`
-   * take a value everywhere they are defined, and `-A`, `-R`, `-i`, `-t`, `-q` are boolean
-   * everywhere.
+   * Enumerated BY HAND from `kubectl <verb> --help` (v1.36.1), keeping only the letters whose
+   * arity differs between verbs, and kept after the table became generated: this is the
+   * independent reading that the generator must agree with. `kubectlhelp.test.ts` checks the
+   * generated table against the binary; this checks it against a human's eyes.
+   *
+   * A flag printed as `--name=''`/`=[]`/`=0` takes a value; `=false`/`=true` is a boolean.
+   * Nothing else differed: `-c`, `-l`, `-o` and `-L` take a value everywhere they are defined,
+   * and `-A`, `-R`, `-i`, `-t`, `-q` are boolean everywhere.
    */
   const MEASURED: Readonly<Record<string, { value: string[]; bool: string[] }>> = {
     '-f': {
@@ -554,27 +573,64 @@ describe('per-verb flag arity', () => {
     });
   }
 
-  it('answers from the flat tables when the verb is unknown or does not redefine the flag', () => {
-    expect(flagArity('-f')).toBe('value');
-    expect(flagArity('-f', 'view-secret')).toBe('value'); // a plugin: nothing is known of its flags
-    expect(flagArity('--filename', 'logs')).toBe('value'); // logs has no --filename; the flat answer stands
+  it('reports no arity at all for a flag two commands define differently', () => {
+    // The thesis of the generated table, as behaviour. With no command in hand, `-f` is neither
+    // `--filename` nor `--follow`; the hand-written table had to pick one, and picking `value` is
+    // what made `kubectl logs -f web-1` read as a file.
+    for (const flag of ['-f', '-p', '-w', '--raw']) {
+      expect([flag, flagArity(flag)]).toEqual([flag, 'unknown']);
+    }
     expect(flagArity('--definitely-not-a-flag')).toBe('unknown');
+    // The LONG spellings do not collide — `--filename` and `--follow` are different names for the
+    // same letter — so they keep an answer. It is the letters that have no arity of their own.
+    expect(flagArity('--filename')).toBe('value');
+    expect(flagArity('--follow')).toBe('bool');
+  });
+
+  it('falls back to what some command defines only when the command itself is unknown', () => {
+    // A krew plugin: kubectl does not parse its words at all, so refusing to read an ordinary
+    // spelling would cost something and buy nothing.
+    expect(flagArity('-c', 'view-secret')).toBe('value');
+    // A flag the named command does NOT define is unknown, not borrowed from another command.
+    // `kubectl get pods --timeout 5s` really is "unknown flag: --timeout" on v1.36.1.
+    expect(flagArity('--timeout', 'get')).toBe('unknown');
+    expect(flagArity('-o', 'describe')).toBe('unknown');
+    // A global applies everywhere, including to a command the table has never heard of.
+    expect(flagArity('--namespace', 'get')).toBe('value');
+    expect(flagArity('-n', 'view-secret')).toBe('value');
+    expect(flagArity('--insecure-skip-tls-verify', 'logs')).toBe('bool');
   });
 
   it('splits a shorthand cluster by the verb’s own arity', () => {
     // `-fc app`: on logs the f is a boolean, so the cluster continues to the c that takes `app`.
     expect(shorthandLetters('-fc', 'logs')).toEqual(['f', 'c']);
-    expect(shorthandLetters('-fc')).toEqual(['f']);
+    expect(shorthandLetters('-fc', 'apply')).toEqual(['f']);
     expect(shortFlagTakesValue('f', 'logs')).toBe(false);
     expect(shortFlagTakesValue('f', 'apply')).toBe(true);
   });
 
   it('locates the word after a verb’s boolean flag, which is otherwise eaten as its value', () => {
     expect(locateVerb(['-f', 'web-1'], 'logs')).toEqual({ kind: 'verb', index: 1 });
-    expect(locateVerb(['-f', 'web-1'])).toEqual({ kind: 'none' });
+    // With no verb, `-f` has no arity, so the position is ambiguous rather than guessed.
+    expect(locateVerb(['-f', 'web-1'])).toEqual({ kind: 'ambiguous', candidates: [1] });
     expect(locateVerb(['--follow', 'web-1'], 'logs')).toEqual({ kind: 'verb', index: 1 });
     // And the other direction: a value flag still hides the word after it.
     expect(locateVerb(['-f', 'pod.yaml', 'secret'], 'apply')).toEqual({ kind: 'verb', index: 2 });
     expect(locateVerb(['-p', '{"spec":{}}', 'secret'], 'patch')).toEqual({ kind: 'verb', index: 2 });
+  });
+
+  it('reads a glued shorthand cluster as self-contained, in every spelling kubectl accepts', () => {
+    // Testing the whole word against the tables made every glued spelling ambiguous, which left
+    // the gate inconsistent across one verb: `-nprod get pods` confirmed while `get pods -nprod`
+    // allowed. kubectl reads the cluster letter by letter, and so does this.
+    for (const word of ['-nprod', '-n=prod', '-owide', '-ojson', '-Aowide']) {
+      expect([word, locateVerb([word, 'get', 'pods'], 'get')]).toEqual([word, { kind: 'verb', index: 1 }]);
+    }
+    // A bare value-taking letter still takes the next word.
+    expect(locateVerb(['-n', 'prod', 'get'], 'get')).toEqual({ kind: 'verb', index: 2 });
+    // All-boolean clusters move on by one word, and the word after them is not eaten.
+    expect(locateVerb(['-AR', 'get', 'pods'], 'get')).toEqual({ kind: 'verb', index: 1 });
+    // A letter the verb does not define makes the whole cluster unreadable, which fails closed.
+    expect(locateVerb(['-zq', 'get', 'pods'], 'get')).toEqual({ kind: 'ambiguous', candidates: [1, 2] });
   });
 });

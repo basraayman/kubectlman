@@ -14,6 +14,9 @@
  * words or break out of its quotes.
  */
 
+import { KUBECTL_FLAG_TABLE } from './generated/kubectl-v1.36.1.js';
+import { rootCommandsOf, type CommandFlags } from './kubectlhelp.js';
+
 export type Flag = { name: string; value?: string; enabled: boolean };
 export type Structured = {
   verb: string;
@@ -31,89 +34,106 @@ export class InterpolationError extends Error {}
 /** Unbalanced quoting, or text that is not a kubectl command line. */
 export class ParseError extends Error {}
 
-/** Every verb in `kubectl --help` (v1.36.1). A verb outside this list is "unknown". */
-export const KUBECTL_VERBS: ReadonlySet<string> = new Set(
-  (
-    'annotate api-resources api-versions apply attach auth autoscale certificate cluster-info ' +
-    'completion config cordon cp create debug delete describe diff drain edit events exec ' +
-    'explain expose get kubectl kuberc kustomize label logs patch plugin port-forward proxy ' +
-    'replace rollout run scale set taint top uncordon version wait'
-  ).split(' '),
-);
+/**
+ * kubectl's command list and flag arities, GENERATED from the binary's own `--help`. See
+ * kubectlhelp.ts for why: kubectl defines flags per command, a flat set keyed by spelling cannot
+ * express that, and three corrections to the hand-written table landed in one task of this
+ * milestone — every one found by using it rather than by reading it.
+ *
+ * The command list is generated for the same reason and one more: it is the root of the gate's
+ * "no grant may cover a built-in" property AND the oracle of two coverage tests, so a
+ * hand-written list was its own oracle. `help` and `options` were missing from it, which made the
+ * tables and the tests agree with each other and disagree with kubectl, and both tests passed.
+ */
+export const KUBECTL_VERBS: ReadonlySet<string> = new Set([
+  ...rootCommandsOf(KUBECTL_FLAG_TABLE),
+  /*
+   * Not a kubectl command, and deliberately in this set anyway: the binary's own name. An argv
+   * that includes it is a caller bug, and the gate refuses it by name — but only a member of this
+   * set is guaranteed never to be read as a plugin, which is the property the set exists for.
+   */
+  'kubectl',
+]);
 
 /** Verbs whose grammar is exactly `verb [kind [name]] [flags]`, which is all the model holds. */
 const STRUCTURED_VERBS: ReadonlySet<string> = new Set(['get', 'describe', 'delete', 'top']);
 
-/** Flags we know take a value (as the next word), so `-o json` is not `-o` plus a name. */
-const VALUE_FLAGS: ReadonlySet<string> = new Set([
-  // `-k`/`--kustomize` names a directory, exactly as `-f` names a file: it was missing here, so
-  // every `-k` read as a flag of unknown arity and hid the resource behind it.
-  '-k', '--kustomize',
-  '-o', '--output', '-l', '--selector', '-f', '--filename', '-c', '--container',
-  '--field-selector', '--sort-by', '--chunk-size', '--context', '--cluster', '--user',
-  '-s', '--server', '--kubeconfig', '--as', '--template', '-L', '--label-columns',
-  '--grace-period', '--timeout',
-  // kubectl's global flags that take a value (`kubectl options`, v1.36.1).
-  '--as-group', '--as-uid', '--as-user-extra', '--cache-dir', '--certificate-authority',
-  '--client-certificate', '--client-key', '--kuberc', '--log-flush-frequency', '--password',
-  '--profile', '--profile-output', '--request-timeout', '--tls-server-name', '--token',
-  '--username', '--vmodule', '-v', '--v',
-]);
-/** Flags we know take no value, so the next word is a positional argument. */
-const BOOL_FLAGS: ReadonlySet<string> = new Set([
-  '-A', '--all-namespaces', '-w', '--watch', '--watch-only', '--show-labels', '--show-kind',
-  '--no-headers', '--ignore-not-found', '--all', '--force', '--now', '-R', '--recursive',
-  // kubectl's global flags that take no value (`kubectl options`, v1.36.1).
-  '--disable-compression', '--insecure-skip-tls-verify', '--match-server-version',
-  '--warnings-as-errors',
-]);
 const NAMESPACE_FLAGS: ReadonlySet<string> = new Set(['-n', '--namespace']);
 
 export type FlagArity = 'value' | 'bool' | 'unknown';
 
-/**
- * Flags whose arity DIFFERS between verbs, because kubectl defines them per command and the same
- * letter means different things. One flat table cannot hold these, and guessing either way
- * misreads an argv: `-f` as a value made `kubectl logs -f web-1` look like a file read of
- * `web-1`, so the gate marked the most common logs invocation as touching Secrets and the trace
- * kept nothing of it.
- *
- * Enumerated from `--help` for all 44 verbs (v1.36.1). Exactly three letters differ:
- *
- *   -f  `--filename` (value) on 18 verbs; `--follow` (BOOL) on `logs`
- *   -p  `--patch` (value) on `patch`, `--port` (value) on `proxy`; `--previous` (BOOL) on `logs`
- *   -w  `--watch` (BOOL) on `events` and `get`; `--www` (value) on `proxy`
- *
- * Long spellings are listed beside their letters because an unlisted long flag reads as unknown
- * arity, which fails closed the same way: `kubectl logs --follow web-1` was marked too.
- *
- * Consulted only where the verb is already known. The scans that run BEFORE it is resolved
- * (`deniedFlag`, and cobra's own view in `subcommandAfterVerb`) deliberately keep the flat view,
- * because that is the arity table kubectl itself has at that point.
- */
-const VERB_FLAG_ARITY: Readonly<Record<string, Readonly<Record<string, FlagArity>>>> = {
-  logs: { '-f': 'bool', '--follow': 'bool', '-p': 'bool', '--previous': 'bool' },
-  patch: { '-p': 'value', '--patch': 'value' },
-  proxy: { '-p': 'value', '--port': 'value', '-w': 'value', '--www': 'value' },
-};
+function arityMap(flags: CommandFlags): ReadonlyMap<string, FlagArity> {
+  const m = new Map<string, FlagArity>();
+  for (const f of flags.value) m.set(f, 'value');
+  for (const f of flags.bool) m.set(f, 'bool');
+  return m;
+}
 
 /**
- * Whether a flag takes the next word as its value, with the verb's own definition winning over
- * the flat tables. `unknown` is not "no": a caller reading an argv must fail closed on it, since
- * a flag of unknown arity hides whatever follows it.
+ * Flags that apply to every command, from `kubectl options`.
+ *
+ * `--help`/`-h` is the one hand-written addition, and it is genuinely global: cobra registers it
+ * on every command, but inside `execute()`, so it appears in neither `kubectl options` nor any
+ * command's own `--help` and cannot be generated from either.
+ */
+const GLOBAL_ARITY: ReadonlyMap<string, FlagArity> = new Map([
+  ...arityMap(KUBECTL_FLAG_TABLE.global),
+  ['--help', 'bool' as FlagArity],
+  ['-h', 'bool' as FlagArity],
+]);
+
+/** kubectl's global flags and their arity, for a scan that must admit only a global flag. */
+export const GLOBAL_FLAG_ARITY: ReadonlyMap<string, FlagArity> = GLOBAL_ARITY;
+
+const COMMAND_ARITY: ReadonlyMap<string, ReadonlyMap<string, FlagArity>> = new Map(
+  Object.entries(KUBECTL_FLAG_TABLE.commands).map(([name, flags]) => [name, arityMap(flags)]),
+);
+
+/**
+ * What SOME command defines, for a scan that has no command to ask about — a krew plugin's words,
+ * which kubectl never parses, or a flag read before the verb is resolved.
+ *
+ * A flag that two commands define with DIFFERENT arity is recorded as `unknown` here, not as one
+ * of them. That is the whole thesis of the generated table stated as code: `-f`, `-p`, `-w` and
+ * `--raw` have no arity until the command is known, and every caller already fails closed on
+ * `unknown`. Guessing one of the two is what the hand-written table did.
+ */
+const ANY_ARITY: ReadonlyMap<string, FlagArity> = (() => {
+  const m = new Map<string, FlagArity>();
+  for (const flags of COMMAND_ARITY.values()) {
+    for (const [flag, arity] of flags) {
+      const seen = m.get(flag);
+      if (seen === undefined) m.set(flag, arity);
+      else if (seen !== arity) m.set(flag, 'unknown');
+    }
+  }
+  return m;
+})();
+
+/**
+ * Whether a flag takes the next word as its value, as the named command defines it.
+ *
+ * `unknown` is not "no": a caller reading an argv must fail closed on it, since a flag of unknown
+ * arity hides whatever follows it. The order is the order of certainty — the command's own
+ * definition, then the global flags, then what some command defines, and `unknown` when even that
+ * disagrees with itself.
+ *
+ * A `verb` the table does not know is a krew plugin or a newer kubectl, so its flags fall through
+ * to the last two rather than being declared unknown: kubectl does not parse a plugin's words at
+ * all, and refusing to read them would refuse ordinary spellings for no gain.
  */
 export function flagArity(flag: string, verb?: string): FlagArity {
-  const perVerb = verb === undefined ? undefined : VERB_FLAG_ARITY[verb]?.[flag];
-  if (perVerb !== undefined) return perVerb;
-  if (VALUE_FLAGS.has(flag) || NAMESPACE_FLAGS.has(flag)) return 'value';
-  if (BOOL_FLAGS.has(flag)) return 'bool';
-  return 'unknown';
+  if (verb !== undefined) {
+    const own = COMMAND_ARITY.get(verb);
+    if (own !== undefined) return own.get(flag) ?? GLOBAL_ARITY.get(flag) ?? 'unknown';
+  }
+  return GLOBAL_ARITY.get(flag) ?? ANY_ARITY.get(flag) ?? 'unknown';
 }
 
 /**
  * True when the one-letter flag takes a value, so a caller reading a cluster of shorthands
  * (`-As`, `-nsecrets`) knows where the letters stop and a glued value begins. Flag arity lives
- * here, with the tables above; nobody else should keep a second copy of it.
+ * here, with the generated table; nobody else should keep a second copy of it.
  */
 export function shortFlagTakesValue(letter: string, verb?: string): boolean {
   return flagArity(`-${letter}`, verb) === 'value';
@@ -398,6 +418,34 @@ export type VerbLocation =
   | { kind: 'none' };
 
 /**
+ * The arity of a whole flag WORD: whether it consumes the word after it, carries its own value, or
+ * cannot be read at all. Unlike `flagArity`, which answers about a flag NAME, this understands the
+ * two spellings that carry their value inside the word — `--flag=value` and a shorthand cluster
+ * whose value is glued to it (`-nprod`, `-o=json`, `-Aojson`) — and reports them `bool`, because
+ * for a walker they behave the same way: move on by one word.
+ *
+ * A cluster whose letters are not all accounted for is `unknown`, and the caller fails closed.
+ * kubectl would reject such a cluster outright ("unknown shorthand flag"), so nothing legitimate
+ * is lost by refusing to guess at it.
+ */
+function clusterArity(word: string, verb?: string): FlagArity {
+  if (word.startsWith('--')) {
+    return word.includes('=') ? 'bool' : flagArity(word, verb);
+  }
+  if (word.length < 2) return 'unknown'; // a lone `-` is a positional, not a flag
+  const letters = shorthandLetters(word, verb);
+  for (const ch of letters) if (flagArity(`-${ch}`, verb) === 'unknown') return 'unknown';
+  const last = letters[letters.length - 1];
+  if (last === undefined) return 'unknown';
+  if (flagArity(`-${last}`, verb) !== 'value') {
+    // Every letter is a boolean; a trailing remainder would be an unreadable letter, not a value.
+    return letters.length === word.length - 1 ? 'bool' : 'unknown';
+  }
+  // The last letter takes a value: glued to the cluster, or the next word.
+  return gluedValue(word, letters.length) === undefined ? 'value' : 'bool';
+}
+
+/**
  * Find the verb in the words that follow `kubectl`: the first word not beginning with `-` and
  * not consumed as the value of a preceding flag. A preceding flag of unknown arity makes the
  * position ambiguous (the next word may be its value or the verb, and every later word is then
@@ -411,13 +459,18 @@ export type VerbLocation =
  * `verb` names the command these words follow, when the caller knows it, so that the flags whose
  * arity that command redefines are read as that command reads them: without it `logs -f web-1`
  * resolves no word at all, because `-f` is `--filename` everywhere except on `logs`.
+ *
+ * A cluster of shorthands is read letter by letter, as kubectl reads one, so `-nprod` is a
+ * self-contained `--namespace=prod` and not an opaque word of unknown arity. Testing the whole
+ * word against the tables made every glued spelling ambiguous, which left the gate inconsistent
+ * across one verb: `-nprod get pods` asked for confirmation while `get pods -nprod` did not.
  */
 export function locateVerb(words: readonly string[], verb?: string): VerbLocation {
   let i = 0;
   while (i < words.length) {
     const w = words[i]!;
     if (!w.startsWith('-')) return { kind: 'verb', index: i };
-    const arity = flagArity(w, verb);
+    const arity = clusterArity(w, verb);
     if (w.startsWith('--') && w.includes('=')) {
       i++; // `--flag=value` is self-contained
     } else if (arity === 'value') {
@@ -452,19 +505,22 @@ export type CommandLocation = { kind: 'name'; index: number } | { kind: 'none' }
  * any unknown flag. No spelling of it is exploitable, because help short-circuits before anything
  * runs, but the table must not imply root defines it.
  *
- * Pinned to that version, and NEITHER direction of skew is inherently safe. Mis-modelling a
- * value-taking flag as a boolean resolves the name one word early. Missing a real root boolean
- * resolves it one word late — and late can land on a read verb while cobra dispatches an earlier,
- * destructive one, which is exactly the shape of `-A secrets get`. What covers the late direction
- * is the caller refusing to allow any argv with a positional before the resolved name (the gate's
- * `strandedPositional`), since cobra's own word then sits in front of it. That is why this set
- * is five lines of explicit names checked against `kubectl options`, not a heuristic.
+ * NEITHER direction of skew is inherently safe. Mis-modelling a value-taking flag as a boolean
+ * resolves the name one word early. Missing a real root boolean resolves it one word late — and
+ * late can land on a read verb while cobra dispatches an earlier, destructive one, which is
+ * exactly the shape of `-A secrets get`. What covers the late direction is the caller refusing to
+ * allow any argv with a positional before the resolved name (the gate's `strandedPositional`),
+ * since cobra's own word then sits in front of it.
+ *
+ * Taken from the generated table's globals rather than copied, which is also what keeps the help
+ * flag out: it is absent from `kubectl options` for the same reason it is absent from `Find`.
  */
-const ROOT_BOOL_FLAGS: ReadonlySet<string> = new Set([
-  '--disable-compression', '--insecure-skip-tls-verify', '--match-server-version',
-  '--warnings-as-errors',
-]);
-const ROOT_BOOL_SHORTHANDS: ReadonlySet<string> = new Set<string>();
+const ROOT_BOOL_FLAGS: ReadonlySet<string> = new Set(
+  KUBECTL_FLAG_TABLE.global.bool.filter((f) => f.startsWith('--')),
+);
+const ROOT_BOOL_SHORTHANDS: ReadonlySet<string> = new Set(
+  KUBECTL_FLAG_TABLE.global.bool.filter((f) => !f.startsWith('--')).map((f) => f.slice(1)),
+);
 
 /**
  * Where the word cobra dispatches on is — the command name, which is NOT always the word
@@ -653,17 +709,19 @@ export function parseCommand(text: string): Parsed {
     const eq = w.startsWith('--') ? w.indexOf('=') : -1;
     const name = eq === -1 ? w : w.slice(0, eq);
     let value: string | undefined = eq === -1 ? undefined : w.slice(eq + 1);
-    const known = NAMESPACE_FLAGS.has(name) || VALUE_FLAGS.has(name) || BOOL_FLAGS.has(name);
+    // Asked of THIS verb, not of a flat table: the structured view is only ever built for one of
+    // four verbs, so the verb is always in hand, and `kubectl get --timeout 5s` is not a command.
+    const arity = flagArity(name, verb);
     if (eq === -1) {
-      if (NAMESPACE_FLAGS.has(name) || VALUE_FLAGS.has(name)) {
+      if (arity === 'value') {
         value = words[++i];
         if (value === undefined) return unstructured(`the flag ${name} needs a value`);
-      } else if (!BOOL_FLAGS.has(name)) {
+      } else if (arity !== 'bool') {
         return unstructured(
           `the flag ${w} is not recognised, so it is unclear whether it takes a value`,
         );
       }
-    } else if (!known && !name.startsWith('--')) {
+    } else if (arity === 'unknown' && !name.startsWith('--')) {
       return unstructured(`the flag ${w} is not recognised`);
     }
     if (NAMESPACE_FLAGS.has(name)) {

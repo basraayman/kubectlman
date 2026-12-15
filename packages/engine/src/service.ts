@@ -183,12 +183,13 @@ function viewOf(text: string): CommandView {
     freezeError = e.message;
   }
   const words = argv ?? [];
-  // Resolved twice on purpose: the first pass has no verb to read per-verb flag arity with, and
-  // `logs -f web-1` needs the verb before `-f` reads as a boolean. This is the pattern the gate
-  // uses, so the page agrees with the classifier rather than with a simpler rule.
-  const first = locateVerb(words);
-  const located = first.kind === 'verb' ? locateVerb(words, words[first.index]) : first;
+  // The command NAME is resolved first and the verb position is then read with that command's own
+  // flag arity, which is the arity kubectl parses these words with. This is the pattern the gate
+  // uses (see `strandedPositional`), so the page agrees with the classifier rather than with a
+  // simpler rule: `logs -f web-1` needs `-f` read as `logs`'s boolean, and
+  // `--force events delete --all` needs it read as `delete`'s, because that is what runs.
   const name = locateCommandName(words);
+  const located = name.kind === 'name' ? locateVerb(words, words[name.index]) : locateVerb(words);
   return {
     text,
     parsed,

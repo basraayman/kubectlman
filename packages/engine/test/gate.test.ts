@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { freeze, KUBECTL_VERBS } from '../src/command.js';
+import { freeze, GLOBAL_FLAG_ARITY, KUBECTL_VERBS } from '../src/command.js';
 import { approvalToken, checkApproval, classify, type Classification } from '../src/gate.js';
 
 const NO_GRANTS: { plugins: string[] } = { plugins: [] };
@@ -94,7 +94,12 @@ describe('verbs this milestone never runs', () => {
 });
 
 describe('verb coverage', () => {
-  /** Every command in `kubectl --help` (v1.36.1) and the decision the gate must reach for it. */
+  /**
+   * Every command kubectl has, and the decision the gate must reach for it. The oracle for
+   * "every command" is `KUBECTL_VERBS`, which is now GENERATED from the binary — before that it
+   * was hand-written, so this test and the table it checks shared one author and one blind spot:
+   * `help` and `options` were missing from both and this passed.
+   */
   const VERB_DECISIONS: Record<string, Classification['decision']> = {
     // Reject: never runs in this milestone.
     config: 'reject', kuberc: 'reject', plugin: 'reject', proxy: 'reject', kubectl: 'reject',
@@ -103,6 +108,9 @@ describe('verb coverage', () => {
     'api-resources': 'allow', 'api-versions': 'allow', 'cluster-info': 'allow', completion: 'allow',
     describe: 'allow', diff: 'allow', events: 'allow', explain: 'allow', get: 'allow',
     kustomize: 'allow', logs: 'allow', top: 'allow', version: 'allow',
+    // kubectl's own built-in help commands. Inert, and classified so that a plugin grant named
+    // `help` cannot cover one.
+    help: 'allow', options: 'allow',
     // Writes nothing, so no confirmation either.
     wait: 'allow',
     // Destructive.
@@ -143,6 +151,29 @@ describe('unknown verbs and plugin grants', () => {
 
   it('does not let a grant turn a built-in verb into an allow', () =>
     expect(decisionOf(['delete', 'ns', 'prod'], { plugins: ['delete'] })).toBe('confirm'));
+
+  it('lets no grant change the decision for ANY built-in, which is why the list is generated', () => {
+    // The property the built-in fallback exists for, asserted over every command kubectl has
+    // rather than over one example. It held for `delete` and failed for `help` and `options`,
+    // because the hand-written command list had lost them and a grant named `help` reached the
+    // plugin branch — so a GRANT covered a BUILT-IN, which must not be reachable at all.
+    const why = (c: Classification): string => (c.decision === 'allow' ? '' : c.reason);
+    for (const verb of KUBECTL_VERBS) {
+      const bare = classify([verb], NO_GRANTS);
+      const granted = classify([verb], { plugins: [verb] });
+      expect([verb, granted.decision, why(granted)]).toEqual([verb, bare.decision, why(bare)]);
+      // ...and neither reaches the plugin fallback, whose wording names the binary it would run.
+      // (`kuberc`'s own refusal mentions credential plugins, so the check is on that sentence.)
+      expect([verb, why(granted)]).not.toEqual([verb, expect.stringMatching(/would run the plugin binary/)]);
+    }
+    // Named here as well as swept above, because the sweep's own coverage is KUBECTL_VERBS: these
+    // two are the commands that went missing from it, and this line fails if they go missing again
+    // however the list comes to be written.
+    for (const verb of ['help', 'options']) {
+      expect([verb, KUBECTL_VERBS.has(verb)]).toEqual([verb, true]);
+      expect([verb, classify([verb, 'get'], { plugins: [verb] }).decision]).toEqual([verb, 'allow']);
+    }
+  });
 
   it('does not let a grant rescue a denied flag', () =>
     expect(decisionOf(['node-shell', '--kubeconfig', '/tmp/x'], { plugins: ['node-shell'] })).toBe('reject'));
@@ -371,20 +402,14 @@ describe('auth', () => {
   });
 
   it('reads can-i through every global flag, so none of them can hide a subcommand', () => {
-    // All 29 global flags from `kubectl options` (v1.36.1), with their arity. A denied one
-    // rejects, the rest must still find `can-i`: never confirm, which would mean "cannot tell".
-    const GLOBAL: [string, boolean][] = [
-      ['--as', true], ['--as-group', true], ['--as-uid', true], ['--as-user-extra', true],
-      ['--cache-dir', true], ['--certificate-authority', true], ['--client-certificate', true],
-      ['--client-key', true], ['--cluster', true], ['--context', true], ['--kubeconfig', true],
-      ['--kuberc', true], ['--log-flush-frequency', true], ['--namespace', true],
-      ['--password', true], ['--profile', true], ['--profile-output', true],
-      ['--request-timeout', true], ['--server', true], ['--tls-server-name', true],
-      ['--token', true], ['--user', true], ['--username', true], ['--v', true], ['--vmodule', true],
-      ['--disable-compression', false], ['--insecure-skip-tls-verify', false],
-      ['--match-server-version', false], ['--warnings-as-errors', false],
-    ];
-    expect(GLOBAL).toHaveLength(29);
+    // Every global flag kubectl has, with its arity, read from the GENERATED table rather than
+    // copied here: this test used to hold its own transcription of `kubectl options`, which made
+    // it a second copy checking a first and left a flag missing from both undetectable. A denied
+    // one rejects, the rest must still find `can-i` — never confirm, which would mean "cannot tell".
+    const GLOBAL: [string, boolean][] = [...GLOBAL_FLAG_ARITY]
+      .filter(([flag]) => flag.startsWith('--') && flag !== '--help')
+      .map(([flag, arity]) => [flag, arity === 'value']);
+    expect(GLOBAL.length).toBeGreaterThanOrEqual(29);
     for (const [flag, takesValue] of GLOBAL) {
       const spaced = takesValue ? ['auth', flag, 'x', 'can-i'] : ['auth', flag, 'can-i'];
       const equals = ['auth', `${flag}=x`, 'can-i'];
@@ -584,6 +609,31 @@ describe('the verb cobra will dispatch on', () => {
   it('does not let a grant cover an argv with a positional before the verb', () =>
     expect(decisionOf(['-A', 'x', 'node-shell', 'n1'], { plugins: ['node-shell'] })).toBe('confirm'));
 
+  it('reads the pre-verb words with the DISPATCHED command’s own flag arity', () => {
+    // The walk that answers "is a word stranded?" now uses the arity of the command kubectl will
+    // actually dispatch, which is the arity kubectl parses these words with. Each of these was
+    // recorded as wrong, and each needs a different half of that answer:
+
+    // `-f` is `--follow`, a BOOLEAN, on logs, so `web-1` really does reach logs as the pod name.
+    expect(decisionOf(['-f', 'web-1', 'logs'])).toBe('confirm');
+    expect(reasonOf(['-f', 'web-1', 'logs'])).toMatch(/a word before the verb becomes a resource argument/);
+    // ...and `apply` defines the same letter as `--filename`, so nothing is stranded there.
+    expect(decisionOf(['-f', './x.yaml', 'apply'])).toBe('confirm'); // on its own account, not stranded
+    expect(reasonOf(['-f', './x.yaml', 'apply'])).not.toMatch(/before the verb/);
+
+    // `--raw` takes a VALUE on get, so the space form and the `=` form now agree. They did not:
+    // the space form was refused as ambiguous while `--raw=/openapi/v3 get` allowed.
+    expect(decisionOf(['--raw', '/openapi/v3', 'get'])).toBe('allow');
+    expect(decisionOf(['--raw=/openapi/v3', 'get'])).toBe('allow');
+    expect(decisionOf(['--raw', '/api/v1/namespaces/prod/secrets', 'get'])).toBe('confirm');
+
+    // A GLUED shorthand is self-contained, so the two spellings of one flag agree across the verb.
+    for (const argv of [
+      ['-nprod', 'get', 'pods'], ['-n=prod', 'get', 'pods'], ['get', 'pods', '-nprod'],
+      ['-AR', 'get', 'pods'], ['-owide', 'get', 'pods'],
+    ]) expect([argv.join(' '), decisionOf(argv)]).toEqual([argv.join(' '), 'allow']);
+  });
+
   it('rejects when a word-eating flag leaves only one word, as cobra resolves no command', () => {
     // kubectl answers `--force events` with "unknown flag: --force", never by running events.
     expect(decisionOf(['--force', 'events'])).toBe('reject');
@@ -693,7 +743,8 @@ describe('touchesSecrets', () => {
     'delete': [false, false], 'describe': [false, false], 'diff': [false, false],
     'drain': [false, false], 'edit': [true, true], 'events': [false, false],
     'exec': [true, true], 'explain': [false, false], 'expose': [false, false],
-    'get': [false, false], 'kubectl': [true, true], 'kuberc': [true, true],
+    'get': [false, false], 'help': [false, false], 'options': [false, false],
+    'kubectl': [true, true], 'kuberc': [true, true],
     'kustomize': [true, false], 'label': [false, false], 'logs': [false, false],
     'patch': [false, false], 'plugin': [true, true], 'port-forward': [true, true],
     'proxy': [true, true], 'replace': [false, false], 'rollout': [false, false],
@@ -785,8 +836,11 @@ describe('touchesSecrets', () => {
     // mark, and `logs` is not exempt from anything but the misreading of its own flags.
     expect(stdout(['logs', '-f', 'secret/db'])).toBe(true);
     expect(stderr(['logs', '-f', 'web-1', '--v=8'])).toBe(true);
-    // A cluster of shorthands is still opaque to the kind reader, which fails closed.
-    expect(stdout(['logs', '-fp', 'web-1'])).toBe(true);
+    // The glued spelling of follow-plus-previous was the one that stayed withheld, because the
+    // cluster was read as one opaque word. The generated per-command table makes it readable:
+    // both letters are booleans on `logs`, so `web-1` is the pod and the output is retained.
+    expect(touches(['logs', '-fp', 'web-1'])).toEqual({ stdout: false, stderr: false });
+    expect(stdout(['logs', '-fp', 'secret/db'])).toBe(true);
   });
 
   it('exempts diff, and only diff, from the file rule: redactDiff owns that hazard', () => {
@@ -831,6 +885,35 @@ describe('touchesSecrets', () => {
     expect(stdout(['get', '--raw=/version', '--raw=/api/v1/namespaces/x/secrets'])).toBe(true);
     expect(stdout(['get', '--raw=/version'])).toBe(false);
     expect(stdout(['get', '--raw=/openapi/v3/api/v1'])).toBe(false);
+  });
+
+  it('answers the same for both spellings of --raw, so a schema read is not withheld by accident', () => {
+    // `--raw` was in no arity table, so the SPACE form read as a flag of unknown arity hiding a
+    // resource kind: `get --raw /openapi/v3/...` allowed and then withheld its own output, while
+    // `--raw=` retained it. The engine reads schemas through this path, so the two spellings
+    // disagreeing meant the app withheld its own discovery output depending on how it was written.
+    for (const path of ['/openapi/v3/apis/apps/v1', '/version', '/api', '/openapi/v3']) {
+      expect([path, touches(['get', '--raw', path])]).toEqual([path, { stdout: false, stderr: false }]);
+      expect([path, touches(['get', `--raw=${path}`])]).toEqual([path, { stdout: false, stderr: false }]);
+    }
+    // ...and the hazardous paths stay marked in BOTH spellings too.
+    for (const path of ['/api/v1/namespaces/prod/secrets', '/api/v1/namespaces/prod/pods']) {
+      expect([path, stdout(['get', '--raw', path])]).toEqual([path, true]);
+      expect([path, stdout(['get', `--raw=${path}`])]).toEqual([path, true]);
+    }
+  });
+
+  it('does not read an EMPTY word as the resource kind', () => {
+    // `get '' secrets -o yaml` allowed with its output RETAINED, because `''` was read as the kind
+    // and names no Secret. Nothing leaked, because kubectl errors on an empty resource type before
+    // issuing a request — but that is the external binary's error text standing in for the gate's
+    // own rule, which is not a place the gate's safety may rest.
+    expect(stdout(['get', '', 'secrets', '-o', 'yaml'])).toBe(true);
+    expect(decisionOf(['get', '', 'secrets', '-o', 'yaml'])).toBe('confirm');
+    expect(stdout(['describe', '', 'secrets'])).toBe(true);
+    expect(stdout(['get', '', 'pods'])).toBe(true);
+    // A kind really is read when there is one, so this does not become a blanket refusal.
+    expect(stdout(['get', 'pods'])).toBe(false);
   });
 
   it('marks an argv the gate cannot read, on both streams', () => {

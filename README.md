@@ -183,6 +183,17 @@ An approval is an HMAC over the exact frozen argv, keyed by the launch token. It
 different command and does not survive a restart. The service never hands one out; whoever can read
 the token file can compute it, which is why that file is `0600`.
 
+**The gate reads argv the way kubectl does, from a generated table.** kubectl defines flags per
+command, not globally — `-f` is `--filename` on `apply` and `--follow` on `logs`, `-p` is
+`--patch` on `patch` and `--previous` on `logs` — so a flat list of flag names cannot say what a
+word means. `packages/engine/src/generated/kubectl-<version>.ts` holds `(command, flag) -> arity`
+for every command and subcommand, generated from the binary's own `--help`, and the command list
+the gate classifies comes from the same place. Regenerate it with
+`npm run flags:generate -w @kubectlman/engine`; `kubectlhelp.test.ts` regenerates and diffs it
+against whatever kubectl is on `PATH`, failing on a drift within one version and skipping on a
+different one. A flag the named command does not define has no arity, and the gate asks rather
+than guesses.
+
 Output of a command that reads Secrets is not retained in history, only a marker saying why.
 
 ## Where things are stored
