@@ -1,0 +1,100 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { issueToken, isAllowedHost } from '../src/auth.js';
+import { createService } from '../src/service.js';
+
+let tmp: string;
+beforeEach(async () => {
+  tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-auth-'));
+});
+afterEach(async () => {
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+
+describe('issueToken', () => {
+  it('writes a 64-char hex token with mode 0600', async () => {
+    const token = await issueToken(path.join(tmp, 'token'));
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    expect(await fs.readFile(path.join(tmp, 'token'), 'utf8')).toBe(token);
+    // POSIX permission bits are not meaningful on Windows.
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(path.join(tmp, 'token'))).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it('refuses to overwrite an existing token file', async () => {
+    const p = path.join(tmp, 'token');
+    await issueToken(p);
+    await expect(issueToken(p)).rejects.toThrow(/EEXIST/);
+  });
+});
+
+describe('isAllowedHost', () => {
+  it.each([
+    ['127.0.0.1:7777', true],
+    ['localhost:7777', false],
+    ['evil.example', false],
+    ['127.0.0.1:9999', false],
+    [undefined, false],
+  ])('%s -> %s', (host, ok) => expect(isAllowedHost(host as string, 7777)).toBe(ok));
+});
+
+describe('service auth', () => {
+  let app: FastifyInstance;
+  let token: string;
+  const goodHost = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
+
+  beforeEach(async () => {
+    const tokenPath = path.join(tmp, 'token');
+    token = await issueToken(tokenPath);
+    app = createService({ tokenPath, bindHost: '127.0.0.1' });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+  });
+  afterEach(async () => {
+    await app.close();
+  });
+
+  const get = (headers: Record<string, string>) =>
+    app.inject({ method: 'GET', url: '/healthz', headers });
+
+  it('rejects a request with no bearer token with 401', async () => {
+    const res = await get({ host: goodHost() });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('rejects a wrong bearer token with 401', async () => {
+    const res = await get({ host: goodHost(), authorization: `Bearer ${'0'.repeat(64)}` });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('rejects a correct token with a foreign Host header with 403', async () => {
+    const res = await get({ host: 'evil.example', authorization: `Bearer ${token}` });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('rejects a request whose Origin is a web page with 403', async () => {
+    const res = await get({
+      host: goodHost(),
+      authorization: `Bearer ${token}`,
+      origin: 'https://evil.example',
+    });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('accepts a correct token with the bound Host and no Origin on GET /healthz', async () => {
+    const res = await get({ host: goodHost(), authorization: `Bearer ${token}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+  });
+
+  it('serves over a real loopback socket', async () => {
+    const res = await fetch(`http://${goodHost()}/healthz`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+  });
+});

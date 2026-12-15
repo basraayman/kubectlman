@@ -1,7 +1,6 @@
-/.local-tools/
-/.superpowers/
-/build/
-/frontend/dist/
-/frontend/node_modules/
-/frontend/wailsjs/
-/.DS_Store
+node_modules/
+dist/
+.superpowers/
+.local-tools/
+.kubectlman/
+.DS_Store
