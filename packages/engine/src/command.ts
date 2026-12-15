@@ -50,11 +50,19 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--field-selector', '--sort-by', '--chunk-size', '--context', '--cluster', '--user',
   '-s', '--server', '--kubeconfig', '--as', '--template', '-L', '--label-columns',
   '--grace-period', '--timeout',
+  // kubectl's global flags that take a value (`kubectl options`, v1.36.1).
+  '--as-group', '--as-uid', '--as-user-extra', '--cache-dir', '--certificate-authority',
+  '--client-certificate', '--client-key', '--kuberc', '--log-flush-frequency', '--password',
+  '--profile', '--profile-output', '--request-timeout', '--tls-server-name', '--token',
+  '--username', '--vmodule', '-v', '--v',
 ]);
 /** Flags we know take no value, so the next word is a positional argument. */
 const BOOL_FLAGS: ReadonlySet<string> = new Set([
   '-A', '--all-namespaces', '-w', '--watch', '--watch-only', '--show-labels', '--show-kind',
   '--no-headers', '--ignore-not-found', '--all', '--force', '--now', '-R', '--recursive',
+  // kubectl's global flags that take no value (`kubectl options`, v1.36.1).
+  '--disable-compression', '--insecure-skip-tls-verify', '--match-server-version',
+  '--warnings-as-errors',
 ]);
 const NAMESPACE_FLAGS: ReadonlySet<string> = new Set(['-n', '--namespace']);
 
@@ -174,17 +182,23 @@ function quoteFor(ctx: Quote, value: string): string {
   return value.replace(/[\\"$`]/g, '\\$&');
 }
 
+/**
+ * Where the verb is. `ambiguous` carries no single index on purpose: after a flag of unknown
+ * arity the verb may be any later word, so a caller must handle the whole `candidates` set
+ * (indices of every word from the ambiguity onward that does not begin with `-`) and cannot
+ * mistake it for a located verb.
+ */
 export type VerbLocation =
   | { kind: 'verb'; index: number }
-  /** The verb is at `index` or `index + 1`: a flag of unknown arity precedes `index`. */
-  | { kind: 'ambiguous'; index: number }
+  | { kind: 'ambiguous'; candidates: number[] }
   | { kind: 'none' };
 
 /**
  * Find the verb in the words that follow `kubectl`: the first word not beginning with `-` and
  * not consumed as the value of a preceding flag. A preceding flag of unknown arity makes the
- * position ambiguous (the next word may be its value or the verb), which is reported, never
- * guessed. This is the one implementation of the rule; callers classifying argv should use it.
+ * position ambiguous (the next word may be its value or the verb, and every later word is then
+ * a possible verb too), which is reported, never guessed. This is the one implementation of the
+ * rule; callers classifying argv should use it and fail closed on `ambiguous`.
  */
 export function locateVerb(words: readonly string[]): VerbLocation {
   let i = 0;
@@ -199,7 +213,13 @@ export function locateVerb(words: readonly string[]): VerbLocation {
       i++;
     } else {
       const next = words[i + 1];
-      if (next !== undefined && !next.startsWith('-')) return { kind: 'ambiguous', index: i + 1 };
+      if (next !== undefined && !next.startsWith('-')) {
+        const candidates: number[] = [];
+        for (let k = i + 1; k < words.length; k++) {
+          if (!words[k]!.startsWith('-')) candidates.push(k);
+        }
+        return { kind: 'ambiguous', candidates };
+      }
       i++;
     }
   }
@@ -236,7 +256,10 @@ export function interpolate(text: string, vars: Record<string, string>): string 
     tokens.slice(1).map((t) => t.pieces.map((p) => p.text).join('')),
   );
   const verbIndex = located.kind === 'verb' ? located.index + 1 : -1;
-  const ambiguousIndex = located.kind === 'ambiguous' ? located.index + 1 : -1;
+  // `+ 1`: located indices are relative to the words after `kubectl`.
+  const ambiguous = new Set(
+    located.kind === 'ambiguous' ? located.candidates.map((c) => c + 1) : [],
+  );
 
   let out = '';
   let prev = 0;
@@ -255,7 +278,7 @@ export function interpolate(text: string, vars: Record<string, string>): string 
       if (!p.variable) return;
       const name = p.variable.name;
       if (k === 0) throw new InterpolationError(`${where(name)} is in the command name`);
-      if (k === ambiguousIndex || k === ambiguousIndex + 1) {
+      if (ambiguous.has(k)) {
         throw new InterpolationError(
           `${where(name)} follows a flag of unknown arity, so it is ambiguous whether it is the verb`,
         );

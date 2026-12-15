@@ -266,11 +266,42 @@ describe('interpolate and the verb position', () => {
   });
 
   it('refuses after a flag of unknown arity and says the position is ambiguous', () => {
-    for (const t of ['kubectl --frob {{x}} get pods', 'kubectl --frob {{x}}', 'kubectl --frob y {{x}}']) {
+    for (const t of [
+      'kubectl --frob {{x}} get pods',
+      'kubectl --frob {{x}}',
+      'kubectl --frob y {{x}}',
+      // the variable is not adjacent to the first unknown flag
+      'kubectl --frob 5s --insecure-skip-tls-verify {{x}} pods',
+      'kubectl --frob 5s --other-frob {{x}} pods',
+      'kubectl --frob 5s -n prod {{x}} pods',
+    ]) {
       expect(() => interpolate(t, { x: 'delete' })).toThrow(/ambiguous/);
       expect(() => interpolate(t, { x: 'delete' })).not.toThrow(/in the verb position/);
     }
   });
+});
+
+describe('global flags of known arity', () => {
+  it('locates the verb after --request-timeout and refuses a variable there', () => {
+    const t = 'kubectl --request-timeout 5s --insecure-skip-tls-verify {{action}} pods';
+    expect(() => interpolate(t, { action: 'delete' })).toThrow(/verb position/);
+    expect(interpolate('kubectl --request-timeout {{t}} get pods', { t: '5s' })).toBe(
+      'kubectl --request-timeout 5s get pods',
+    );
+  });
+  it.each([
+    '--as', '--as-group', '--as-uid', '--as-user-extra', '--cache-dir', '--certificate-authority',
+    '--client-certificate', '--client-key', '--cluster', '--context', '--kubeconfig', '--kuberc',
+    '--log-flush-frequency', '--password', '--profile', '--profile-output', '--request-timeout',
+    '--tls-server-name', '--token', '--user', '--username', '--vmodule', '-n', '--namespace',
+    '-s', '--server', '-v', '--v',
+  ])('%s takes a value', (flag) => {
+    expect(locateVerb([flag, 'x', 'get'])).toEqual({ kind: 'verb', index: 2 });
+  });
+  it.each(['--disable-compression', '--insecure-skip-tls-verify', '--match-server-version', '--warnings-as-errors'])(
+    '%s takes no value',
+    (flag) => expect(locateVerb([flag, 'get'])).toEqual({ kind: 'verb', index: 1 }),
+  );
 });
 
 describe('locateVerb', () => {
@@ -288,8 +319,14 @@ describe('locateVerb', () => {
     expect(locateVerb(['--all-namespaces', '--show-labels', 'get'])).toEqual({ kind: 'verb', index: 2 });
   });
   it('reports ambiguity after a flag of unknown arity instead of guessing', () => {
-    expect(locateVerb(['--frob', 'delete', 'pods'])).toEqual({ kind: 'ambiguous', index: 1 });
-    expect(locateVerb(['-x', 'delete'])).toEqual({ kind: 'ambiguous', index: 1 });
+    expect(locateVerb(['--frob', 'delete', 'pods'])).toEqual({ kind: 'ambiguous', candidates: [1, 2] });
+    expect(locateVerb(['-x', 'delete'])).toEqual({ kind: 'ambiguous', candidates: [1] });
+  });
+  it('lists every later non-dash word as a candidate, not just the next one', () => {
+    expect(locateVerb(['--frob', '5s', '--insecure-skip-tls-verify', 'delete', 'pods'])).toEqual({
+      kind: 'ambiguous',
+      candidates: [1, 3, 4],
+    });
   });
   it('treats an unknown flag followed by another flag, or nothing, as unambiguous', () => {
     expect(locateVerb(['--frob', '-A', 'get'])).toEqual({ kind: 'verb', index: 2 });
