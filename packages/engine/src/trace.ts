@@ -553,12 +553,21 @@ export function redactText(input: string, opts: RedactTextOptions): RedactTextRe
  * for every run: in the receipt, in history, and in whatever an agent is shown. Nothing
  * downstream can recover a value removed here, and nothing downstream has to remember to.
  *
- *   --from-literal     `key=value`, the value being the secret itself
- *   --from-file        `key=path` or `path`; a path names the user and the file it reads
+ * Two shapes, and telling them apart is the whole of the rule. `--from-literal` and `--from-file`
+ * take `key=value`, so the key is kept and only the value side goes; for every other flag here the
+ * value is ONE opaque string and the whole of it goes. Keeping the key for those four retained
+ * almost all of a credential: `--docker-password=QWxhZGRpbjpvcGVuIHNlc2FtZQ==` kept 26 of its 28
+ * characters, because base64 padding is not a separator. A GCR `_json_key` password is worse — the
+ * first `=` is padding inside the private key, so nearly the whole service-account key survived.
+ *
+ *   --from-literal     `key=value`: the key stays, the value goes
+ *   --from-file        `key=path` or bare `path`: the key stays when there is one
  *   --from-env-file    a path, every line of which is a `KEY=secret` pair
  *   --docker-password  a registry password, whole
  *   --docker-username  half of that credential pair
  *   --docker-email     an email address, which is the user, not the cluster
+ *   --key / --cert     `create secret tls`: the same path class as `--from-file`, and the private
+ *                      key's path is exactly what that flag names
  *
  * Not scoped to `create secret`: the same `--from-literal` on a ConfigMap is a secret the user
  * typed too, and scoping it would mean a subcommand-resolution bug became a leak. Not stopped at
@@ -569,13 +578,20 @@ export function redactText(input: string, opts: RedactTextOptions): RedactTextRe
  * `--docker-server` is deliberately absent: a registry hostname is infrastructure, it identifies
  * nobody, and it is what makes the stored command intelligible at all.
  */
-const CREDENTIAL_FLAGS: ReadonlySet<string> = new Set([
-  '--from-literal', '--from-file', '--from-env-file',
-  '--docker-password', '--docker-username', '--docker-email',
+const KEYED_CREDENTIAL_FLAGS: ReadonlySet<string> = new Set(['--from-literal', '--from-file']);
+
+/** The rest, whose value is one opaque string with no key side to keep. */
+const OPAQUE_CREDENTIAL_FLAGS: ReadonlySet<string> = new Set([
+  '--from-env-file', '--docker-password', '--docker-username', '--docker-email', '--key', '--cert',
 ]);
 
-/** Keep the key side of a `key=value` pair: it names the field, it is not the field's contents. */
-function redactFlagValue(value: string): string {
+/**
+ * What replaces one flag's value. For a `key=value` flag the key names the field and is not the
+ * field's contents, so it stays; for everything else the whole value goes, because an `=` inside
+ * it is part of the secret (base64 padding) and not a separator.
+ */
+function redactFlagValue(flag: string, value: string): string {
+  if (!KEYED_CREDENTIAL_FLAGS.has(flag)) return WITHHELD;
   const eq = value.indexOf('=');
   return eq === -1 ? WITHHELD : `${value.slice(0, eq)}=${WITHHELD}`;
 }
@@ -597,18 +613,18 @@ export function redactArgv(argv: readonly string[]): string[] {
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
     const name = longFlagName(word);
-    if (!CREDENTIAL_FLAGS.has(name)) {
+    if (!KEYED_CREDENTIAL_FLAGS.has(name) && !OPAQUE_CREDENTIAL_FLAGS.has(name)) {
       out.push(word);
       continue;
     }
     if (word.includes('=')) {
-      out.push(`${name}=${redactFlagValue(word.slice(name.length + 1))}`);
+      out.push(`${name}=${redactFlagValue(name, word.slice(name.length + 1))}`);
       continue;
     }
     out.push(word);
     const value = argv[i + 1];
     if (value !== undefined) {
-      out.push(redactFlagValue(value));
+      out.push(redactFlagValue(name, value));
       i++;
     }
   }

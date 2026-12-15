@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   findVariables,
   freeze,
+  flagArity,
   insertFlags,
   interpolate,
   locateCommandName,
   locateVerb,
+  shortFlagTakesValue,
+  shorthandLetters,
   InterpolationError,
   parseCommand,
   ParseError,
@@ -501,6 +504,18 @@ describe('insertFlags', () => {
     expect(insertFlags(['diff', '-k', './overlay', '--', 'x'], F)).toEqual(['diff', ...F, '-k', './overlay', '--', 'x']);
   });
 
+  it('puts them after a PLUGIN’s own words, because kubectl hands the plugin everything', () => {
+    // Measured with a plugin that prints its arguments: after the name it sees
+    // `[--request-timeout=5s] [--kuberc=P] [mysecret]` and reads a flag as its `$1`. kubectl
+    // pre-parses --kuberc out of the whole line, so the flag still works from the end -- and it
+    // is needed there, because a `~/.kube/kuberc` alias hijacks a plugin name outright.
+    expect(insertFlags(['view-secret', 'db'], F)).toEqual(['view-secret', 'db', ...F]);
+    expect(insertFlags(['node-shell', 'node-1', '--', 'sh'], F)).toEqual(['node-shell', 'node-1', ...F, '--', 'sh']);
+    // A built-in is still a built-in, including the ones that look like nouns.
+    expect(insertFlags(['version', '--client'], F)).toEqual(['version', ...F, '--client']);
+    expect(insertFlags(['plugin', 'list'], F)).toEqual(['plugin', ...F, 'list']);
+  });
+
   it('falls back to the flag region when there is no command name to follow', () => {
     // The gate refuses both of these for having no verb, so neither reaches a child; the
     // fallback only has to keep the flags out of the program's own words.
@@ -511,5 +526,55 @@ describe('insertFlags', () => {
 
   it('changes nothing when there are no flags to add', () => {
     expect(insertFlags(['get', 'pods'], [])).toEqual(['get', 'pods']);
+  });
+});
+
+describe('per-verb flag arity', () => {
+  /**
+   * Enumerated from `kubectl <verb> --help` for all 44 verbs of KUBECTL_VERBS (v1.36.1), keeping
+   * only the letters whose arity DIFFERS between verbs. A flag printed as `--name=''`/`=[]`/`=0`
+   * takes a value; `=false`/`=true` is a boolean. Nothing else differed: `-c`, `-l`, `-o` and `-L`
+   * take a value everywhere they are defined, and `-A`, `-R`, `-i`, `-t`, `-q` are boolean
+   * everywhere.
+   */
+  const MEASURED: Readonly<Record<string, { value: string[]; bool: string[] }>> = {
+    '-f': {
+      value: ['annotate', 'apply', 'autoscale', 'create', 'debug', 'delete', 'describe', 'diff',
+        'edit', 'exec', 'expose', 'get', 'label', 'patch', 'replace', 'run', 'scale', 'wait'],
+      bool: ['logs'], // --follow
+    },
+    '-p': { value: ['patch', 'proxy'], bool: ['logs'] },      // --patch/--port vs --previous
+    '-w': { value: ['proxy'], bool: ['events', 'get'] },      // --www vs --watch
+  };
+
+  for (const [flag, { value, bool }] of Object.entries(MEASURED)) {
+    it(`reads ${flag} as kubectl defines it per verb`, () => {
+      for (const verb of value) expect([verb, flagArity(flag, verb)]).toEqual([verb, 'value']);
+      for (const verb of bool) expect([verb, flagArity(flag, verb)]).toEqual([verb, 'bool']);
+    });
+  }
+
+  it('answers from the flat tables when the verb is unknown or does not redefine the flag', () => {
+    expect(flagArity('-f')).toBe('value');
+    expect(flagArity('-f', 'view-secret')).toBe('value'); // a plugin: nothing is known of its flags
+    expect(flagArity('--filename', 'logs')).toBe('value'); // logs has no --filename; the flat answer stands
+    expect(flagArity('--definitely-not-a-flag')).toBe('unknown');
+  });
+
+  it('splits a shorthand cluster by the verb’s own arity', () => {
+    // `-fc app`: on logs the f is a boolean, so the cluster continues to the c that takes `app`.
+    expect(shorthandLetters('-fc', 'logs')).toEqual(['f', 'c']);
+    expect(shorthandLetters('-fc')).toEqual(['f']);
+    expect(shortFlagTakesValue('f', 'logs')).toBe(false);
+    expect(shortFlagTakesValue('f', 'apply')).toBe(true);
+  });
+
+  it('locates the word after a verb’s boolean flag, which is otherwise eaten as its value', () => {
+    expect(locateVerb(['-f', 'web-1'], 'logs')).toEqual({ kind: 'verb', index: 1 });
+    expect(locateVerb(['-f', 'web-1'])).toEqual({ kind: 'none' });
+    expect(locateVerb(['--follow', 'web-1'], 'logs')).toEqual({ kind: 'verb', index: 1 });
+    // And the other direction: a value flag still hides the word after it.
+    expect(locateVerb(['-f', 'pod.yaml', 'secret'], 'apply')).toEqual({ kind: 'verb', index: 2 });
+    expect(locateVerb(['-p', '{"spec":{}}', 'secret'], 'patch')).toEqual({ kind: 'verb', index: 2 });
   });
 });

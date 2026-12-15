@@ -768,6 +768,27 @@ describe('touchesSecrets', () => {
     expect(stdout(['describe', '-k', './overlay'])).toBe(true);
   });
 
+  it('does not read `logs -f` as a file: on logs, -f is --follow', () => {
+    // The same mistake as the diff one, one verb over: `-f` is `--filename` on 18 verbs and
+    // `--follow` on logs (v1.36.1 `--help`), so the file rule withheld the single most common
+    // invocation this app will ever run, in every spelling of it.
+    for (const argv of [
+      ['logs', '-f', 'web-1'],
+      ['logs', 'web-1', '-f'],
+      ['logs', '--follow', 'web-1'],
+      ['logs', '-f', 'web-1', '-c', 'app'],
+      ['logs', '-p', 'web-1'],
+      ['logs', '--previous', 'web-1'],
+    ]) expect([argv.join(' '), touches(argv)]).toEqual([argv.join(' '), { stdout: false, stderr: false }]);
+
+    // The verb's own words are still read as words: a Secret argument and a verbose level still
+    // mark, and `logs` is not exempt from anything but the misreading of its own flags.
+    expect(stdout(['logs', '-f', 'secret/db'])).toBe(true);
+    expect(stderr(['logs', '-f', 'web-1', '--v=8'])).toBe(true);
+    // A cluster of shorthands is still opaque to the kind reader, which fails closed.
+    expect(stdout(['logs', '-fp', 'web-1'])).toBe(true);
+  });
+
   it('exempts diff, and only diff, from the file rule: redactDiff owns that hazard', () => {
     // -f/-k is the ONLY way to invoke diff, so this rule withheld 100% of diff output and left
     // redactDiff — which withholds a Secret section by its header and content — unreachable.

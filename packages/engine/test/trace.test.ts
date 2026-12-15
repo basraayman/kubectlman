@@ -461,6 +461,34 @@ describe('redactArgv', () => {
         '--docker-username=[redacted]', '--docker-password', '[redacted]', '--docker-email=[redacted]']);
   });
 
+  it('removes the WHOLE value of a flag with no key side, `=` signs and all', () => {
+    // Keeping a key side here retained 26 of 28 characters: base64 padding is not a separator.
+    const pw = 'QWxhZGRpbjpvcGVuIHNlc2FtZQ==';
+    expect(redactArgv(['create', 'secret', 'docker-registry', 'r', `--docker-password=${pw}`]))
+      .toEqual(['create', 'secret', 'docker-registry', 'r', '--docker-password=[redacted]']);
+    expect(redactArgv(['--docker-password', pw])).toEqual(['--docker-password', '[redacted]']);
+    // The GCR `_json_key` form, where the first `=` is padding inside the private key itself.
+    const jsonKey = '{"type":"service_account","private_key":"-----BEGIN PRIVATE KEY-----\nMIIEvQ==\n"}';
+    expect(redactArgv(['--docker-password', jsonKey]).join(' ')).not.toContain('private_key');
+    expect(redactArgv([`--docker-email=jane=doe@example.com`])).toEqual(['--docker-email=[redacted]']);
+    expect(redactArgv(['--from-env-file=/Users/jane.doe/a=b.env'])).toEqual(['--from-env-file=[redacted]']);
+  });
+
+  it('keeps only the FIRST `=` as the key boundary for a keyed flag', () => {
+    // A literal value may itself contain `=`; everything after the first one is the value.
+    expect(redactArgv(['--from-literal=password=hunter2==padded=']))
+      .toEqual(['--from-literal=password=[redacted]']);
+    expect(redactArgv(['--from-literal=password=hunter2==padded=']).join('')).not.toContain('hunter2');
+  });
+
+  it('covers `create secret tls`, whose key and cert are paths like --from-file’s', () => {
+    expect(redactArgv(['create', 'secret', 'tls', 'web', '--key=/Users/jane.doe/certs/web.key', '--cert', '/Users/jane.doe/certs/web.crt']))
+      .toEqual(['create', 'secret', 'tls', 'web', '--key=[redacted]', '--cert', '[redacted]']);
+    // Only these exact flags: kubectl v1.36.1 defines --key/--cert on `create secret tls` alone.
+    expect(redactArgv(['get', 'pods', '--allow-missing-template-keys=true']))
+      .toEqual(['get', 'pods', '--allow-missing-template-keys=true']);
+  });
+
   it('leaves every other word alone, shorthands and separators included', () => {
     const argv = ['get', 'secret', 'db', '-o', 'jsonpath={.data.password}', '--', '--from-literal'];
     expect(redactArgv(argv)).toEqual(argv);

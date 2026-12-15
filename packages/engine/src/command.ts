@@ -69,14 +69,54 @@ const BOOL_FLAGS: ReadonlySet<string> = new Set([
 ]);
 const NAMESPACE_FLAGS: ReadonlySet<string> = new Set(['-n', '--namespace']);
 
+export type FlagArity = 'value' | 'bool' | 'unknown';
+
+/**
+ * Flags whose arity DIFFERS between verbs, because kubectl defines them per command and the same
+ * letter means different things. One flat table cannot hold these, and guessing either way
+ * misreads an argv: `-f` as a value made `kubectl logs -f web-1` look like a file read of
+ * `web-1`, so the gate marked the most common logs invocation as touching Secrets and the trace
+ * kept nothing of it.
+ *
+ * Enumerated from `--help` for all 44 verbs (v1.36.1). Exactly three letters differ:
+ *
+ *   -f  `--filename` (value) on 18 verbs; `--follow` (BOOL) on `logs`
+ *   -p  `--patch` (value) on `patch`, `--port` (value) on `proxy`; `--previous` (BOOL) on `logs`
+ *   -w  `--watch` (BOOL) on `events` and `get`; `--www` (value) on `proxy`
+ *
+ * Long spellings are listed beside their letters because an unlisted long flag reads as unknown
+ * arity, which fails closed the same way: `kubectl logs --follow web-1` was marked too.
+ *
+ * Consulted only where the verb is already known. The scans that run BEFORE it is resolved
+ * (`deniedFlag`, and cobra's own view in `subcommandAfterVerb`) deliberately keep the flat view,
+ * because that is the arity table kubectl itself has at that point.
+ */
+const VERB_FLAG_ARITY: Readonly<Record<string, Readonly<Record<string, FlagArity>>>> = {
+  logs: { '-f': 'bool', '--follow': 'bool', '-p': 'bool', '--previous': 'bool' },
+  patch: { '-p': 'value', '--patch': 'value' },
+  proxy: { '-p': 'value', '--port': 'value', '-w': 'value', '--www': 'value' },
+};
+
+/**
+ * Whether a flag takes the next word as its value, with the verb's own definition winning over
+ * the flat tables. `unknown` is not "no": a caller reading an argv must fail closed on it, since
+ * a flag of unknown arity hides whatever follows it.
+ */
+export function flagArity(flag: string, verb?: string): FlagArity {
+  const perVerb = verb === undefined ? undefined : VERB_FLAG_ARITY[verb]?.[flag];
+  if (perVerb !== undefined) return perVerb;
+  if (VALUE_FLAGS.has(flag) || NAMESPACE_FLAGS.has(flag)) return 'value';
+  if (BOOL_FLAGS.has(flag)) return 'bool';
+  return 'unknown';
+}
+
 /**
  * True when the one-letter flag takes a value, so a caller reading a cluster of shorthands
  * (`-As`, `-nsecrets`) knows where the letters stop and a glued value begins. Flag arity lives
  * here, with the tables above; nobody else should keep a second copy of it.
  */
-export function shortFlagTakesValue(letter: string): boolean {
-  const flag = `-${letter}`;
-  return VALUE_FLAGS.has(flag) || NAMESPACE_FLAGS.has(flag);
+export function shortFlagTakesValue(letter: string, verb?: string): boolean {
+  return flagArity(`-${letter}`, verb) === 'value';
 }
 
 type Quote = 'none' | 'single' | 'double';
@@ -199,12 +239,12 @@ export function longFlagName(word: string): string {
  * letter and treats the remainder as the value of the first letter that takes one, so `-As x`
  * sets both `-A` and `-s`, while in `-nsecrets` the `s` is part of the namespace, not `--server`.
  */
-export function shorthandLetters(word: string): string[] {
+export function shorthandLetters(word: string, verb?: string): string[] {
   const letters: string[] = [];
   for (const ch of word.slice(1)) {
     if (ch === '=') break;
     letters.push(ch);
-    if (shortFlagTakesValue(ch)) break;
+    if (shortFlagTakesValue(ch, verb)) break;
   }
   return letters;
 }
@@ -235,6 +275,7 @@ export function flagValueAt(
   i: number,
   long: string,
   short?: string,
+  verb?: string,
 ): string | undefined {
   const word = argv[i]!;
   if (!isFlag(word)) return undefined;
@@ -243,7 +284,7 @@ export function flagValueAt(
     return word.includes('=') ? word.slice(word.indexOf('=') + 1) : argv[i + 1];
   }
   if (short === undefined || word.startsWith('--')) return undefined;
-  const letters = shorthandLetters(word);
+  const letters = shorthandLetters(word, verb);
   if (letters[letters.length - 1] !== short) return undefined;
   return gluedValue(word, letters.length) ?? argv[i + 1];
 }
@@ -280,15 +321,36 @@ export function flagValueAt(
  *
  * The caller's flags must therefore stay in `--name=value` form. A bare `--flag value` pair here
  * would be split by nothing, but would itself swallow the word after it.
+ *
+ * ## A PLUGIN is the exception, because kubectl does not parse the plugin's words at all
+ *
+ * It execs the plugin with everything after the name, our flags included. Measured with a plugin
+ * that prints its arguments: after the name it sees `[--request-timeout=5s] [--kuberc=P]
+ * [mysecret]` and its `$1` is a flag instead of its argument; at the end of the flag region it
+ * sees `[mysecret] [--request-timeout=5s] [--kuberc=P]` and `$1` is right. So for a plugin the
+ * flags go LAST, which preserves the order of the words the plugin actually reads.
+ *
+ * They still go in, rather than being dropped: kubectl pre-parses `--kuberc` out of its whole
+ * command line before dispatching, so the flag works from there — verified, a managed file with a
+ * bogus policy still errors out. And it is needed, because a user's `~/.kube/kuberc` ALIAS
+ * hijacks a plugin name outright: with `aliases: [{name: echoargs, command: version}]`,
+ * `kubectl echoargs mysecret` ran `kubectl version` and the plugin never executed. The managed
+ * file at the end of the flag region restores it.
+ *
+ * `--request-timeout` is inert for a plugin either way, since the plugin receives it as a word
+ * rather than kubectl parsing it; the SIGKILL is the only bound on a plugin, as it is on a
+ * kubectl that keeps retrying. A plugin that rejects unknown flags will say so, which is a
+ * visible error rather than a silent change of meaning.
  */
 export function insertFlags(argv: readonly string[], flags: readonly string[]): string[] {
   const at = locateCommandName(argv);
-  if (at.kind === 'name') {
+  if (at.kind === 'name' && KUBECTL_VERBS.has(argv[at.index]!)) {
     return [...argv.slice(0, at.index + 1), ...flags, ...argv.slice(at.index + 1)];
   }
-  // No command name: the gate has already refused this argv for having no verb, so nothing here
-  // can reach exec. Keep the flags in kubectl's flag region anyway rather than handing them to a
-  // program past the separator, which is the one placement with consequences beyond an error.
+  // A plugin, or no command name at all. For a plugin the flags belong after the words it reads;
+  // with no name the gate has already refused the argv for having no verb, so nothing there can
+  // reach exec. Both land at the end of kubectl's own flag region, never past the separator,
+  // which is the one placement with consequences beyond an error.
   const separator = argv.indexOf('--');
   if (separator === -1) return [...argv, ...flags];
   return [...argv.slice(0, separator), ...flags, ...argv.slice(separator)];
@@ -345,17 +407,22 @@ export type VerbLocation =
  * known — so it is the right rule for a word AFTER the verb, such as a resource kind. It is the
  * wrong rule for the verb itself, because cobra picks the command name with root's flags alone:
  * use `locateCommandName` for that, and see its comment for why the difference bites.
+ *
+ * `verb` names the command these words follow, when the caller knows it, so that the flags whose
+ * arity that command redefines are read as that command reads them: without it `logs -f web-1`
+ * resolves no word at all, because `-f` is `--filename` everywhere except on `logs`.
  */
-export function locateVerb(words: readonly string[]): VerbLocation {
+export function locateVerb(words: readonly string[], verb?: string): VerbLocation {
   let i = 0;
   while (i < words.length) {
     const w = words[i]!;
     if (!w.startsWith('-')) return { kind: 'verb', index: i };
+    const arity = flagArity(w, verb);
     if (w.startsWith('--') && w.includes('=')) {
       i++; // `--flag=value` is self-contained
-    } else if (VALUE_FLAGS.has(w) || NAMESPACE_FLAGS.has(w)) {
+    } else if (arity === 'value') {
       i += 2; // the next word is this flag's value
-    } else if (BOOL_FLAGS.has(w)) {
+    } else if (arity === 'bool') {
       i++;
     } else {
       const next = words[i + 1];

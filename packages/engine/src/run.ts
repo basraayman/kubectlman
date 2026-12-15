@@ -41,7 +41,7 @@ import { execFile, type ChildProcess, type ExecFileOptionsWithStringEncoding } f
 import path from 'node:path';
 import type { Binary, ResolvedPath } from './binaries.js';
 import { childEnv, kubercArgs } from './childenv.js';
-import { insertFlags, locateCommandName, quoteCommand } from './command.js';
+import { freeze, insertFlags, locateCommandName, quoteCommand } from './command.js';
 import { assertStillVerified } from './download.js';
 import { checkApproval, classify, type Classification, type Grants } from './gate.js';
 import type { Target } from './kubeconfig.js';
@@ -129,12 +129,28 @@ export type Receipt = {
 /**
  * The receipt without the bytes that must not be stored. Run history writes this, never the
  * receipt. The remaining fields are already redacted by construction; this drops the one field
- * that is not, and re-applies `redactArgv` so that a receipt assembled by hand cannot carry a
- * credential past this point either (the pass is idempotent).
+ * that is not, and re-applies the (idempotent) pass to BOTH the argv and the command text, so
+ * that a receipt assembled by hand cannot carry a credential past this point either. Redacting
+ * only the argv left `command` carrying `--from-literal=password=hunter2` beside a clean argv,
+ * which is the opposite of the property this function is for.
  */
 export function storable(r: Receipt): Omit<Receipt, 'display'> {
   const { display: _display, ...rest } = r;
-  return { ...rest, argv: redactArgv(rest.argv) };
+  return { ...rest, command: storableCommand(rest.command, rest.argv), argv: redactArgv(rest.argv) };
+}
+
+/**
+ * The command text with credential values removed, via the argv it freezes to: the text form has
+ * quoting and the argv does not, and replacing a short value inside free text either misses it or
+ * shreds the line. Text this app did not produce may not freeze at all; there is then no way to
+ * show it credential-free, so it is replaced by the rendering of the argv, which is.
+ */
+function storableCommand(command: string, argv: readonly string[]): string {
+  try {
+    return quoteCommand(redactArgv(freeze(command)));
+  } catch {
+    return quoteCommand(redactArgv(argv));
+  }
 }
 
 export type RunRequest = {

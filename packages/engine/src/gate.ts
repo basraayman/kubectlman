@@ -24,7 +24,7 @@
 
 import crypto from 'node:crypto';
 import {
-  flagValueAt, isFlag, KUBECTL_VERBS, locateCommandName, locateVerb, longFlagName,
+  flagArity, flagValueAt, isFlag, KUBECTL_VERBS, locateCommandName, locateVerb, longFlagName,
   shortFlagTakesValue, shorthandLetters,
 } from './command.js';
 
@@ -207,7 +207,7 @@ function deniedFlag(argv: readonly string[]): string | undefined {
  * boolean spellings (`0`, `f`, `F`, `FALSE`…) to tell a disabled flag from an enabled one is
  * more machinery than the case is worth, and the reason names the flag it saw, so it stays true.
  */
-function terminalFlag(argv: readonly string[]): string | undefined {
+function terminalFlag(argv: readonly string[], verb?: string): string | undefined {
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
     if (word === '--') return undefined;
@@ -216,7 +216,7 @@ function terminalFlag(argv: readonly string[]): string | undefined {
       const name = longFlagName(word);
       if (TTY_FLAGS.has(name)) return name;
     } else {
-      for (const ch of shorthandLetters(word)) {
+      for (const ch of shorthandLetters(word, verb)) {
         if (TTY_SHORTHANDS.has(ch)) return `-${ch}`;
       }
     }
@@ -233,7 +233,7 @@ function terminalFlag(argv: readonly string[]): string | undefined {
  */
 function kindAfterVerb(argv: readonly string[], verbIndex: number): string | 'none' | 'unknown' {
   const tail = argv.slice(verbIndex + 1);
-  const at = locateVerb(tail);
+  const at = locateVerb(tail, argv[verbIndex]);
   if (at.kind === 'verb') return tail[at.index]!;
   return at.kind === 'none' ? 'none' : 'unknown';
 }
@@ -301,18 +301,17 @@ function rawPaths(argv: readonly string[]): string[] {
  * same reason: `kubectl -f secret.yaml get` really does read the file, and a post-verb scan
  * missed it precisely because `-f` IS in the arity table, so the verb resolved cleanly past it.
  */
-function fileFlag(argv: readonly string[]): string | undefined {
-  for (let i = 0; i < argv.length; i++) {
-    const word = argv[i]!;
+function fileFlag(argv: readonly string[], verb?: string): string | undefined {
+  // A flag only names a file if it takes one. On `logs`, `-f` is `--follow` and `-p` is
+  // `--previous`: booleans that name nothing, and reading them as filenames withheld the output
+  // of the single most common command this app will ever run.
+  const names = (word: string): string[] =>
+    word.startsWith('--') ? [longFlagName(word)] : shorthandLetters(word, verb).map((ch) => `-${ch}`);
+  for (const word of argv) {
     if (word === '--') return undefined;
     if (!isFlag(word)) continue;
-    if (word.startsWith('--')) {
-      const name = longFlagName(word);
-      if (FILE_FLAGS.has(name)) return name;
-    } else {
-      for (const ch of shorthandLetters(word)) {
-        if (FILE_FLAGS.has(`-${ch}`)) return `-${ch}`;
-      }
+    for (const name of names(word)) {
+      if (FILE_FLAGS.has(name) && flagArity(name, verb) === 'value') return name;
     }
   }
   return undefined;
@@ -473,13 +472,13 @@ const DOCUMENTATION_VERBS: ReadonlySet<string> = new Set(['explain']);
 const STRUCTURED_FORMATS: ReadonlySet<string> = new Set(['json', 'yaml', 'wide', 'name', 'table', '']);
 
 /** True when the command's stdout is bare values rather than a document. Scans past `--` too. */
-function bareValueOutput(argv: readonly string[]): boolean {
+function bareValueOutput(argv: readonly string[], verb?: string): boolean {
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
     if (!isFlag(word)) continue;
     // `--template` is go-template's other spelling and carries the template itself.
     if (longFlagName(word) === '--template') return true;
-    const value = flagValueAt(argv, i, '--output', 'o');
+    const value = flagValueAt(argv, i, '--output', 'o', verb);
     if (value === undefined) continue;
     if (!STRUCTURED_FORMATS.has(value.split('=')[0]!.trim().toLowerCase())) return true;
   }
@@ -495,13 +494,13 @@ function bareValueOutput(argv: readonly string[]): boolean {
  */
 const VERBOSE_STDERR_AT = 6;
 
-function verboseStderr(argv: readonly string[]): boolean {
+function verboseStderr(argv: readonly string[], verb?: string): boolean {
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
     if (!isFlag(word)) continue;
     // Checked before the value read: `--vmodule` is not a spelling of `--v`.
     if (longFlagName(word) === '--vmodule') return true;
-    const value = flagValueAt(argv, i, '--v', 'v');
+    const value = flagValueAt(argv, i, '--v', 'v', verb);
     if (value === undefined) continue;
     const level = Number(value.trim());
     if (!Number.isFinite(level) || level >= VERBOSE_STDERR_AT) return true;
@@ -514,7 +513,7 @@ function verboseStderr(argv: readonly string[]): boolean {
  * and for the same reason: telling Go's `--attach=0`/`f`/`FALSE` from an enabled one is more
  * machinery than the case is worth. Stops at `--`, after which the words are the container's.
  */
-function attachFlag(argv: readonly string[]): string | undefined {
+function attachFlag(argv: readonly string[], verb?: string): string | undefined {
   for (const word of argv) {
     if (word === '--') return undefined;
     if (isFlag(word) && word.startsWith('--') && longFlagName(word) === '--attach') return '--attach';
@@ -557,8 +556,8 @@ function secretExposure(argv: readonly string[]): SecretExposure {
   // set, so from here it is `attach` by another name, and both streams become the workload's.
   // classifyVerb refuses this argv outright; the marking is kept anyway, because a classification
   // that is only correct while a refusal stands is a trap for whoever lifts the refusal.
-  const attaching = verb === 'run' && (terminalFlag(argv) ?? attachFlag(argv)) !== undefined;
-  const stderr = own[1] || attaching || verboseStderr(argv);
+  const attaching = verb === 'run' && (terminalFlag(argv, verb) ?? attachFlag(argv, verb)) !== undefined;
+  const stderr = own[1] || attaching || verboseStderr(argv, verb);
   if (own[0]) return { stdout: true, stderr };
   if (DOCUMENTATION_VERBS.has(verb)) return { stdout: false, stderr };
 
@@ -573,9 +572,11 @@ function secretExposure(argv: readonly string[]): SecretExposure {
   const stdout = attaching
     || dumping
     || minting
-    || bareValueOutput(argv)
+    || bareValueOutput(argv, verb)
     // The resource comes from a file or kustomization nobody read: `apply -f secret.yaml -o yaml`
-    // echoes the Secret's data, and `-f` is the only argv signal there.
+    // echoes the Secret's data, and `-f` is the only argv signal there. `fileFlag` is verb-aware
+    // because `-f` is not a filename on `logs` — it is `--follow`, and reading it as one withheld
+    // every streamed log.
     //
     // `diff` is exempt, and only `diff`. `-f`/`-k` is the ONLY way to invoke it, so this rule
     // withheld 100% of diff output and left `redactDiff` — which withholds a diff section unless
@@ -583,7 +584,7 @@ function secretExposure(argv: readonly string[]): SecretExposure {
     // code in a redaction layer is worse than exercised code, because nothing keeps it honest,
     // and FILE_READ_VERBS above already delegates the diff hazard to redaction at capture. Every
     // other rule here still applies to diff: `-o`, a template, `--raw`, `--v`, a Secret argument.
-    || (verb !== 'diff' && fileFlag(argv) !== undefined)
+    || (verb !== 'diff' && fileFlag(argv, verb) !== undefined)
     || rawTouchesSecrets(argv)
     // A Secret resource argument, for ANY verb: `create secret generic … -o yaml` and
     // `patch secret db … -o yaml` echo the object they wrote, data included.
@@ -651,7 +652,7 @@ function classifyVerb(
   grants: Grants,
 ): Decision {
   if (SESSION_VERBS.has(verb)) {
-    const tty = terminalFlag(argv);
+    const tty = terminalFlag(argv, verb);
     if (tty !== undefined) return interactiveRefusal(tty);
     return confirm(`kubectl ${verb} acts directly on a live workload`);
   }
@@ -667,7 +668,7 @@ function classifyVerb(
    * independent on purpose: if `run -i` is ever made dispatchable, the marking is already right.
    */
   if (verb === 'run') {
-    const session = terminalFlag(argv) ?? attachFlag(argv);
+    const session = terminalFlag(argv, verb) ?? attachFlag(argv, verb);
     if (session !== undefined) return interactiveRefusal(session);
   }
 
@@ -694,7 +695,7 @@ function classifyVerb(
       const path = raws[0]!;
       return path === '' ? confirm('--raw carries no path, so what it would read cannot be known') : classifyRaw(path);
     }
-    if (FILE_READ_VERBS.has(verb) && fileFlag(argv) !== undefined) {
+    if (FILE_READ_VERBS.has(verb) && fileFlag(argv, verb) !== undefined) {
       return confirm('the resource comes from a file, so whether it names Secrets cannot be known');
     }
     if (verb === 'get' || verb === 'describe') {

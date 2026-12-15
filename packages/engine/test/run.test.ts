@@ -250,6 +250,16 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(r.argv).toEqual(['get', '--request-timeout=5s', `--kuberc=${kubercPath}`, 'pods', '-o', 'yaml']);
   });
 
+  it('puts its flags after a plugin’s own words, so the plugin’s $1 is still its argument', async () => {
+    const argv = ['view-secret', 'db'];
+    const r = await run({ stdout: 'ok\n' }, {
+      argv, grants: { plugins: ['view-secret'] }, approval: approvalToken(argv, SECRET), timeoutMs: 5000,
+    });
+    expect(r.argv).toEqual(['view-secret', 'db', '--request-timeout=5s', `--kuberc=${kubercPath}`]);
+    const [ran] = await ranWith();
+    expect(ran!.argv).toEqual(r.argv);
+  });
+
   it('is not eaten by a value flag that sits last in the flag region', async () => {
     // The case that moved the splice: a flag taking a value with nothing after it swallows
     // whatever comes next, so landing immediately before the `--` made --request-timeout the
@@ -610,6 +620,26 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
     expect(flagRegion(r.display.argv)).toContain('--request-timeout=5s');
     const ran = await ranWith();
     expect(flagRegion(ran[0]?.argv ?? [])).toContain(`--kuberc=${kubercPath}`);
+  });
+
+  it('storable() cleans a receipt it did not assemble, command text included', async () => {
+    // The receipt is already redacted by construction; this is the hand-assembled case, where
+    // redacting only the argv left the command text carrying the credential beside a clean argv.
+    const r = await run({ stdout: 'ok\n' });
+    const forged: Receipt = {
+      ...r,
+      command: 'kubectl create secret generic db --from-literal=password=hunter2',
+      argv: ['create', 'secret', 'generic', 'db', '--from-literal=password=hunter2'],
+    };
+    const s = storable(forged);
+    expect(s.command).not.toContain('hunter2');
+    expect(s.command).toContain('password=[redacted]');
+    expect(s.argv).not.toContain('--from-literal=password=hunter2');
+    expect(JSON.stringify(s)).not.toContain('hunter2');
+    // Text this app did not write may not freeze at all; there is then nothing that can be shown
+    // credential-free, so the argv's own rendering stands in rather than the text passing through.
+    const unfreezable = storable({ ...forged, command: 'helm install --set pw=hunter2' });
+    expect(unfreezable.command).not.toContain('hunter2');
   });
 
   it('storable() drops the bytes that must not be stored and keeps everything else', async () => {
