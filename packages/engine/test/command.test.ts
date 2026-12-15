@@ -1,0 +1,295 @@
+import { describe, expect, it } from 'vitest';
+import {
+  findVariables,
+  freeze,
+  interpolate,
+  InterpolationError,
+  parseCommand,
+  ParseError,
+  renderCommand,
+  type Structured,
+} from '../src/command.js';
+
+function structured(text: string): Structured {
+  const p = parseCommand(text);
+  if (p.kind !== 'structured') throw new Error(`expected structured, got: ${p.reason}`);
+  return p.value;
+}
+
+function reasonOf(text: string): string {
+  const p = parseCommand(text);
+  if (p.kind !== 'unstructured') throw new Error('expected unstructured');
+  return p.reason;
+}
+
+describe('parseCommand', () => {
+  it('parses a simple get into a structured form', () => {
+    expect(structured('kubectl get pods -n kube-system')).toEqual({
+      verb: 'get',
+      kind: 'pods',
+      namespace: 'kube-system',
+      flags: [],
+    });
+  });
+
+  it('parses a name, long and short flags and both value spellings', () => {
+    expect(structured('kubectl describe pod web-1 --namespace=prod -o wide -A --show-labels')).toEqual({
+      verb: 'describe',
+      kind: 'pod',
+      name: 'web-1',
+      namespace: 'prod',
+      flags: [
+        { name: '-o', value: 'wide', enabled: true },
+        { name: '-A', enabled: true },
+        { name: '--show-labels', enabled: true },
+      ],
+    });
+    expect(structured('kubectl get pods --output json').flags).toEqual([
+      { name: '--output', value: 'json', enabled: true },
+    ]);
+  });
+
+  it('keeps {{variables}} as plain values in the structured form', () => {
+    expect(structured('kubectl get pods -n {{ns}}').namespace).toBe('{{ns}}');
+  });
+
+  it.each([
+    ['kubectl exec pod -- sh -c "a && b"', /argument separator/],
+    ['kubectl get pods,svc', /multiple resource types/],
+    ["kubectl get -o jsonpath='{.items[*].metadata.name}'", /quoted/],
+    ['kubectl node-shell node-1', /unknown verb/],
+  ])('falls back to unstructured for %s', (text, reason) => {
+    const p = parseCommand(text);
+    expect(p.kind).toBe('unstructured');
+    if (p.kind === 'unstructured') expect(p.reason).toMatch(reason);
+  });
+
+  it('does not call a real verb unknown when the reason is something else', () => {
+    for (const text of ['kubectl rollout status deploy/web', 'kubectl config use-context dev', 'kubectl logs web-1']) {
+      expect(reasonOf(text)).not.toMatch(/unknown verb/);
+      expect(reasonOf(text)).toMatch(/not modelled/);
+    }
+    // `exec` with `--` is blamed on the separator, not on the verb.
+    expect(reasonOf('kubectl exec web-1 -- ls')).not.toMatch(/unknown verb|not modelled/);
+  });
+
+  it.each([
+    ['kubectl get pods --frobnicate', /--frobnicate/],
+    ['kubectl get pod/web-1', /kind\/name/],
+    ['kubectl get pods a b', /more than one name/],
+    ['kubectl -n prod get pods', /before the verb/],
+    ['kubectl get pods -n a -n b', /namespace.*more than once/],
+    ['kubectl get pods -n', /needs a value/],
+    ['kubectl get "my pods"', /quoted/],
+    ['kubectl', /no verb/],
+    ['', /empty/],
+    ['helm get pods', /kubectl/],
+    ['kubectl get pods "unterminated', /unbalanced/],
+  ])('explains why %j is unstructured', (text, reason) => {
+    expect(reasonOf(text)).toMatch(reason);
+  });
+
+  it('round-trips structured -> text -> structured without changing the text', () => {
+    const s: Structured = {
+      verb: 'get',
+      kind: 'pods',
+      name: 'web-1',
+      namespace: 'kube-system',
+      flags: [
+        { name: '-o', value: 'yaml', enabled: true },
+        { name: '--selector', value: 'app=web', enabled: true },
+        { name: '--show-labels', enabled: true },
+      ],
+    };
+    const text = renderCommand(s);
+    expect(text).toBe('kubectl get pods web-1 -n kube-system -o yaml --selector=app=web --show-labels');
+    const back = structured(text);
+    expect(back).toEqual(s);
+    expect(renderCommand(back)).toBe(text);
+  });
+
+  it('normalises equivalent spellings to one canonical text', () => {
+    const a = renderCommand(structured('kubectl get -n x pods --output=json'));
+    const b = renderCommand(structured('kubectl get pods --namespace x --output json'));
+    expect(a).toBe('kubectl get pods -n x --output=json');
+    expect(b).toBe('kubectl get pods -n x --output=json');
+  });
+});
+
+describe('renderCommand', () => {
+  it('omits disabled flags but keeps them in the structure', () => {
+    const s: Structured = {
+      verb: 'get',
+      kind: 'pods',
+      flags: [
+        { name: '-A', enabled: false },
+        { name: '-o', value: 'wide', enabled: true },
+      ],
+    };
+    expect(renderCommand(s)).toBe('kubectl get pods -o wide');
+  });
+
+  it('quotes values so the rendered text freezes back to the same words', () => {
+    const s: Structured = {
+      verb: 'get',
+      kind: 'pods',
+      namespace: "it's a ns; rm -rf $HOME",
+      flags: [{ name: '--selector', value: 'a b', enabled: true }],
+    };
+    expect(freeze(renderCommand(s))).toEqual([
+      'get',
+      'pods',
+      '-n',
+      "it's a ns; rm -rf $HOME",
+      '--selector=a b',
+    ]);
+  });
+
+  it('leaves {{variables}} bare so the template stays a template', () => {
+    expect(renderCommand({ verb: 'get', kind: 'pods', namespace: '{{ns}}', flags: [] })).toBe(
+      'kubectl get pods -n {{ns}}',
+    );
+  });
+
+  it('refuses structure that would render a different command than it describes', () => {
+    expect(() => renderCommand({ verb: 'get', kind: '--all', flags: [] })).toThrow(TypeError);
+    expect(() => renderCommand({ verb: 'get', name: 'x', flags: [] })).toThrow(TypeError);
+    expect(() => renderCommand({ verb: '-n', flags: [] })).toThrow(TypeError);
+    expect(() =>
+      renderCommand({ verb: 'get', flags: [{ name: 'force', enabled: true }] }),
+    ).toThrow(TypeError);
+  });
+});
+
+describe('interpolate', () => {
+  it('substitutes a value into an argument position', () => {
+    expect(interpolate('kubectl get pods -n {{ns}}', { ns: 'prod' })).toBe('kubectl get pods -n prod');
+    expect(interpolate('kubectl get pods --selector=app={{app}}', { app: 'web' })).toBe(
+      'kubectl get pods --selector=app=web',
+    );
+    expect(interpolate('kubectl get pods {{ name }}', { name: 'web-1' })).toBe('kubectl get pods web-1');
+  });
+
+  it.each(['kubectl {{action}} pods', 'kubectl get pods {{flag}}=x', 'kubectl get pods --{{f}}'])(
+    'refuses %s because the variable lands in a verb or flag position',
+    (t) =>
+      expect(() => interpolate(t, { action: 'delete', flag: '--force', f: 'force' })).toThrow(
+        InterpolationError,
+      ),
+  );
+
+  it('refuses variables in verb or flag-name position even when the variable is unknown', () => {
+    expect(() => interpolate('kubectl {{action}} ns prod', {})).toThrow(InterpolationError);
+    expect(() => interpolate('kubectl get pods --{{f}}=1', {})).toThrow(InterpolationError);
+    expect(() => interpolate('kubectl get pods -{{f}}', {})).toThrow(InterpolationError);
+    expect(() => interpolate('{{bin}} get pods', { bin: 'kubectl' })).toThrow(InterpolationError);
+  });
+
+  it('refuses a variable in a quoted verb or flag position too', () => {
+    expect(() => interpolate('kubectl "{{action}}" pods', { action: 'delete' })).toThrow(InterpolationError);
+    expect(() => interpolate("kubectl get pods '--{{f}}'", { f: 'force' })).toThrow(InterpolationError);
+  });
+
+  it('refuses a value that would turn an argument into a flag', () => {
+    expect(() => interpolate('kubectl get pods {{n}}', { n: '--all-namespaces' })).toThrow(InterpolationError);
+    expect(() => interpolate('kubectl get pods "{{n}}"', { n: '-A' })).toThrow(InterpolationError);
+    // an empty value must not let the following literal become a flag
+    expect(() => interpolate('kubectl get pods {{e}}-A', { e: '' })).toThrow(InterpolationError);
+  });
+
+  it('allows a dash that is not at the start of the token', () => {
+    expect(interpolate('kubectl get pods --selector={{s}}', { s: '-x' })).toBe(
+      'kubectl get pods --selector=-x',
+    );
+  });
+
+  it('never lets a value add, split or break out of a word', () => {
+    const evil = "web-1 -n prod; $(id) `id` 'q\" x";
+    for (const text of [
+      'kubectl get pods {{v}}',
+      "kubectl get pods '{{v}}'",
+      'kubectl get pods "{{v}}"',
+      'kubectl get pods --selector=x={{v}}',
+    ]) {
+      const argv = freeze(interpolate(text, { v: evil }));
+      expect(argv).toHaveLength(3);
+      expect(argv.slice(0, 2)).toEqual(['get', 'pods']);
+      expect(argv[2]).toContain(evil);
+    }
+  });
+
+  it('does not re-expand a value that itself looks like a variable', () => {
+    expect(freeze(interpolate('kubectl get pods {{a}}', { a: '{{b}}', b: 'x' }))).toEqual(['get', 'pods', '{{b}}']);
+  });
+
+  it('does not match inherited object properties as variables', () => {
+    expect(interpolate('kubectl get pods {{constructor}}', {})).toBe('kubectl get pods {{constructor}}');
+    expect(findVariables('kubectl get pods {{constructor}}')).toEqual(['constructor']);
+  });
+
+  it('leaves an unknown variable untouched and reports it', () => {
+    const out = interpolate('kubectl get pods -n {{ns}} {{missing}}', { ns: 'prod' });
+    expect(out).toBe('kubectl get pods -n prod {{missing}}');
+    expect(findVariables(out)).toEqual(['missing']);
+  });
+
+  it('does not put the value in the error message', () => {
+    expect(() => interpolate('kubectl {{a}} pods', { a: 's3cret' })).toThrow(/\{\{a\}\}/);
+    try {
+      interpolate('kubectl {{a}} pods', { a: 's3cret' });
+    } catch (e) {
+      expect((e as Error).message).not.toContain('s3cret');
+    }
+  });
+});
+
+describe('freeze', () => {
+  it('returns an argv array with no shell metacharacter interpretation', () => {
+    expect(freeze('kubectl get pods -n "my ns"')).toEqual(['get', 'pods', '-n', 'my ns']);
+  });
+
+  it('does not expand $(…) or backticks', () => {
+    expect(freeze('kubectl get $(whoami)')).toEqual(['get', '$(whoami)']);
+    expect(freeze('kubectl get `whoami`')).toEqual(['get', '`whoami`']);
+    expect(freeze('kubectl get "$(whoami)" "`whoami`"')).toEqual(['get', '$(whoami)', '`whoami`']);
+  });
+
+  it('does not expand variables, globs, braces, tilde or operators', () => {
+    expect(freeze('kubectl get $HOME ${HOME} * ? [a] {a,b} ~ a;b a|b a&&b >x')).toEqual([
+      'get', '$HOME', '${HOME}', '*', '?', '[a]', '{a,b}', '~', 'a;b', 'a|b', 'a&&b', '>x',
+    ]);
+  });
+
+  it('drops only the leading kubectl', () => {
+    expect(freeze('kubectl get kubectl')).toEqual(['get', 'kubectl']);
+  });
+
+  it('follows POSIX quoting rules', () => {
+    expect(freeze("kubectl get 'a b' \"c d\" e\\ f")).toEqual(['get', 'a b', 'c d', 'e f']);
+    expect(freeze("kubectl get 'a\\b' \"a\\\"b\" \"a\\$b\" \"a\\nb\"")).toEqual([
+      'get', 'a\\b', 'a"b', 'a$b', 'a\\nb',
+    ]);
+    expect(freeze("kubectl get a'b c'\"d e\"")).toEqual(['get', 'ab cd e']);
+    expect(freeze("kubectl get '' \"\"")).toEqual(['get', '', '']);
+    expect(freeze("kubectl get '{{x}}' {{ y }}")).toEqual(['get', '{{x}}', '{{', 'y', '}}']);
+  });
+
+  it('treats tabs and newlines as separators and a backslash-newline as a continuation', () => {
+    expect(freeze('kubectl\tget\npods')).toEqual(['get', 'pods']);
+    expect(freeze('kubectl get po\\\nds')).toEqual(['get', 'pods']);
+  });
+
+  it.each(['kubectl get "x', "kubectl get 'x", 'kubectl get x\\', 'kubectl get "x\\"'])(
+    'throws ParseError for unbalanced quoting in %j',
+    (t) => expect(() => freeze(t)).toThrow(ParseError),
+  );
+
+  it.each(['', '   ', 'helm get pods', 'kubectl'])('throws ParseError for %j', (t) =>
+    expect(() => freeze(t)).toThrow(ParseError),
+  );
+
+  it('freezes interpolated text to exactly the words the template showed', () => {
+    const argv = freeze(interpolate('kubectl get pods -n {{ns}}', { ns: 'a b' }));
+    expect(argv).toEqual(['get', 'pods', '-n', 'a b']);
+  });
+});

@@ -1,0 +1,367 @@
+/**
+ * The command model: one literal command line and a structured view of it.
+ *
+ * Pure logic: no filesystem, no network, no subprocess. Four operations:
+ *
+ *   parseCommand  text -> structured fields, or an honest "unstructured" with a reason
+ *   renderCommand structured fields -> canonical text
+ *   interpolate   {{variables}} -> values, refusing any that land in a verb or flag name
+ *   freeze        text -> argv array, with POSIX quoting and no expansion of any kind
+ *
+ * `freeze` is a security boundary: everything downstream executes its output and a later
+ * step classifies it for destructive verbs, after interpolation. So `interpolate` must never
+ * let a variable become a verb or a flag name, and must never let a value split into several
+ * words or break out of its quotes.
+ */
+
+export type Flag = { name: string; value?: string; enabled: boolean };
+export type Structured = {
+  verb: string;
+  kind?: string;
+  name?: string;
+  namespace?: string;
+  flags: Flag[];
+};
+export type Parsed =
+  | { kind: 'structured'; value: Structured }
+  | { kind: 'unstructured'; reason: string };
+
+/** A variable in a verb or flag-name position, or a value that would become a flag. */
+export class InterpolationError extends Error {}
+/** Unbalanced quoting, or text that is not a kubectl command line. */
+export class ParseError extends Error {}
+
+/** Every verb in `kubectl --help` (v1.36.1). A verb outside this list is "unknown". */
+const KUBECTL_VERBS: ReadonlySet<string> = new Set(
+  (
+    'annotate api-resources api-versions apply attach auth autoscale certificate cluster-info ' +
+    'completion config cordon cp create debug delete describe diff drain edit events exec ' +
+    'explain expose get kubectl kuberc kustomize label logs patch plugin port-forward proxy ' +
+    'replace rollout run scale set taint top uncordon version wait'
+  ).split(' '),
+);
+
+/** Verbs whose grammar is exactly `verb [kind [name]] [flags]`, which is all the model holds. */
+const STRUCTURED_VERBS: ReadonlySet<string> = new Set(['get', 'describe', 'delete', 'top']);
+
+/** Flags we know take a value (as the next word), so `-o json` is not `-o` plus a name. */
+const VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-o', '--output', '-l', '--selector', '-f', '--filename', '-c', '--container',
+  '--field-selector', '--sort-by', '--chunk-size', '--context', '--cluster', '--user',
+  '-s', '--server', '--kubeconfig', '--as', '--template', '-L', '--label-columns',
+  '--grace-period', '--timeout',
+]);
+/** Flags we know take no value, so the next word is a positional argument. */
+const BOOL_FLAGS: ReadonlySet<string> = new Set([
+  '-A', '--all-namespaces', '-w', '--watch', '--watch-only', '--show-labels', '--show-kind',
+  '--no-headers', '--ignore-not-found', '--all', '--force', '--now', '-R', '--recursive',
+]);
+const NAMESPACE_FLAGS: ReadonlySet<string> = new Set(['-n', '--namespace']);
+
+type Quote = 'none' | 'single' | 'double';
+
+/** One lexical unit of a token: a literal character (or quote mark) or a {{variable}}. */
+type Piece = {
+  /** Exactly as written in the source. */
+  raw: string;
+  /** What it contributes to the word; '' for quote marks and line continuations. */
+  text: string;
+  quote?: true;
+  variable?: { name: string; ctx: Quote };
+};
+type Token = { start: number; end: number; pieces: Piece[] };
+
+const VARIABLE = /\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}/y;
+const isSpace = (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+
+/**
+ * POSIX-style word splitting: single quotes are literal, double quotes honour only
+ * `\$ \` \" \\ \newline`, an unquoted backslash escapes one character. That is all.
+ * With `variables`, `{{name}}` is recognised as one unit (so `{{ name }}` is one word).
+ */
+function scan(text: string, variables: boolean): Token[] {
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (isSpace(text[i]!)) {
+      i++;
+      continue;
+    }
+    const start = i;
+    const pieces: Piece[] = [];
+    let ctx: Quote = 'none';
+    while (i < text.length) {
+      const c = text[i]!;
+      if (ctx === 'none' && isSpace(c)) break;
+      if (variables && c === '{' && text.startsWith('{{', i)) {
+        VARIABLE.lastIndex = i;
+        const m = VARIABLE.exec(text);
+        if (m) {
+          pieces.push({ raw: m[0], text: m[0], variable: { name: m[1]!, ctx } });
+          i += m[0].length;
+          continue;
+        }
+      }
+      if (ctx === 'none') {
+        if (c === "'" || c === '"') {
+          ctx = c === "'" ? 'single' : 'double';
+          pieces.push({ raw: c, text: '', quote: true });
+        } else if (c === '\\') {
+          const next = text[i + 1];
+          if (next === undefined) throw new ParseError('unbalanced quoting: trailing backslash');
+          pieces.push({ raw: c + next, text: next === '\n' ? '' : next });
+          i++;
+        } else {
+          pieces.push({ raw: c, text: c });
+        }
+      } else if (ctx === 'single') {
+        if (c === "'") {
+          ctx = 'none';
+          pieces.push({ raw: c, text: '', quote: true });
+        } else {
+          pieces.push({ raw: c, text: c });
+        }
+      } else if (c === '"') {
+        ctx = 'none';
+        pieces.push({ raw: c, text: '', quote: true });
+      } else if (c === '\\' && i + 1 < text.length && '$`"\\\n'.includes(text[i + 1]!)) {
+        const next = text[i + 1]!;
+        pieces.push({ raw: c + next, text: next === '\n' ? '' : next });
+        i++;
+      } else {
+        pieces.push({ raw: c, text: c });
+      }
+      i++;
+    }
+    if (ctx !== 'none') {
+      throw new ParseError(`unbalanced quoting: unterminated ${ctx} quote`);
+    }
+    tokens.push({ start, end: i, pieces });
+  }
+  return tokens;
+}
+
+const wordOf = (t: Token): string => t.pieces.map((p) => p.text).join('');
+const hasQuote = (t: Token): boolean => t.pieces.some((p) => p.quote);
+
+/** Tokenise with POSIX quoting and no expansion; drop the leading `kubectl`. */
+export function freeze(text: string): string[] {
+  const words = scan(text, false).map(wordOf);
+  if (words.length === 0) throw new ParseError('empty command');
+  if (words[0] !== 'kubectl') throw new ParseError('a command must start with kubectl');
+  if (words.length === 1) throw new ParseError('no verb after kubectl');
+  return words.slice(1);
+}
+
+const SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+const VARIABLE_ALL = new RegExp(VARIABLE.source, 'g');
+
+/** Quote a value so `freeze` returns it as exactly one word. Bare when that is already true. */
+function shellQuote(value: string): string {
+  if (SAFE_WORD.test(value)) return value;
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** Like shellQuote, but a template variable stays visible so the text remains a template. */
+function renderWord(value: string): string {
+  return SAFE_WORD.test(value.replace(VARIABLE_ALL, 'x')) ? value : shellQuote(value);
+}
+
+/** Escape a value for insertion inside an existing quote, or bare. */
+function quoteFor(ctx: Quote, value: string): string {
+  if (ctx === 'none') return shellQuote(value);
+  if (ctx === 'single') return value.replaceAll("'", "'\\''");
+  return value.replace(/[\\"$`]/g, '\\$&');
+}
+
+/** True when the word begins with a literal dash as written (so it is a flag). */
+function startsWithDash(t: Token): boolean {
+  const first = t.pieces.find((p) => p.text !== '' || p.variable);
+  return first !== undefined && !first.variable && first.text.startsWith('-');
+}
+
+/** Names of every `{{variable}}` in the text, in order, without duplicates. */
+export function findVariables(text: string): string[] {
+  const names: string[] = [];
+  for (const t of scan(text, true)) {
+    for (const p of t.pieces) {
+      if (p.variable && !names.includes(p.variable.name)) names.push(p.variable.name);
+    }
+  }
+  return names;
+}
+
+/**
+ * Substitute `{{name}}` with values. Refuses by token position, before anything is
+ * substituted, any variable that is the binary, the verb, or part of a flag name; and refuses
+ * a value that would turn an argument into a flag. Values are quoted so they stay one word.
+ * Unknown variables are left in place (see findVariables).
+ */
+export function interpolate(text: string, vars: Record<string, string>): string {
+  const tokens = scan(text, true);
+  // The verb is the first word after `kubectl` that is not a literal flag. Being conservative
+  // here only ever refuses more, so `kubectl -n {{ns}} get pods` is refused: put flags last.
+  const verbIndex = tokens.findIndex((t, k) => k > 0 && !startsWithDash(t));
+
+  let out = '';
+  let prev = 0;
+  tokens.forEach((t, k) => {
+    out += text.slice(prev, t.start);
+    prev = t.end;
+    if (!t.pieces.some((p) => p.variable)) {
+      out += text.slice(t.start, t.end);
+      return;
+    }
+
+    const where = (name: string): string => `{{${name}}}`;
+    const eq = t.pieces.findIndex((p) => !p.variable && p.text === '=');
+    const dash = startsWithDash(t);
+    t.pieces.forEach((p, idx) => {
+      if (!p.variable) return;
+      const name = p.variable.name;
+      if (k === 0) throw new InterpolationError(`${where(name)} is in the command name`);
+      if (k === verbIndex) throw new InterpolationError(`${where(name)} is in the verb position`);
+      const inNamePart = eq === -1 ? dash : idx < eq;
+      if (inNamePart) throw new InterpolationError(`${where(name)} is in a flag name`);
+    });
+
+    let word = '';
+    for (const p of t.pieces) {
+      if (p.variable && Object.hasOwn(vars, p.variable.name)) {
+        const value = vars[p.variable.name]!;
+        out += quoteFor(p.variable.ctx, value);
+        word += value;
+      } else {
+        out += p.raw;
+        word += p.text;
+      }
+    }
+    if (!dash && word.startsWith('-')) {
+      throw new InterpolationError(`a value would turn argument ${k} into a flag`);
+    }
+  });
+  return out + text.slice(prev);
+}
+
+const unstructured = (reason: string): Parsed => ({ kind: 'unstructured', reason });
+
+/** Split the text into the structured fields, or say truthfully why it cannot be. */
+export function parseCommand(text: string): Parsed {
+  let tokens: Token[];
+  try {
+    tokens = scan(text, true);
+  } catch (e) {
+    if (e instanceof ParseError) return unstructured(e.message);
+    throw e;
+  }
+  const words = tokens.map((t) =>
+    t.pieces.map((p) => (p.variable ? p.raw : p.text)).join(''),
+  );
+
+  if (words.length === 0) return unstructured('the command is empty');
+  if (words[0] !== 'kubectl') return unstructured('the command does not start with kubectl');
+  if (words.length === 1) return unstructured('there is no verb after kubectl');
+  if (words.includes('--')) {
+    return unstructured('contains an argument separator (--), which the structured view does not model');
+  }
+  if (tokens.some(hasQuote)) {
+    return unstructured('contains a quoted value, which the structured view does not model');
+  }
+
+  const verb = words[1]!;
+  if (verb.startsWith('-')) {
+    return unstructured('has flags before the verb, which the structured view does not model');
+  }
+  if (tokens[1]!.pieces.some((p) => p.variable)) {
+    return unstructured('the verb is a template variable');
+  }
+  if (!KUBECTL_VERBS.has(verb)) return unstructured(`unknown verb "${verb}"`);
+  if (!STRUCTURED_VERBS.has(verb)) {
+    return unstructured(`kubectl ${verb} is not modelled by the structured view`);
+  }
+
+  const positional: string[] = [];
+  const flags: Flag[] = [];
+  let namespace: string | undefined;
+  const setNamespace = (value: string): string | undefined => {
+    if (namespace !== undefined) return 'the namespace is given more than once';
+    namespace = value;
+    return undefined;
+  };
+
+  for (let i = 2; i < words.length; i++) {
+    const w = words[i]!;
+    if (!w.startsWith('-') || w === '-') {
+      positional.push(w);
+      continue;
+    }
+    const eq = w.startsWith('--') ? w.indexOf('=') : -1;
+    const name = eq === -1 ? w : w.slice(0, eq);
+    let value: string | undefined = eq === -1 ? undefined : w.slice(eq + 1);
+    const known = NAMESPACE_FLAGS.has(name) || VALUE_FLAGS.has(name) || BOOL_FLAGS.has(name);
+    if (eq === -1) {
+      if (NAMESPACE_FLAGS.has(name) || VALUE_FLAGS.has(name)) {
+        value = words[++i];
+        if (value === undefined) return unstructured(`the flag ${name} needs a value`);
+      } else if (!BOOL_FLAGS.has(name)) {
+        return unstructured(
+          `the flag ${w} is not recognised, so it is unclear whether it takes a value`,
+        );
+      }
+    } else if (!known && !name.startsWith('--')) {
+      return unstructured(`the flag ${w} is not recognised`);
+    }
+    if (NAMESPACE_FLAGS.has(name)) {
+      const problem = setNamespace(value!);
+      if (problem) return unstructured(problem);
+    } else {
+      flags.push(value === undefined ? { name, enabled: true } : { name, value, enabled: true });
+    }
+  }
+
+  if (positional.length > 2) return unstructured('names more than one name, which the structured view does not model');
+  const [kind, name] = positional;
+  if (kind?.includes(',')) {
+    return unstructured('names multiple resource types (comma-joined), which the structured view does not model');
+  }
+  if (positional.some((p) => p.includes('/'))) {
+    return unstructured('uses the kind/name form, which the structured view does not model');
+  }
+
+  // Absent fields are omitted, not undefined, so structures compare cleanly.
+  return {
+    kind: 'structured',
+    value: {
+      verb,
+      ...(kind !== undefined && { kind }),
+      ...(name !== undefined && { name }),
+      ...(namespace !== undefined && { namespace }),
+      flags,
+    },
+  };
+}
+
+/** Canonical text for the structured form. Disabled flags are kept in the model, not the text. */
+export function renderCommand(s: Structured): string {
+  const bad = (what: string): never => {
+    throw new TypeError(`cannot render: ${what}`);
+  };
+  const word = (what: string, v: string): string => {
+    if (v === '' || v.startsWith('-')) bad(`${what} must not be empty or start with "-"`);
+    return renderWord(v);
+  };
+  if (s.name !== undefined && s.kind === undefined) bad('a name needs a kind');
+
+  const parts = ['kubectl', word('verb', s.verb)];
+  if (s.kind !== undefined) parts.push(word('kind', s.kind));
+  if (s.name !== undefined) parts.push(word('name', s.name));
+  if (s.namespace !== undefined) parts.push('-n', word('namespace', s.namespace));
+  for (const f of s.flags) {
+    if (!f.enabled) continue;
+    if (!/^-[A-Za-z]$|^--[A-Za-z][A-Za-z0-9-]*$/.test(f.name)) bad(`${f.name} is not a flag name`);
+    if (f.value === undefined) parts.push(f.name);
+    else if (f.name.startsWith('--')) parts.push(`${f.name}=${renderWord(f.value)}`);
+    else parts.push(f.name, renderWord(f.value));
+  }
+  return parts.join(' ');
+}
