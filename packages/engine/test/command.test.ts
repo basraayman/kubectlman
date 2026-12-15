@@ -387,7 +387,15 @@ describe('locateCommandName', () => {
   it('keeps the next word after a boolean flag root does define', () => {
     expect(locateCommandName(['--warnings-as-errors', 'get', 'pods'])).toEqual({ kind: 'name', index: 1 });
     expect(locateCommandName(['--insecure-skip-tls-verify', 'delete', 'ns'])).toEqual({ kind: 'name', index: 1 });
-    expect(locateCommandName(['-h', 'get'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['--disable-compression', 'get', 'pods'])).toEqual({ kind: 'name', index: 1 });
+  });
+
+  it('treats the help flag as a word-eater, since root has not registered it at Find time', () => {
+    // cobra adds the help flag in execute(), which runs after Find. Nothing is exploitable
+    // (help short-circuits), but the walker must not pretend root defines it.
+    expect(locateCommandName(['-h', 'get'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['--help', 'get'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['get', '--help'])).toEqual({ kind: 'name', index: 0 });
   });
 
   it('skips a self-contained flag without consuming anything', () => {

@@ -429,6 +429,23 @@ describe('interactive sessions', () => {
     expect(decisionOf(['edit', 'configmap', 'app', '-n', 'prod'])).toBe('reject');
   });
 
+  it.each([
+    [['-it', 'exec', 'web-1', '--', 'sh']],
+    [['-i=true', 'exec', 'web-1', '--', 'sh']],
+    [['--stdin=true', '--tty=true', 'exec', 'web-1', '--', 'sh']],
+    [['-it', 'attach', 'web-1']],
+  ])('rejects the interactive form written before the verb: %s', (argv) => {
+    // kubectl issues a byte-identical request for these as for the post-verb spelling.
+    expect(decisionOf(argv)).toBe('reject');
+    expect(reasonOf(argv)).toMatch(/interactive sessions are not supported in this milestone/);
+  });
+
+  it('does not call a lone -t before the verb interactive, because it eats the verb', () => {
+    // `-t` is a one-letter flag root does not define, so cobra eats `attach` and dispatches on
+    // `web-1`, which is no command at all. Confirmed rather than rejected, and never allowed.
+    expect(decisionOf(['-t', 'attach', 'web-1'])).toBe('confirm');
+  });
+
   it('does not read the remote command’s own flags as kubectl flags', () =>
     // After `--` the words belong to the program inside the container; `ls -t` is not a TTY.
     expect(decisionOf(['exec', 'web-1', '--', 'ls', '-t'])).toBe('confirm'));
@@ -478,15 +495,61 @@ describe('the verb cobra will dispatch on', () => {
     expect(decisionOf(['--match-server-version', 'cluster-info', 'dump'])).toBe('confirm');
   });
 
-  it('resolves the name past a flag of unknown arity instead of guessing at it', () => {
-    // The name is now determined, not ambiguous: cobra eats `value`, so `get` is what it
-    // dispatches. kubectl then rejects `--frobnicate` against get's flags before any request, so
-    // allowing it starts a command that cannot reach the cluster — while the destructive
-    // spellings of the same shape, pinned above, do not allow.
-    expect(decisionOf(['--frobnicate', 'value', 'get', 'pods'])).toBe('allow');
-    expect(decisionOf(['--frobnicate', 'get', 'get', 'pods'])).toBe('allow');
+  it('resolves the name past a flag of unknown arity and confirms the word it ate', () => {
+    // The name is determined rather than ambiguous — cobra eats `value`, so `get` is what it
+    // dispatches — but the eaten word reaches `get` as a resource argument, and the gate cannot
+    // see it. "kubectl rejects the unknown flag first" holds only for a flag NO verb defines,
+    // which cannot be known here, so these confirm rather than allow.
+    expect(decisionOf(['--frobnicate', 'value', 'get', 'pods'])).toBe('confirm');
+    expect(reasonOf(['--frobnicate', 'value', 'get', 'pods'])).toMatch(/word before the verb/);
+    expect(decisionOf(['--frobnicate', 'get', 'get', 'pods'])).toBe('confirm');
     expect(decisionOf(['--frobnicate', 'get', 'delete', 'ns'])).toBe('confirm');
   });
+
+  it('never allows a read whose resource was eaten from in front of the verb', () => {
+    // Verified against kubectl: `-A get` errors "unknown shorthand flag: 'A'" because cobra ate
+    // `get` and root rejects -A, while `-A secrets get` resolves `get`, which DOES define -A, and
+    // runs with `secrets` as the resource — GET /api/v1/secrets?limit=500, data and all.
+    const argv = ['-A', 'secrets', 'get', '-o', 'yaml'];
+    expect(decisionOf(argv)).toBe('confirm');
+    expect(reasonOf(argv)).toMatch(/a word before the verb becomes a resource argument/);
+  });
+
+  it.each([
+    [['-A', 'secrets', 'get', '-o', 'yaml']],
+    [['-w', 'secrets', 'get', '-o', 'yaml']],
+    [['-R', 'secrets', 'get', '-o', 'yaml']],
+    [['--show-labels', 'secrets', 'get', '-o', 'yaml']],
+    [['--no-headers', 'secrets', 'get', '-o', 'yaml']],
+    [['--ignore-not-found', 'secrets', 'get', '-o', 'yaml']],
+    [['--show-kind', 'secrets', 'get', '-o', 'yaml']],
+    [['-A', 'secret/db-password', 'get', '-o', 'yaml']],
+    [['-A', 'secrets', 'describe']],
+    [['-A', 'pods', 'get']],
+  ])('never allows a positional eaten from before the verb: %s', (argv) => {
+    expect([argv.join(' '), decisionOf(argv)]).not.toEqual([argv.join(' '), 'allow']);
+  });
+
+  it('does not over-refuse the ordinary path, where nothing is stranded', () => {
+    // A flag's own value before the verb is not a stranded positional: `prod` belongs to -n.
+    // This is why the check compares the two locators rather than scanning for a non-dash word.
+    expect(decisionOf(['get', 'pods', '-o', 'yaml'])).toBe('allow');
+    expect(decisionOf(['-n', 'prod', 'get', 'pods'])).toBe('allow');
+    expect(decisionOf(['--namespace', 'prod', 'get', 'pods'])).toBe('allow');
+    expect(decisionOf(['--namespace=prod', 'get', 'pods'])).toBe('allow');
+    expect(decisionOf(['--warnings-as-errors', 'get', 'pods'])).toBe('allow');
+    expect(decisionOf(['get', '-A', 'pods', '-o', 'yaml'])).toBe('allow');
+    expect(decisionOf(['--raw=/openapi/v3', 'get'])).toBe('allow');
+  });
+
+  it('counts a word kubectl hands to the verb as stranded, degenerate ones included', () => {
+    // kubectl passes both of these to `get` as positional arguments.
+    expect(decisionOf(['', 'get', 'pods'])).toBe('confirm');
+    expect(decisionOf(['-', 'get', 'pods'])).toBe('confirm');
+  });
+
+  it('does not let a grant cover an argv with a positional before the verb', () =>
+    expect(decisionOf(['-A', 'x', 'node-shell', 'n1'], { plugins: ['node-shell'] })).toBe('confirm'));
 
   it('rejects when a word-eating flag leaves only one word, as cobra resolves no command', () => {
     // kubectl answers `--force events` with "unknown flag: --force", never by running events.

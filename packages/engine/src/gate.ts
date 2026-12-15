@@ -205,16 +205,18 @@ function deniedFlag(argv: readonly string[]): string | undefined {
 }
 
 /**
- * The interactive-session flag the command carries, or undefined. Scanning stops at `--`:
- * after it the words belong to the program inside the container, where `ls -t` is a sort order
- * and not a terminal request.
+ * The interactive-session flag the command carries, or undefined. Scanned from index 0, because
+ * kubectl parses flags on both sides of the verb and issues a byte-identical request for
+ * `-it exec web-1 -- sh` as for the post-verb spelling. Scanning stops at `--`: after it the
+ * words belong to the program inside the container, where `ls -t` is a sort order and not a
+ * terminal request.
  *
  * Presence decides, in any spelling. `--tty=false` is therefore refused as well: parsing Go's
  * boolean spellings (`0`, `f`, `F`, `FALSE`…) to tell a disabled flag from an enabled one is
  * more machinery than the case is worth, and the reason names the flag it saw, so it stays true.
  */
-function terminalFlag(argv: readonly string[], verbIndex: number): string | undefined {
-  for (let i = verbIndex + 1; i < argv.length; i++) {
+function terminalFlag(argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
     if (word === '--') return undefined;
     if (!isFlag(word)) continue;
@@ -253,6 +255,11 @@ function kindAfterVerb(argv: readonly string[], verbIndex: number): string | 'no
  * it eats the word after a flag it does not know — so `kubectl auth -R can-i reconcile -f x`
  * routes to `auth reconcile`, not to `auth can-i`. Only a global flag of known arity is skipped
  * here. `-n prod` stays readable, which is exactly why cobra reads that one correctly too.
+ *
+ * Scans only after the verb, which is the same region bug the other scans had — a word-eating
+ * flag before the verb could hide a subcommand from it. Live only for a verb that defines its own
+ * boolean flags, which neither `auth` nor `cluster-info` does, and such an argv has a positional
+ * before the verb, which `classify` refuses to allow on its own account.
  */
 function subcommandAfterVerb(argv: readonly string[], verbIndex: number): string | 'none' | 'unknown' {
   let i = verbIndex + 1;
@@ -353,6 +360,26 @@ function classifyRaw(path: string): Classification {
 }
 
 /**
+ * True when the verb's own parser would see an argument BEFORE the word cobra dispatches on.
+ *
+ * The two locators answer different questions, and the gap between them is exactly this hazard.
+ * `locateVerb` walks with the verb's flag arity and stops at the first word that is neither a
+ * flag nor a flag's value; `locateCommandName` walks with root's and stops at the word cobra
+ * dispatches on. When they land on the same word, nothing is stranded. When they differ, the
+ * words in between reach the verb as arguments: in `-A secrets get -o yaml`, cobra eats
+ * `secrets` and resolves `get`, but `-A` is a BOOLEAN to get, so `secrets` is not a flag value —
+ * it is the resource, and the command dumps every Secret in every namespace.
+ *
+ * Asking it this way rather than "is any word before the name a non-flag" matters: the latter is
+ * true of `-n prod get pods`, where `prod` is the namespace's value and nothing is stranded at
+ * all. An ambiguous or absent verb counts as stranded, which is the fail-closed answer.
+ */
+function strandedPositional(argv: readonly string[], nameIndex: number): boolean {
+  const at = locateVerb(argv);
+  return at.kind !== 'verb' || at.index !== nameIndex;
+}
+
+/**
  * Decide what the frozen argv needs. `grants` names krew plugins the user has trusted once and
  * for all; a grant never covers a built-in verb, a denied flag, or an argv the gate cannot read.
  */
@@ -377,8 +404,26 @@ export function classify(argv: readonly string[], grants: Grants): Classificatio
   const never = REJECTED_VERBS.get(verb);
   if (never !== undefined) return reject(never);
 
+  const decided = classifyVerb(argv, at.index, verb, grants);
+  // Every allow passes one last gate. Guarding the decision rather than each resource rule keeps
+  // the position closed for the next rule that depends on what is being read, instead of closing
+  // one spelling of it: moving the classification point to the dispatched word (which was right)
+  // left the eaten positional outside every region the gate inspects.
+  if (decided.decision === 'allow' && strandedPositional(argv, at.index)) {
+    return confirm('a word before the verb becomes a resource argument, so what is being read cannot be known');
+  }
+  return decided;
+}
+
+/** The verb's own policy. Only reached for a verb that is not rejected outright. */
+function classifyVerb(
+  argv: readonly string[],
+  verbIndex: number,
+  verb: string,
+  grants: Grants,
+): Classification {
   if (SESSION_VERBS.has(verb)) {
-    const tty = terminalFlag(argv, at.index);
+    const tty = terminalFlag(argv);
     if (tty !== undefined) {
       return reject(
         `${tty} asks for a terminal, and interactive sessions are not supported in this milestone`,
@@ -389,7 +434,7 @@ export function classify(argv: readonly string[], grants: Grants): Classificatio
 
   if (verb === 'auth') {
     // `auth can-i` only asks the server a question; `auth reconcile` writes RBAC.
-    return subcommandAfterVerb(argv, at.index) === 'can-i'
+    return subcommandAfterVerb(argv, verbIndex) === 'can-i'
       ? ALLOW
       : confirm('only kubectl auth can-i is read-only; the other auth subcommands write RBAC');
   }
@@ -398,7 +443,7 @@ export function classify(argv: readonly string[], grants: Grants): Classificatio
     // Plain `cluster-info` is the only form that reads: `dump` emits every namespace's logs and
     // writes them where `--output-directory` says. Inverted on purpose, so that a subcommand the
     // gate cannot read confirms instead of falling through to the allow below.
-    if (verb === 'cluster-info' && subcommandAfterVerb(argv, at.index) !== 'none') {
+    if (verb === 'cluster-info' && subcommandAfterVerb(argv, verbIndex) !== 'none') {
       return confirm('only plain kubectl cluster-info is a read; cluster-info dump emits broad cluster state and can write it to disk');
     }
     const raws = rawPaths(argv);
@@ -414,7 +459,7 @@ export function classify(argv: readonly string[], grants: Grants): Classificatio
       return confirm('the resource comes from a file, so whether it names Secrets cannot be known');
     }
     if (verb === 'get' || verb === 'describe') {
-      const kind = kindAfterVerb(argv, at.index);
+      const kind = kindAfterVerb(argv, verbIndex);
       if (kind === 'unknown') {
         return confirm('a flag of unknown arity hides which resource is being read, which may be Secrets');
       }

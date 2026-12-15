@@ -246,18 +246,26 @@ export type CommandLocation = { kind: 'name'; index: number } | { kind: 'none' }
 /**
  * kubectl's root boolean global flags: the only flags that do NOT consume the word after them
  * while cobra is resolving a command name. Every other flag does, one root does not define at
- * all included. From `kubectl options` (v1.36.1), plus cobra's own `--help`/`-h`.
+ * all included. The four from `kubectl options` (v1.36.1), and nothing else.
  *
- * Pinned to that version deliberately. A flag added to root as a boolean upstream errs the safe
- * way here (this walker consumes a word kubectl keeps, so it lands later and the caller
- * classifies a word kubectl treats as an argument). A boolean that became value-taking would err
- * the unsafe way, which is why the set is small, explicit, and checked against `kubectl options`.
+ * `--help`/`-h` are deliberately absent. cobra registers the help flag in `execute()`, which runs
+ * after `Find`, so at name-resolution time root does not define it and it eats the next word like
+ * any unknown flag. No spelling of it is exploitable, because help short-circuits before anything
+ * runs, but the table must not imply root defines it.
+ *
+ * Pinned to that version, and NEITHER direction of skew is inherently safe. Mis-modelling a
+ * value-taking flag as a boolean resolves the name one word early. Missing a real root boolean
+ * resolves it one word late — and late can land on a read verb while cobra dispatches an earlier,
+ * destructive one, which is exactly the shape of `-A secrets get`. What covers the late direction
+ * is the caller refusing to allow any argv with a positional before the resolved name (the gate's
+ * `strandedPositional`), since cobra's own word then sits in front of it. That is why this set
+ * is five lines of explicit names checked against `kubectl options`, not a heuristic.
  */
 const ROOT_BOOL_FLAGS: ReadonlySet<string> = new Set([
   '--disable-compression', '--insecure-skip-tls-verify', '--match-server-version',
-  '--warnings-as-errors', '--help',
+  '--warnings-as-errors',
 ]);
-const ROOT_BOOL_SHORTHANDS: ReadonlySet<string> = new Set(['h']);
+const ROOT_BOOL_SHORTHANDS: ReadonlySet<string> = new Set<string>();
 
 /**
  * Where the word cobra dispatches on is — the command name, which is NOT always the word
