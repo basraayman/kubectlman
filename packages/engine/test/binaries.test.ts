@@ -53,9 +53,21 @@ describe('resolvePath', () => {
     expect(r.source).toBe('login-shell');
   });
 
-  it('reports process PATH honestly when the login shell yields nothing', async () => {
-    const r = await resolvePath({ PATH: '/usr/bin:/bin' }, { platform: 'darwin', loginShell: async () => undefined });
-    expect(r).toEqual({ path: ['/usr/bin', '/bin'], source: 'process' });
+  it('records a failed recovery so it is distinguishable from a rich PATH', async () => {
+    const env = { PATH: '/usr/bin:/bin' };
+    const failures = [
+      [async () => undefined, { reason: 'unavailable' }],
+      [async () => ({ shell: '/bin/zsh', failure: 'timeout' as const }), { shell: '/bin/zsh', reason: 'timeout' }],
+      [async () => { throw new Error('secret stderr'); }, { reason: 'error' }],
+    ] as const;
+    for (const [loginShell, expected] of failures) {
+      const r = await resolvePath(env, { platform: 'darwin', loginShell });
+      expect(r).toEqual({ path: ['/usr/bin', '/bin'], source: 'process', recoveryFailed: expected });
+      expect(JSON.stringify(r)).not.toContain('secret');
+    }
+    const rich = await resolvePath({ PATH: '/usr/bin:/opt/x/bin' }, { platform: 'darwin', loginShell: shellPath });
+    expect(rich.recoveryFailed).toBeUndefined();
+    expect('recoveryFailed' in rich).toBe(false);
   });
 
   it('prefers a configured PATH over both', async () => {

@@ -11,11 +11,20 @@ export type ResolvedPath = {
   source: 'process' | 'login-shell' | 'configured';
   /** The login shell that supplied the PATH, when source is 'login-shell'. */
   shell?: string;
+  /**
+   * Set when the inherited PATH looked like a GUI launch, recovery from the
+   * login shell was attempted, and it failed; `path` is then the inherited PATH.
+   * Only a category and the shell name: never the shell's output.
+   */
+  recoveryFailed?: { shell?: string; reason: LoginShellFailureReason };
 };
 
 export type Binary = { path: string; version: string; managed: boolean };
 
 export type LoginShellResult = { shell: string; path: string };
+export type LoginShellFailureReason = 'timeout' | 'error' | 'empty' | 'unavailable';
+export type LoginShellFailure = { shell?: string; failure: LoginShellFailureReason };
+export type LoginShellOutcome = LoginShellResult | LoginShellFailure | undefined;
 
 const POSIX_SYSTEM_DEFAULTS = new Set([
   '/usr/bin', '/bin', '/usr/sbin', '/sbin', '/usr/local/bin', '/usr/local/sbin',
@@ -47,9 +56,9 @@ const END = '__KUBECTLMAN_PATH_END__';
 export async function runLoginShell(
   env: NodeJS.ProcessEnv = process.env,
   timeoutMs = 5000,
-): Promise<LoginShellResult | undefined> {
+): Promise<LoginShellOutcome> {
   const shell = env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh');
-  if (!path.isAbsolute(shell)) return undefined;
+  if (!path.isAbsolute(shell)) return { failure: 'unavailable' };
   try {
     const { stdout } = await execFileP(
       shell,
@@ -58,17 +67,18 @@ export async function runLoginShell(
     );
     const m = new RegExp(`${START}\\r?\\n([^\\r\\n]*)\\r?\\n${END}`).exec(stdout);
     const p = m?.[1]?.trim();
-    return p ? { shell, path: p } : undefined;
-  } catch {
-    return undefined;
+    return p ? { shell, path: p } : { shell, failure: 'empty' };
+  } catch (e) {
+    const killed = (e as { killed?: boolean }).killed === true;
+    return { shell, failure: killed ? 'timeout' : 'error' };
   }
 }
 
 /** Wrap a login-shell runner so it executes at most once. */
 export function cachedLoginShell(
-  run: () => Promise<LoginShellResult | undefined>,
-): () => Promise<LoginShellResult | undefined> {
-  let pending: Promise<LoginShellResult | undefined> | undefined;
+  run: () => Promise<LoginShellOutcome>,
+): () => Promise<LoginShellOutcome> {
+  let pending: Promise<LoginShellOutcome> | undefined;
   return () => (pending ??= run());
 }
 
@@ -79,7 +89,7 @@ export async function resolvePath(
   opts: {
     configured?: string[];
     platform?: NodeJS.Platform;
-    loginShell?: () => Promise<LoginShellResult | undefined>;
+    loginShell?: () => Promise<LoginShellOutcome>;
   } = {},
 ): Promise<ResolvedPath> {
   if (opts.configured && opts.configured.length > 0) {
@@ -89,10 +99,21 @@ export async function resolvePath(
   const delimiter = platform === 'win32' ? ';' : ':';
   const inherited = (env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean);
   if (platform !== 'win32' && isSystemDefaultPath(inherited, platform)) {
-    const fromShell = await (opts.loginShell ?? defaultLoginShell)();
-    if (fromShell) {
-      return { path: fromShell.path.split(':').filter(Boolean), source: 'login-shell', shell: fromShell.shell };
+    let outcome: LoginShellOutcome;
+    try {
+      outcome = await (opts.loginShell ?? defaultLoginShell)();
+    } catch {
+      outcome = { failure: 'error' };
     }
+    if (outcome && 'path' in outcome) {
+      return { path: outcome.path.split(':').filter(Boolean), source: 'login-shell', shell: outcome.shell };
+    }
+    const reason = outcome?.failure ?? 'unavailable';
+    return {
+      path: inherited,
+      source: 'process',
+      recoveryFailed: outcome?.shell ? { shell: outcome.shell, reason } : { reason },
+    };
   }
   return { path: inherited, source: 'process' };
 }

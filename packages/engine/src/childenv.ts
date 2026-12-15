@@ -10,6 +10,8 @@ const WINDOWS_PASSTHROUGH = [
  * Build the environment for a kubectl child from scratch. Nothing is copied
  * wholesale, so KUBERC, KUBECTL_*, proxy and TLS variables cannot leak in.
  * The managed kuberc is passed by flag (see kubercArgs), not by environment.
+ * Excluding KUBERC and KUBECTL_KUBERC is deliberate: KUBERC=off conflicts with
+ * --kuberc (mutually exclusive error) and KUBECTL_KUBERC=false removes the flag.
  */
 export function childEnv(
   resolved: ResolvedPath,
