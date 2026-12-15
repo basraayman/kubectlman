@@ -71,6 +71,18 @@ test('starts scoped logs, stops old sessions, and ignores their late events', as
   expect(screen.queryByText(/late output/)).toBeNull();
 });
 
+test('reports a following connection even before logs arrive', async () => {
+  const { bridge, emit } = setup();
+  await openPod();
+  fireEvent.click(screen.getByRole('button', { name: 'Follow logs' }));
+  await waitFor(() => expect(bridge.startLogs).toHaveBeenCalledTimes(1));
+  const [id] = vi.mocked(bridge.startLogs).mock.calls[0];
+  const connected = { id, connected: true };
+  emit(connected);
+  expect(screen.getByText('Following')).toBeTruthy();
+  expect(screen.getByText('No log output.')).toBeTruthy();
+});
+
 test('ignores a pod list that resolves after a context change', async () => {
   let finish: (pods: Pod[]) => void = () => {};
   const { bridge } = setup({

@@ -71,10 +71,11 @@ func (a *App) StopLogs(id string) {
 }
 
 type LogEvent struct {
-	ID    string `json:"id"`
-	Text  string `json:"text,omitempty"`
-	Error string `json:"error,omitempty"`
-	Done  bool   `json:"done,omitempty"`
+	ID        string `json:"id"`
+	Text      string `json:"text,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Connected bool   `json:"connected,omitempty"`
+	Done      bool   `json:"done,omitempty"`
 }
 
 type openLogs func(context.Context, cluster.Scope, string, bool) (io.ReadCloser, error)
@@ -132,6 +133,10 @@ func (s *logSessions) read(ctx context.Context, id string, scope cluster.Scope, 
 		return err
 	}
 	defer body.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.emit(LogEvent{ID: id, Connected: true})
 
 	buf := make([]byte, 8192)
 	var carry int

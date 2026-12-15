@@ -89,13 +89,17 @@ func (s *Service) core(name string) (*coreclient.CoreV1Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	if name == "" || cfg.Contexts[name] == nil {
+	kubeContext := cfg.Contexts[name]
+	if name == "" || kubeContext == nil {
 		return nil, fmt.Errorf("kubeconfig context %q was not found", name)
 	}
 	config := clientcmd.NewNonInteractiveClientConfig(*cfg, name, &clientcmd.ConfigOverrides{CurrentContext: name}, s.rules)
 	restConfig, err := config.ClientConfig()
 	if err != nil {
 		return nil, fmt.Errorf("configure context %q: %w", name, err)
+	}
+	if err := configureOIDC(restConfig, kubeContext.AuthInfo); err != nil {
+		return nil, fmt.Errorf("configure OIDC for context %q: %w", name, err)
 	}
 	restConfig.UserAgent = "kube-workbench"
 	return coreclient.NewForConfig(restConfig)

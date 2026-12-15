@@ -10,6 +10,8 @@ A desktop Kubernetes client for everyday interactive workflows. It uses your kub
 
 The app loads kubeconfig using the standard `KUBECONFIG` precedence or default path. It does not update kubeconfig. If your context uses an external credential helper, make sure the app can find that executable in its environment; launching from a terminal can help when a launcher supplies a different `PATH`. If namespace listing is forbidden, enter a namespace you can access.
 
+For legacy `auth-provider: oidc` entries, refreshed tokens are kept in memory only. If your provider rotates refresh tokens, prefer an exec credential helper that manages its own persistent cache.
+
 ## Build from source
 
 Install Go 1.26 or newer, Node.js 22, and the Wails CLI:

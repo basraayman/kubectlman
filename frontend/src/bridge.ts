@@ -8,7 +8,7 @@ export type Pod = {
   restarts: number;
   containers: string[];
 };
-export type LogEvent = { id: string; text?: string; error?: string; done?: boolean };
+export type LogEvent = { id: string; text?: string; error?: string; connected?: boolean; done?: boolean };
 
 export type Bridge = {
   contexts(): Promise<ContextList>;

@@ -55,6 +55,22 @@ func TestLogSessionDeliversTextAndEnd(t *testing.T) {
 	}
 }
 
+func TestQuietLogSessionSignalsConnectionBeforeOutput(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	events := make(chan LogEvent, 5)
+	logs := newLogSessions(func(context.Context, cluster.Scope, string, bool) (io.ReadCloser, error) {
+		return reader, nil
+	}, func(event LogEvent) { events <- event })
+	if err := logs.start(t.Context(), "a", cluster.Scope{}, "web", true); err != nil {
+		t.Fatal(err)
+	}
+	if event := receiveLog(t, events); !event.Connected || event.ID != "a" || event.Text != "" || event.Done {
+		t.Fatalf("connection event = %#v", event)
+	}
+}
+
 func TestLogSessionRejectsDuplicatesAndStopsRequest(t *testing.T) {
 	opened := make(chan context.Context, 1)
 	events := make(chan LogEvent, 5)

@@ -82,6 +82,8 @@ export function App({ bridge }: { bridge: Bridge }) {
       if (!session || event.id !== session.id) return;
       if (event.text) {
         setLog(previous => (previous + event.text).slice(-LOG_LIMIT));
+      }
+      if (event.connected) {
         setLogStatus(session.follow ? 'Following' : 'Reading recent logs');
       }
       if (event.done) {
