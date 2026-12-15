@@ -26,7 +26,20 @@ async function fakeKubectl(script: string): Promise<Binary> {
   return { path: p, version: 'v0', managed: false };
 }
 const okBinary = () =>
-  fakeKubectl('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$0.argv"\necho "Starting to serve on 127.0.0.1:$STUB_PORT"\nexec sleep 600\n');
+  fakeKubectl('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$0.argv"\necho $$ > "$0.pid"\necho "Starting to serve on 127.0.0.1:$STUB_PORT"\nexec sleep 600\n');
+/** A layer A that IGNORES SIGTERM, which is the case a bare `child.kill()` cannot end. */
+const stubbornBinary = () =>
+  fakeKubectl('#!/bin/sh\ntrap \'\' TERM\necho $$ > "$0.pid"\necho "Starting to serve on 127.0.0.1:$STUB_PORT"\nwhile true; do sleep 0.2; done\n');
+/** The pid layer A reported for itself. `$$` survives the `exec`, so it is the live process. */
+const proxyPid = async () => Number((await fs.readFile(path.join(dir, 'kubectl.pid'), 'utf8')).trim());
+const isRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 /** The argv layer A was actually started with. */
 const proxyArgv = async () => (await fs.readFile(path.join(dir, 'kubectl.argv'), 'utf8')).split('\n').filter(Boolean);
 const kubercPath = () => path.join(dir, 'kuberc');
@@ -172,6 +185,48 @@ describe('startProxySession', () => {
     expect(await proxyArgv()).toContain(`--kuberc=${kubercPath()}`);
   });
 
+  it('stop() does not return until the child is gone, even when it ignores SIGTERM', async () => {
+    // A `stop()` that reports success while layer A still serves is the wrong failure direction
+    // for the one process holding the user's real credentials and a bound loopback port -- and the
+    // directory it then deleted holds the kubeconfig that child may still have open.
+    session = await startProxySession(target, await stubbornBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }, kubercPath());
+    const pid = await proxyPid();
+    const kubeconfig = session.kubeconfigPath;
+    expect(isRunning(pid)).toBe(true);
+
+    const started = Date.now();
+    await session.stop();
+    session = undefined;
+
+    // TERM is ignored by this child, so the only thing that can have ended it is the escalation.
+    expect(isRunning(pid)).toBe(false);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    // And the directory went after the child did, because stop() cannot finish before it.
+    await expect(fs.stat(kubeconfig)).rejects.toThrow();
+  }, 15_000);
+
+  it('stop() returns as soon as a child that honours SIGTERM is gone', async () => {
+    await start();
+    const pid = await proxyPid();
+    const kubeconfig = session!.kubeconfigPath;
+    const started = Date.now();
+    await session!.stop();
+    session = undefined;
+    expect(isRunning(pid)).toBe(false);
+    // The grace is a bound on the pathological case, not a delay every stop pays.
+    expect(Date.now() - started).toBeLessThan(500);
+    await expect(fs.stat(kubeconfig)).rejects.toThrow();
+  });
+
+  it('stop() is safe to call twice, which every caller’s finally does', async () => {
+    await start();
+    const pid = await proxyPid();
+    await session!.stop();
+    await session!.stop();
+    session = undefined;
+    expect(isRunning(pid)).toBe(false);
+  });
+
   it('rejects when kubectl proxy exits without announcing a port, and does not echo its stderr unredacted', async () => {
     const bin = await fakeKubectl('#!/bin/sh\necho "exec: executable /Users/jane.doe/helper failed" >&2\nexit 3\n');
     const err = await startProxySession(target, bin, {}, kubercPath()).then(() => undefined, (e: Error) => e);
@@ -191,8 +246,15 @@ describe('startProxySession', () => {
 
 describe('readPort listener cleanup', () => {
   const fakeChild = () => {
-    const c = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true });
-    return c as unknown as ChildProcess & { stdout: EventEmitter; stderr: EventEmitter };
+    const signals: string[] = [];
+    const c = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(), stderr: new EventEmitter(),
+      // As a real ChildProcess reads before it exits, which is what the ending checks.
+      exitCode: null as number | null, signalCode: null as string | null,
+      kill: (sig?: string) => { signals.push(sig ?? 'SIGTERM'); return true; },
+      signals,
+    });
+    return c as unknown as ChildProcess & { stdout: EventEmitter; stderr: EventEmitter; exitCode: number | null; signals: string[] };
   };
   const counts = (c: ReturnType<typeof fakeChild>) =>
     [c.stdout.listenerCount('data'), c.stderr.listenerCount('data'), c.listenerCount('error'), c.listenerCount('exit')];
@@ -210,11 +272,28 @@ describe('readPort listener cleanup', () => {
     const c = fakeChild();
     const p = readPort(c, ['/opt/acct-9/helper']);
     c.stderr.emit('data', Buffer.from('exec: executable /opt/acct-9/helper failed'));
+    c.exitCode = 1; // node sets this before it emits
     c.emit('exit', 1);
     const err = await p.then(() => undefined, (e: Error) => e);
     expect(err!.message).not.toContain('acct-9');
     expect(counts(c)).toEqual([0, 0, 0, 0]);
+    // A child that has already exited is not signalled at all.
+    expect(c.signals).toEqual([]);
   });
+
+  it('escalates a startup failure to SIGKILL, since nothing holds that child afterwards', async () => {
+    // The failure paths that leave the child ALIVE are an 'error' event and the port timeout, and
+    // `startProxySession` throws on both, so there is no stop() to clean up later. A bare kill()
+    // there left a proxy that ignores SIGTERM running with nobody holding a reference to it.
+    const c = fakeChild();
+    const p = readPort(c, []);
+    c.emit('error', new Error('spawn failed'));
+    expect(await p.then(() => undefined, (e: Error) => e)).toBeInstanceOf(Error);
+    expect(c.signals).toEqual(['SIGTERM']);
+    expect(counts(c)).toEqual([0, 0, 0, 1]); // the ending's own listener, while it waits
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(c.signals).toEqual(['SIGTERM', 'SIGKILL']);
+  }, 10_000);
 });
 
 describe('late child errors', () => {

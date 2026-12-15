@@ -114,7 +114,10 @@ export function readPort(child: ChildProcess, literals: readonly string[]): Prom
       // stderr from a credential plugin can name the helper; it must not travel in an Error.
       const detail = redactText(err, { literals, secretContext: false }).text.trim().slice(0, 500);
       settle();
-      child.kill();
+      // Not awaited: `fail` rejects now, and nothing is left holding this child afterwards —
+      // `startProxySession` throws, so there is no `stop()` to clean up later. The escalation
+      // runs to completion on its own.
+      void endProxyChild(child);
       reject(new Error(`kubectl proxy ${why}: ${detail}`));
     };
     const onOut = (d: Buffer) => {
@@ -136,6 +139,58 @@ export function readPort(child: ChildProcess, literals: readonly string[]): Prom
 /** readPort detaches its own listeners when it settles; an unhandled 'error' event would take the process down. */
 export function guardLateErrors(child: ChildProcess): void {
   child.on('error', () => {});
+}
+
+/**
+ * How long layer A gets to exit on its own after each signal. `kubectl proxy` goes on the first
+ * SIGTERM in milliseconds; the grace exists only for the case where something does not, which is
+ * the only case where any of this matters.
+ */
+const STOP_GRACE_MS = 1000;
+
+const hasExited = (child: ChildProcess): boolean =>
+  typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
+
+/**
+ * End layer A, and do not return until it is gone: SIGTERM, then SIGKILL after the grace.
+ *
+ * `child.kill()` on its own is not an ending. It sends a default SIGTERM and returns immediately,
+ * so a caller cannot tell a stopped proxy from a running one, and a signal that is ignored or
+ * slow leaves the process serving. Layer A is the one process in this system that holds the
+ * user's real credentials and a bound loopback port, which makes "reported stopped while still
+ * serving" the wrong failure direction for it specifically — and the caller then deleted the
+ * directory holding the kubeconfig that child may still have had open.
+ *
+ * This is the same shape the runner uses for the command child, where a `timeout` without
+ * `killSignal: 'SIGKILL'` was measured leaving a hung child running 8 seconds past its deadline.
+ * Returns once the child is gone, or once both signals have been sent and waited out, which is
+ * everything a process can do about another one.
+ */
+export async function endProxyChild(child: ChildProcess): Promise<void> {
+  if (hasExited(child)) return;
+  // Attached once, before the first signal: a child that goes on the TERM must not be missed
+  // between the two waits. Removed on the way out, so nothing of this outlives the call.
+  let onExit!: () => void;
+  const exited = new Promise<'exited'>((resolve) => {
+    onExit = () => resolve('exited');
+    child.once('exit', onExit);
+  });
+  try {
+    for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+      child.kill(signal);
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const waited = new Promise<'waited'>((resolve) => {
+          timer = setTimeout(() => resolve('waited'), STOP_GRACE_MS);
+        });
+        if ((await Promise.race([exited, waited])) === 'exited') return;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  } finally {
+    child.off('exit', onExit);
+  }
 }
 
 /**
@@ -285,7 +340,10 @@ export async function startProxySession(
     kubeconfigPath,
     calls: () => recorded.slice(),
     async stop() {
-      child.kill();
+      // Awaited, and before the removal below: that directory holds the kubeconfig this child may
+      // still have open, and `stop()` resolving while it serves is the one outcome its caller
+      // cannot detect.
+      await endProxyChild(child);
       for (const s of sockets) s.destroy();
       await new Promise<void>((r) => server.close(() => r()));
       await fs.rm(dir, { recursive: true, force: true });
