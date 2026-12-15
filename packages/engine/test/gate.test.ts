@@ -114,8 +114,15 @@ describe('unknown verbs and plugin grants', () => {
   it('does not let a grant rescue a denied flag', () =>
     expect(decisionOf(['node-shell', '--kubeconfig', '/tmp/x'], { plugins: ['node-shell'] })).toBe('reject'));
 
+  it('does not let an empty word stand in for the verb either way', () => {
+    // cobra counts an empty word as neither a flag nor a name, so it does not hide the verb.
+    expect(decisionOf(['', 'delete', 'ns', 'prod'])).toBe('confirm');
+    expect(decisionOf([''])).toBe('reject');
+    expect(reasonOf([''])).toMatch(/no verb/);
+  });
+
   it('rejects a verb that looks like a path rather than a command name', () => {
-    for (const verb of ['./payload', '../bin/kubectl-evil', 'dir\\plug', '']) {
+    for (const verb of ['./payload', '../bin/kubectl-evil', 'dir\\plug']) {
       expect(decisionOf([verb, 'x'])).toBe('reject');
       expect(reasonOf([verb, 'x'])).toMatch(/not a valid kubectl command or plugin name/);
       // Not even with a grant: on Windows a bare name also resolves from the current directory,
@@ -233,6 +240,24 @@ describe('secret reads', () => {
     expect(decisionOf(['get', 'pods, secrets '])).toBe('confirm');
   });
 
+  it('reads --raw written before the verb, where kubectl also parses it', () => {
+    // kubectl parses flags on both sides of the verb; a post-verb scan never saw these.
+    expect(decisionOf(['--raw=/api/v1/namespaces/kube-system/secrets', 'get'])).toBe('confirm');
+    expect(reasonOf(['--raw=/api/v1/namespaces/kube-system/secrets', 'get'])).toMatch(/Secret/);
+    expect(decisionOf(['--raw=/api/v1/namespaces/default/pods', 'get'])).toBe('confirm');
+    expect(decisionOf(['--raw=/openapi/v3', 'get'])).toBe('allow');
+  });
+
+  it('reads a file flag written before the verb, where kubectl also parses it', () => {
+    // Verified: `--filename=/no/such/file.yaml get` errors "the path does not exist", so kubectl
+    // really reads the file. `-f` slipped through precisely because its arity IS known, so the
+    // verb resolved cleanly past the pair.
+    expect(decisionOf(['-f', 'secret.yaml', 'get'])).toBe('confirm');
+    expect(reasonOf(['-f', 'secret.yaml', 'get'])).toMatch(/comes from a file/);
+    expect(decisionOf(['--filename=secret.yaml', 'get'])).toBe('confirm');
+    expect(decisionOf(['-k', './overlay', 'describe'])).toBe('confirm');
+  });
+
   it('rejects a repeated --raw, which kubectl would resolve to the last one', () => {
     // Verified against kubectl: the last --raw wins, so inspecting the first allowed a SecretList.
     const argv = ['get', '--raw', '/version', '--raw', '/api/v1/namespaces/kube-system/secrets'];
@@ -240,6 +265,9 @@ describe('secret reads', () => {
     expect(reasonOf(argv)).toMatch(/more than once/);
     expect(decisionOf(['get', '--raw=/version', '--raw=/api/v1/namespaces/x/secrets'])).toBe('reject');
     expect(decisionOf(['get', '--raw', '/version', '--raw=/openapi/v3'])).toBe('reject');
+    // The spelling the review found: both flags before the verb, where the old scan never looked.
+    expect(decisionOf(['--raw=/version', '--raw=/api/v1/namespaces/kube-system/secrets', 'get']))
+      .toBe('reject');
   });
 
   it('confirms get --raw on a path containing /secrets', () => {
@@ -409,16 +437,65 @@ describe('interactive sessions', () => {
     expect(decisionOf(['port-forward', 'pod/web-1', '8080:80'])).toBe('confirm'));
 });
 
-describe('an argv the gate cannot read', () => {
-  it('rejects an ambiguous verb position rather than guessing', () => {
-    // `--frobnicate` has unknown arity, so `value` may be its value or the verb.
-    expect(decisionOf(['--frobnicate', 'value', 'get', 'pods'])).toBe('reject');
-    expect(reasonOf(['--frobnicate', 'value', 'get', 'pods'])).toMatch(/cannot be determined/);
+describe('the verb cobra will dispatch on', () => {
+  it('classifies the word that runs, not the word that looks like the verb', () => {
+    // Verified against kubectl: `--force` is not a root flag, so cobra eats `events` and routes
+    // to `delete`, which against a live cluster deletes every Event in the namespace.
+    // `events` is the one READ verb that is also a resource kind, which is what makes it bite.
+    const argv = ['--force', 'events', 'delete', '--all'];
+    expect(decisionOf(argv)).toBe('confirm');
+    expect(reasonOf(argv)).toMatch(/kubectl delete can change cluster state/);
   });
 
-  it('rejects an ambiguity even when every candidate looks like a read', () =>
-    expect(decisionOf(['--frobnicate', 'get', 'get', 'pods'])).toBe('reject'));
+  it.each([
+    [['--force', 'events', 'delete', '--all']],
+    [['--recursive', 'events', 'delete', '--all']],
+    [['-A', 'events', 'delete', '--all']],
+    [['-w', 'events', 'delete', '--all']],
+    [['--show-labels', 'events', 'delete', '--all']],
+    [['--no-headers', 'events', 'delete', '--all']],
+    [['--ignore-not-found', 'events', 'delete', '--all']],
+    [['--now', 'events', 'delete', '--all']],
+    [['--all', 'events', 'delete', '--all']],
+    [['--force', 'top', 'drain', 'node-1']],
+  ])('never allows a destructive command hidden behind a word-eating flag: %s', (argv) => {
+    expect([argv.join(' '), decisionOf(argv)]).not.toEqual([argv.join(' '), 'allow']);
+  });
 
+  it('names the right verb in the reason, now that the right verb is resolved', () => {
+    // Previously this confirmed with "pods is not a known kubectl command…": safe, wrong sentence.
+    const argv = ['--recursive', 'pods', 'delete', '--all'];
+    expect(decisionOf(argv)).toBe('confirm');
+    expect(reasonOf(argv)).toMatch(/kubectl delete can change cluster state/);
+    expect(reasonOf(argv)).not.toMatch(/plugin binary/);
+  });
+
+  it('still resolves the verb through a boolean flag root does define', () => {
+    // The fix must not over-refuse: root's own booleans consume nothing.
+    expect(decisionOf(['--warnings-as-errors', 'get', 'pods'])).toBe('allow');
+    expect(decisionOf(['--disable-compression', 'get', 'pods'])).toBe('allow');
+    expect(decisionOf(['--warnings-as-errors', 'delete', 'ns', 'prod'])).toBe('confirm');
+    expect(decisionOf(['--match-server-version', 'cluster-info', 'dump'])).toBe('confirm');
+  });
+
+  it('resolves the name past a flag of unknown arity instead of guessing at it', () => {
+    // The name is now determined, not ambiguous: cobra eats `value`, so `get` is what it
+    // dispatches. kubectl then rejects `--frobnicate` against get's flags before any request, so
+    // allowing it starts a command that cannot reach the cluster — while the destructive
+    // spellings of the same shape, pinned above, do not allow.
+    expect(decisionOf(['--frobnicate', 'value', 'get', 'pods'])).toBe('allow');
+    expect(decisionOf(['--frobnicate', 'get', 'get', 'pods'])).toBe('allow');
+    expect(decisionOf(['--frobnicate', 'get', 'delete', 'ns'])).toBe('confirm');
+  });
+
+  it('rejects when a word-eating flag leaves only one word, as cobra resolves no command', () => {
+    // kubectl answers `--force events` with "unknown flag: --force", never by running events.
+    expect(decisionOf(['--force', 'events'])).toBe('reject');
+    expect(reasonOf(['--force', 'events'])).toMatch(/no verb/);
+  });
+});
+
+describe('an argv the gate cannot read', () => {
   it('rejects an argv with no verb at all', () => {
     expect(decisionOf([])).toBe('reject');
     expect(decisionOf(['--show-labels'])).toBe('reject');

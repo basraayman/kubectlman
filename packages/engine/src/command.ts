@@ -207,8 +207,12 @@ export type VerbLocation =
  * Find the verb in the words that follow `kubectl`: the first word not beginning with `-` and
  * not consumed as the value of a preceding flag. A preceding flag of unknown arity makes the
  * position ambiguous (the next word may be its value or the verb, and every later word is then
- * a possible verb too), which is reported, never guessed. This is the one implementation of the
- * rule; callers classifying argv should use it and fail closed on `ambiguous`.
+ * a possible verb too), which is reported, never guessed.
+ *
+ * This resolves with the VERB's flag arity, which is what kubectl parses with once the verb is
+ * known — so it is the right rule for a word AFTER the verb, such as a resource kind. It is the
+ * wrong rule for the verb itself, because cobra picks the command name with root's flags alone:
+ * use `locateCommandName` for that, and see its comment for why the difference bites.
  */
 export function locateVerb(words: readonly string[]): VerbLocation {
   let i = 0;
@@ -231,6 +235,64 @@ export function locateVerb(words: readonly string[]): VerbLocation {
         return { kind: 'ambiguous', candidates };
       }
       i++;
+    }
+  }
+  return { kind: 'none' };
+}
+
+/** Where the command name is, or that these words hold none. */
+export type CommandLocation = { kind: 'name'; index: number } | { kind: 'none' };
+
+/**
+ * kubectl's root boolean global flags: the only flags that do NOT consume the word after them
+ * while cobra is resolving a command name. Every other flag does, one root does not define at
+ * all included. From `kubectl options` (v1.36.1), plus cobra's own `--help`/`-h`.
+ *
+ * Pinned to that version deliberately. A flag added to root as a boolean upstream errs the safe
+ * way here (this walker consumes a word kubectl keeps, so it lands later and the caller
+ * classifies a word kubectl treats as an argument). A boolean that became value-taking would err
+ * the unsafe way, which is why the set is small, explicit, and checked against `kubectl options`.
+ */
+const ROOT_BOOL_FLAGS: ReadonlySet<string> = new Set([
+  '--disable-compression', '--insecure-skip-tls-verify', '--match-server-version',
+  '--warnings-as-errors', '--help',
+]);
+const ROOT_BOOL_SHORTHANDS: ReadonlySet<string> = new Set(['h']);
+
+/**
+ * Where the word cobra dispatches on is — the command name, which is NOT always the word
+ * `locateVerb` calls the verb, and the difference is load-bearing. cobra resolves the name
+ * against root's flag set, before the verb's own flags exist, and consumes the word after any
+ * flag that is not one of root's booleans. So `kubectl --force events delete --all` runs
+ * `delete`: `--force` is not a root flag, so it eats `events`, and `kubectl --force events` is
+ * answered with "unknown flag: --force" rather than by running `events`. Anything classifying an
+ * argv for safety must resolve the name with this; `locateVerb` would read `events` and allow it.
+ *
+ * Mirrors cobra's `stripFlags`: `--` ends the walk; `--flag=value`, a shorthand cluster of more
+ * than one letter, a bare `-` and an empty word are passed over without consuming anything;
+ * `--flag` and a lone `-x` consume the next word unless root defines the flag as a boolean; and
+ * a consuming flag with one word left ends the walk with no name, as cobra does.
+ */
+export function locateCommandName(words: readonly string[]): CommandLocation {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!;
+    if (w === '--') return { kind: 'none' }; // cobra takes no command name past the separator
+    if (w === '' || w === '-') {
+      i++; // neither is a flag or a name to cobra
+    } else if (!w.startsWith('-')) {
+      return { kind: 'name', index: i };
+    } else {
+      const consumesNext = w.startsWith('--')
+        ? !w.includes('=') && !ROOT_BOOL_FLAGS.has(w)
+        : w.length === 2 && !ROOT_BOOL_SHORTHANDS.has(w.slice(1));
+      if (!consumesNext) {
+        i++;
+      } else if (words.length - i - 1 <= 1) {
+        return { kind: 'none' }; // cobra stops rather than consume the only word left
+      } else {
+        i += 2;
+      }
     }
   }
   return { kind: 'none' };

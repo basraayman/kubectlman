@@ -11,17 +11,19 @@
  *   approvalToken  frozen argv + the launch secret -> an HMAC bound to that exact argv
  *   checkApproval  the same, verified in constant time
  *
- * The gate FAILS CLOSED. An argv it cannot understand is refused, not waved through: an
- * ambiguous verb position, a verb that is not a command name, an unrecognised `--raw` path.
- * A confirmation nobody needed is visible and can be complained about; a destructive command
- * that ran without asking is neither.
+ * The gate FAILS CLOSED. An argv it cannot understand is refused, not waved through: a verb that
+ * is not a command name, a subcommand hidden behind a flag, an unrecognised `--raw` path. A
+ * confirmation nobody needed is visible and can be complained about; a destructive command that
+ * ran without asking is neither.
  *
- * It uses `locateVerb` from the command model and keeps no verb-finding rule of its own. The
- * verb is not `argv[0]`: `kubectl --namespace prod delete ns x` has flags before it.
+ * It keeps no argv-parsing rule of its own: `locateCommandName` and `locateVerb` both come from
+ * the command model, and each position gets the one that matches how kubectl parses it. The verb
+ * is not `argv[0]` — `kubectl --namespace prod delete ns x` has flags before it — and it is not
+ * always the first non-flag word either: see locateCommandName.
  */
 
 import crypto from 'node:crypto';
-import { KUBECTL_VERBS, locateVerb, shortFlagTakesValue } from './command.js';
+import { KUBECTL_VERBS, locateCommandName, locateVerb, shortFlagTakesValue } from './command.js';
 
 export type Classification =
   | { decision: 'allow' }
@@ -278,13 +280,15 @@ function subcommandAfterVerb(argv: readonly string[], verbIndex: number): string
 }
 
 /**
- * Every `--raw` value after the verb, in order; `''` for a `--raw` carrying no path. kubectl
- * keeps the LAST of several, so reading only the first let `--raw /version --raw <secrets>`
- * allow while kubectl fetched the SecretList. The caller refuses more than one outright.
+ * Every `--raw` value in the argv, in order; `''` for a `--raw` carrying no path. Two reasons
+ * this scans the whole argv from index 0, like deniedFlag: kubectl parses flags on BOTH sides of
+ * the verb, so `--raw=/version --raw=<secrets> get` put the flags where a post-verb scan never
+ * looked; and kubectl keeps the LAST of several, so reading only the first inspected `/version`
+ * while the API server was sent the SecretList. The caller refuses more than one outright.
  */
-function rawPaths(argv: readonly string[], verbIndex: number): string[] {
+function rawPaths(argv: readonly string[]): string[] {
   const paths: string[] = [];
-  for (let i = verbIndex + 1; i < argv.length; i++) {
+  for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
     if (word === '--') break;
     if (word === '--raw') paths.push(argv[i + 1] ?? '');
@@ -293,9 +297,13 @@ function rawPaths(argv: readonly string[], verbIndex: number): string[] {
   return paths;
 }
 
-/** The file-or-kustomization flag the command carries, or undefined. */
-function fileFlag(argv: readonly string[], verbIndex: number): string | undefined {
-  for (let i = verbIndex + 1; i < argv.length; i++) {
+/**
+ * The file-or-kustomization flag the command carries, or undefined. Scanned from index 0 for the
+ * same reason: `kubectl -f secret.yaml get` really does read the file, and a post-verb scan
+ * missed it precisely because `-f` IS in the arity table, so the verb resolved cleanly past it.
+ */
+function fileFlag(argv: readonly string[]): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
     if (word === '--') return undefined;
     if (!isFlag(word)) continue;
@@ -354,13 +362,11 @@ export function classify(argv: readonly string[], grants: Grants): Classificatio
     return reject(`${denied} is rejected for every caller; the app supplies the target and its credentials`);
   }
 
-  const at = locateVerb(argv);
+  // The word cobra will dispatch on, which a flag before the verb can move: see
+  // locateCommandName. Classifying locateVerb's answer here let `--force events delete --all`
+  // allow, because `--force` is a boolean to the verb and a word-eater to root.
+  const at = locateCommandName(argv);
   if (at.kind === 'none') return reject('the command has no verb, so there is nothing to classify');
-  if (at.kind === 'ambiguous') {
-    return reject(
-      'a flag of unknown arity means the verb cannot be determined, so the command is refused rather than guessed',
-    );
-  }
   const verb = argv[at.index]!;
 
   // Not echoed into the reason: a word of this shape is the one thing here that may be arbitrary.
@@ -395,7 +401,7 @@ export function classify(argv: readonly string[], grants: Grants): Classificatio
     if (verb === 'cluster-info' && subcommandAfterVerb(argv, at.index) !== 'none') {
       return confirm('only plain kubectl cluster-info is a read; cluster-info dump emits broad cluster state and can write it to disk');
     }
-    const raws = rawPaths(argv, at.index);
+    const raws = rawPaths(argv);
     if (raws.length > 1) {
       return reject('--raw is given more than once and kubectl would read the last one; nothing legitimate needs two');
     }
@@ -404,7 +410,7 @@ export function classify(argv: readonly string[], grants: Grants): Classificatio
       const path = raws[0]!;
       return path === '' ? confirm('--raw carries no path, so what it would read cannot be known') : classifyRaw(path);
     }
-    if (FILE_READ_VERBS.has(verb) && fileFlag(argv, at.index) !== undefined) {
+    if (FILE_READ_VERBS.has(verb) && fileFlag(argv) !== undefined) {
       return confirm('the resource comes from a file, so whether it names Secrets cannot be known');
     }
     if (verb === 'get' || verb === 'describe') {

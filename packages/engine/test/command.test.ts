@@ -3,6 +3,7 @@ import {
   findVariables,
   freeze,
   interpolate,
+  locateCommandName,
   locateVerb,
   InterpolationError,
   parseCommand,
@@ -336,6 +337,58 @@ describe('locateVerb', () => {
   });
   it('returns none when a value flag swallows the last word', () => {
     expect(locateVerb(['-n', 'prod'])).toEqual({ kind: 'none' });
+  });
+});
+
+describe('locateCommandName', () => {
+  it('finds the name with no flags before it', () => {
+    expect(locateCommandName(['get', 'pods'])).toEqual({ kind: 'name', index: 0 });
+  });
+
+  it('lets a flag root does not define eat the word after it, as cobra does', () => {
+    // Verified against kubectl: `--force events delete --all` routes to delete, and
+    // `--force events` answers "unknown flag: --force" rather than running events.
+    expect(locateCommandName(['--force', 'events', 'delete', '--all'])).toEqual({ kind: 'name', index: 2 });
+    expect(locateCommandName(['--recursive', 'pods', 'delete', '--all'])).toEqual({ kind: 'name', index: 2 });
+    expect(locateCommandName(['-A', 'get', 'pods'])).toEqual({ kind: 'name', index: 2 });
+    expect(locateCommandName(['--force', 'top', 'drain', 'node-1'])).toEqual({ kind: 'name', index: 2 });
+  });
+
+  it('keeps the next word after a boolean flag root does define', () => {
+    expect(locateCommandName(['--warnings-as-errors', 'get', 'pods'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['--insecure-skip-tls-verify', 'delete', 'ns'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['-h', 'get'])).toEqual({ kind: 'name', index: 1 });
+  });
+
+  it('skips a self-contained flag without consuming anything', () => {
+    expect(locateCommandName(['--namespace=prod', 'get'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['-nprod', 'get'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['-As', 'get'])).toEqual({ kind: 'name', index: 1 });
+  });
+
+  it('consumes the value of a global flag that takes one', () => {
+    expect(locateCommandName(['-n', 'prod', 'get', 'pods'])).toEqual({ kind: 'name', index: 2 });
+    expect(locateCommandName(['--context', 'a', '-n', 'b', 'get'])).toEqual({ kind: 'name', index: 4 });
+  });
+
+  it('stops rather than consume the only word left, as cobra does', () => {
+    expect(locateCommandName(['--force', 'events'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['-n', 'prod'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['--show-labels'])).toEqual({ kind: 'none' });
+  });
+
+  it('takes no name from past a -- separator, or from an empty or bare-dash word', () => {
+    expect(locateCommandName(['--', 'get', 'pods'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['get', '--', 'pods'])).toEqual({ kind: 'name', index: 0 });
+    expect(locateCommandName(['', 'get', 'pods'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['-', 'get'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName([])).toEqual({ kind: 'none' });
+  });
+
+  it('differs from locateVerb exactly where cobra differs from the verb’s own flags', () => {
+    const argv = ['--force', 'events', 'delete', '--all'];
+    expect(locateVerb(argv)).toEqual({ kind: 'verb', index: 1 }); // "events": a read
+    expect(locateCommandName(argv)).toEqual({ kind: 'name', index: 2 }); // "delete": what runs
   });
 });
 
