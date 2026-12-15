@@ -1,0 +1,167 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { parse } from 'yaml';
+import {
+  cachedLoginShell, discoverBinaries, isSystemDefaultPath, managedKuberc, resolvePath,
+} from '../src/binaries.js';
+
+describe('isSystemDefaultPath', () => {
+  it.each([
+    '/usr/bin:/bin:/usr/sbin:/sbin',
+    '/bin:/usr/bin',
+    '/usr/sbin:/sbin/',
+    '/usr/local/bin:/usr/bin:/bin',
+    '',
+  ])('treats %j as system defaults only', (p) => {
+    expect(isSystemDefaultPath(p.split(':').filter(Boolean), 'darwin')).toBe(true);
+  });
+
+  it.each([
+    '/usr/bin:/bin:/opt/homebrew/bin',
+    '/home/u/.local/bin:/usr/bin',
+    '/usr/bin:/usr/local/google-cloud-sdk/bin',
+  ])('treats %j as a user-curated PATH', (p) => {
+    expect(isSystemDefaultPath(p.split(':'), 'linux')).toBe(false);
+  });
+
+  it('never claims a Windows PATH needs a login shell', () => {
+    expect(isSystemDefaultPath(['C:\\Windows\\System32'], 'win32')).toBe(false);
+  });
+});
+
+describe('resolvePath', () => {
+  const shellPath = async () => ({ shell: '/bin/zsh', path: '/opt/homebrew/bin:/usr/bin' });
+
+  it('uses process PATH when it already contains more than the system defaults', async () => {
+    let called = false;
+    const r = await resolvePath({ PATH: '/usr/bin:/bin:/opt/tools/bin' }, {
+      platform: 'linux', loginShell: async () => { called = true; return undefined; },
+    });
+    expect(r).toEqual({ path: ['/usr/bin', '/bin', '/opt/tools/bin'], source: 'process' });
+    expect(called).toBe(false);
+  });
+
+  it('falls back to the login shell when PATH looks like a launchd default', async () => {
+    const r = await resolvePath({ PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }, { platform: 'darwin', loginShell: shellPath });
+    expect(r).toEqual({ path: ['/opt/homebrew/bin', '/usr/bin'], source: 'login-shell', shell: '/bin/zsh' });
+  });
+
+  it('also falls back for a different system-default-only PATH', async () => {
+    const r = await resolvePath({ PATH: '/usr/local/bin:/usr/bin:/bin' }, { platform: 'linux', loginShell: shellPath });
+    expect(r.source).toBe('login-shell');
+  });
+
+  it('reports process PATH honestly when the login shell yields nothing', async () => {
+    const r = await resolvePath({ PATH: '/usr/bin:/bin' }, { platform: 'darwin', loginShell: async () => undefined });
+    expect(r).toEqual({ path: ['/usr/bin', '/bin'], source: 'process' });
+  });
+
+  it('prefers a configured PATH over both', async () => {
+    let called = false;
+    const r = await resolvePath({ PATH: '/usr/bin:/bin' }, {
+      configured: ['/custom/bin'], platform: 'darwin',
+      loginShell: async () => { called = true; return { shell: 's', path: '/x' }; },
+    });
+    expect(r).toEqual({ path: ['/custom/bin'], source: 'configured' });
+    expect(called).toBe(false);
+  });
+
+  it('does not consult a login shell on Windows', async () => {
+    let called = false;
+    const r = await resolvePath({ PATH: 'C:\\Windows\\System32' }, {
+      platform: 'win32', loginShell: async () => { called = true; return undefined; },
+    });
+    expect(called).toBe(false);
+    expect(r.path).toEqual(['C:\\Windows\\System32']);
+  });
+});
+
+describe('cachedLoginShell', () => {
+  it('runs the shell once however many times it is asked', async () => {
+    let runs = 0;
+    const get = cachedLoginShell(async () => { runs++; return { shell: '/bin/sh', path: '/a' }; });
+    const results = await Promise.all([get(), get()]);
+    await get();
+    expect(runs).toBe(1);
+    expect(results[0]).toEqual({ shell: '/bin/sh', path: '/a' });
+  });
+});
+
+describe('managedKuberc', () => {
+  let dir: string;
+  beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'km-kuberc-')); });
+  afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+  it('denies all credential plugins and writes no allowlist when none are allowed', async () => {
+    const file = await managedKuberc(dir, []);
+    expect(path.dirname(file)).toBe(dir);
+    const doc = parse(await fs.readFile(file, 'utf8'));
+    expect(doc).toEqual({
+      apiVersion: 'kubectl.config.k8s.io/v1beta1', kind: 'Preference', credentialPluginPolicy: 'DenyAll',
+    });
+    expect(await fs.readFile(file, 'utf8')).not.toMatch(/credentialPluginAllowlist/);
+  });
+
+  it('writes an Allowlist with one command entry per allowed command', async () => {
+    const cmds = ['/usr/bin/gke-gcloud-auth-plugin', 'C:\\Tools\\kubelogin.exe', "/odd path/it's: #here"];
+    const file = await managedKuberc(dir, cmds);
+    const doc = parse(await fs.readFile(file, 'utf8'));
+    expect(doc.credentialPluginPolicy).toBe('Allowlist');
+    expect(doc.credentialPluginAllowlist).toEqual(cmds.map((command) => ({ command })));
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('discoverBinaries', () => {
+  let dir: string;
+  beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'km-bin-')); });
+  afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+  const fake = async (where: string, version: string) => {
+    await fs.mkdir(where, { recursive: true });
+    const file = path.join(where, process.platform === 'win32' ? 'kubectl.cmd' : 'kubectl');
+    const body = process.platform === 'win32'
+      ? `@echo {"clientVersion":{"gitVersion":"${version}"}}`
+      : `#!/bin/sh\necho '{"clientVersion":{"gitVersion":"${version}"}}'\n`;
+    await fs.writeFile(file, body, { mode: 0o755 });
+    return file;
+  };
+
+  it('returns absolute paths with versions for kubectl found on PATH', async () => {
+    const a = await fake(path.join(dir, 'a'), 'v1.30.2');
+    const found = await discoverBinaries({ path: [path.join(dir, 'a'), path.join(dir, 'missing')], source: 'process' }, path.join(dir, 'cache'));
+    expect(found).toEqual([{ path: a, version: 'v1.30.2', managed: false }]);
+  });
+
+  it('never resolves relative PATH entries', async () => {
+    await fake(path.join(dir, 'rel'), 'v1.0.0');
+    const cwd = process.cwd();
+    process.chdir(dir);
+    try {
+      const found = await discoverBinaries({ path: ['rel', '.', ''], source: 'process' }, path.join(dir, 'cache'));
+      expect(found).toEqual([]);
+    } finally { process.chdir(cwd); }
+  });
+
+  it('lists managed binaries from the cache directory and marks them managed', async () => {
+    const m = await fake(path.join(dir, 'cache', 'v1.29.0'), 'v1.29.0');
+    const p = await fake(path.join(dir, 'p'), 'v1.31.0');
+    const found = await discoverBinaries({ path: [path.join(dir, 'p')], source: 'process' }, path.join(dir, 'cache'));
+    expect(found).toEqual([
+      { path: p, version: 'v1.31.0', managed: false },
+      { path: m, version: 'v1.29.0', managed: true },
+    ]);
+  });
+
+  it('skips candidates that fail to report a version and de-duplicates PATH entries', async () => {
+    const bad = path.join(dir, 'bad');
+    await fs.mkdir(bad);
+    await fs.writeFile(path.join(bad, process.platform === 'win32' ? 'kubectl.cmd' : 'kubectl'),
+      process.platform === 'win32' ? '@echo nope' : '#!/bin/sh\necho nope\n', { mode: 0o755 });
+    const good = await fake(path.join(dir, 'good'), 'v1.2.3');
+    const gd = path.join(dir, 'good');
+    const found = await discoverBinaries({ path: [bad, gd, gd], source: 'process' }, path.join(dir, 'cache'));
+    expect(found.map((b) => b.path)).toEqual([good]);
+  });
+});
