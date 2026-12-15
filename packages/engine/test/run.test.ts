@@ -20,7 +20,7 @@ import { createService, type RunDeps } from '../src/service.js';
  */
 const { execCalls, spawnCalls } = vi.hoisted(() => ({
   execCalls: [] as { file: string; args: unknown; options: Record<string, unknown> }[],
-  spawnCalls: [] as { file: string; args: unknown }[],
+  spawnCalls: [] as { file: string; args: unknown; pid?: number }[],
 }));
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -32,8 +32,9 @@ vi.mock('node:child_process', async (importOriginal) => {
       return (actual.execFile as unknown as (...a: unknown[]) => unknown)(file, args, options, cb);
     },
     spawn: (file: string, args: unknown, options: unknown) => {
-      spawnCalls.push({ file, args });
-      return (actual.spawn as unknown as (...a: unknown[]) => unknown)(file, args, options);
+      const child = (actual.spawn as unknown as (...a: unknown[]) => { pid?: number })(file, args, options);
+      spawnCalls.push({ file, args, pid: child.pid });
+      return child;
     },
   };
 });
@@ -87,8 +88,8 @@ if (argv[0] === 'proxy') {
   setInterval(() => {}, 1 << 30);
   return;
 }
-fs.appendFileSync(${JSON.stringify(argvLogPath())}, JSON.stringify({ argv, env: process.env }) + '\\n');
 const kubeconfig = fs.readFileSync(process.env.KUBECONFIG, 'utf8');
+fs.appendFileSync(${JSON.stringify(argvLogPath())}, JSON.stringify({ argv, env: process.env, kubeconfig }) + '\\n');
 const server = /server:\\s*(\\S+)/.exec(kubeconfig)[1];
 const get = (p) => new Promise((resolve) => {
   http.get(server + p, (res) => { res.resume(); res.on('end', resolve); }).on('error', resolve);
@@ -106,12 +107,14 @@ const get = (p) => new Promise((resolve) => {
   return { path: bin, version: 'v1.36.1', managed: false };
 }
 
+type Ran = { argv: string[]; env: Record<string, string>; kubeconfig: string };
+
 /** What the fake kubectl was run with, one entry per run (the proxy child does not log). */
-async function ranWith(): Promise<{ argv: string[]; env: Record<string, string> }[]> {
+async function ranWith(): Promise<Ran[]> {
   try {
     return (await fs.readFile(argvLogPath(), 'utf8'))
       .split('\n').filter(Boolean)
-      .map((l) => JSON.parse(l) as { argv: string[]; env: Record<string, string> });
+      .map((l) => JSON.parse(l) as Ran);
   } catch {
     return [];
   }
@@ -143,6 +146,25 @@ const isRunning = (pid: number | undefined): boolean => {
   } catch {
     return false;
   }
+};
+
+/** A kill is asynchronous: give the process a moment to actually go. */
+async function waitUntilGone(pid: number | undefined, ms = 3000): Promise<boolean> {
+  for (let waited = 0; waited < ms; waited += 25) {
+    if (!isRunning(pid)) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return !isRunning(pid);
+}
+
+/**
+ * The part of an argv kubectl actually parses as flags: everything before the first `--`. A
+ * `toContain` over the whole array passes just as well when the flag was handed to the program
+ * inside a container instead of to kubectl.
+ */
+const flagRegion = (argv: readonly string[]): string[] => {
+  const separator = argv.indexOf('--');
+  return [...(separator === -1 ? argv : argv.slice(0, separator))];
 };
 
 beforeEach(async () => {
@@ -189,21 +211,41 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(r.provenance.summary).toMatch(/never verified/i);
   });
 
-  it('always passes an explicit --request-timeout to kubectl', async () => {
+  it('always passes an explicit --request-timeout where kubectl parses flags', async () => {
     const r = await run({}, { timeoutMs: 5000 });
-    expect(r.argv).toContain('--request-timeout=5s');
+    expect(flagRegion(r.argv)).toContain('--request-timeout=5s');
     const [ran] = await ranWith();
-    expect(ran!.argv).toContain('--request-timeout=5s');
+    expect(flagRegion(ran!.argv)).toContain('--request-timeout=5s');
   });
 
   it('passes the managed kuberc in the argv and never in the environment', async () => {
     const r = await run({});
-    expect(r.argv).toContain(`--kuberc=${kubercPath}`);
+    expect(flagRegion(r.argv)).toContain(`--kuberc=${kubercPath}`);
     const [ran] = await ranWith();
-    expect(ran!.argv).toContain(`--kuberc=${kubercPath}`);
+    expect(flagRegion(ran!.argv)).toContain(`--kuberc=${kubercPath}`);
     expect(ran!.env.KUBERC).toBeUndefined();
     expect(ran!.env.KUBECTL_KUBERC).toBeUndefined();
     expect(Object.keys(ran!.env).filter((k) => k.startsWith('KUBECTL'))).toEqual([]);
+  });
+
+  it('puts its own flags before a user’s `--`, where kubectl still reads them', async () => {
+    // Appending past the separator made --request-timeout and --kuberc inert — so kubectl
+    // discovered ~/.kube/kuberc, whose aliases rewrite the very argv the gate classified — and
+    // handed both words to the program inside the container.
+    const argv = ['exec', 'web-1', '--', 'printenv'];
+    const r = await run({ stdout: 'ok\n' }, { argv, approval: approvalToken(argv, SECRET), timeoutMs: 5000 });
+    expect(r.argv).toEqual(['exec', 'web-1', '--request-timeout=5s', `--kuberc=${kubercPath}`, '--', 'printenv']);
+    const [ran] = await ranWith();
+    expect(ran!.argv).toEqual(r.argv);
+    // Nothing of the app's was handed to the container's program.
+    expect(r.argv.slice(r.argv.indexOf('--'))).toEqual(['--', 'printenv']);
+    // And the receipt's command is still the user's command, separator included.
+    expect(freeze(r.command)).toEqual(argv);
+  });
+
+  it('puts them at the end when there is no `--`', async () => {
+    const r = await run({}, { argv: ['get', 'pods', '-o', 'yaml'], timeoutMs: 5000 });
+    expect(r.argv).toEqual(['get', 'pods', '-o', 'yaml', '--request-timeout=5s', `--kuberc=${kubercPath}`]);
   });
 
   it('hands the child a kubeconfig with no credentials in it, not the user’s own', async () => {
@@ -211,7 +253,10 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     const [ran] = await ranWith();
     expect(ran!.env.KUBECONFIG).not.toBe(userKubeconfig);
     expect(r.env.KUBECONFIG).toBe(ran!.env.KUBECONFIG);
-    expect(JSON.stringify(ran!.env)).not.toContain('topsecrettoken');
+    // The file the child actually read, as it read it: the session deletes it on stop.
+    expect(ran!.kubeconfig).toContain('http://127.0.0.1:');
+    expect(ran!.kubeconfig).not.toContain('topsecrettoken');
+    expect(ran!.kubeconfig).not.toMatch(/token|client-key|exec|password/);
   });
 
   it('kills the child and reports timedOut, and the child does not outlive the deadline', async () => {
@@ -335,6 +380,9 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(proxy).toBeDefined();
     // Layer A is a kubectl invocation too: it carries the managed kuberc.
     expect(proxy!.args as string[]).toContain(`--kuberc=${kubercPath}`);
+    // The fake proxy holds an interval open forever, so it is still running unless stop() ran.
+    expect(proxy!.pid).toBeGreaterThan(0);
+    expect(await waitUntilGone(proxy!.pid)).toBe(true);
   });
 
   it('reuses a session it was given, starts no second proxy, and does not stop someone else’s', async () => {
@@ -425,13 +473,70 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
     expect(r.stdout).toContain('FIELDS:');
   });
 
-  it('removes the credential helper named in the user’s kubeconfig from what it keeps', async () => {
-    await fs.writeFile(userKubeconfig, 'users:\n- name: u\n  user:\n    exec:\n      command: /opt/aws-acct-123456789/login\n');
-    const r = await run({ stderr: 'getting credentials: exec: executable /opt/aws-acct-123456789/login failed\n', exit: 1 }, { argv: ['get', 'pods'] });
+  it('removes what only the user’s own kubeconfig could have named, with no KUBECONFIG exported', async () => {
+    // Every assertion here is on a string that ONLY the kubeconfig can supply, by exact match:
+    // `topsecrettoken` matches no error shape, is under the 32-character opaque-token floor and
+    // is single-case, so the literal rule is the only thing that can remove it. Reading the
+    // literals from the parent environment instead of the kubeconfig list made this layer inert
+    // in exactly the default case: one ~/.kube/config and nothing exported.
+    await fs.writeFile(userKubeconfig, [
+      'apiVersion: v1', 'kind: Config', 'users:', '- name: u', '  user:',
+      '    token: topsecrettoken',
+      '    exec:', '      command: /opt/aws-acct-123456789/login', '',
+    ].join('\n'));
+    const r = await run(
+      { stderr: 'getting credentials: topsecrettoken was rejected by /opt/aws-acct-123456789/login\n', exit: 1 },
+      // Note the request's env carries no KUBECONFIG at all: `request()` sets HOME and PATH only.
+      { argv: ['get', 'pods'] },
+    );
     expect(r.exitCode).toBe(1);
+    expect(r.stderr).not.toContain('topsecrettoken');
     expect(r.stderr).not.toContain('acct-123456789');
     expect(r.stderr).toContain('getting credentials');
-    expect(r.display.stderr).toContain('acct-123456789');
+    expect(r.redaction.stderr.redacted).toContain('credential-helper');
+    expect(r.display.stderr).toContain('topsecrettoken');
+  });
+
+  it('lets redactDiff own a file-sourced Secret diff, body withheld and headers kept', async () => {
+    // `-f`/`-k` is the only way to invoke diff, so marking it Secret context withheld every diff
+    // and left redactDiff unreachable. The structural rule has to do the work instead.
+    const diff = [
+      'diff -u -N /tmp/LIVE-1/v1.Secret.default.db /tmp/MERGED-2/v1.Secret.default.db',
+      '--- /tmp/LIVE-1/v1.Secret.default.db\t2026-12-15 10:00:00',
+      '+++ /tmp/MERGED-2/v1.Secret.default.db\t2026-12-15 10:00:01',
+      '@@ -1,6 +1,6 @@',
+      ' apiVersion: v1',
+      ' data:',
+      `-  password: ${PW}`,
+      '+  password: bmV3cGFzcw==',
+      ' kind: Secret',
+      '',
+    ].join('\n');
+    const argv = ['diff', '-f', 'secret.yaml'];
+    const r = await run({ stdout: diff }, { argv, approval: approvalToken(argv, SECRET) });
+    expect(r.redaction.stdout.withheld).toBeUndefined();
+    expect(r.stdout).not.toContain(PW);
+    expect(r.stdout).not.toContain('bmV3cGFzcw==');
+    expect(r.stdout).toContain('v1.Secret.default.db');
+    expect(r.redaction.stdout.redacted).toContain('diff');
+    expect(r.display.stdout).toContain(PW);
+  });
+
+  it('still withholds a diff whose own flags make it bare values', async () => {
+    const argv = ['diff', '-f', 'secret.yaml', '-o', 'jsonpath={.data.password}'];
+    const r = await run({ stdout: PW }, { argv, approval: approvalToken(argv, SECRET) });
+    expect(r.redaction.stdout.withheld).toBe('secret-context');
+    expect(r.stdout).not.toContain(PW);
+  });
+
+  it('withholds a service-account token minted on stdout, which no scrub would catch', async () => {
+    // A JWT short enough or single-case enough to slip the opaque-token rule.
+    const jwt = 'eyjhbgcioijsuzi1niisimtpzci6imtleji';
+    const argv = ['create', 'token', 'builder'];
+    const r = await run({ stdout: `${jwt}\n` }, { argv, approval: approvalToken(argv, SECRET) });
+    expect(r.redaction.stdout.withheld).toBe('secret-context');
+    expect(r.stdout).not.toContain(jwt);
+    expect(r.display.stdout).toContain(jwt);
   });
 
   it('keeps an ordinary error message readable', async () => {

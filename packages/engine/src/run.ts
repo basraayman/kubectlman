@@ -9,8 +9,10 @@
  * The first two belong to the caller (`interpolate` and `freeze` in command.ts; the HTTP route
  * does them), because a variable that becomes a verb must be refused before anything here sees
  * it. From `classify` on, this file executes EXACTLY the argv it classified, with the app's own
- * `--request-timeout` and `--kuberc` appended afterwards — they are appended after, and not
- * before, because the gate rejects both flags for every caller and would refuse its own.
+ * `--request-timeout` and `--kuberc` added afterwards — after classification, because the gate
+ * rejects both flags for every caller and would refuse its own, and positioned by `insertFlags`
+ * before any `--`, because kubectl stops reading flags at that separator and a `--kuberc` it
+ * never receives is a kuberc it discovers from the user's home directory, aliases included.
  *
  * ## Show versus store
  *
@@ -32,7 +34,7 @@ import { execFile, type ChildProcess, type ExecFileOptionsWithStringEncoding } f
 import path from 'node:path';
 import type { Binary, ResolvedPath } from './binaries.js';
 import { childEnv, kubercArgs } from './childenv.js';
-import { locateCommandName, quoteCommand } from './command.js';
+import { insertFlags, locateCommandName, quoteCommand } from './command.js';
 import { assertStillVerified } from './download.js';
 import { checkApproval, classify, type Classification, type Grants } from './gate.js';
 import type { Target } from './kubeconfig.js';
@@ -297,11 +299,17 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
   // Layer A is the only process that reads the user's kubeconfig, and the only one that may run
   // a credential plugin; it gets the managed kuberc for exactly that reason.
   const proxyEnv = childEnv(req.resolved, req.kubercPath, req.kubeconfigPaths.join(path.delimiter), parentEnv);
+  // From the SAME kubeconfig list layer A is given, not from the parent environment: with one
+  // `~/.kube/config` and no exported KUBECONFIG — the default, and the GUI-launch case — reading
+  // the parent gave an empty list, and every exact-string removal of a helper path, an account
+  // id or a static token/password silently did nothing.
+  const literals = await helperLiterals(proxyEnv);
   const ownSession = req.session === undefined;
   const session = req.session ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath));
 
   try {
-    const executed = [...argv, requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)];
+    // Before the first `--`, or kubectl never sees them: see insertFlags.
+    const executed = insertFlags(argv, [requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)]);
     const env = childEnv(req.resolved, req.kubercPath, session.kubeconfigPath, parentEnv);
     const started = performance.now();
     const child = await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS);
@@ -311,9 +319,6 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       throw new Error(`could not run ${req.binary.path} (${child.startFailure})`);
     }
 
-    // The credential helper named in the user's own kubeconfig, for removal by exact string: the
-    // child's KUBECONFIG is the credential-free one, so it cannot be computed from the child's env.
-    const literals = await helperLiterals(parentEnv);
     const at = locateCommandName(argv);
     // Stated from the argv, never recognised from the bytes: `kubectl explain` prints the schema
     // of a resource type, so its output is documentation and is not reduced as a document.

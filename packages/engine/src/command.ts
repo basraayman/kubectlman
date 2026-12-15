@@ -46,6 +46,9 @@ const STRUCTURED_VERBS: ReadonlySet<string> = new Set(['get', 'describe', 'delet
 
 /** Flags we know take a value (as the next word), so `-o json` is not `-o` plus a name. */
 const VALUE_FLAGS: ReadonlySet<string> = new Set([
+  // `-k`/`--kustomize` names a directory, exactly as `-f` names a file: it was missing here, so
+  // every `-k` read as a flag of unknown arity and hid the resource behind it.
+  '-k', '--kustomize',
   '-o', '--output', '-l', '--selector', '-f', '--filename', '-c', '--container',
   '--field-selector', '--sort-by', '--chunk-size', '--context', '--cluster', '--user',
   '-s', '--server', '--kubeconfig', '--as', '--template', '-L', '--label-columns',
@@ -169,6 +172,29 @@ export function freeze(text: string): string[] {
   if (words[0] !== 'kubectl') throw new ParseError('a command must start with kubectl');
   if (words.length === 1) throw new ParseError('no verb after kubectl');
   return words.slice(1);
+}
+
+/**
+ * Put the app's own flags where kubectl will actually parse them: BEFORE the first `--`. After
+ * that separator every word belongs to the program being run, not to kubectl — so appending
+ * there is not "a flag kubectl ignores", it is three distinct failures at once. Measured against
+ * v1.36.1 with `exec web-1 -- printenv`:
+ *
+ *   - `--request-timeout` never reaches kubectl, so the only bound left is the SIGKILL;
+ *   - `--kuberc` never reaches it either, so kubectl falls back to discovering
+ *     `$HOME/.kube/kuberc` — and a kuberc ALIAS rewrites the command (`getn` resolves to `get`)
+ *     and `defaults` adds flags, which is a gate bypass through a config file: the argv that runs
+ *     would no longer be the argv that was classified;
+ *   - both words are handed to the program inside the container, changing the user's command and
+ *     disclosing the managed kuberc's path to the workload.
+ *
+ * `--` at index 0 cannot reach here: cobra resolves no command name past the separator, so the
+ * gate has already refused such an argv for having no verb.
+ */
+export function insertFlags(argv: readonly string[], flags: readonly string[]): string[] {
+  const separator = argv.indexOf('--');
+  if (separator === -1) return [...argv, ...flags];
+  return [...argv.slice(0, separator), ...flags, ...argv.slice(separator)];
 }
 
 const SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;

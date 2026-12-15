@@ -564,6 +564,19 @@ function verboseStderr(argv: readonly string[]): boolean {
   return false;
 }
 
+/**
+ * `--attach` in any spelling, which only `run` defines. Presence decides, as with `terminalFlag`
+ * and for the same reason: telling Go's `--attach=0`/`f`/`FALSE` from an enabled one is more
+ * machinery than the case is worth. Stops at `--`, after which the words are the container's.
+ */
+function attachFlag(argv: readonly string[]): boolean {
+  for (const word of argv) {
+    if (word === '--') return false;
+    if (isFlag(word) && word.startsWith('--') && longFlagName(word) === '--attach') return true;
+  }
+  return false;
+}
+
 /** True when `--raw` reads anything beyond the endpoints that are known to carry no object data. */
 function rawTouchesSecrets(argv: readonly string[]): boolean {
   const raws = rawPaths(argv);
@@ -585,18 +598,36 @@ function secretExposure(argv: readonly string[]): SecretExposure {
   if (!COMMAND_NAME.test(verb)) return EXPOSED;
 
   const own = VERB_OUTPUT[verb] ?? EXPOSED_PLUGIN;
-  const stderr = own[1] || verboseStderr(argv);
+  // `kubectl run -i` attaches: kubectl's own help says --attach defaults to TRUE when --stdin is
+  // set, so from here it is `attach` by another name, and both streams become the workload's.
+  // `run` is not in SESSION_VERBS, so nothing refuses the -i either (noted in the report).
+  const attaching = verb === 'run' && (terminalFlag(argv) !== undefined || attachFlag(argv));
+  const stderr = own[1] || attaching || verboseStderr(argv);
   if (own[0]) return { stdout: true, stderr };
   if (DOCUMENTATION_VERBS.has(verb)) return { stdout: false, stderr };
 
   // `cluster-info dump` writes every namespace's state, and a subcommand the gate cannot read
   // is not a plain cluster-info either.
   const dumping = verb === 'cluster-info' && subcommandAfterVerb(argv, at.index) !== 'none';
+  // `kubectl create token <sa>` writes a raw service-account JWT to stdout — kubectl's own help
+  // calls it "Request a service account token" — and a bare JWT has no structure to recognise.
+  // An unreadable subcommand cannot be shown not to be that one.
+  const minting = verb === 'create' && ['token', 'unknown'].includes(subcommandAfterVerb(argv, at.index));
   const kind = kindAfterVerb(argv, at.index);
-  const stdout = dumping
+  const stdout = attaching
+    || dumping
+    || minting
     || bareValueOutput(argv)
-    // The resource comes from a file or kustomization nobody read: `get -f secret.yaml -o yaml`.
-    || fileFlag(argv) !== undefined
+    // The resource comes from a file or kustomization nobody read: `apply -f secret.yaml -o yaml`
+    // echoes the Secret's data, and `-f` is the only argv signal there.
+    //
+    // `diff` is exempt, and only `diff`. `-f`/`-k` is the ONLY way to invoke it, so this rule
+    // withheld 100% of diff output and left `redactDiff` — which withholds a diff section unless
+    // its header names a non-Secret kind and nothing in it matches /secret/i — unreachable. Dead
+    // code in a redaction layer is worse than exercised code, because nothing keeps it honest,
+    // and FILE_READ_VERBS above already delegates the diff hazard to redaction at capture. Every
+    // other rule here still applies to diff: `-o`, a template, `--raw`, `--v`, a Secret argument.
+    || (verb !== 'diff' && fileFlag(argv) !== undefined)
     || rawTouchesSecrets(argv)
     // A Secret resource argument, for ANY verb: `create secret generic … -o yaml` and
     // `patch secret db … -o yaml` echo the object they wrote, data included.

@@ -146,6 +146,31 @@ describe.skipIf(process.platform === 'win32')('discoverBinaries', () => {
     expect(found).toEqual([{ path: a, version: 'v1.30.2', managed: false }]);
   });
 
+  // The win32 fake is a .cmd that cannot log its environment without more machinery than the
+  // assertion is worth; the invocation it pins is the same one on both platforms.
+  it.skipIf(process.platform === 'win32')(
+    'probes a version with KUBERC disabled and no --kuberc, which kubectl refuses together',
+    async () => {
+      // KUBERC=off and --kuberc are mutually exclusive: kubectl hard-errors when both are
+      // present. This probe runs before any managed kuberc exists and makes no cluster call, so
+      // `off` — which disables kuberc discovery entirely, aliases and defaults included — is the
+      // right instrument here, and every invocation that DOES talk to a cluster carries --kuberc
+      // with no KUBERC in its environment (childEnv never sets one).
+      const where = path.join(dir, 'probe');
+      await fs.mkdir(where, { recursive: true });
+      const log = path.join(dir, 'probe.log');
+      await fs.writeFile(
+        path.join(where, 'kubectl'),
+        `#!/bin/sh\n{ printf '%s\\n' "$@"; echo "KUBERC=$KUBERC"; } > ${JSON.stringify(log)}\necho '{"clientVersion":{"gitVersion":"v1.0.0"}}'\n`,
+        { mode: 0o755 },
+      );
+      await discoverBinaries({ path: [where], source: 'process' }, path.join(dir, 'cache'));
+      const lines = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
+      expect(lines).toContain('KUBERC=off');
+      expect(lines.filter((l) => l.startsWith('--kuberc'))).toEqual([]);
+    },
+  );
+
   it('never resolves relative PATH entries', async () => {
     await fake(path.join(dir, 'rel'), 'v1.0.0');
     const cwd = process.cwd();

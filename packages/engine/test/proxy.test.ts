@@ -25,8 +25,13 @@ async function fakeKubectl(script: string): Promise<Binary> {
   await fs.writeFile(p, script, { mode: 0o755 });
   return { path: p, version: 'v0', managed: false };
 }
-const okBinary = () => fakeKubectl('#!/bin/sh\necho "Starting to serve on 127.0.0.1:$STUB_PORT"\nexec sleep 600\n');
-const start = async () => (session = await startProxySession(target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }));
+const okBinary = () =>
+  fakeKubectl('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$0.argv"\necho "Starting to serve on 127.0.0.1:$STUB_PORT"\nexec sleep 600\n');
+/** The argv layer A was actually started with. */
+const proxyArgv = async () => (await fs.readFile(path.join(dir, 'kubectl.argv'), 'utf8')).split('\n').filter(Boolean);
+const kubercPath = () => path.join(dir, 'kuberc');
+const start = async () =>
+  (session = await startProxySession(target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }, kubercPath()));
 
 function get(port: number, p: string, opts: http.RequestOptions = {}, body?: string): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
@@ -160,9 +165,16 @@ describe('startProxySession', () => {
     expect(s.calls().find((c) => c.path.endsWith('/exec'))?.status).toBe(101);
   });
 
+  it('starts layer A with the managed kuberc, which is the invocation that runs credential plugins', async () => {
+    await start();
+    // Not optional in the signature: without it kubectl discovers ~/.kube/kuberc, whose aliases
+    // rewrite commands and whose defaults add flags.
+    expect(await proxyArgv()).toContain(`--kuberc=${kubercPath()}`);
+  });
+
   it('rejects when kubectl proxy exits without announcing a port, and does not echo its stderr unredacted', async () => {
     const bin = await fakeKubectl('#!/bin/sh\necho "exec: executable /Users/jane.doe/helper failed" >&2\nexit 3\n');
-    const err = await startProxySession(target, bin, {}).then(() => undefined, (e: Error) => e);
+    const err = await startProxySession(target, bin, {}, kubercPath()).then(() => undefined, (e: Error) => e);
     expect(err).toBeInstanceOf(Error);
     expect(err!.message).not.toContain('jane.doe');
   });
@@ -171,7 +183,7 @@ describe('startProxySession', () => {
     const kc = path.join(dir, 'user-config');
     await fs.writeFile(kc, 'users:\n- name: u\n  user:\n    exec:\n      command: aws-acct-123456789-login\n');
     const bin = await fakeKubectl('#!/bin/sh\necho "getting credentials: aws-acct-123456789-login blew up" >&2\nexit 3\n');
-    const err = await startProxySession(target, bin, { KUBECONFIG: kc }).then(() => undefined, (e: Error) => e);
+    const err = await startProxySession(target, bin, { KUBECONFIG: kc }, kubercPath()).then(() => undefined, (e: Error) => e);
     expect(err!.message).toContain('blew up');
     expect(err!.message).not.toContain('acct-123456789');
   });

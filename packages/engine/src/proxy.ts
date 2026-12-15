@@ -157,23 +157,27 @@ export async function helperLiterals(env: NodeJS.ProcessEnv): Promise<string[]> 
 }
 
 /**
- * @param kubercPath the app-managed kuberc. Layer A is the kubectl invocation that actually runs
- *   credential plugins, so it is the one that most needs the managed policy; it travels in argv
- *   because KUBERC in the environment and `--kuberc` are mutually exclusive (see childenv.ts).
+ * @param kubercPath the app-managed kuberc. REQUIRED, and deliberately not optional: layer A is
+ *   the kubectl invocation that actually runs credential plugins, so it is the one that most
+ *   needs the managed policy, and an optional parameter let a call site run it with none and
+ *   fall back to discovering the user's own `~/.kube/kuberc`. It travels in argv because KUBERC
+ *   in the environment and `--kuberc` are mutually exclusive (see childenv.ts).
  */
 export async function startProxySession(
   target: Target,
   binary: Binary,
   env: NodeJS.ProcessEnv,
-  kubercPath?: string,
+  kubercPath: string,
 ): Promise<ProxySession> {
   const literals = await helperLiterals(env);
   // Layer A. `--reject-paths=` (empty) is a deliberate relaxation of kubectl proxy's default
   // reject list (which blocks exec/attach/portforward style paths) so that streaming verbs can
   // work in milestone 4 (see the milestone-1 plan, Task 7). It is safe only because the listener
   // is loopback and is fronted by layer B, which is the only thing that ever connects to it.
-  const args = ['proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0', '--reject-paths='];
-  if (kubercPath !== undefined) args.push(...kubercArgs(kubercPath));
+  const args = [
+    'proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0', '--reject-paths=',
+    ...kubercArgs(kubercPath),
+  ];
   const child = spawn(binary.path, args, {
     env, stdio: ['ignore', 'pipe', 'pipe'],
   });

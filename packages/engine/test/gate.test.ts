@@ -729,9 +729,45 @@ describe('touchesSecrets', () => {
   it('marks a resource that comes from a file or kustomization nobody read', () => {
     expect(stdout(['get', '-f', 'secret.yaml', '-o', 'yaml'])).toBe(true);
     expect(stdout(['get', '--filename=secret.yaml'])).toBe(true);
+    // `apply -f secret.yaml -o yaml` really does echo the Secret's data, and -f is the only signal.
     expect(stdout(['apply', '-f', 'secret.yaml'])).toBe(true);
-    expect(stdout(['diff', '-f', 'secret.yaml'])).toBe(true);
+    expect(stdout(['apply', '-k', './overlay'])).toBe(true);
     expect(stdout(['describe', '-k', './overlay'])).toBe(true);
+  });
+
+  it('exempts diff, and only diff, from the file rule: redactDiff owns that hazard', () => {
+    // -f/-k is the ONLY way to invoke diff, so this rule withheld 100% of diff output and left
+    // redactDiff — which withholds a Secret section by its header and content — unreachable.
+    expect(touches(['diff', '-f', 'secret.yaml'])).toEqual({ stdout: false, stderr: false });
+    expect(touches(['diff', '-k', './overlay'])).toEqual({ stdout: false, stderr: false });
+    // Every other rule still applies to diff.
+    expect(stdout(['diff', '-f', 'x.yaml', '-o', 'jsonpath={.data}'])).toBe(true);
+    expect(stdout(['diff', '-f', 'x.yaml', '--template={{.x}}'])).toBe(true);
+    expect(stdout(['diff', 'secret', '-f', 'x.yaml'])).toBe(true);
+    expect(stderr(['diff', '-f', 'x.yaml', '--v=8'])).toBe(true);
+  });
+
+  it('marks `create token`, which writes a raw service-account JWT to stdout', () => {
+    expect(stdout(['create', 'token', 'builder'])).toBe(true);
+    expect(stdout(['create', 'token', 'builder', '--duration=1h'])).toBe(true);
+    expect(stdout(['create', '-n', 'prod', 'token', 'builder'])).toBe(true);
+    // A subcommand a flag of unknown arity hides cannot be shown not to be that one.
+    expect(stdout(['create', '--unknown-flag', 'token', 'builder'])).toBe(true);
+    // The other create subcommands print "x created".
+    expect(touches(['create', 'deployment', 'web', '--image=nginx'])).toEqual({ stdout: false, stderr: false });
+    expect(touches(['create', 'namespace', 'prod'])).toEqual({ stdout: false, stderr: false });
+  });
+
+  it('marks `run -i`, which attaches: kubectl defaults --attach to true with --stdin', () => {
+    for (const argv of [
+      ['run', 'tmp', '--image=busybox', '-i'], ['run', '-i', 'tmp', '--image=busybox'],
+      ['run', 'tmp', '--image=busybox', '--stdin'], ['run', 'tmp', '--image=busybox', '-it'],
+      ['run', 'tmp', '--image=busybox', '--attach'], ['run', 'tmp', '--image=busybox', '--attach=false'],
+    ]) expect([argv.join(' '), touches(argv)]).toEqual([argv.join(' '), { stdout: true, stderr: true }]);
+    // A plain run prints "pod/tmp created".
+    expect(touches(['run', 'tmp', '--image=busybox'])).toEqual({ stdout: false, stderr: false });
+    // After `--` the words belong to the container's program, where `-i` is its own flag.
+    expect(touches(['run', 'tmp', '--image=busybox', '--', 'sh', '-i'])).toEqual({ stdout: false, stderr: false });
   });
 
   it('marks a --raw path that is not one of the endpoints known to carry no object data', () => {
