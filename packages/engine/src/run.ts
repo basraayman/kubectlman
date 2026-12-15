@@ -135,8 +135,30 @@ export type Receipt = {
  * which is the opposite of the property this function is for.
  */
 export function storable(r: Receipt): Omit<Receipt, 'display'> {
-  const { display: _display, ...rest } = r;
-  return { ...rest, command: storableCommand(rest.command, rest.argv), argv: redactArgv(rest.argv) };
+  // An ALLOWLIST, field by field. A spread here would store any field added to `Receipt` (or
+  // smuggled onto an object at runtime) by default. Written out, a new `Receipt` field is a
+  // compile error in this return type until someone decides whether it may be stored, and an
+  // unknown runtime field is simply not copied.
+  return {
+    command: storableCommand(r.command, r.argv),
+    argv: redactArgv(r.argv),
+    binary: r.binary,
+    provenance: r.provenance,
+    target: r.target,
+    path: r.path,
+    pathSource: r.pathSource,
+    env: r.env,
+    ...(r.pid !== undefined && { pid: r.pid }),
+    exitCode: r.exitCode,
+    signal: r.signal,
+    timedOut: r.timedOut,
+    truncated: r.truncated,
+    durationMs: r.durationMs,
+    stdout: r.stdout,
+    stderr: r.stderr,
+    redaction: r.redaction,
+    calls: r.calls,
+  };
 }
 
 /**

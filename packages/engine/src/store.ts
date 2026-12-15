@@ -56,20 +56,64 @@ export async function appendRun(dir: string, r: Receipt, now: Date = new Date())
   await ensureDir(dir);
   const id = `${String(now.getTime()).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
   const stored: StoredRun = { id, at: now.toISOString(), ...storable(r) };
-  const file = path.join(dir, `${id}.json`);
-  const tmp = `${file}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(stored), { mode: 0o600 });
-  await fs.rename(tmp, file);
+  const summary: RunSummary = {
+    id, at: stored.at, command: stored.command, targetId: stored.target.id, exitCode: stored.exitCode,
+    timedOut: stored.timedOut, durationMs: stored.durationMs, callCount: stored.calls.length,
+  };
+  // Sidecar first, run second: a run file with no sidecar is a run still listed (see listRuns),
+  // while a sidecar with no run would be a ghost.
+  await writeAtomic(path.join(dir, `${id}.summary`), JSON.stringify(summary));
+  await writeAtomic(path.join(dir, `${id}.json`), JSON.stringify(stored));
   await prune(dir);
   return id;
 }
 
-async function prune(dir: string): Promise<void> {
-  const ids = (await fs.readdir(dir)).filter((f) => f.endsWith('.json') && ID.test(f.slice(0, -5))).sort();
-  for (const f of ids.slice(0, Math.max(0, ids.length - MAX_KEEP))) {
-    await fs.rm(path.join(dir, f), { force: true });
+/** Write via a temp file; whatever goes wrong, no temp file (which holds output) is left behind. */
+async function writeAtomic(file: string, data: string): Promise<void> {
+  const tmp = `${file}.${randomBytes(3).toString('hex')}.tmp`;
+  try {
+    await fs.writeFile(tmp, data, { mode: 0o600 });
+    await fs.rename(tmp, file);
+  } catch (e) {
+    await fs.rm(tmp, { force: true }).catch(() => undefined);
+    throw e;
   }
 }
+
+/** A temp file older than this belongs to a write that died with the process. */
+const STALE_TMP_MS = 60_000;
+
+async function prune(dir: string): Promise<void> {
+  const names = await fs.readdir(dir);
+  const ids = names.filter((f) => f.endsWith('.json') && ID.test(f.slice(0, -5))).map((f) => f.slice(0, -5)).sort();
+  for (const id of ids.slice(0, Math.max(0, ids.length - MAX_KEEP))) {
+    await fs.rm(path.join(dir, `${id}.json`), { force: true });
+    await fs.rm(path.join(dir, `${id}.summary`), { force: true });
+  }
+  // Sidecars whose run is gone (a crash between the two deletes, or a hand-removed file).
+  const have = new Set(ids.slice(Math.max(0, ids.length - MAX_KEEP)));
+  for (const f of names) {
+    if (f.endsWith('.summary') && ID.test(f.slice(0, -8)) && !have.has(f.slice(0, -8))) {
+      await fs.rm(path.join(dir, f), { force: true });
+    }
+  }
+  // Stale temp files from a crashed write. A fresh one may belong to a write in flight.
+  for (const f of names) {
+    if (!f.endsWith('.tmp')) continue;
+    const st = await fs.stat(path.join(dir, f)).catch(() => undefined);
+    if (st !== undefined && Date.now() - st.mtimeMs > STALE_TMP_MS) {
+      await fs.rm(path.join(dir, f), { force: true });
+    }
+  }
+}
+
+const isSummary = (v: unknown, id: string): v is RunSummary => {
+  const s = v as Record<string, unknown> | null;
+  return typeof s === 'object' && s !== null && s.id === id && typeof s.at === 'string'
+    && typeof s.command === 'string' && typeof s.targetId === 'string' && typeof s.timedOut === 'boolean'
+    && typeof s.durationMs === 'number' && typeof s.callCount === 'number'
+    && (s.exitCode === null || typeof s.exitCode === 'number');
+};
 
 export async function listRuns(dir: string, limit: number): Promise<RunSummary[]> {
   const n = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 0), MAX_LIST) : DEFAULT_LIST;
@@ -87,6 +131,18 @@ export async function listRuns(dir: string, limit: number): Promise<RunSummary[]
   for (const id of ids) {
     if (out.length >= n) break;
     try {
+      // The sidecar is a few hundred bytes; the run itself can be megabytes, so it is read only
+      // when the sidecar is missing or unusable, and the run still appears.
+      let summary: unknown;
+      try {
+        summary = JSON.parse(await fs.readFile(path.join(dir, `${id}.summary`), 'utf8'));
+      } catch {
+        summary = undefined;
+      }
+      if (isSummary(summary, id)) {
+        out.push(summary);
+        continue;
+      }
       const r = await readRun(dir, id);
       out.push({
         id, at: r.at, command: r.command, targetId: r.target.id, exitCode: r.exitCode,

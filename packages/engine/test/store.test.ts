@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { issueToken } from '../src/auth.js';
 import { historyDir } from '../src/paths.js';
 import type { Receipt } from '../src/run.js';
@@ -110,10 +110,50 @@ describe('run history store', () => {
     }
     const files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
     expect(files).toHaveLength(MAX_KEEP);
+    expect((await fs.readdir(dir)).filter((f) => f.endsWith('.summary'))).toHaveLength(MAX_KEEP);
     const names = files.sort();
     expect(names[0]!.startsWith(String(1_700_000_000_000 + 3))).toBe(true); // oldest three gone
     expect(await fs.readdir(dir)).toContain('.gitignore');
   }, 30_000);
+
+  it('does not store a field it was not told about', async () => {
+    const dir = path.join(tmp, 'runs');
+    const id = await appendRun(dir, { ...receipt(), futureField: DIRTY } as unknown as Receipt);
+    expect(await fs.readFile(path.join(dir, `${id}.json`), 'utf8')).not.toContain(DIRTY);
+  });
+
+  it('lists from sidecars without reading the run, and still lists a run whose sidecar is missing or corrupt', async () => {
+    const dir = path.join(tmp, 'runs');
+    const a = await appendRun(dir, receipt({ command: 'kubectl get a' }), new Date(1_700_000_000_001));
+    const b = await appendRun(dir, receipt({ command: 'kubectl get b' }), new Date(1_700_000_000_002));
+    const c = await appendRun(dir, receipt({ command: 'kubectl get c' }), new Date(1_700_000_000_003));
+    // Prove the list does not need the run file: corrupt a's body, keep its sidecar.
+    await fs.writeFile(path.join(dir, `${a}.json`), 'not json');
+    await fs.rm(path.join(dir, `${b}.summary`));
+    await fs.writeFile(path.join(dir, `${c}.summary`), '{"id":');
+    const list = await listRuns(dir, 10);
+    expect(list.map((r) => r.command)).toEqual(['kubectl get c', 'kubectl get b', 'kubectl get a']);
+  });
+
+  it('removes the temp file of a failed write and sweeps stale ones, sidecars go with their run', async () => {
+    const dir = path.join(tmp, 'runs');
+    await appendRun(dir, receipt(), new Date(1_700_000_000_000));
+    // A write whose rename fails leaves no .tmp behind.
+    const spy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('disk full'));
+    await expect(appendRun(dir, receipt(), new Date(1_700_000_000_001))).rejects.toThrow('disk full');
+    spy.mockRestore();
+    expect((await fs.readdir(dir)).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    const stale = path.join(dir, '1700000000009-bbbbbbbb.json.abc123.tmp');
+    const fresh = path.join(dir, '1700000000009-bbbbbbbb.summary.def456.tmp');
+    await fs.writeFile(stale, DIRTY);
+    await fs.writeFile(fresh, DIRTY);
+    const old = new Date(Date.now() - 10 * 60_000);
+    await fs.utimes(stale, old, old);
+    await appendRun(dir, receipt(), new Date(1_700_000_000_002));
+    const names = await fs.readdir(dir);
+    expect(names).not.toContain(path.basename(stale));
+    expect(names).toContain(path.basename(fresh)); // may be a write in flight
+  });
 
   it('refuses an id that names a path', async () => {
     await expect(readRun(tmp, '../token')).rejects.toThrow();
