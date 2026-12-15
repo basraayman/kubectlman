@@ -5,6 +5,8 @@ import { bearerMatches, isAllowedHost } from './auth.js';
 export interface ServiceOptions {
   tokenPath: string;
   bindHost: '127.0.0.1';
+  /** Port to listen on; 0 or omitted lets the OS choose. */
+  port?: number;
 }
 
 export function createService(opts: ServiceOptions): FastifyInstance {
@@ -29,4 +31,23 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
   app.get('/healthz', async () => ({ ok: true }));
   return app;
+}
+
+export async function start(opts: ServiceOptions): Promise<{
+  /** The address the socket actually bound, as reported by the OS. */
+  address: string;
+  port: number;
+  url: string;
+  close(): Promise<void>;
+}> {
+  const app = createService(opts);
+  await app.listen({ host: opts.bindHost, port: opts.port ?? 0 });
+  const addr = app.server.address();
+  if (addr === null || typeof addr !== 'object') throw new Error('service is not listening on a TCP port');
+  return {
+    address: addr.address,
+    port: addr.port,
+    url: `http://${opts.bindHost}:${addr.port}`,
+    close: () => app.close(),
+  };
 }

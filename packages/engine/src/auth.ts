@@ -7,9 +7,10 @@ import path from 'node:path';
  * launch replaces any previous token. The caller needs the value itself:
  * later it is also used as an HMAC key for command-approval tokens.
  *
- * The old file is removed first and the new one is created with `wx`
- * (O_CREAT|O_EXCL), which refuses to follow a symlink planted at the path in
- * the gap between the two steps, so the write can never clobber its target.
+ * The old file is removed first (which also removes a pre-existing symlink,
+ * so `wx` then creates an ordinary file). `wx` (O_CREAT|O_EXCL) additionally
+ * refuses to follow a symlink planted in the window between the `rm` and the
+ * open; that race is not deterministically testable.
  */
 export async function issueToken(tokenPath: string): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');

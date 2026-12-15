@@ -3,7 +3,6 @@
     "target": "ES2023",
     "lib": ["ES2023"],
     "module": "node20",
-    
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "esModuleInterop": true,

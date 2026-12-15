@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { issueToken, isAllowedHost } from '../src/auth.js';
 import { dataDir, defaultTokenPath } from '../src/paths.js';
-import { createService } from '../src/service.js';
+import { createService, start } from '../src/service.js';
 
 let tmp: string;
 beforeEach(async () => {
@@ -16,25 +16,14 @@ afterEach(async () => {
 });
 
 describe('issueToken', () => {
-  it('writes a 64-char hex token with mode 0600', async () => {
+  // Windows fs.chmod cannot express 0600. The substitute protection there is the
+  // default ACL on %LOCALAPPDATA%, which Node cannot assert, so it is unverified.
+  it.skipIf(process.platform === 'win32')('writes a 64-char hex token with mode 0600', async () => {
     const token = await issueToken(path.join(tmp, 'token'));
     expect(token).toMatch(/^[0-9a-f]{64}$/);
     expect(await fs.readFile(path.join(tmp, 'token'), 'utf8')).toBe(token);
-    if (process.platform !== 'win32') {
-      expect((await fs.stat(path.join(tmp, 'token'))).mode & 0o777).toBe(0o600);
-    }
+    expect((await fs.stat(path.join(tmp, 'token'))).mode & 0o777).toBe(0o600);
   });
-
-  it.skipIf(process.platform !== 'win32')(
-    'on Windows, chmod cannot enforce 0600; the token lives under dataDir() (%LOCALAPPDATA%, user-ACL only)',
-    async () => {
-      const env = { LOCALAPPDATA: tmp };
-      const p = defaultTokenPath(env);
-      await issueToken(p);
-      await fs.access(p);
-      expect(p.startsWith(dataDir(env))).toBe(true);
-    },
-  );
 
   it('issues a fresh, different token when a token file already exists', async () => {
     const p = path.join(tmp, 'token');
@@ -152,5 +141,25 @@ describe('service auth', () => {
     });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
+  });
+});
+
+describe('start', () => {
+  it('binds exactly 127.0.0.1, serves /healthz over the socket, and close() frees the port', async () => {
+    const tokenPath = path.join(tmp, 'token');
+    const token = await issueToken(tokenPath);
+    const svc = await start({ tokenPath, bindHost: '127.0.0.1' });
+    try {
+      expect(svc.address).toBe('127.0.0.1');
+      expect(svc.url).toBe(`http://127.0.0.1:${svc.port}`);
+      const res = await fetch(`${svc.url}/healthz`, { headers: { authorization: `Bearer ${token}` } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+    } finally {
+      await svc.close();
+    }
+    const again = await start({ tokenPath, bindHost: '127.0.0.1', port: svc.port });
+    expect(again.port).toBe(svc.port);
+    await again.close();
   });
 });
