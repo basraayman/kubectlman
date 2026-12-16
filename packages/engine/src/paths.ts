@@ -1,5 +1,37 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * Where the served page's files are, for a module sitting at `moduleUrl`.
+ *
+ * Two layouts have to work and they differ by exactly one directory level:
+ *
+ * - `npm start` runs `src/service.ts`, whose page is one level up at `packages/engine/public/`.
+ * - `node dist/main.js` runs `dist/service.js`, and the build copies the page in beside it, so
+ *   there the page is at `dist/public/`.
+ *
+ * The NEARER candidate wins. That ordering is the point and not an accident: if `../public/` were
+ * tried first, a built tree sitting in a checkout would serve whatever the working copy's
+ * `public/` currently holds, so `node dist/main.js` would not be reproducible from its own
+ * directory — which is the one property building it was for. Preferring `./public/` means a
+ * shipped `dist/` serves the page it was built with, and a source tree (which has no
+ * `src/public/`) falls through to the only one it has.
+ *
+ * `exists` is a parameter so both branches are testable without a built tree on disk; nothing in
+ * the product passes it.
+ */
+export function resolvePublicDir(
+  moduleUrl: string,
+  exists: (dir: string) => boolean = (dir) => fs.existsSync(dir),
+): string {
+  const here = path.dirname(fileURLToPath(moduleUrl));
+  const candidates = [path.join(here, 'public'), path.join(here, '..', 'public')];
+  // Neither present is a broken install. Name the repository layout in the ENOENT that follows,
+  // since that is the one a reader can go and look at.
+  return candidates.find(exists) ?? candidates[1]!;
+}
 
 /**
  * Whether a path names one file wherever it is read from — what `path.isAbsolute` means on POSIX

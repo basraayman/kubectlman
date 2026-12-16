@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
@@ -9,6 +9,7 @@ import { freeze } from '../src/command.js';
 import { approvalToken, checkApproval } from '../src/gate.js';
 import { pluginReport } from '../src/grants.js';
 import { readTargets } from '../src/kubeconfig.js';
+import { resolvePublicDir } from '../src/paths.js';
 import { createService, type BinariesReport, type ViewDeps } from '../src/service.js';
 
 const fixture = (name: string) =>
@@ -319,6 +320,55 @@ describe('the served page', () => {
     // Command output is inserted as text. Nothing in the page assigns markup.
     expect(js.body).not.toContain('.innerHTML');
     expect(js.body).not.toContain('insertAdjacentHTML(');
+  });
+});
+
+/**
+ * Where the page is read from, for both layouts the service runs in. The tests above exercise the
+ * source layout only — they import `src/service.ts` — and that is exactly the hole: `dist/` sits
+ * inside `packages/engine/`, so a resolution of `../public/` finds the SOURCE tree's page from the
+ * built tree and serves it. Every page test here, and the service's own behaviour, would look
+ * right while `dist/` was borrowing the repository around it rather than carrying the page.
+ *
+ * So the ordering is pinned here, with `exists` injected, and the built tree is checked for real
+ * by `scripts/smoke-built-service.mjs`.
+ */
+describe('resolvePublicDir', () => {
+  // Everything goes through path.resolve, which is what pathToFileURL does to its argument, so the
+  // expectations are spelled for the host platform rather than for POSIX. A `\repo\...` literal
+  // compared against a round trip through a file: URL is the shape that failed the Windows leg
+  // sixteen times last session.
+  const pkg = path.resolve(path.sep, 'repo', 'packages', 'engine');
+  const moduleIn = (dir: string) => pathToFileURL(path.join(dir, 'service.js')).href;
+
+  it('reads the page from beside the module when a built tree has one, not from the tree above', () => {
+    const dist = path.join(pkg, 'dist');
+    const got = resolvePublicDir(moduleIn(dist), (d) => d === path.join(dist, 'public'));
+    expect(got).toBe(path.join(dist, 'public'));
+  });
+
+  it('prefers the nearer page even when BOTH exist, which is a checkout containing a build', () => {
+    const got = resolvePublicDir(moduleIn(path.join(pkg, 'dist')), () => true);
+    expect(got).toBe(path.join(pkg, 'dist', 'public'));
+  });
+
+  it('falls through to the tree above for a source tree, which has no src/public', () => {
+    const got = resolvePublicDir(moduleIn(path.join(pkg, 'src')), (d) => d === path.join(pkg, 'public'));
+    expect(got).toBe(path.join(pkg, 'public'));
+  });
+
+  it('names the repository layout when neither exists, so the ENOENT points somewhere real', () => {
+    expect(resolvePublicDir(moduleIn(path.join(pkg, 'dist')), () => false))
+      .toBe(path.join(pkg, 'public'));
+  });
+
+  it('is what the running service actually reads, and that directory holds every page file', async () => {
+    const dir = resolvePublicDir(pathToFileURL(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'service.ts'),
+    ).href);
+    for (const file of ['index.html', 'bootstrap.html', 'app.css', 'app.js']) {
+      await expect(fs.readFile(path.join(dir, file), 'utf8')).resolves.toContain('');
+    }
   });
 });
 

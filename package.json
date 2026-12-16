@@ -9,6 +9,9 @@
     "node": ">=22"
   },
   "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "serve": "npm run serve --workspace @kubectlman/engine",
+    "smoke": "node scripts/smoke-built-service.mjs",
     "start": "npm start --workspace @kubectlman/engine",
     "test": "vitest run",
     "typecheck": "npm run typecheck --workspaces --if-present"

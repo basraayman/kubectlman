@@ -20,6 +20,15 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      # The Electron binary is ~100 MB a platform and nothing in CI opens a window. The npm
+      # package still installs, so `packages/app` typechecks against the real electron types.
       - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: npm run typecheck
       - run: npm test
+      # The tests import `src/*.ts` through vitest, so they pass whether or not the engine can be
+      # emitted and whether or not the emitted tree carries the page. These two steps are the only
+      # thing standing behind "the built output is what ships".
+      - run: npm run build
+      - run: npm run smoke

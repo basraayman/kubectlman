@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
+  "main": "dist/main.js",
   "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-public.mjs",
+    "serve": "node dist/main.js",
     "start": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./loader.mjs src/main.ts",
     "flags:generate": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./loader.mjs scripts/generate-flag-table.ts",
     "test": "vitest run --root ../.. packages/engine",

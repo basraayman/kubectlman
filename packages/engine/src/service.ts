@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
@@ -14,6 +13,7 @@ import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
+import { resolvePublicDir } from './paths.js';
 import { RefusedError, runCommand, type Receipt } from './run.js';
 import { appendRun, DEFAULT_LIST, listRuns, readRun } from './store.js';
 
@@ -162,7 +162,7 @@ const PAGE: ReadonlyMap<string, { file: string; type: string }> = new Map([
   ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
 ]);
 
-const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
+const publicDir = resolvePublicDir(import.meta.url);
 const pageFile = (name: string): string => fs.readFileSync(path.join(publicDir, name), 'utf8');
 
 /**
