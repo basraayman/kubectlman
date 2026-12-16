@@ -151,11 +151,15 @@ so the two cannot disagree, plus two that only make sense once there is an archi
 Nothing is in `asarUnpack`, deliberately: an unpacked file sits outside the archive and is not
 covered by the integrity check, so keeping the engine inside is what makes that fuse mean anything.
 
-**Asar integrity is left unset on Linux.** Electron implements it on macOS (hashes in `Info.plist`)
-and Windows (hashes in the executable's resources) and not on Linux, and electron-builder writes
-the hashes for exactly those two. Enabling it there would point a fuse at data nobody wrote, on the
-one platform whose artifacts nobody can launch. So **the Linux builds carry one fewer fuse than the
-other two**, and that is the reason.
+**Asar integrity is not touched on Linux.** Electron implements it on macOS (hashes in
+`Info.plist`) and Windows (hashes in the executable's resources) and not on Linux, and
+electron-builder writes the hashes for exactly those two. Enabling it there would point a fuse at
+data nobody wrote, on the one platform whose artifacts nobody can launch. So **the Linux builds
+carry one fewer fuse than the other two**, and that is the reason.
+
+"Not touched" is not the same as INHERIT, which is worth a line because getting it wrong failed a
+build: a stock Electron binary ships that fuse already DISABLE, so on Linux it stays DISABLE and
+the only thing worth asserting is that nobody turned it on.
 
 `npm run package:inspect` reads the fuses back out of a built artifact, which is the only way to
 know they took.

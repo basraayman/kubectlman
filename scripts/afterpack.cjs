@@ -93,7 +93,8 @@ module.exports = async function afterPack(context) {
   await flipFuses(binary, config);
   await show('after');
   if (!asarIntegrity) {
-    console.log('    EnableEmbeddedAsarIntegrityValidation left INHERIT: Electron does not'
-      + ' implement it on this platform.');
+    console.log('    EnableEmbeddedAsarIntegrityValidation not touched: Electron does not'
+      + ' implement it on this platform. It keeps whatever the stock binary shipped, which is'
+      + ' DISABLE rather than INHERIT.');
   }
 };

@@ -284,7 +284,16 @@ module.exports = {
       { target: 'deb', arch: ['x64'] },
       { target: 'rpm', arch: ['x64'] },
     ],
-    desktop: { entry: { Keywords: 'kubernetes;kubectl;k8s;cluster;' } },
+    /*
+      `StartupWMClass` is what a Linux desktop matches a running window against to decide which
+      launcher icon it belongs to. Electron sets WM_CLASS from `app.getName()`, which main.ts sets
+      to `kubectlman`, so naming it here is what stops the window appearing under a generic icon
+      instead of this one. Nobody here can check that, which is the reason to set it rather than
+      rely on a default matching.
+    */
+    desktop: {
+      entry: { Keywords: 'kubernetes;kubectl;k8s;cluster;', StartupWMClass: 'kubectlman' },
+    },
   },
 
   // kubectl is the one thing this app cannot work without, and it does not install one.

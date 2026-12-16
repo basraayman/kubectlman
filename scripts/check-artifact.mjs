@@ -138,11 +138,25 @@ for (const asar of bundles()) {
     [FuseV1Options.EnableNodeCliInspectArguments]: FuseState.DISABLE,
     [FuseV1Options.GrantFileProtocolExtraPrivileges]: FuseState.DISABLE,
     [FuseV1Options.OnlyLoadAppFromAsar]: FuseState.ENABLE,
-    // Electron implements embedded asar integrity on macOS and Windows only; afterpack.cjs leaves
-    // it INHERIT on Linux rather than pointing a fuse at hashes nobody wrote.
-    [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]:
-      isLinux ? FuseState.INHERIT : FuseState.ENABLE,
   };
+  /*
+    Electron implements embedded asar integrity on macOS and Windows only, so afterpack.cjs sets it
+    there and does not touch it on Linux. "Does not touch it" is NOT the same as INHERIT: a stock
+    Electron binary ships that fuse already DISABLE, which is what this check asserted wrongly and
+    what the Linux leg of run 49775601213 failed on. What matters on Linux is only that nobody
+    turned it ON, pointing a fuse at integrity hashes that electron-builder never wrote.
+  */
+  const integrity = FuseV1Options.EnableEmbeddedAsarIntegrityValidation;
+  if (isLinux) {
+    if (wire[integrity] === FuseState.ENABLE) {
+      fail('fuse EnableEmbeddedAsarIntegrityValidation is ENABLE on Linux, where Electron does not'
+        + ' implement it and no integrity hashes exist: this app would refuse to start');
+    } else {
+      ok('fuses: EnableEmbeddedAsarIntegrityValidation is not enabled on Linux');
+    }
+  } else {
+    want[integrity] = FuseState.ENABLE;
+  }
   const names = Object.fromEntries(
     Object.entries(FuseV1Options).filter(([, v]) => typeof v === 'number').map(([k, v]) => [v, k]),
   );
