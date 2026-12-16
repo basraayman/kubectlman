@@ -1,6 +1,6 @@
 # Working on kubectlman
 
-## The doc set is five files. Do not add a sixth.
+## Four markdown files, plus the two legal ones. Do not add another.
 
 ```
 README.md         what the software is, how to install it, how to use it, what is broken
