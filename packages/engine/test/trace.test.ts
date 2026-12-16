@@ -263,8 +263,12 @@ describe('fix round 1', () => {
     const t0 = performance.now();
     rt('{'.repeat(MAX_TEXT_BYTES - 1));
     rt('["a",'.repeat(200_000));
-    expect(performance.now() - t0).toBeLessThan(6000);
-  });
+    // A ceiling, not a budget: what this separates is cheap from catastrophic, and the two are
+    // orders of magnitude apart. Measured on CI 2026-12-16: linux 1225 ms, macos 1540 ms,
+    // windows 2573 ms. The old 6000 could never fire anyway -- vitest's default 5 s timeout is
+    // outside it -- so the explicit timeout below is what makes the assertion reachable at all.
+    expect(performance.now() - t0).toBeLessThan(20_000);
+  }, 30_000);
 });
 
 describe('withheld reason', () => {
@@ -278,6 +282,26 @@ describe('withheld reason', () => {
     expect(rt('Error from server: boom').withheld).toBeUndefined();
     expect(rt(stringify(secretObj())).withheld).toBeUndefined();
   });
+  /*
+   * This is a CORRECTNESS test -- a realistic 2.26 MB pod list must be scanned and returned, not
+   * withheld -- and it is slow because the scan is slow. The timeout is stated rather than
+   * inherited because vitest's default of 5 s was never a decision, and on the first CI run it was
+   * not even a safe one. Measured, for the whole test (fixture included), on 2026-12-16:
+   *
+   *     ubuntu-24.04   2532 ms        macos-15   3822 ms        windows-2025   6861 ms
+   *
+   * macOS was already inside 1.2 s of the default; Windows, at 1.8x macOS and 2.7x Linux, simply
+   * spent what was left. Shrinking the fixture does not help: on a developer laptop the
+   * `yaml.stringify` that builds it is 221 ms of ~1010 ms, and of the ~790 ms scan about 513 ms is
+   * `yaml`'s own `parseAllDocuments` -- the parse that §2 of the decision record requires, because
+   * `parse(…, {logLevel:'silent'})` returns partial data INCLUDING SECRETS on a malformed
+   * document. The cost is the price of that ruling.
+   *
+   * The number below is therefore a ceiling on a known cost, not a budget this test defends. The
+   * cost itself is §2's local-DoS note, now quantified: ~2.3 MB of synchronous single-threaded
+   * work takes 2.5-6.9 s on CI-class hardware, so the 4 MiB cap admits something like 4.5-12 s
+   * during which the service answers nothing.
+   */
   it('scans a multi-megabyte, realistic document under the cap rather than withholding it', () => {
     const pod = (i: number) => ({ apiVersion: 'v1', kind: 'Pod', metadata: { name: 'p' + i, namespace: 'd' }, spec: { containers: [{ name: 'c', image: 'nginx:1' }] }, status: { phase: 'Running' } });
     const t = stringify({ apiVersion: 'v1', kind: 'List', items: Array.from({ length: 12000 }, (_, i) => pod(i)) });
@@ -286,7 +310,7 @@ describe('withheld reason', () => {
     const r = rt(t);
     expect(r.withheld).toBeUndefined();
     expect(r.text).toBe(t);
-  });
+  }, 30_000);
 });
 
 describe('fix round 3', () => {
@@ -353,9 +377,20 @@ describe('fix round 4', () => {
     const t = stringify({ kind: 'ConfigMap', data });
     const t0 = performance.now();
     const r = rt(t);
-    expect(performance.now() - t0).toBeLessThan(5000);
+    /*
+     * A ceiling on the LINEAR path, widened from 5000 after it failed on ubuntu-24.04 at 5950 ms
+     * on code that had taken 1956 ms on the same runner image an hour earlier (runs 49750258869
+     * and 49748314346) -- a 3x spread on a shared runner, with nothing between the two but
+     * scheduling. 5000 was never a measurement: the quadratic path this guards against is
+     * 26,379 ms at 80k keys and 157,799 ms at 160k (§2 of the decision record), so at 100k it is
+     * somewhere above 40 s. 20_000 still separates the two with margin to spare, and no longer
+     * reports a slow runner as a reintroduced quadratic.
+     *
+     * Measured on CI 2026-12-16: linux 1956 ms (and 5950 ms), macos 3425 ms, windows 3172 ms.
+     */
+    expect(performance.now() - t0).toBeLessThan(20_000);
     expect(r.withheld).toBeUndefined();
-  });
+  }, 30_000);
   it('withholds a malformed document that shows document keys, but scrubs prose with colons', () => {
     expect(rt('kind: Secret\n\tpassword: hunter2\ndata: {').text).not.toContain('hunter2');
     expect(rt('kind: Secret\npassword: hunter2\n\tdummy: x').withheld).toBe('unscannable');
