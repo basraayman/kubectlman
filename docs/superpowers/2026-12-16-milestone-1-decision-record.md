@@ -1,0 +1,205 @@
+# kubectlman milestone 1 — decision record
+
+**What this is.** An abstract of work that git history describes only partly. The commits say what
+changed; this says *why*, what was measured to decide it, and what was deliberately left undone.
+Written when milestone 1 merged, from a 2,445-line execution ledger that was scratch and is not
+committed.
+
+**The diff.** `bcf4480..668b9fe` — 53 commits, merged as `668b9fe`. 714 tests across 16 files.
+`git log --no-merges bcf4480..668b9fe` lists the work; `git show 668b9fe` carries the summary.
+
+- Design (the authority): [`specs/2026-12-15-kubectlman-design.md`](specs/2026-12-15-kubectlman-design.md)
+- Adversarial review of that design: [`specs/2026-12-15-design-review-findings.md`](specs/2026-12-15-design-review-findings.md)
+- Plan: [`plans/2026-12-15-kubectlman-milestone-1.md`](plans/2026-12-15-kubectlman-milestone-1.md)
+
+---
+
+## 1. What the commits already tell you
+
+Commit subjects are accurate and specific. A `feat(engine)` is original work; a `fix(engine)`
+following it is almost always a review finding closed in a fix round. The sequence
+`feat → fix → fix` around the gate and the redaction layer is review history, not churn.
+
+Two commits need their context stated, because the subject alone misleads:
+
+- **`revert(engine): drop the explain passthrough, which returned input verbatim`** — the reverted
+  code was a *cosmetic cleanup folded into a fix round with one review seat left*. It added a brand
+  new allowlist path to the redaction layer; a two-line prefix disabled the opaque-token scrub for
+  the rest of the stream. Reverting rather than tightening was the call. The process lesson is the
+  durable part: a cleanup is not free when it lands in the last available review slot.
+- **`fix(engine): keep diff a read; the file rule covers only get and describe`** — this looks like a
+  loosening. It is, and it was contested. `diff` stays classified as a read, which is only safe
+  because the redaction layer owns the hazard. That dependency was later verified live rather than
+  argued: `classify(['diff','-f','secret.yaml'])` is `allow` with `touchesSecrets.stdout === false`,
+  so `redactDiff` really is the layer that holds it and really is reachable.
+
+## 2. The measurements the design rests on
+
+These are empirical facts about kubectl, Node and the toolchain, each established by running
+something rather than reasoning about it. They are the most perishable thing the ledger held: they
+appear nowhere in the code except as behaviour, and a future change that contradicts one will look
+correct right up until it ships. All against **kubectl v1.36.1 on macOS, docker-desktop**.
+
+### kubectl's own surface
+
+| Measured | Result |
+|---|---|
+| Commands in `kubectl --help` | **43** (a naive grep counts 44 — one line is `kubectl` itself) |
+| Commands in `kubectl __complete ""` | **45** — the same 43, plus `help` and `options` |
+| Commands in neither listing | **`alpha`** — cobra hides it from completion too; 33 plausible hidden names were probed and it is the only one |
+| `kubectl alpha --help` | exits **0** with **empty stdout** (its line goes to stderr); `kubectl notacommand --help` exits **1**. Telling a hidden command from a non-command needs the **exit status**, never the output |
+| `KUBECTL_VERBS` size | **47** = 46 root commands + the literal `kubectl` |
+
+### Flags are per-command, not global
+
+`-f` is `--follow` and **boolean** on `logs`; `--filename` and **takes a value** on `apply` and
+seventeen others. Three shorthand letters differ by command: **`-f`, `-p`, `-w`**. `kubectl logs -f web-1`
+reaches the server looking for a pod named `web-1`. `-k, --kustomize=''` takes a value —
+`kubectl diff -k` fails with `flag needs an argument: 'k' in -k`.
+
+**This is why the flag table is generated from the binary and pinned as a version-named fixture.**
+Flat sets keyed by spelling cannot express arity-per-command, so a difference can only ever surface
+as a bug. Three corrections to the hand-written table were found by *using* it, never by reviewing it.
+
+### Transport and credentials
+
+- **client-go sends no `Authorization` header over plain `http://`.** Verified at `-v=9`: with
+  `user: {token: …}` the header is absent, though `config view --raw` confirms the token is loaded.
+  `username`/`password` behave the same. This is why the capture proxy's session secret rides the
+  kubeconfig's **server path**, not the user entry — the obvious placement is not implementable.
+- **`--accept-hosts=^127\.0\.0\.1$` matches the host without its port.** `Host: 127.0.0.1:<port>` → 200,
+  `localhost:<port>` → 403, `evil.example` → 403. Had this been otherwise the whole chain would 403.
+- **Removing `--reject-paths=` restores kubectl's own filter**: pod `exec` → 403, `attach` → 403.
+  `portforward` → 404 from the API server, i.e. **it still gets through** — the documented exception.
+- **`--request-timeout` does not bound the process.** Fired at 1 s against a blackhole address,
+  kubectl kept retrying; the run ended at the **2006 ms SIGKILL**. The kill is the only real bound,
+  and `execFile`'s `timeout` needs `killSignal: 'SIGKILL'` to deliver it.
+- **A minimal child environment is sufficient.** `version --client -o json` returns JSON and
+  `get pods` reaches the network with only HOME, KUBECONFIG, PATH, TMPDIR and USER — and even with
+  no HOME at all.
+
+### The kuberc gate bypass, closed
+
+With `~/.kube/kuberc` aliasing `getn` → `get pods`, kubectl **dispatches the alias without the
+app's managed `--kuberc` flag** and reports `unknown command "getn"` with it. A `defaults` entry
+injected `-o json` into `version --client` without the flag, not with it. The managed flag must be
+spliced **after the dispatched command name**, where nothing can eat it.
+
+### Language and library traps
+
+- `yaml`'s `parse(…, {logLevel:'silent'})` returns **partial data including secrets** on a parse
+  error. `parseDocument`/`parseAllDocuments` plus `doc.errors` is the only safe path.
+- `yaml`'s `uniqueKeys` check is **quadratic, but only on distinct keys**: 20k keys = 1,241 ms,
+  40k = 5,426 ms, 80k = 26,379 ms, 160k = **157,799 ms**, against 556 ms with the check off. A
+  realistic 2.6 MB pod list is 620 ms vs 631 ms — which is why a first measurement on repeated keys
+  showed nothing. The remedy is `uniqueKeys:false` plus an O(n) `Set` per map: **573 ms at 160k**.
+- JavaScript's `toLowerCase()` folds **U+212A (Kelvin sign) to `k`**, so `kindOf` fails closed when
+  more than one key folds to `kind`.
+- In JS regex, `$` matches **before a trailing newline**, and `\d` is **ASCII-only**.
+- `execFile` does **not** forward `detached` to `spawn`.
+- TypeScript 5.9.3 accepts `module: node20`; `node22` does not exist.
+- BSD `sed -E` and `grep -E` do not support `\s` — use `[[:space:]]`.
+
+## 3. Decisions whose reasoning is not in the commit
+
+97 rulings were recorded during execution. These changed what got built and cannot be recovered
+from the diff:
+
+**Tightened beyond the spec.** Four flags added to the spec's denylist (`--kuberc`,
+`--certificate-authority`, `--user`, `--cluster`) after it was found incomplete. `edit` rejected
+rather than confirmed — it hangs on a pipe like an interactive exec. `config view --raw` rejected.
+`run -i`/`--attach` refused outright. `storable()` made an allowlist rather than a denylist. Argv
+redaction placed at **receipt assembly**, not at the storage boundary, so no later caller can bypass
+it. *Each costs over-refusal if wrong.*
+
+**Limits accepted, failing closed.** Whole-stream withholding for operator logs and 32-brace
+streams; the type-coercion duplicate gap; `addCred`'s missing shape floor; a column-0 credential key
+in a document that does not parse as Kubernetes; `logs -fp` over-withholding in one spelling. *Each
+costs corrupted or withheld output rather than a retained credential.*
+
+**Structural.** Run history lives in the OS data directory, never the collection directory, 0700/0600,
+with a `.gitignore` of `*`. The 409 confirmation body keeps the verbatim argv, because the HMAC covers
+exactly those words. `/v1/runs/:id` keeps env and PATH, which are display-only and never stored.
+
+**The Go/Wails implementation was deleted**, recoverable at `173514a`.
+
+## 4. What was deliberately not done
+
+- **`installRelease` and `listReleases` are unreachable from `src`.** There is no route, CLI command
+  or UI affordance for downloading a kubectl. The install record is exercised only by tests. The
+  README no longer claims otherwise.
+- **Exec credential plugins are deny-all** (`managedKuberc(dir, [])`), so EKS and GKE fail at the
+  proxy. Grants are krew-only. This is a milestone 2 design question, not a bug.
+- **The milestone's own open question is structurally unanswerable from this branch.** Each run
+  starts a fresh `kubectl proxy` and stops it in `finally`, so every run pays one credential-helper
+  round and ~300 ms of startup; combined with deny-all, whether the proxy retires the ~94-invocation
+  cost cannot be answered in either direction.
+- **The confirmation dialog meets none of the design's dialog requirements** — effect rather than
+  verb, mandatory interaction delay, focus-steal protection, per-caller rate limit, typed
+  confirmation above a threshold. It was a demo slice pulled forward out of order and is now the
+  shipped UI. It owes those five.
+
+## 5. Gaps carried forward, highest value first
+
+1. **`documentation: true` is the one path in the redaction layer that returns input rather than a
+   marker.** On v1.36.1 it is airtight *only because kubectl's own flag validation holds it shut*:
+   the gate reaches `allow` + `documentation: true` for `explain -f ./secret.yaml`,
+   `explain --raw /api` and `explain -o go-template=…` alike, because the documentation
+   short-circuit runs before the flag rules. **This codebase states at `gate.ts:271` that the gate
+   does not get to rest its answer on another program's error text — and here it does.** Three
+   assertions over `KUBECTL_FLAG_TABLE.commands.explain` close it. Five separate leaks in this
+   project came from exactly this shape. **Fix first.**
+2. **Relative paths that are not file-flag values** resolve against the *service's* working
+   directory: `kubectl cp ./local pod:/remote`, `cluster-info dump --output-directory=./out`, and
+   `kubectl kustomize ./overlay` — the last of which is **allowed without confirmation**. `cp`'s
+   entire purpose is local paths.
+3. **Layer A of the capture proxy has no authentication of its own** and `kubectl proxy` offers no
+   mechanism to give it any. Narrowed (loopback bind, one host pattern, OS-assigned port never
+   written down, one-run lifetime, default exec/attach refusal) and documented, not closed. The real
+   answers are `--unix-socket` or dropping layer A.
+4. **Lifting the credential-plugin deny-all must drop `node_modules/.bin` from the child PATH in the
+   same change**, or a dependency shipping a helper-named shim becomes a credential-helper path.
+5. **The flag table is pinned to one kubectl version and a mismatch skips rather than fails**, so a
+   user on v1.37 silently gets v1.36.1's arities. Fallbacks over-refuse — with one exception:
+   `shorthandLetters` stops at the first letter the *pinned* table says takes a value, so if a later
+   release turns one of those into a boolean, a `-s` behind it is read as part of a glued value and
+   the `--server` denial is missed. That is an under-refusal direction.
+6. **`-o jsonpath`, `go-template` and `custom-columns` withhold the whole of stdout.** Correct and
+   fail-closed, and the largest product consequence of the redaction design — it contradicts the
+   CLI's own promise about piping into `jq`.
+7. **`isSecretPath` matches any path segment containing "secret"**, so a namespace named `*secret*`
+   destroys every body in its trace. Worth a release note.
+
+## 6. Verification status, stated plainly
+
+**CI has never run on any platform.** The branch had no remote for its whole life. Only macOS was
+exercised. `proxy.test.ts` carried four unguarded `#!/bin/sh` stand-ins and no platform guard until
+the final wave; the Windows leg has never been green because it has never run.
+
+The generated flag table's byte-diff is a true external oracle **on a machine with kubectl v1.36.1 on
+PATH** — and since CI has never run, that is a developer-laptop property rather than a pipeline
+guarantee. Where the byte-diff skips, the chain collapses to three literal assertions.
+
+## 7. Errors made and corrected, so they are not re-made
+
+Recorded because each cost real time and the fix is not obvious from the result.
+
+- **A single-point probe cannot see a differential property.** `classify(['help','get'], {plugins:['help']})`
+  returning `allow` was read as a grant covering a built-in. It was not: `help` is a read verb,
+  allowed as a built-in, and the grant changes nothing. The property is whether the decision
+  *differs* with a grant present — measured across all 46 commands, **0 decisions change**. Run the
+  pair, not the point.
+- **A performance rationale measured on the wrong input shape proves nothing.** The quadratic
+  `uniqueKeys` cost appears only on *distinct* keys; a first measurement on `a: b` repeated took the
+  linear path and showed nothing.
+- **Changing a flag is not changing a route.** One fix altered the parse flag but left the fall-through
+  intact, so a duplicate-key document still reached the weaker scrub and returned a Secret
+  byte-for-byte.
+- **Widening a credential-literal list shreds ordinary output.** Adding `exec.args` literals turned
+  `configmap/app-config` into `[redacted]map/app-[redacted]` and mislabelled it `credential-helper`.
+- **Three tests were written around defects rather than at them**, and a fourth used a credential
+  flag with no `=` to keep. Reverting a fix and counting the resulting failures is what caught them —
+  that practice found most of what the reviews did not.
+- Assorted factual slips, each corrected by an agent that measured: the kubectl command count (44,
+  then 41, both wrong — it is 43), `dl.k8s.io` redirecting (it does not — HTTP/2 200, no `Location`),
+  and the number of unguarded shebangs in `proxy.test.ts` (three, then four — it is four).
