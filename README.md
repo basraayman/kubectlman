@@ -1,108 +1,68 @@
 # kubectlman
 
-A local-first workbench for `kubectl`, in the spirit of Postman: you type a real kubectl command,
-it runs against a target you pick, and what comes back is a **receipt** — the exact command that
-ran, the target, the binary and where it came from, the PATH it was found on, the exit code and
-duration, and every Kubernetes API call the command made (verb, path, status, milliseconds).
-
-It is a Node service on loopback with a browser UI served from it, and a small CLI that talks to
-the same service. This is milestone 1: a service, a UI and a CLI. Collections, saved requests,
-streaming and PTY sessions, MCP and an Electron shell are designed but do not exist yet. Read
-"What is and is not verified" before deciding whether to trust it.
-
-Nothing is sent anywhere. The service binds `127.0.0.1` only, checks a bearer token, the `Host`
-header and the `Origin` header on every request, and makes no outbound connection of its own. The
-only network traffic is kubectl talking to your cluster, through a loopback proxy the service
-starts for each run so it can record the calls. The page it serves has a Content-Security-Policy
-that stops anything it displays from fetching or framing another origin.
-
-## What is and is not verified
-
-Read this part first.
-
-- **CI has never run, on any platform.** `.github/workflows/ci.yml` defines a macOS, Ubuntu and
-  Windows matrix, but this branch has no remote and no upstream, so it has never been pushed and
-  no workflow has executed. There is no green build to point at.
-- **Only macOS has been exercised**, with Node 22, kubectl v1.36.1 and a local docker-desktop
-  cluster. Linux and Windows are untested. The code is written to be portable (paths, data
-  directories and modes are chosen per platform), but "written to be portable" is a claim, not a
-  result.
-- **The known Windows test failure is fixed, but still unverified there.**
-  `packages/engine/test/proxy.test.ts` used to write `#!/bin/sh` stand-ins for kubectl with no
-  platform guard, while every other test file guarded its own; it now guards them like the rest.
-  That removes the one failure we knew about. It does not make the Windows leg green, because no
-  leg has ever run.
-- **Exec credential plugins do not work.** `packages/engine/src/main.ts` builds the managed kuberc
-  with an empty allowlist (`managedKuberc(dir, [])`), which means deny-all, and the grants system
-  only covers krew plugins, so there is currently no path by which a credential helper can run.
-  A kubeconfig user that uses `exec` (`aws eks get-token`, `gke-gcloud-auth-plugin`, `kubelogin`,
-  and so on) **will fail at the proxy on every run**. EKS and GKE contexts are in this group.
-  Clusters that authenticate with a client certificate or a static token in the kubeconfig work;
-  that is what the docker-desktop cluster uses. If your work cluster is on a cloud provider, this
-  will look broken, and it is not your setup.
-- **`kubectl exec` does not reach the cluster, even non-interactively.** The capture proxy's lower
-  half is `kubectl proxy`, which refuses the pod `exec` and `attach` subresources by default. The
-  app used to switch that refusal off ahead of a later milestone's streaming support, which meant
-  anything that found the port could exec into a pod as you; the override is gone. So the gate
-  will ask you to confirm `kubectl exec web-1 -- ls` and the proxy will then refuse it. Use your
-  terminal for exec until streaming lands properly.
-- **The capture proxy's lower half has no authentication of its own.** The listener your kubectl
-  talks to requires a per-session secret and checks the `Host` header; the `kubectl proxy` behind
-  it cannot require anything, because it has no mechanism to. It binds loopback on an
-  OS-assigned port and exists only for the length of one run, which bounds the exposure rather
-  than removing it. See the comment at `startProxySession` for what is and is not closed.
-- **The design's open question is still open.** The transport design rests on a proxy chain
-  retiring the cost of repeated credential-helper invocations (about 94 per schema load, measured
-  on a stub). It has not been measured against a real EKS or GKE context, and with the item above
-  it cannot be yet.
-- **The service cannot download a kubectl for you.** The download-and-verify code exists
-  (`packages/engine/src/download.ts`) but nothing in the running service calls it, so the only
-  kubectl the service will ever use is one already on your machine. If you want a specific
-  version, install it yourself.
-- **Binary provenance is weaker than it sounds.** Sigstore signature verification is blocked
-  upstream, so a kubectl this app installed is checked against a checksum served from the same
-  origin, which catches corruption, not a compromised origin. A kubectl found on your PATH is used
-  as it is and the receipt says it was never verified. A kubectl sitting in the app's own cache
-  directory with no install record beside it is reported as unverifiable: it will run, but it is
-  never preferred over the one on your PATH.
-- The automated tests (`npm test`) cover the engine and the CLI. They are not a substitute for the
-  platform runs above.
-
-## Requirements
-
-Node 22 or newer, and a `kubectl` on your PATH. A kubeconfig at `~/.kube/config`, or `KUBECONFIG`.
+A local workbench for `kubectl`. You type a real kubectl command, pick a target, and get back a
+**receipt**: the exact argv that ran, the binary and where it came from, the exit code, the
+duration, and every Kubernetes API call the command made, with verb, path, status and milliseconds.
 
 ```
+$ kubectlman run --explain -- kubectl get pods -n kube-system
+NAME                                     READY   STATUS    RESTARTS   AGE
+coredns-7c65d6cfc9-4jvxk                 1/1     Running   0          4d
+...
+
+  command   kubectl get pods -n kube-system
+  target    docker-desktop
+  binary    /Users/you/.docker/bin/kubectl  v1.36.1  (found on PATH, never verified)
+  exit 0    44 ms
+  calls     GET /api/v1/namespaces/kube-system/pods  200  31 ms
+            GET /api?timeout=32s                     200   2 ms
+```
+
+Nothing leaves your machine. The service binds `127.0.0.1` only and makes no outbound connection of
+its own. The only network traffic is kubectl talking to your cluster.
+
+## Status: early, and honest about it
+
+This is milestone 1 of a longer design: a service, a browser UI and a CLI. Collections, saved
+requests, streaming, `exec`, an MCP endpoint and a packaged desktop app are designed but not built.
+
+Three things will bite you, so they go here rather than in a footnote:
+
+1. **Cloud clusters do not work yet.** A kubeconfig that authenticates with `exec` (EKS, GKE, AKS,
+   anything using `aws eks get-token` or `gke-gcloud-auth-plugin`) fails on every run. Client
+   certificates and static tokens work, which is what docker-desktop, kind and minikube use.
+2. **CI has never run.** No remote existed while this was built, so the macOS, Linux and Windows
+   workflow has never executed. Only macOS has been exercised, by hand.
+3. **`kubectl exec` does not reach the cluster**, even non-interactively. Use your terminal.
+
+[docs/status.md](docs/status.md) has the full list, including what "verified" means for the kubectl
+binary it runs.
+
+## Install
+
+Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
+
+```
+git clone https://github.com/basraayman/kubectlman
+cd kubectlman
 npm install
-```
-
-## Start the service
-
-```
 npm start
 ```
 
-This prints one URL, with a launch token in the fragment:
+`npm start` prints one URL with a launch token in the fragment:
 
 ```
   open   http://127.0.0.1:60133/#token=...
 ```
 
-Open it in a browser. The token is in the fragment so it is never sent to a server or written to a
-log. Each launch issues a new token, writes it to a `0600` file in the data directory, and writes
-the port it chose to a `port` file beside it. Set `KUBECTLMAN_PORT` to pick a port yourself.
+Open it. The token stays in the fragment, so it is never sent to a server or written to a log. Each
+launch issues a new one into a `0600` file.
 
-**About `npm start`.** The engine is untranspiled TypeScript. There is no build step, so
-`npm start` runs Node directly with two experimental flags, `--experimental-transform-types` and
-`--disable-warning=ExperimentalWarning`, plus a small resolve hook (`packages/engine/loader.mjs`)
-that maps the sources' `./x.js` imports onto `./x.ts`. This is deliberate for now and it is
-fragile: it depends on behaviour Node still labels experimental, so a Node version bump could
-change or break it. It is tested on Node 22 only.
+There is no published package yet and no installer. `npm start` runs Node on untranspiled
+TypeScript with two experimental flags and a resolve hook, which works on Node 22 and is expected to
+break on a version bump.
 
 ## The CLI
-
-The CLI talks to the running service over loopback. It reads the token from the token file, never
-from the command line (a token in `argv` is visible to every process on the machine in `ps`).
 
 ```
 npm run -w @kubectlman/cli build
@@ -110,107 +70,39 @@ alias kubectlman='node packages/cli/dist/index.js'
 
 kubectlman targets
 kubectlman run -- kubectl get pods -n kube-system
-kubectlman run --explain -- kubectl get pods -n kube-system
 kubectlman runs --limit 10
 kubectlman show <id>
 ```
 
-- `targets` lists the contexts in your kubeconfig, as the service sees them. With more than one
-  you must say which: `--target <id>`.
-- `run -- <command>` runs one kubectl command. Everything after `--` is the command.
-  `--explain` adds the resolved PATH, where it came from, and the binary's provenance.
-  `--timeout <ms>` asks for a shorter limit than the service's own 30 second ceiling.
-- `runs` and `show` read run history from the service.
-- If it cannot find the service it looks for the token and port files in the data directory; give
-  `--port` or `KUBECTLMAN_PORT` to override the port.
+kubectl's stdout goes to stdout and its stderr to stderr, while the receipt and everything the CLI
+says itself go to stderr, so `kubectlman run -- kubectl get pods -o json | jq` works.
 
-Streams are kept apart so pipelines work: kubectl's stdout goes to the CLI's stdout and its stderr
-to stderr, while the receipt and every message from the CLI itself go to stderr.
+Exit codes are the child's own, plus `124` timeout, `128+n` signal, `64` usage, `69` service
+unreachable, `70` unexpected answer, `77` refused, `78` confirmation declined or impossible.
 
-### Withheld output
+## What it refuses to do
 
-Output is redacted before it is stored or returned. When a stream is not kept at all, the CLI does
-not print nothing; it says so, in the engine's words and with the reason (`secret-context`,
-`oversize` or `unscannable`), on stderr. `--raw` prints the child's own bytes instead of the
-retained ones. That is your own screen, and your own credentials, but think before you pipe it
-somewhere.
+Every command is parsed into a frozen argv, then classified before anything runs. It fails closed: a
+command it cannot read is refused or queried, never waved through.
 
-### Confirmation
+**Refused outright**: `config`, `kuberc`, `plugin` and `proxy`, which would dismantle the app's own
+protections or open a second listener. `edit` and interactive `-i`/`-t` forms, which hang on a pipe.
+`alpha`, which holds something different in every kubectl release. Flags that redirect the
+connection or the identity, such as `--kubeconfig`, `--server`, `--token` and `--as`. The app
+supplies the target.
 
-When the gate wants a confirmation the service answers with the frozen argv. The CLI prints
-**that**, not the text you typed, because the approval is bound to those exact words, then asks you
-to type `yes` on the terminal. There is no default answer.
+**Asks first**: anything that changes cluster state, anything that reads Secrets, and any command
+whose effect it cannot determine.
 
-- With no terminal (a pipe, a script, CI) it refuses and exits 78. Nothing is run.
-- `--yes` approves without asking. It still prints the frozen command it is approving. It is opt-in
-  and per invocation; there is no config setting that turns it on.
+An approval is an HMAC over those exact frozen words, keyed by the launch token. It cannot be moved
+to a different command and does not survive a restart.
 
-### Exit codes
+Secret output is never written to history. The receipt records that it was withheld and why.
 
-| code | meaning |
-|---|---|
-| 0 and up | the command ran; this is its own exit code |
-| 128 + n | the command was killed by signal n |
-| 124 | the command hit its time limit |
-| 64 | usage error |
-| 69 | the service is not reachable (not running, no token or port file, bad token) |
-| 70 | the service answered something unexpected |
-| 77 | the service refused the command; nothing ran |
-| 78 | a confirmation was needed and was not given (declined, or no terminal); nothing ran |
-
-kubectl uses 1 for most failures, so these stay clear of it. They can still collide with a
-child's own code in principle (a command could itself exit 64).
-
-## What the gate does
-
-Every command is parsed into a frozen argv after variables are resolved, then classified before
-anything executes. The gate **fails closed**: a command it cannot understand is refused or asked
-about, never waved through.
-
-- **Runs without asking:** reads such as `get`, `describe`, `logs`, `top`, `events`, `explain`,
-  `version`, `api-resources`, and `wait`.
-- **Needs confirmation (409):** anything that changes cluster state (`apply`, `delete`, `create`,
-  `patch`, `scale`, `rollout`, `drain`, `label` ...), `exec`/`attach`/`debug`/`port-forward`
-  without a terminal-hungry flag, anything that reads Secrets (`get secrets`, a `--raw` path under
-  `/secrets`), and any verb the gate has not classified. A command that reads from a file, or
-  has a flag it cannot place, is asked about because what it touches cannot be known.
-- **Refused (403):** `config`, `kuberc`, `plugin` and `proxy` (they would take apart the app's own
-  protections or open a second listener), `edit` and interactive `-i`/`-t` forms (no terminal),
-  `alpha` (a staging area holding something different in every kubectl release), a relative file
-  path, and flags that would redirect the connection or the identity (`--kubeconfig`, `--server`,
-  `--token` and similar). The app supplies the target and credentials.
-
-An approval is an HMAC over the exact frozen argv, keyed by the launch token. It cannot move to a
-different command and does not survive a restart. The service never hands one out; whoever can read
-the token file can compute it, which is why that file is `0600`.
-
-**A file path must say which file.** `kubectl apply -f ./deploy.yaml` is read by a child of the
-service, whose working directory is wherever `npm start` ran — not yours. The CLI sends its own
-`cwd` with every run and the service makes the path absolute before the gate sees it, so the
-confirmation dialog names a file you can identify and the approval is bound to that exact path. A
-caller with no working directory — the browser has none — is refused with a reason rather than
-handed a different file of the same name. `-`, a URL and an already-absolute path are untouched,
-and `kubectl logs -f web-1` is not a file read, which is why the resolution is done with the
-generated table rather than by matching the flag's spelling.
-
-**The gate reads argv the way kubectl does, from a generated table.** kubectl defines flags per
-command, not globally — `-f` is `--filename` on `apply` and `--follow` on `logs`, `-p` is
-`--patch` on `patch` and `--previous` on `logs` — so a flat list of flag names cannot say what a
-word means. `packages/engine/src/generated/kubectl-<version>.ts` holds `(command, flag) -> arity`
-for every command and subcommand, generated from the binary's own `--help`, and the command list
-the gate classifies comes from the same place — from `kubectl __complete ""`, which is the only
-listing that includes `help` and `options` (`kubectl --help` gives 43 commands where completion
-gives 45), plus a probe for the commands cobra hides from every listing, of which `alpha` is one. Regenerate it with
-`npm run flags:generate -w @kubectlman/engine`; `kubectlhelp.test.ts` regenerates and diffs it
-against whatever kubectl is on `PATH`, failing on a drift within one version and skipping on a
-different one. A flag the named command does not define has no arity, and the gate asks rather
-than guesses.
-
-Output of a command that reads Secrets is not retained in history, only a marker saying why.
+[docs/security.md](docs/security.md) describes the gate, the proxy chain and what each layer does
+and does not protect.
 
 ## Where things are stored
-
-Everything lives in one per-user data directory:
 
 | platform | location |
 |---|---|
@@ -218,25 +110,36 @@ Everything lives in one per-user data directory:
 | Linux | `$XDG_DATA_HOME/kubectlman`, else `~/.local/share/kubectlman` |
 | Windows | `%LOCALAPPDATA%\kubectlman` |
 
-- `token` and `port`: the current launch (the token is `0600`; on Windows file modes cannot enforce
-  that, so the protection is the folder's per-user ACL).
-- `runs/`: run history, the newest 500 receipts as JSON, mode `0700`. It holds commands, targets,
-  PATH and environment, and API-call traces, with credential-looking values removed and Secret
-  output withheld, but it is still your cluster's data. It is excluded from git by its own
-  `.gitignore`.
-- `kuberc`, `binaries/`: the app's managed kuberc and any kubectl it has downloaded.
+`runs/` holds the newest 500 receipts at mode `0700`, with credential-shaped values removed and
+Secret output withheld. It is still your cluster's data. It has its own `.gitignore` so it cannot
+be committed by accident.
 
-## Layout
+## Relationship to Postman
 
-- `packages/engine`: the service, the gate, the proxy chain and the UI it serves.
-- `packages/cli`: the CLI.
-- `docs/superpowers/specs/2026-12-15-kubectlman-design.md`: the design and its later milestones.
+kubectlman borrows the interaction model that Postman made familiar: a request builder beside a
+response pane, collections in a sidebar, environments you switch between, and a history of what you
+ran. The point of the resemblance is that people already know how to drive it.
+
+No Postman code, assets or trademarks are used, and nothing here talks to Postman's services.
+**Postman is a trademark of Postman, Inc. This project is not affiliated with, endorsed by, or
+sponsored by Postman, Inc.** Kubernetes and kubectl are trademarks of The Linux Foundation.
+
+## Development
 
 ```
-npm test          # engine and CLI tests
+npm test          # engine and CLI
 npm run typecheck
 ```
 
+- `packages/engine`: the service, the gate, the proxy chain, and the UI it serves.
+- `packages/cli`: the CLI.
+- [docs/design.md](docs/design.md): the full design, including the milestones not yet built.
+- [docs/status.md](docs/status.md): what has and has not been verified.
+- [docs/security.md](docs/security.md): the threat model and the gate.
+
+Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Security reports go through
+[SECURITY.md](SECURITY.md), not the issue tracker.
+
 ## License
 
-Apache-2.0. See `LICENSE`.
+Apache-2.0. See [LICENSE](LICENSE).
