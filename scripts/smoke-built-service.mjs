@@ -96,7 +96,12 @@ let stopping = false;
 function cleanup() {
   stopping = true;
   try { child.kill('SIGKILL'); } catch { /* already gone */ }
-  fs.rmSync(home, { recursive: true, force: true });
+  // Windows refuses to remove a directory while anything still holds a handle in it, and the
+  // child has only just been signalled. `maxRetries` is there for exactly that; a temp directory
+  // that outlives the run is not worth failing a CI leg over, so the throw is swallowed too.
+  try {
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  } catch { /* the OS will clear %TEMP% eventually */ }
 }
 
 const readOr = (name) => {
