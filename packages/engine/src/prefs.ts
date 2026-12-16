@@ -85,7 +85,10 @@ const RELEASE = /^v\d+\.\d+\.\d+$/;
  * one predicate. A relative path is refused for the related reason: it would resolve against
  * whatever directory the service happens to be in, which is nobody's project.
  */
-export function parseChoice(raw: unknown): BinaryChoice | undefined {
+export function parseChoice(
+  raw: unknown,
+  platform: NodeJS.Platform = process.platform,
+): BinaryChoice | undefined {
   if (!isRecord(raw)) return undefined;
   if (raw.kind === 'latest') return { kind: 'latest' };
   if (raw.kind === 'version') {
@@ -94,7 +97,7 @@ export function parseChoice(raw: unknown): BinaryChoice | undefined {
       : undefined;
   }
   if (raw.kind === 'path') {
-    return typeof raw.path === 'string' && namesOneFile(raw.path)
+    return typeof raw.path === 'string' && namesOneFile(raw.path, platform)
       ? { kind: 'path', path: raw.path }
       : undefined;
   }
@@ -106,7 +109,10 @@ export function parseChoice(raw: unknown): BinaryChoice | undefined {
  * file or in a request body is simply not copied, so a future version's field cannot be smuggled
  * through this one.
  */
-export function parsePrefs(raw: unknown): Prefs {
+export function parsePrefs(
+  raw: unknown,
+  platform: NodeJS.Platform = process.platform,
+): Prefs {
   const out = defaultPrefs();
   if (!isRecord(raw) || raw.schema !== 1) return out;
   if (typeof raw.appearance === 'string' && APPEARANCES.has(raw.appearance)) {
@@ -120,7 +126,7 @@ export function parsePrefs(raw: unknown): Prefs {
       // A key that could name a path is refused outright: ids are kubeconfig context names and
       // nothing downstream should have to re-check one.
       if (id === '' || id === '__proto__' || id.includes('\0')) continue;
-      const choice = parseChoice(value);
+      const choice = parseChoice(value, platform);
       if (choice !== undefined) out.kubectl[id] = choice;
     }
   }

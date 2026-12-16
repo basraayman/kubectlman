@@ -24,8 +24,28 @@ describe('parseChoice', () => {
   it('accepts the three kinds', () => {
     expect(parseChoice({ kind: 'latest' })).toEqual({ kind: 'latest' });
     expect(parseChoice({ kind: 'version', version: 'v1.37.4' })).toEqual({ kind: 'version', version: 'v1.37.4' });
-    expect(parseChoice({ kind: 'path', path: '/usr/local/bin/kubectl' }))
-      .toEqual({ kind: 'path', path: '/usr/local/bin/kubectl' });
+    for (const [platform, p] of [['linux', '/usr/local/bin/kubectl'], ['win32', 'C:\\bin\\kubectl.exe']] as const) {
+      expect(parseChoice({ kind: 'path', path: p }, platform)).toEqual({ kind: 'path', path: p });
+    }
+  });
+
+  /**
+   * `platform` is a parameter for the reason `isRelativeFilePath` and `isUsableCwd` have one: a
+   * stored path is read on the machine that wrote it, so the Windows branch has to be exercised
+   * from a POSIX machine and the POSIX branch from Windows. A fixture with one hardcoded spelling
+   * tests whichever branch the CI leg happens to be standing on, which is how a POSIX literal in
+   * this file failed on Windows only.
+   */
+  it('judges a stored path by the platform it will be read on, not the one it was written on', () => {
+    // Rooted but drive-less: `path.win32.isAbsolute` says yes, Windows reads it off the CURRENT
+    // DRIVE, and Go's `filepath.IsAbs` refuses it outright.
+    for (const p of ['/usr/local/bin/kubectl', '\\bin\\kubectl.exe']) {
+      expect(parseChoice({ kind: 'path', path: p }, 'win32')).toBeUndefined();
+    }
+    for (const p of ['C:\\bin\\kubectl.exe', 'C:/bin/kubectl.exe', '\\\\host\\share\\kubectl.exe']) {
+      expect(parseChoice({ kind: 'path', path: p }, 'win32')).toEqual({ kind: 'path', path: p });
+      expect(parseChoice({ kind: 'path', path: p }, 'linux')).toBeUndefined();
+    }
   });
 
   it('drops everything it cannot vouch for', () => {
@@ -45,19 +65,21 @@ describe('parseChoice', () => {
 
   /**
    * The exact Windows trap this repository has been bitten by twice: Node calls a drive-less
-   * rooted path absolute and Windows resolves it against the process's current drive, so it names
+   * rooted path absolute and Windows resolves it against the process's CURRENT DRIVE, so it names
    * a different file per drive. This value is handed to `execFile`, so it must name one file.
+   *
+   * Asserted with an explicit `'win32'`, not under a `skipIf`. A skipped test and a test that
+   * passes for the wrong reason are the same thing from two legs away: on POSIX a backslash name
+   * is not absolute at ALL, so the default-platform version of this would pass on macOS and Linux
+   * however `parseChoice` were written, and the one leg that could tell would be the one that
+   * skipped it.
    */
   it('judges a path by namesOneFile, not by path.isAbsolute', () => {
     const windowsRootedNoDrive = '\\Users\\me\\kubectl';
     expect(path.win32.isAbsolute(windowsRootedNoDrive)).toBe(true);
-    // On Windows that must be refused; on POSIX a backslash name is not absolute at all. Either
-    // way it is not a choice this accepts.
-    expect(parseChoice({ kind: 'path', path: windowsRootedNoDrive })).toBeUndefined();
-  });
-
-  it.skipIf(process.platform !== 'win32')('accepts a drive-letter path on Windows', () => {
-    expect(parseChoice({ kind: 'path', path: 'C:\\tools\\kubectl.exe' }))
+    expect(parseChoice({ kind: 'path', path: windowsRootedNoDrive }, 'win32')).toBeUndefined();
+    expect(parseChoice({ kind: 'path', path: windowsRootedNoDrive }, 'linux')).toBeUndefined();
+    expect(parseChoice({ kind: 'path', path: 'C:\\tools\\kubectl.exe' }, 'win32'))
       .toEqual({ kind: 'path', path: 'C:\\tools\\kubectl.exe' });
   });
 });
@@ -76,11 +98,13 @@ describe('parsePrefs', () => {
   });
 
   it('keeps the valid entries and drops only the bad one', () => {
-    const p = parsePrefs({
-      schema: 1,
-      kubectl: { a: { kind: 'latest' }, b: { kind: 'version', version: 'nonsense' }, c: { kind: 'path', path: '/bin/kubectl' } },
-    });
-    expect(Object.keys(p.kubectl).sort()).toEqual(['a', 'c']);
+    for (const [platform, good] of [['linux', '/bin/kubectl'], ['win32', 'C:\\bin\\kubectl.exe']] as const) {
+      const p = parsePrefs({
+        schema: 1,
+        kubectl: { a: { kind: 'latest' }, b: { kind: 'version', version: 'nonsense' }, c: { kind: 'path', path: good } },
+      }, platform);
+      expect([platform, Object.keys(p.kubectl).sort()]).toEqual([platform, ['a', 'c']]);
+    }
   });
 
   it('clamps keep into [1, MAX_KEEP] and ignores a non-number', () => {
