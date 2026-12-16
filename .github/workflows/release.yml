@@ -1,0 +1,119 @@
+# Builds the downloadable artifacts on all three platforms and attaches them to a GitHub release.
+#
+# It is deliberately separate from ci.yml, which runs on every push and must stay fast. This runs
+# on a tag, or by hand from the Actions tab — and a hand run builds and uploads the artifacts
+# WITHOUT making a release, which is how a change to this file gets tested before a tag exists.
+#
+#   git tag -a v0.1.0 -m "kubectlman 0.1.0" && git push origin v0.1.0
+#
+# Nothing here signs anything. See docs/packaging.md § "Why your OS will warn you": unsigned is the
+# owner's decision for now, and the cost is paid in the install instructions rather than hidden.
+#
+# The release notes are a file in the repository, not a string in this workflow, so what a release
+# claims is reviewed in a pull request like everything else.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: mac
+          - os: ubuntu-24.04
+            platform: linux
+          - os: windows-2025
+            platform: win
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      # electron-builder downloads the Electron distribution it packages, so the ~100 MB binary in
+      # node_modules is never used here. The npm package still installs, which is where the config
+      # reads the Electron version from.
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+      # A release built from a tree whose tests fail is worse than a release two minutes later.
+      # ci.yml runs on this push too; this leg does not depend on reading another workflow's result.
+      - run: npm run typecheck
+      - run: npm test
+
+      # electron-builder's bundled fpm shells out to rpmbuild for the rpm target, and the GitHub
+      # runner does not have it. Without this the rpm is the only artifact that fails, at the end.
+      - if: matrix.platform == 'linux'
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y rpm
+
+      - run: npm run package -- --${{ matrix.platform }}
+
+      # What is actually inside what we are about to publish. This is the only thing standing
+      # between a broken Windows or Linux artifact and a user, because nobody opens a window on
+      # either platform — here or anywhere else. It fails the job.
+      - run: node scripts/check-artifact.mjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kubectlman-${{ matrix.platform }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            release/*.rpm
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      # The only integrity signal an unsigned release has. It is served from the same origin as the
+      # artifacts, so it catches a corrupted download and not a compromised origin — the same thing
+      # docs/status.md says about a kubectl checked against a checksum from its own release page.
+      - name: Checksums
+        working-directory: artifacts
+        run: |
+          sha256sum * | tee SHA256SUMS.txt
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes="docs/releases/${TAG}.md"
+          if [ ! -f "$notes" ]; then
+            echo "::error::${notes} does not exist. Release notes are written in the repository."
+            exit 1
+          fi
+          gh release create "$TAG" \
+            --title "kubectlman ${TAG#v}" \
+            --notes-file "$notes" \
+            --prerelease \
+            --verify-tag \
+            artifacts/*
