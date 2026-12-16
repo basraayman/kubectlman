@@ -23,8 +23,9 @@ its own. The only network traffic is kubectl talking to your cluster.
 
 ## Status: early, and honest about it
 
-This is milestone 1 of a longer design: a service, a browser UI and a CLI. Collections, saved
-requests, streaming, `exec`, an MCP endpoint and a packaged desktop app are designed but not built.
+This is milestone 1 of a longer design: a service, a browser UI, a CLI and a desktop window.
+Collections, saved requests, streaming, `exec`, an MCP endpoint and a signed installer are designed
+but not built.
 
 Three things will bite you, so they go here rather than in a footnote:
 
@@ -41,8 +42,10 @@ Three things will bite you, so they go here rather than in a footnote:
    certificates and static tokens need nothing, which is docker-desktop, kind and minikube.
    **It has never been run against a real EKS, GKE or AKS cluster** — only against a stand-in
    plugin and a local API server — so the first thing to fail will be something nobody has seen.
-2. **CI has never run.** No remote existed while this was built, so the macOS, Linux and Windows
-   workflow has never executed. Only macOS has been exercised, by hand.
+2. **A green CI badge does not mean the app runs on your platform.** CI runs on macOS, Ubuntu and
+   Windows and all three are green, but the Windows leg skips every test that spawns a child
+   process, so it proves the logic agrees on Windows rather than that the service runs there.
+   Nobody has started the engine or opened the window on Windows or Linux.
 3. **`kubectl exec` does not reach the cluster**, even non-interactively. Use your terminal.
 
 [docs/status.md](docs/status.md) has the full list, including what "verified" means for the kubectl
@@ -56,10 +59,20 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 git clone https://github.com/basraayman/kubectlman
 cd kubectlman
 npm install
-npm start
+npm run build
 ```
 
-`npm start` prints one URL with a launch token in the fragment:
+Then pick a front end. **Both are onto the same service** — one long-lived local engine, with the
+browser and the window as two views of it. Start either; the other attaches to whatever is already
+running.
+
+**In your browser:**
+
+```
+npm run serve
+```
+
+It prints one URL with a launch token in the fragment:
 
 ```
   open   http://127.0.0.1:60133/#token=...
@@ -68,14 +81,35 @@ npm start
 Open it. The token stays in the fragment, so it is never sent to a server or written to a log. Each
 launch issues a new one into a `0600` file.
 
-There is no published package yet and no installer. `npm start` runs Node on untranspiled
-TypeScript with two experimental flags and a resolve hook, which works on Node 22 and is expected to
-break on a version bump.
+**As a desktop app:**
+
+```
+npm run app
+```
+
+The window starts the service if none is running and attaches to one if there is, then loads the
+same page over `http://127.0.0.1:<port>` with the same token. It is a front end, not a host: the
+window navigates nowhere but that one origin, has no preload and no Node in the page, and quitting
+it stops only a service it started itself — never one you started with `npm run serve`.
+
+**There is still no installer and nothing is signed.** `npm run app` runs the development Electron
+binary out of `node_modules`. Packaging, notarization and Windows signing are the next piece of
+work. If you are running the app rather than packaging it, flip the Electron fuses once per
+`npm install`, which turns off `ELECTRON_RUN_AS_NODE` and three neighbours:
+
+```
+npm run app:fuses
+npm run app:fuses -- --check     # read them back, change nothing
+```
+
+`npm start` still runs the engine straight from its TypeScript sources behind two experimental
+flags and a resolve hook. It is the development path and nothing is packaged from it; `npm run
+build` produces `packages/engine/dist/`, which runs on plain Node with no flags and is what ships.
 
 ## The CLI
 
 ```
-npm run -w @kubectlman/cli build
+npm run build                                 # if you have not already
 alias kubectlman='node packages/cli/dist/index.js'
 
 kubectlman targets
@@ -153,12 +187,22 @@ sponsored by Postman, Inc.** Kubernetes and kubectl are trademarks of The Linux 
 ## Development
 
 ```
-npm test          # engine and CLI
+npm test          # engine, CLI and app
 npm run typecheck
+npm run build     # emits packages/*/dist — what ships
+npm run smoke     # starts the BUILT service and checks it serves its own page
+npm start         # the engine from its TypeScript sources, for editing it
 ```
+
+`npm start` and `npm run serve` are not the same path. `npm start` runs `src/main.ts` behind
+`--experimental-transform-types` and a resolve hook, so editing the engine and restarting is the
+whole cycle. `npm run serve` runs `dist/main.js` on plain Node with no flags, which is what the
+desktop app launches and what any package will contain. `npm run smoke` is the only thing that
+checks the second one, because the tests import the TypeScript and would pass either way.
 
 - `packages/engine`: the service, the gate, the proxy chain, and the UI it serves.
 - `packages/cli`: the CLI.
+- `packages/app`: the Electron window — service discovery, the navigation lockdown and the fuses.
 - [docs/design.md](docs/design.md): the full design, including the milestones not yet built.
 - [docs/status.md](docs/status.md): what has and has not been verified.
 - [docs/security.md](docs/security.md): the threat model and the gate.

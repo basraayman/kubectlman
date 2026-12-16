@@ -5,18 +5,23 @@ about, read the whole page.
 
 ## Platforms
 
-**CI has never run, on any platform.** `.github/workflows/ci.yml` defines a macOS, Ubuntu and
-Windows matrix on Node 22. The repository had no remote while this was built, so no workflow has
-ever executed. There is no green build to point at.
+**CI runs on every push on macos-15, ubuntu-24.04 and windows-2025, and all three are green.** Each
+leg runs `npm ci`, `npm run typecheck`, `npm test`, `npm run build` and `npm run smoke`.
 
-**Only macOS has been exercised**, by hand, with Node 22, kubectl v1.36.1 and a local
-docker-desktop cluster. The code chooses paths, data directories and file modes per platform, but
-that is a claim about the source, not a result.
+**A green Windows badge means "the pure logic agrees on Windows", not "the app runs on Windows."**
+`run.test.ts` skips all of its tests there and `proxy.test.ts` skips 23 of 36, so the Windows leg
+exercises no child process, no proxy and no end-to-end run. Unskipping those two files is the
+single highest-value thing left, and it is not a fixture job — they spawn `#!/bin/sh` stand-ins.
 
-One Windows failure was found by reading and fixed: `packages/engine/test/proxy.test.ts` wrote
-`#!/bin/sh` stand-ins for kubectl with no platform guard, while every other test file guarded its
-own. It guards them now. That removes the failure we knew about; it does not make the Windows leg
-green, because no leg has run.
+**Only macOS has been exercised by hand**, with Node 22, kubectl v1.36.1 and a local docker-desktop
+cluster. Nobody has started the engine or opened the desktop window on Windows or Linux. The code
+chooses paths, data directories and file modes per platform, and `npm run smoke` now starts the
+built service on all three in CI — but a service that answers `/healthz` is not a window that
+opens, and no CI leg opens one.
+
+Two Windows product bugs were found last session by reading the first Windows test failures rather
+than from a failing test of their own; both were about what "absolute" means on Windows, and both
+now ask one predicate (`namesOneFile` in `paths.ts`). See the milestone 1 decision record §6.
 
 ## Authentication to clusters
 
@@ -111,8 +116,8 @@ probe for commands cobra hides from both, of which `alpha` is the only one found
 Regenerate with `npm run flags:generate -w @kubectlman/engine`. A test regenerates and diffs it
 against whatever kubectl is on PATH, failing on drift within a version and skipping on a different
 one. **Skipping is the weak point**: on a machine with a different kubectl, the only thing checking
-the table is three literal assertions, and CI has never run, so "kubectl v1.36.1 is on PATH" is a
-developer-laptop property rather than a guarantee.
+the table is three literal assertions, and no CI leg installs kubectl, so "kubectl v1.36.1 is on
+PATH" is a developer-laptop property rather than a pipeline guarantee.
 
 A flag the named command does not define has no arity, and the gate asks rather than guesses.
 
@@ -132,8 +137,43 @@ and stops it in `finally`, so every run pays one credential-helper round and rou
 startup. For a real helper that figure is a floor, not an estimate. The design names this as the
 assumption the whole transport rests on, so treat it as unsettled.
 
+## How it is installed and run
+
+**There is no installer and nothing is signed.** That is the next piece of work: packaging,
+notarization, and Windows signing, which needs FIPS-140-2-L2 hardware keys.
+
+What exists now is a build. `npm run build` emits `packages/engine/dist/`, and `node dist/main.js`
+runs the service on plain Node with no flags — the experimental-flags path (`npm start`) is the
+development path only, and nothing is packaged from it. The engine was also seen running on
+Electron's bundled Node 24.23.0, so the "expected to break on a version bump" worry the README
+carried is at least one major version less likely than it was.
+
+**`npm run app` opens a real window.** Verified on macOS 27.3 with Electron 45.7.0:
+
+- The window opens at 1280x820, titled kubectlman, showing a dark "Starting the service…" splash
+  within 120 ms rather than a white rectangle.
+- With no service running, it started one as a `utilityProcess` and the window loaded the workbench
+  with the real docker-desktop target and the real kubectl line. Pressing Send ran
+  `kubectl get pods -n kube-system` and the pod list came back, exit 0 in 45 ms, with the receipt
+  showing the spliced argv, the target, the binary and three wire calls.
+- With a service already running from `npm run serve`, the app attached to it on the same port,
+  started no engine of its own, and left it running after it quit.
+- The renderer has no `require`, no `process`, no `module` and no injected global. Four
+  renderer-initiated navigations off the origin were blocked and `window.open` returned null.
+- The launch token appeared in no process's argv and in no log.
+
+**What has not been verified about the app:** it has never been opened on Windows or Linux; the
+fuses have only been flipped on a macOS development binary; and there is no automated test of the
+window, because Electron cannot be driven by the vitest run the engine uses. `packages/app`'s tests
+cover the discovery policy and the fuse configuration, and stop at the Electron boundary.
+
 ## Tests
 
-`npm test` runs 831 tests across 17 files covering the engine and the CLI, including live runs
-against a real kubectl and a real cluster where one is present, skipping cleanly where not. They are
-not a substitute for the platform runs above.
+`npm test` runs 866 tests across 18 files covering the engine, the CLI and the desktop app's
+discovery layer, including live runs against a real kubectl and a real cluster where one is present,
+skipping cleanly where not. They are not a substitute for the platform runs above.
+
+`npm run smoke` is separate and deliberately so: the tests import `src/*.ts` through vitest, so they
+pass whether or not the engine can be emitted and whether or not the emitted tree carries the page.
+The smoke run starts the built service as a child and checks it boots on plain Node, writes its
+launch files, refuses `GET /` without a bearer, and serves the page with one.

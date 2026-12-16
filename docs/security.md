@@ -41,6 +41,38 @@ A target is derived without connecting. Importing a kubeconfig contacts nothing.
 The token is delivered in the URL fragment, which browsers do not send to servers and which does not
 appear in server logs.
 
+## The desktop window
+
+The window is a second front end onto that same service, not a privileged one. It is given nothing
+the browser is not.
+
+- It loads `http://127.0.0.1:<port>` — the same origin, the same page, the same bearer. **No
+  exemption was added to the service for it**: its first `GET /` arrives without a bearer and gets
+  the same 401 challenge a browser gets.
+- `contextIsolation`, `sandbox`, no `nodeIntegration`, **no preload** and no `webview`. There is
+  nothing for a bridge to expose, because everything the page does it does with `fetch` and the
+  token. Verified in the running window: the page has no `require`, no `process`, no `module` and
+  no injected global.
+- Navigation and window-opening are blocked to every origin but the service's, on `will-navigate`,
+  `will-frame-navigate`, `will-redirect`, `setWindowOpenHandler` and `will-attach-webview`, hooked
+  on every `webContents` as it is created. Origins are compared parsed, never as a string prefix —
+  `127.0.0.1:60133.example.com` and `127.0.0.1:601330` both begin with the right text. `window.open`
+  is denied outright rather than handed to the OS browser, because the page renders cluster output
+  and that would make any string it displays a URL your browser visits.
+- The window runs in an **in-memory session**, so nothing it holds — the fragment included — is
+  written to disk.
+- The token reaches the window in the fragment and nowhere else. The engine's launch line carries
+  it on stdout, so the child's stdout is discarded at the pipe and only stderr is kept; it is in no
+  argv, which every process on the machine can read from `ps`.
+- **`ELECTRON_RUN_AS_NODE` is disabled**, with `NODE_OPTIONS`, `--inspect` and `file://` extra
+  privileges. A signed Electron binary with that fuse left on is a trusted general-purpose Node
+  interpreter that anything on the machine can borrow, and no code in the app can prevent it —
+  the app does not run at all when the binary is borrowed that way. Measured: with the fuse on,
+  `ELECTRON_RUN_AS_NODE=1 Electron -e 'console.log(process.version)'` printed `v24.23.0`; with it
+  off, nothing runs. The fuses are applied to a built binary, so until packaging exists they must
+  be applied by hand with `npm run app:fuses`.
+- The app stops only a service **it started itself**, never one it found.
+
 ## The gate
 
 Every command follows the same path, in this order: **interpolate variables, classify, freeze the
