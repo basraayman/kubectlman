@@ -117,3 +117,53 @@ describe('readTargets', () => {
     expect(JSON.stringify(warnings)).not.toContain('u:p');
   });
 });
+
+describe('readTargets reports which credential plugin a context needs', () => {
+  // The milestone 1 brief for this work said TargetsReport.warnings[].detail already carried the
+  // command path. It did not: only the `relative-command` warning names a command, and that is
+  // the one case where the context is REFUSED. For every context that actually needs a plugin,
+  // readTargets read exec.command, used it to decide, and then dropped it — so nothing downstream
+  // could say which binary a target needed, which is the first thing consent requires.
+  it('names the command for every usable context that has one', async () => {
+    const { credentialPlugins } = await readTargets([fixture('exec-mixed.yaml')]);
+    expect(credentialPlugins).toEqual([
+      { context: 'eks-prod', command: 'aws', interactive: false },
+      { context: 'eks-staging', command: 'aws', interactive: false },
+      { context: 'gke', command: '/opt/homebrew/bin/gke-gcloud-auth-plugin', interactive: true },
+    ]);
+  });
+
+  it('says nothing for a context whose user has no exec block', async () => {
+    const { credentialPlugins, targets } = await readTargets([fixture('exec-mixed.yaml')]);
+    expect(targets.map((t) => t.id)).toContain('plain');
+    expect(credentialPlugins.map((p) => p.context)).not.toContain('plain');
+  });
+
+  it('carries the interactiveMode flag it already warned about', async () => {
+    const { credentialPlugins } = await readTargets([fixture('exec-interactive.yaml')]);
+    expect(credentialPlugins).toEqual([{ context: 'sso', command: 'aws', interactive: true }]);
+  });
+
+  it('has nothing to report for a kubeconfig with no exec users at all', async () => {
+    expect((await readTargets([fixture('basic.yaml')])).credentialPlugins).toEqual([]);
+  });
+
+  // A refused context's helper is never run, so naming it would invite a grant that buys nothing.
+  it('omits a refused context: a relative command is refused, not granted', async () => {
+    const { credentialPlugins, refusedContexts } = await readTargets([fixture('exec-relative.yaml')]);
+    expect(refusedContexts).toEqual(['payload']);
+    expect(credentialPlugins).toEqual([]);
+  });
+
+  it('omits a context that has no server, whose helper is likewise never run', async () => {
+    expect((await readTargets([fixture('no-server.yaml')])).credentialPlugins).toEqual([]);
+  });
+
+  it('carries no credential material: only the command and the interactive flag', async () => {
+    const { credentialPlugins } = await readTargets([fixture('exec-secrets.yaml')]);
+    for (const p of credentialPlugins) {
+      expect(Object.keys(p).sort()).toEqual(['command', 'context', 'interactive']);
+    }
+    expect(JSON.stringify(credentialPlugins)).not.toMatch(/token|secret|password|AKIA/i);
+  });
+});

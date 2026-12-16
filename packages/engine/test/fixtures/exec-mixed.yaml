@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: Config
+contexts:
+  - name: eks-prod
+    context: {cluster: eks, user: aws-bare}
+  - name: eks-staging
+    context: {cluster: eks, user: aws-bare}
+  - name: gke
+    context: {cluster: gke, user: gke-abs}
+  - name: plain
+    context: {cluster: eks, user: static}
+clusters:
+  - name: eks
+    cluster: {server: "https://eks.example:6443"}
+  - name: gke
+    cluster: {server: "https://gke.example:443"}
+users:
+  - name: aws-bare
+    user:
+      exec:
+        apiVersion: client.authentication.k8s.io/v1beta1
+        command: aws
+        args: ["eks", "get-token", "--cluster-name", "prod"]
+  - name: gke-abs
+    user:
+      exec:
+        apiVersion: client.authentication.k8s.io/v1beta1
+        command: /opt/homebrew/bin/gke-gcloud-auth-plugin
+        interactiveMode: Always
+  - name: static
+    user: {token: not-an-exec-user}

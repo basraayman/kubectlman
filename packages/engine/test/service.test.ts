@@ -115,6 +115,16 @@ describe('GET /v1/targets', () => {
       .toEqual(['context', 'id', 'namespace', 'server']);
   });
 
+  it('omits credentialPlugins, which readTargets reports but this route must not pass through', async () => {
+    await serve();
+    const body = (await get('/v1/targets')).json();
+    // readTargets DOES report it — the fixture's user has an exec block — and GET /v1/plugins is
+    // where it is served, with the consent text. The target tree keeps its old property: no part
+    // of the kubeconfig's `users` block reaches it.
+    expect(body).not.toHaveProperty('credentialPlugins');
+    expect(Object.keys(body).sort()).toEqual(['fileErrors', 'refusedContexts', 'targets', 'warnings']);
+  });
+
   it('answers 503 when the service was started with no views', async () => {
     await serve({});
     expect((await get('/v1/targets')).statusCode).toBe(503);

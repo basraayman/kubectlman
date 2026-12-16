@@ -314,15 +314,21 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   }
 
   /**
-   * What the kubeconfig offers. `readTargets`' whole report, which carries context names,
-   * namespaces and server URLs and NOTHING a credential could be reconstructed from: no `users`
-   * block, no exec command, no args, no env. That is a property of `readTargets`, and this route
-   * adds no field of its own.
+   * What the kubeconfig offers: context names, namespaces and server URLs, and NOTHING a
+   * credential could be reconstructed from — no `users` block, no exec command, no args, no env.
+   *
+   * `credentialPlugins` is projected OUT here rather than passed through. `readTargets` now
+   * reports the exec command each context needs, because consent cannot be asked for without it,
+   * but the target tree is not where that belongs: it is read on every page load and by anything
+   * listing targets, and it had the property that no part of the `users` block reached it. That
+   * property is kept, and the one field consent needs is served by `GET /v1/plugins` instead,
+   * which exists for that purpose and says what granting means.
    */
   app.get('/v1/targets', async (_req, reply) => {
     const view = opts.view;
     if (view === undefined) return reply.code(503).send({ error: 'views-not-configured' });
-    return reply.code(200).send(await view.targets());
+    const { credentialPlugins: _omitted, ...rest } = await view.targets();
+    return reply.code(200).send(rest);
   });
 
   /** Which kubectl binaries were found, with the version each one reported. */

@@ -13,6 +13,22 @@ export type TargetWarning = {
 export type FileError = { file: string; reason: string; line?: number; col?: number };
 
 /**
+ * A usable context whose user authenticates with an `exec` credential plugin, and the command it
+ * names. Reported per context so consent can be asked for before the first run rather than
+ * discovered as a failure during one.
+ *
+ * `command` is **verbatim from the kubeconfig** — commonly a bare `aws` — so the user recognises
+ * their own file. Turning it into the absolute path a grant names is `resolvePluginCommand`'s job,
+ * because that needs the PATH the child will get and this function reads files and nothing else.
+ *
+ * Carries no credential by construction: the command and the interactive flag, and nothing from
+ * `args`, `env` or any sibling key. Deliberately NOT placed on `Target`, which is embedded in
+ * every receipt and every history entry; a helper path is not something to write into run history
+ * on every run just to answer a question asked once.
+ */
+export type CredentialPluginNeed = { context: string; command: string; interactive: boolean };
+
+/**
  * Everything `readTargets` learned from a kubeconfig list: what can be targeted, and what could
  * not be, with the reason. Named so that a route or a UI can state the whole of it rather than
  * only the targets — a context that was refused is reported, never dropped silently.
@@ -24,6 +40,11 @@ export type TargetsReport = {
   warnings: TargetWarning[];
   refusedContexts: string[];
   fileErrors: FileError[];
+  /**
+   * One entry per usable context that needs a credential plugin. A refused context is absent: its
+   * helper is never run, so a grant for it would buy nothing and inviting one would mislead.
+   */
+  credentialPlugins: CredentialPluginNeed[];
 };
 
 type Obj = Record<string, unknown>;
@@ -151,6 +172,7 @@ export async function readTargets(kubeconfigPaths: string[]): Promise<TargetsRep
   const targets: Target[] = [];
   const warnings: TargetWarning[] = [];
   const refusedContexts: string[] = [];
+  const credentialPlugins: CredentialPluginNeed[] = [];
 
   for (const [name, ctx] of merged.contexts) {
     const exec = ctx.user === undefined ? undefined : merged.users.get(ctx.user)?.exec;
@@ -191,7 +213,11 @@ export async function readTargets(kubeconfigPaths: string[]): Promise<TargetsRep
         detail: 'credentials embedded in the server URL were removed from the displayed server',
       });
     }
+    // After every `continue` above, so this names only contexts whose helper can actually run.
+    if (exec?.command !== undefined) {
+      credentialPlugins.push({ context: name, command: exec.command, interactive: exec.interactive });
+    }
     targets.push({ id: name, context: name, namespace: ctx.namespace ?? 'default', server: clean.server });
   }
-  return { targets, warnings, refusedContexts, fileErrors };
+  return { targets, warnings, refusedContexts, fileErrors, credentialPlugins };
 }
