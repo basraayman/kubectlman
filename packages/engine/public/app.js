@@ -742,10 +742,27 @@
   /* ------------------------------------------------------------------ the confirm dialog */
 
   let pendingArgv = null;
+  /** Which route asked, so the approval goes back to the one that will accept it. */
+  let pendingKind = 'run';
 
-  function openConfirm(body) {
+  /**
+   * `warning` is filled only when the engine's 409 carried one, and the engine's words are used
+   * verbatim. A server dry-run's warning is the whole reason this dialog is the point of use: it
+   * is shown every time, because the approval is per argv and per launch and there is no
+   * preference anywhere that remembers the answer.
+   */
+  function openConfirm(body, kind) {
     pendingArgv = body.argv || [];
+    pendingKind = kind || 'run';
     $('confirmReason').textContent = body.reason || 'this command needs confirmation';
+    const warn = $('confirmWarning');
+    clear(warn);
+    const caution = body.warning;
+    warn.hidden = !caution;
+    if (caution) {
+      warn.append(el('li', 'whead', caution.head));
+      for (const point of caution.points || []) warn.append(el('li', null, point));
+    }
     const box = $('confirmArgv');
     clear(box);
     box.append(el('span', 'word binaryname', 'kubectl'));
@@ -766,9 +783,13 @@
 
   $('confirmRun').addEventListener('click', async () => {
     const argv = pendingArgv;
+    const kind = pendingKind;
     $('confirmDialog').close();
     pendingArgv = null;
-    if (argv) send(await approvalFor(argv));
+    if (!argv) return;
+    const approval = await approvalFor(argv);
+    if (kind === 'dry-run') dryRun(approval);
+    else send(approval);
   });
 
   /**
@@ -918,12 +939,286 @@
     }
   }
 
+  /* ------------------------------------------------------------------ the manifest editor */
+
+  /*
+    Monaco, and the engine's schema pipeline behind it.
+
+    THREE THINGS ABOUT HOW IT IS LOADED. It is fetched with the bearer and inserted inline, for the
+    same reason app.js is: a browser cannot put a header on a `<script src>`, and nothing here is
+    served without one. It is loaded LAZILY, on the first visit to this tab, because it is 3.9 MB
+    and most sessions never open it. And it runs with NO WEB WORKERS -- the page's CSP has no
+    `worker-src`, a worker URL could not carry the token anyway, and the features that would ask
+    for one are turned off below. Completion and validation come from the engine over HTTP, which
+    is the design rather than a way around the restriction: the schemas are the cluster's own and
+    the engine is what holds them.
+
+    THERE IS NO PARSER IN THIS FILE, the same rule the command bar keeps. Every suggestion, every
+    diagnostic and every schema status comes from POST /v1/manifest, so what the editor says and
+    what the engine would check cannot drift apart.
+  */
+
+  const ed = {
+    /** The Monaco editor instance, once there is one. */
+    editor: null,
+    /** The load promise, so two clicks on the tab do not fetch 3.9 MB twice. */
+    loading: null,
+    /** The last answer from POST /v1/manifest, for the problems list. */
+    answer: null,
+    timer: 0,
+  };
+
+  const STARTER = [
+    '# A manifest. Suggestions and problems come from this cluster\'s own schemas,',
+    '# fetched one API group at a time and cached under the hash the server gave.',
+    'apiVersion: v1',
+    'kind: ConfigMap',
+    'metadata:',
+    '  name: example',
+    'data:',
+    '  greeting: hello',
+    '',
+  ].join('\n');
+
+  /** The namespaces this page has already read, for the live tier of completion. */
+  function knownNamespaces() {
+    const t = state.targets.find((x) => x.id === state.targetId);
+    if (!t) return undefined;
+    return state.namespaces[t.id];
+  }
+
+  async function loadMonaco() {
+    if (ed.loading) return ed.loading;
+    ed.loading = (async () => {
+      const headers = { Authorization: 'Bearer ' + token };
+      const grab = async (p) => {
+        const r = await fetch(p, { headers });
+        if (!r.ok) {
+          let why = 'the service answered ' + r.status;
+          try { why = (JSON.parse(await r.text()).reason) || why; } catch { /* not JSON */ }
+          throw new Error(why);
+        }
+        return r.text();
+      };
+      const [css, js] = await Promise.all([
+        grab('/vendor/monaco/monaco.css'), grab('/vendor/monaco/monaco.js'),
+      ]);
+      const style = document.createElement('style');
+      style.textContent = css;
+      document.head.append(style);
+      const script = document.createElement('script');
+      script.textContent = js;
+      document.body.append(script);
+      return window.__monacoReady;
+    })();
+    return ed.loading;
+  }
+
+  function monacoTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'light' ? 'vs' : 'vs-dark';
+  }
+
+  async function openEditor() {
+    if (ed.editor) return;
+    const host = $('editorHost');
+    try {
+      await loadMonaco();
+    } catch (e) {
+      banner($('schemaNote'), 'err', 'the editor could not be loaded', e.message);
+      return;
+    }
+    ed.editor = window.monaco.editor.create(host, {
+      value: STARTER,
+      language: 'yaml',
+      theme: monacoTheme(),
+      automaticLayout: true,
+      minimap: { enabled: false },
+      scrollBeyondLastLine: false,
+      tabSize: 2,
+      insertSpaces: true,
+      renderWhitespace: 'selection',
+      fontSize: 13,
+      // The two features that would ask for a web worker, off. Word-based suggestions would also
+      // offer words out of the document being edited, which in a manifest means offering a value
+      // from somebody's stringData block as a completion.
+      wordBasedSuggestions: 'off',
+      links: false,
+    });
+    window.monaco.languages.registerCompletionItemProvider('yaml', {
+      // `:` and `-` so that typing a key's colon or opening a sequence item asks again, and ` `
+      // because a value position begins after the space the colon is followed by.
+      triggerCharacters: [':', '-', ' '],
+      provideCompletionItems: provideCompletions,
+    });
+    ed.editor.onDidChangeModelContent(() => scheduleCheck());
+    scheduleCheck(0);
+  }
+
+  /** Monaco's offset, which is what POST /v1/manifest takes. */
+  const offsetOf = (model, position) => model.getOffsetAt(position);
+
+  async function provideCompletions(model, position) {
+    const offset = offsetOf(model, position);
+    const r = await api('POST', '/v1/manifest', manifestBody(model.getValue(), offset));
+    if (r.status !== 200 || !r.body || !r.body.completion) return { suggestions: [] };
+    const c = r.body.completion;
+    const start = model.getPositionAt(c.wordStart);
+    const kinds = window.monaco.languages.CompletionItemKind;
+    return {
+      suggestions: c.items.map((i) => ({
+        label: i.label,
+        kind: i.kind === 'key' ? kinds.Property : kinds.Value,
+        // The engine's own words for where this came from. A suggestion sourced from the cluster
+        // and one sourced from anywhere else must not look the same, so the source is on the row.
+        detail: i.detail + (i.source === 'live' ? ' · live' : ''),
+        documentation: i.documentation || undefined,
+        insertText: i.insert,
+        sortText: (i.required ? '0' : '1') + i.label,
+        range: {
+          startLineNumber: start.lineNumber,
+          startColumn: start.column,
+          endLineNumber: position.lineNumber,
+          endColumn: position.column,
+        },
+      })),
+    };
+  }
+
+  function manifestBody(text, offset) {
+    const namespaces = knownNamespaces();
+    return {
+      text,
+      ...(state.targetId !== null ? { targetId: state.targetId } : {}),
+      ...(offset !== undefined ? { offset } : {}),
+      ...(namespaces ? { namespaces } : {}),
+    };
+  }
+
+  let checkTimer = 0;
+  function scheduleCheck(ms) {
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(checkManifest, ms === undefined ? 250 : ms);
+  }
+
+  async function checkManifest() {
+    if (!ed.editor) return;
+    const model = ed.editor.getModel();
+    const text = model.getValue();
+    const r = await api('POST', '/v1/manifest', manifestBody(text));
+    if (r.status !== 200) {
+      const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
+      banner($('schemaNote'), 'err', 'this manifest could not be checked', why);
+      window.monaco.editor.setModelMarkers(model, 'kubectlman', []);
+      return;
+    }
+    ed.answer = r.body;
+    setMarkers(model, r.body);
+    renderSchemaNote(r.body);
+    renderProblems(r.body);
+  }
+
+  const SEVERITY = () => window.monaco.MarkerSeverity;
+
+  function setMarkers(model, answer) {
+    const markers = answer.diagnostics.map((d) => {
+      const from = model.getPositionAt(d.start);
+      const to = model.getPositionAt(d.end);
+      return {
+        severity: d.severity === 'error' ? SEVERITY().Error : SEVERITY().Warning,
+        message: d.message,
+        startLineNumber: from.lineNumber,
+        startColumn: from.column,
+        endLineNumber: to.lineNumber,
+        endColumn: to.column,
+      };
+    });
+    window.monaco.editor.setModelMarkers(model, 'kubectlman', markers);
+  }
+
+  /**
+   * Where the suggestions came from, which is the one thing a user must not have to guess.
+   *
+   * A suggestion from the cluster is a fact about that cluster; the absence of one is not a
+   * statement that a field is wrong. The four statuses say which of those applies, in the
+   * engine's words, per document.
+   */
+  function renderSchemaNote(answer) {
+    const docs = answer.documents || [];
+    if (docs.length === 0) {
+      banner($('schemaNote'), '', 'nothing to check yet', 'this buffer holds no document');
+      return;
+    }
+    const checked = docs.filter((d) => d.status === 'cluster');
+    const other = docs.filter((d) => d.status !== 'cluster');
+    const head = checked.length === docs.length
+      ? 'checked against this cluster’s own schemas'
+      : checked.length === 0
+        ? 'not checked against any schema'
+        : checked.length + ' of ' + docs.length + ' documents checked against this cluster';
+    const why = other.map((d) => (d.kind || 'a document') + ': ' + d.reason).join(' · ');
+    banner($('schemaNote'), other.length > 0 && checked.length === 0 ? '' : '', head, why);
+    for (const n of answer.notes || []) $('treeNotes').append(note('warn', 'schema', n));
+  }
+
+  function renderProblems(answer) {
+    const box = $('problems');
+    clear(box);
+    const list = answer.diagnostics || [];
+    $('problemCount').textContent = list.length === 0
+      ? (answer.local ? 'nothing the parser could object to; no schema was consulted' : 'none')
+      : list.length + (answer.truncated ? '+ (more than this were found)' : '');
+    for (const d of list) {
+      const row = el('div', 'problem ' + d.severity);
+      row.append(el('span', 'ppath mono', d.path || 'document'));
+      row.append(el('span', 'pmsg', d.message));
+      row.addEventListener('click', () => {
+        if (!ed.editor) return;
+        const at = ed.editor.getModel().getPositionAt(d.start);
+        ed.editor.revealPositionInCenter(at);
+        ed.editor.setPosition(at);
+        ed.editor.focus();
+      });
+      box.append(row);
+    }
+  }
+
+  /*
+    Cluster validation. The one thing in this tab that touches a live cluster, and the engine
+    treats it as the write-shaped command it is: the first request is REFUSED with a 409 carrying
+    the engine's own warning, which this renders in the confirmation dialog before anything runs.
+    The approval is an HMAC over exactly those words, computed here, for this launch only -- so
+    there is nothing to remember and nothing to switch off, and the gate asks again every time.
+  */
+  async function dryRun(approval) {
+    if (!ed.editor || state.targetId === null) return;
+    const btn = $('dryRun');
+    btn.disabled = true;
+    try {
+      const url = '/v1/targets/' + encodeURIComponent(state.targetId) + '/manifest/dry-run';
+      const r = await api('POST', url, {
+        text: ed.editor.getModel().getValue(),
+        ...(approval ? { approval } : {}),
+      });
+      if (r.status === 409) { openConfirm(r.body, 'dry-run'); return; }
+      if (r.status !== 200) { showFailure(r); return; }
+      showTab('response');
+      showReceipt(r.body);
+      renderNamespaceList();
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $('dryRun').addEventListener('click', () => dryRun());
+
   /* ------------------------------------------------------------------ tabs and boot */
 
   function showTab(name) {
     for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.dataset.tab === name);
     $('pane-response').hidden = name !== 'response';
+    $('pane-editor').hidden = name !== 'editor';
     $('pane-receipt').hidden = name !== 'receipt';
+    // Lazily, on the first visit: Monaco is 3.9 MB and most sessions never open this tab.
+    if (name === 'editor') openEditor();
   }
   for (const t of document.querySelectorAll('.tab')) {
     t.addEventListener('click', () => showTab(t.dataset.tab));
@@ -955,6 +1250,9 @@
   function applyTheme(appearance) {
     const resolved = appearance === 'system' ? (media.matches ? 'light' : 'dark') : appearance;
     document.documentElement.setAttribute('data-theme', resolved);
+    // Monaco carries its own theme and does not read `data-theme`, so a page that re-themed
+    // around a dark editor would be two half-themes rather than one.
+    if (ed.editor) window.monaco.editor.setTheme(monacoTheme());
   }
   media.addEventListener('change', () => {
     if (pstate.prefs && pstate.prefs.appearance === 'system') applyTheme('system');

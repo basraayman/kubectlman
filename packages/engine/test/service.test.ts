@@ -870,8 +870,10 @@ describe('the preferences window, against the real page source', () => {
     const src = extractPlain(await read('app.js'), 'applyTheme');
     const set: string[] = [];
     const doc = { documentElement: { setAttribute: (_k: string, v: string) => { set.push(v); } } };
-    const fn = new Function('document', 'media', `${src}; return applyTheme;`)(
-      doc, { matches: systemIsLight },
+    // `ed` is the editor module's state. The rule under test is the light/dark resolution, so
+    // the stub says there is no editor and the Monaco re-theme that follows is not exercised here.
+    const fn = new Function('document', 'media', 'ed', `${src}; return applyTheme;`)(
+      doc, { matches: systemIsLight }, { editor: null },
     ) as (a: string) => void;
     return { fn, set };
   };

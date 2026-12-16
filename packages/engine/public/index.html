@@ -76,6 +76,7 @@
 
     <nav class="tabs">
       <button class="tab on" data-tab="response">Response</button>
+      <button class="tab" data-tab="editor">Editor</button>
       <button class="tab" data-tab="receipt">Receipt</button>
       <span class="runstatus" id="runStatus"></span>
     </nav>
@@ -93,6 +94,24 @@
       <h3>stderr</h3>
       <div class="banner" id="stderrNote" hidden></div>
       <pre class="out mono" id="stderr"></pre>
+    </div>
+
+    <!--
+      The manifest editor. Monaco, fetched with the bearer like the rest of the page and inserted
+      inline for the same reason: a browser cannot put a header on a `<script src>`.
+    -->
+    <div class="pane" id="pane-editor" hidden>
+      <div class="panehead">
+        <h3>Manifest</h3>
+        <div class="seg">
+          <button id="dryRun" title="Send this manifest to the cluster for a server dry run">Validate against the cluster</button>
+        </div>
+      </div>
+      <!-- What the suggestions and the problems below are derived from, and what they are not. -->
+      <div class="banner" id="schemaNote" hidden></div>
+      <div class="editorhost" id="editorHost"></div>
+      <h3>Problems <span class="sub" id="problemCount"></span></h3>
+      <div class="problems" id="problems"></div>
     </div>
 
     <div class="pane" id="pane-receipt" hidden>
@@ -114,6 +133,11 @@
 <dialog id="confirmDialog">
   <h2>The engine will not run this without a confirmation</h2>
   <p class="reason" id="confirmReason"></p>
+  <!--
+    Filled only when the engine's 409 carried a warning, which a server dry-run's does. It is the
+    engine's own words, at the moment a person is asked, and there is no preference that skips it.
+  -->
+  <ul class="warning" id="confirmWarning" hidden></ul>
   <p class="hint">The engine froze these words and will run exactly them. The approval is an
      HMAC over this argv and this launch only.</p>
   <div class="argv mono" id="confirmArgv"></div>
