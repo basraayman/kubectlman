@@ -400,6 +400,19 @@ const PAGE: ReadonlyMap<string, { file: string; type: string }> = new Map([
   ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
   ['/app.css', { file: 'app.css', type: 'text/css; charset=utf-8' }],
   ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
+  /*
+   * Monaco, concatenated out of `node_modules` by `packages/engine/scripts/vendor-monaco.mjs` and
+   * served like the rest of the page: behind the bearer, as two literal entries in this allowlist,
+   * with no URL ever becoming part of a path. It is two files rather than the 200 `min/vs` holds
+   * because Monaco's AMD loader would fetch those with `<script src>`, which cannot carry a bearer
+   * and would be answered 401 -- see that script's header.
+   *
+   * ABSENT in a tree where the vendor step has not run, which is a state the page is told about
+   * rather than one it discovers as a blank pane: `GET /vendor/monaco/monaco.js` then answers 503
+   * with a reason naming the command to run.
+   */
+  ['/vendor/monaco/monaco.css', { file: 'vendor/monaco/monaco.css', type: 'text/css; charset=utf-8' }],
+  ['/vendor/monaco/monaco.js', { file: 'vendor/monaco/monaco.js', type: 'text/javascript; charset=utf-8' }],
 ]);
 
 const publicDir = resolvePublicDir(import.meta.url);
@@ -411,12 +424,19 @@ const pageFile = (name: string): string => fs.readFileSync(path.join(publicDir, 
  * `<script src>`; so `'unsafe-inline'` is not avoidable here. What the policy still buys is the
  * part that matters for a workbench that renders command output: with `default-src 'none'` and
  * `connect-src 'self'`, nothing the page displays can fetch, frame or beacon to another origin.
+ *
+ * `font-src data:` is for Monaco's codicon font, which its stylesheet inlines as a `data:` URL.
+ * Without it the font falls through to `default-src 'none'` and is refused -- measured, in those
+ * words: "'font-src' was not explicitly set, so 'default-src' is used as a fallback. The action
+ * has been blocked." A `data:` font is bytes out of a file this app already serves over this same
+ * connection; it reaches no origin, which is the property the rest of this policy exists to keep.
+ * There is still NO `worker-src`, deliberately: see `packages/engine/scripts/vendor-monaco.mjs`.
  */
 const PAGE_HEADERS: Readonly<Record<string, string>> = {
   'content-security-policy':
     "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; " +
-    "style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; " +
-    "frame-ancestors 'none'",
+    "style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; " +
+    "form-action 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
 };
@@ -574,8 +594,19 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
   // The page. Behind the same hook as everything else: see the comment in it.
   for (const [url, { file, type }] of PAGE) {
-    app.get(url, async (_req, reply) =>
-      reply.headers(PAGE_HEADERS).type(type).send(pageFile(file)));
+    app.get(url, async (_req, reply) => {
+      try {
+        return reply.headers(PAGE_HEADERS).type(type).send(pageFile(file));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        // Only the vendored files can be missing from a working tree, and a 503 with the command
+        // to run is a better answer than a blank editor pane that nobody can explain.
+        return reply.code(503).send({
+          error: 'not-vendored',
+          reason: `${file} is not in this build; run \`npm run build\` to produce it`,
+        });
+      }
+    });
   }
 
   /**

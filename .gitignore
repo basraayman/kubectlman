@@ -8,3 +8,7 @@ dist/
 # `npm run package` output: installers, and the unpacked bundles they are made from.
 release/
 .worktrees/
+
+# Monaco, concatenated out of node_modules by packages/engine/scripts/vendor-monaco.mjs. 3.9 MB of
+# minified third-party JS has no business in a diff; `npm run build` and `npm start` both make it.
+packages/engine/public/vendor/
