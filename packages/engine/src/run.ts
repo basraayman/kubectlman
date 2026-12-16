@@ -380,6 +380,42 @@ function spawnChild(file: string, argv: string[], env: NodeJS.ProcessEnv, timeou
 }
 
 /**
+ * The environment layer A runs in: the one process that reads the user's kubeconfig and the only
+ * one that may run a credential plugin.
+ *
+ * Factored out because `openSession` has to build exactly the same thing `runCommand` does. Two
+ * spellings of "the environment the proxy runs in" would be two answers to which kubeconfig layer
+ * A reads, and the quiet one would be wrong.
+ */
+function proxyEnvFor(req: SessionRequest): NodeJS.ProcessEnv {
+  return childEnv(
+    req.resolved,
+    req.kubercPath,
+    req.kubeconfigPaths.join(path.delimiter),
+    req.env ?? process.env,
+  );
+}
+
+/** What starting a proxy session needs: a target, a binary and the paths, without an argv. */
+export type SessionRequest =
+  Pick<RunRequest, 'target' | 'binary' | 'resolved' | 'kubercPath' | 'kubeconfigPaths' | 'env'>;
+
+/**
+ * One proxy session for a SEQUENCE of runs against the same target.
+ *
+ * `runCommand` starts its own and stops it in `finally`, which is right for one command and wrong
+ * for three: every session costs a `kubectl proxy` startup and, on a context with a credential
+ * plugin, one helper invocation. Capability discovery runs three reads that belong together, and
+ * paying that three times is the difference between a feature people use and one they turn off.
+ *
+ * **The caller stops what it starts.** `runCommand` leaves a session it was handed alone, so a
+ * caller that forgets leaves a `kubectl proxy` running until the service exits.
+ */
+export async function openSession(req: SessionRequest): Promise<ProxySession> {
+  return startProxySession(req.target, req.binary, proxyEnvFor(req), req.kubercPath);
+}
+
+/**
  * Run a classified command and return its receipt. Throws `RefusedError` instead of running when
  * the gate rejects the argv, when a command needing confirmation has no valid approval, or when
  * the binary no longer matches the digest recorded when it was installed.
@@ -406,7 +442,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
   const parentEnv = req.env ?? process.env;
   // Layer A is the only process that reads the user's kubeconfig, and the only one that may run
   // a credential plugin; it gets the managed kuberc for exactly that reason.
-  const proxyEnv = childEnv(req.resolved, req.kubercPath, req.kubeconfigPaths.join(path.delimiter), parentEnv);
+  const proxyEnv = proxyEnvFor(req);
   // From the SAME kubeconfig list layer A is given, not from the parent environment: with one
   // `~/.kube/config` and no exported KUBECONFIG — the default, and the GUI-launch case — reading
   // the parent gave an empty list, and every exact-string removal of a helper path, an account

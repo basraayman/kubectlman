@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  capabilitiesFor, findType, KUBECTL_VERBS, missingGroups, parseAdvertisedGroups, parseCatalogue,
-  parsePermissions, splitResource, type Capability, type Catalogue, type Permissions,
-  type ResourceType,
+  capabilitiesFor, findType, KUBECTL_VERBS, missingGroups, openApiPathFor, parseAdvertisedGroups,
+  parseCatalogue, parsePermissions, parseSubresources, splitResource, type Capability,
+  type Catalogue, type Permissions, type ResourceType,
 } from '../src/capabilities.js';
 
 /* ------------------------------------------------------------------ real fixtures
@@ -99,6 +99,65 @@ const RAW_APIS = JSON.stringify({
   ],
 });
 
+/**
+ * `kubectl get --raw /openapi/v3/api/v1`, cut down to the paths of five types and nothing else.
+ * Every string is verbatim from the real 1.59 MB document, deprecated `/watch/` paths included,
+ * because those are exactly what the derivation has to not be fooled by.
+ */
+const OPENAPI_CORE = JSON.stringify({
+  openapi: '3.0.0',
+  paths: Object.fromEntries([
+    '/api/v1/configmaps',
+    '/api/v1/namespaces/{namespace}/bindings',
+    '/api/v1/namespaces/{namespace}/configmaps',
+    '/api/v1/namespaces/{namespace}/configmaps/{name}',
+    '/api/v1/namespaces/{namespace}/pods',
+    '/api/v1/namespaces/{namespace}/pods/{name}',
+    '/api/v1/namespaces/{namespace}/pods/{name}/attach',
+    '/api/v1/namespaces/{namespace}/pods/{name}/binding',
+    '/api/v1/namespaces/{namespace}/pods/{name}/ephemeralcontainers',
+    '/api/v1/namespaces/{namespace}/pods/{name}/eviction',
+    '/api/v1/namespaces/{namespace}/pods/{name}/exec',
+    '/api/v1/namespaces/{namespace}/pods/{name}/log',
+    '/api/v1/namespaces/{namespace}/pods/{name}/portforward',
+    '/api/v1/namespaces/{namespace}/pods/{name}/proxy',
+    '/api/v1/namespaces/{namespace}/pods/{name}/proxy/{path}',
+    '/api/v1/namespaces/{namespace}/pods/{name}/resize',
+    '/api/v1/namespaces/{namespace}/pods/{name}/status',
+    '/api/v1/namespaces/{namespace}/serviceaccounts',
+    '/api/v1/namespaces/{namespace}/serviceaccounts/{name}',
+    '/api/v1/namespaces/{namespace}/serviceaccounts/{name}/token',
+    '/api/v1/nodes',
+    '/api/v1/nodes/{name}',
+    '/api/v1/nodes/{name}/proxy',
+    '/api/v1/nodes/{name}/proxy/{path}',
+    '/api/v1/nodes/{name}/status',
+    '/api/v1/pods',
+    '/api/v1/serviceaccounts',
+    '/api/v1/watch/configmaps',
+    '/api/v1/watch/namespaces/{namespace}/configmaps',
+    '/api/v1/watch/namespaces/{namespace}/configmaps/{name}',
+    '/api/v1/watch/namespaces/{namespace}/pods',
+    '/api/v1/watch/namespaces/{namespace}/pods/{name}',
+    '/api/v1/watch/nodes',
+    '/api/v1/watch/nodes/{name}',
+    '/api/v1/watch/pods',
+  ].map((p) => [p, { get: {} }])),
+});
+
+/** The same, for `apps/v1`: the group-version that makes `kubectl scale` real. */
+const OPENAPI_APPS = JSON.stringify({
+  paths: Object.fromEntries([
+    '/apis/apps/v1/namespaces/{namespace}/deployments',
+    '/apis/apps/v1/namespaces/{namespace}/deployments/{name}',
+    '/apis/apps/v1/namespaces/{namespace}/deployments/{name}/scale',
+    '/apis/apps/v1/namespaces/{namespace}/deployments/{name}/status',
+    '/apis/apps/v1/namespaces/{namespace}/controllerrevisions',
+    '/apis/apps/v1/namespaces/{namespace}/controllerrevisions/{name}',
+  ].map((p) => [p, {}])),
+});
+
+const coreSubs = (): Map<string, string[]> => parseSubresources(OPENAPI_CORE)!;
 const catalogue = (): Catalogue => parseCatalogue(API_RESOURCES)!;
 const typeNamed = (name: string): ResourceType => catalogue().types.find((t) => t.name === name)!;
 const verbsOf = (caps: readonly Capability[]): string[] => caps.map((c) => c.verb);
@@ -195,6 +254,94 @@ describe('missingGroups', () => {
 
   it('is empty when every advertised group produced types', () => {
     expect(missingGroups(catalogue(), ['apps'])).toEqual([]);
+  });
+});
+
+/* ================================================================== subresources */
+
+describe('openApiPathFor', () => {
+  it('puts the core group at /api and every other group at /apis, as the API does', () => {
+    expect(openApiPathFor('', 'v1')).toBe('/openapi/v3/api/v1');
+    expect(openApiPathFor('apps', 'v1')).toBe('/openapi/v3/apis/apps/v1');
+    expect(openApiPathFor('kubevirt.io', 'v1alpha3')).toBe('/openapi/v3/apis/kubevirt.io/v1alpha3');
+  });
+
+  /**
+   * Both halves come out of a server's discovery document and both become URL segments. The gate
+   * allows the whole `/openapi/v3/` subtree, so a group carrying a path segment would be allowed
+   * by the gate and resolved by the server somewhere this app never meant to read.
+   */
+  it('refuses a group or version that would carry a path segment into the URL', () => {
+    // Not `''`: that is the core group's real spelling, and it is tested above.
+    for (const bad of ['../..', 'a/b', '/etc', 'A', '.hidden', 'a'.repeat(300)]) {
+      expect(openApiPathFor(bad, 'v1')).toBeUndefined();
+    }
+    for (const bad of ['../v1', 'v1/x', 'V1', '', 'v1.0']) {
+      expect(openApiPathFor('apps', bad)).toBeUndefined();
+    }
+  });
+});
+
+describe('parseSubresources', () => {
+  /** Checked against the authoritative aggregated discovery document: 68 types, 0 mismatches. */
+  it('derives a type\'s subresources from the segments after its {name}', () => {
+    expect(coreSubs().get('pods')).toEqual([
+      'attach', 'binding', 'ephemeralcontainers', 'eviction', 'exec', 'log', 'portforward',
+      'proxy', 'resize', 'status',
+    ]);
+    expect(coreSubs().get('nodes')).toEqual(['proxy', 'status']);
+    expect(coreSubs().get('serviceaccounts')).toEqual(['token']);
+  });
+
+  /** An empty list is an ANSWER: it is what rules `kubectl scale` out on a ConfigMap. */
+  it('gives a type with an item path and no subresources an empty list, not a missing one', () => {
+    expect(coreSubs().has('configmaps')).toBe(true);
+    expect(coreSubs().get('configmaps')).toEqual([]);
+  });
+
+  /** `nodes/{name}/proxy` and `nodes/{name}/proxy/{path}` are one subresource, not two. */
+  it('counts a trailing {path} wildcard as the same subresource', () => {
+    expect(coreSubs().get('nodes')?.filter((s) => s === 'proxy')).toHaveLength(1);
+    expect(coreSubs().get('nodes')).not.toContain('path');
+    expect(coreSubs().get('nodes')).not.toContain('{path}');
+  });
+
+  /**
+   * The fixture above lists `proxy` both bare and wildcarded, so it would read the same whether
+   * or not the wildcard were understood -- it passed a mutation that deleted the handling. This
+   * is the case the optional group is actually for: a subresource reachable only with a path
+   * under it, which must still be named once.
+   */
+  it('finds a subresource that appears only in its wildcarded form', () => {
+    const only = parseSubresources(JSON.stringify({
+      paths: { '/apis/x.io/v1/things/{name}': {}, '/apis/x.io/v1/things/{name}/proxy/{path}': {} },
+    }))!;
+    expect(only.get('things')).toEqual(['proxy']);
+  });
+
+  /** A collection path has no `{name}`, so `pods` is never read as a subresource of `namespaces`. */
+  it('does not mistake a collection path for a subresource', () => {
+    expect(coreSubs().has('namespaces')).toBe(false);
+    expect(coreSubs().get('pods')).not.toContain('namespaces');
+    for (const [, subs] of coreSubs()) expect(subs).not.toContain('pods');
+  });
+
+  /** The deprecated `/watch/` endpoints must not become a type or a subresource either. */
+  it('ignores the deprecated watch paths', () => {
+    expect(coreSubs().has('watch')).toBe(false);
+    for (const [, subs] of coreSubs()) expect(subs).not.toContain('watch');
+  });
+
+  it('reads a named group as well as the core group', () => {
+    const apps = parseSubresources(OPENAPI_APPS)!;
+    expect(apps.get('deployments')).toEqual(['scale', 'status']);
+    expect(apps.get('controllerrevisions')).toEqual([]);
+  });
+
+  it('refuses a document it cannot read, which is the only answer that means unknown', () => {
+    for (const bad of ['', 'not json', '{}', '{"paths":[]}', 'null']) {
+      expect(parseSubresources(bad)).toBeUndefined();
+    }
   });
 });
 
@@ -452,7 +599,7 @@ describe('capabilitiesFor', () => {
 
   /* ------------------------------------------------- existence honesty */
 
-  it('marks a subresource verb as unconfirmed, because no command here can list subresources', () => {
+  it('marks a subresource verb as unconfirmed when the subresource list was not read', () => {
     const caps = capabilitiesFor(typeNamed('pods'), scoped);
     expect(cap(caps, 'logs')!.existence).toBe('unconfirmed');
     expect(cap(caps, 'logs')!.reason).toContain('unconfirmed');
@@ -464,6 +611,66 @@ describe('capabilitiesFor', () => {
   it('does not promote a subresource to served just because RBAC names it', () => {
     const named = parsePermissions('pods/log   []   []   [get]\npods   []   []   [get list]\n');
     expect(cap(capabilitiesFor(typeNamed('pods'), named), 'logs')!.existence).toBe('unconfirmed');
+  });
+
+  /* ------------------------------------------------- the subresource list, when it is read */
+
+  it('confirms a subresource verb the cluster\'s own OpenAPI document lists', () => {
+    const caps = capabilitiesFor(typeNamed('pods'), admin, { plugins: [] }, coreSubs());
+    for (const v of ['logs', 'exec', 'attach', 'port-forward', 'cp']) {
+      expect(cap(caps, v)!.existence).toBe('served');
+      expect(cap(caps, v)!.reason).not.toContain('unconfirmed');
+    }
+  });
+
+  /**
+   * The false positive this tier exists to kill. Pods carry no `scale` subresource, so with the
+   * list in hand `kubectl scale pods` is not offered at all -- not offered hedged, not offered
+   * refused. Without the list it was offered to every admin, marked unconfirmed.
+   */
+  it('offers no kubectl scale on a type the cluster gives no scale subresource', () => {
+    expect(verbsOf(capabilitiesFor(typeNamed('pods'), admin, { plugins: [] }, coreSubs())))
+      .not.toContain('scale');
+    expect(verbsOf(capabilitiesFor(typeNamed('configmaps'), admin, { plugins: [] }, coreSubs())))
+      .not.toContain('scale');
+    // Without the list, the same call cannot rule it out and says so instead.
+    const blind = capabilitiesFor(typeNamed('pods'), admin);
+    expect(cap(blind, 'scale')!.existence).toBe('unconfirmed');
+  });
+
+  it('offers kubectl scale on a type that does carry one', () => {
+    const apps = parseSubresources(OPENAPI_APPS)!;
+    const got = cap(capabilitiesFor(typeNamed('deployments'), admin, { plugins: [] }, apps), 'scale')!;
+    expect(got.existence).toBe('served');
+    expect(got.effect).toBe('confirm');
+  });
+
+  it('offers no logs or exec on a type that is not a pod', () => {
+    const caps = capabilitiesFor(typeNamed('configmaps'), admin, { plugins: [] }, coreSubs());
+    for (const v of ['logs', 'exec', 'attach', 'port-forward', 'cp']) {
+      expect(verbsOf(caps)).not.toContain(v);
+    }
+  });
+
+  /**
+   * A type the document never mentioned provably has no subresources: a subresource path must
+   * contain `/{name}/`, so any type with one is in the map by that route. These are the
+   * create-only types, and their true subresource list is empty.
+   */
+  it('rules out subresource verbs on a create-only type the document does not name', () => {
+    const subs = coreSubs();
+    expect(subs.has('bindings')).toBe(false);
+    expect(verbsOf(capabilitiesFor(typeNamed('bindings'), admin, { plugins: [] }, subs)))
+      .not.toContain('logs');
+  });
+
+  it('still applies RBAC to a confirmed subresource, rather than existence standing in for it', () => {
+    const caps = capabilitiesFor(typeNamed('pods'), scoped, { plugins: [] }, coreSubs());
+    expect(cap(caps, 'logs')!.permission).toBe('permitted');
+    expect(cap(caps, 'logs')!.existence).toBe('served');
+    // Served by the cluster, and still refused to this user.
+    expect(cap(caps, 'port-forward')!.permission).toBe('denied');
+    expect(cap(caps, 'port-forward')!.existence).toBe('served');
   });
 
   /* ------------------------------------------------- the gate, not a second table */
@@ -500,15 +707,35 @@ describe('capabilitiesFor', () => {
 
   /* ------------------------------------------------- the table itself */
 
+  /**
+   * Each of these needs something from a resource OTHER than the one selected, so a capability of
+   * the selected type cannot speak for it. `events` is on the list because it was IN the table in
+   * an earlier draft and the error only showed up against a real scoped ServiceAccount: it was
+   * reported available on `nodes` and unavailable on `secrets`, both answers read off the wrong
+   * resource's rules.
+   */
   it('models no verb whose requirement belongs to a different resource', () => {
     const verbs = KUBECTL_VERBS.map((v) => v.verb);
-    for (const absent of ['expose', 'autoscale', 'drain', 'cordon', 'taint', 'top', 'edit']) {
+    for (const absent of ['expose', 'autoscale', 'drain', 'cordon', 'taint', 'top', 'edit', 'events']) {
       expect(verbs).not.toContain(absent);
     }
   });
 
+  /**
+   * `kubectl rollout` understands Deployment, DaemonSet and StatefulSet and errors on everything
+   * else, and nothing the cluster serves says which those are. It was in an earlier draft of the
+   * table and a live run offered it on a Pod, which is the whole anti-goal in one line.
+   */
+  it('models no verb kubectl dispatches on a closed set of kinds the cluster never declares', () => {
+    expect(KUBECTL_VERBS.map((v) => v.verb)).not.toContain('rollout');
+    for (const t of ['pods', 'deployments', 'configmaps']) {
+      expect(verbsOf(capabilitiesFor(typeNamed(t), admin))).not.toContain('rollout');
+    }
+  });
+
   it('names a subresource for every verb that needs one, and none for the rest', () => {
-    const subs = new Map(KUBECTL_VERBS.map((v) => [v.verb, v.alternatives.flat().map((r) => r.subresource)]));
+    const subs = new Map(KUBECTL_VERBS.map((v) =>
+      [v.verb, v.alternatives.flatMap((a) => a.requires).map((r) => r.subresource)]));
     expect(subs.get('logs')).toEqual(['log']);
     expect(subs.get('exec')).toEqual(['exec']);
     expect(subs.get('port-forward')).toEqual(['portforward']);
@@ -516,6 +743,36 @@ describe('capabilitiesFor', () => {
     expect(subs.get('scale')).toEqual(['scale', 'scale']);
     expect(subs.get('get')).toEqual(['', '']);
     expect(subs.get('delete')).toEqual(['', '']);
+  });
+
+  /** Every alternative must say what it lets you do, or the reason beside it has a hole in it. */
+  it('gives every alternative of every verb its own note', () => {
+    for (const v of KUBECTL_VERBS) {
+      expect(v.alternatives.length).toBeGreaterThan(0);
+      for (const a of v.alternatives) expect(a.note.length).toBeGreaterThan(10);
+    }
+  });
+
+  /**
+   * Each alternative says what IT lets you do, so the reason changes with the one that held --
+   * `apply` to someone who may create but not patch is a different sentence from `apply` to
+   * someone who may patch.
+   */
+  it('reports the note of the alternative that actually held', () => {
+    const creator = parsePermissions('deployments.apps   []   []   [create]\n');
+    const c = cap(capabilitiesFor(typeNamed('deployments'), creator), 'apply')!;
+    expect(c.requires).toEqual([{ apiVerb: 'create', subresource: '' }]);
+    expect(c.reason).toContain('changing an existing one needs patch');
+
+    const patcher = parsePermissions('deployments.apps   []   []   [patch]\n');
+    const p = cap(capabilitiesFor(typeNamed('deployments'), patcher), 'apply')!;
+    expect(p.requires).toEqual([{ apiVerb: 'patch', subresource: '' }]);
+    expect(p.reason).toContain('patches an existing object');
+  });
+
+  it('tells a get-only user that listing is what they are missing', () => {
+    const getOnly = parsePermissions('pods   []   []   [get]\n');
+    expect(cap(capabilitiesFor(typeNamed('pods'), getOnly), 'get')!.reason).toContain('listing them needs list');
   });
 });
 

@@ -9,15 +9,22 @@ import {
   type Structured,
 } from './command.js';
 import type { ReleaseList } from './download.js';
-import type { Grants } from './gate.js';
+import { classify, type Grants } from './gate.js';
 import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
 import { namesOneFile, resolvePublicDir } from './paths.js';
 import { parsePrefs, type Prefs } from './prefs.js';
-import { provenanceOf, RefusedError, runCommand, type Receipt } from './run.js';
+import type { ProxySession } from './proxy.js';
+import {
+  openSession, provenanceOf, RefusedError, runCommand, type Receipt, type SessionRequest,
+} from './run.js';
 import { checkSkew, type BinarySelection } from './skew.js';
+import {
+  capabilitiesFor, findType, missingGroups, openApiPathFor, parseAdvertisedGroups, parseCatalogue,
+  parsePermissions, parseSubresources, type Catalogue, type Permissions, type ResourceType,
+} from './capabilities.js';
 import {
   appendRun, clearRuns, DEFAULT_LIST, listRuns, MAX_KEEP, MAX_LIST, readRun,
 } from './store.js';
@@ -119,6 +126,60 @@ function serverGitVersion(stdout: string): string | undefined {
     return undefined;
   }
 }
+
+/* ------------------------------------------------------------------ capability discovery */
+
+/** How long each of capability discovery's three reads gets. */
+const DISCOVERY_TIMEOUT_MS = 20_000;
+
+/**
+ * How long a capability answer is reused before the cluster is asked again.
+ *
+ * Ten minutes because that is kubectl's own discovery cache TTL, so this app does not invent a
+ * second freshness policy for the same data. A TTL alone cannot be right — a CRD installed or a
+ * RoleBinding changed while the app is open invalidates the answer immediately and silently — so
+ * it is one of three mechanisms, not the mechanism: see `invalidateCapabilities`.
+ *
+ * NOT kubectl's cache on disk. That one is keyed by server URL, and every run of this app points
+ * kubectl at a fresh loopback port with a fresh session secret, so it never hits for us. Measured.
+ */
+const CAPABILITIES_TTL_MS = 10 * 60_000;
+
+/**
+ * A namespace this app will put after `-n`.
+ *
+ * The gate would refuse a flag smuggled in here anyway — it scans every word of the argv, both
+ * sides of the verb — but a 403 reading "a denied flag" is the wrong thing to show someone who
+ * typed a bad namespace. This produces a 400 that says what is wrong instead, and it is a
+ * validation, not the defence.
+ */
+const NAMESPACE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
+
+/** What one discovery pass learned, as it is cached and as it is served. */
+type CapabilitySnapshot = {
+  catalogue: Catalogue;
+  advertised: string[];
+  missing: string[];
+  permissions: Permissions;
+  /** Everything this pass could not establish, in this app's own words. */
+  notes: string[];
+  /** HTTP requests the capture proxy recorded across the pass. */
+  calls: number;
+  /** Which kubectl produced it: a different binary can report a different catalogue. */
+  binary: string;
+  fetchedAt: number;
+};
+
+/**
+ * One group-version's subresources, cached separately from the snapshot above.
+ *
+ * Separately because it is fetched on a different schedule and for a different reason: the
+ * catalogue is cluster-wide and cheap, while this is 1.59 MB for the core group and is only worth
+ * fetching for a group-version the user has actually selected a type from. Keyed per target and
+ * group-version, so selecting a second pod type costs nothing and a first custom resource costs
+ * one request.
+ */
+type SubresourceEntry = { subresources: Map<string, string[]>; binary: string; fetchedAt: number };
 
 /** `discoverBinaries`' output, the PATH it was found on, and the one a run would use. */
 export type BinariesReport = {
@@ -730,6 +791,306 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     });
   });
 
+  /* ------------------------------------------------------------------ capability discovery */
+
+  /**
+   * What one pass learned, per (target, namespace). In memory and in this closure: it is derived
+   * from the cluster, it holds nothing a restart would need, and writing it to disk would create
+   * a second place a stale catalogue could come from.
+   */
+  const capabilityCache = new Map<string, CapabilitySnapshot>();
+  const capabilityKey = (targetId: string, namespace: string): string => `${targetId}\u0000${namespace}`;
+  /** Keyed by target and group-version, because a group-version's schema is namespace-independent. */
+  const subresourceCache = new Map<string, SubresourceEntry>();
+
+  /**
+   * Drop every cached answer for one target.
+   *
+   * The third of the three freshness mechanisms, and the only one that can react to the cluster
+   * CHANGING rather than to time passing. A TTL cannot see a CRD being installed or a RoleBinding
+   * being bound; this service can, because every command that does either goes through it.
+   *
+   * Coarse on purpose: any command the gate did not classify as a plain read invalidates the whole
+   * target. Working out which writes could alter a catalogue would be a second model of what
+   * commands do, and the only cost of being coarse is one extra discovery pass — measured at four
+   * HTTP requests. Invalidation can only ever DROP an answer, so nothing here can widen anything.
+   */
+  const invalidateCapabilities = (targetId: string): void => {
+    for (const cache of [capabilityCache, subresourceCache]) {
+      for (const key of cache.keys()) {
+        if (key.startsWith(`${targetId}\u0000`)) cache.delete(key);
+      }
+    }
+  };
+
+  /**
+   * Run one read for a discovery pass, through the ordinary pipeline and on a session the caller
+   * owns. Returns the child's own bytes, which is what has to be parsed: the retained copy has
+   * been through the document reducers.
+   *
+   * A refusal or a non-zero exit is not thrown — it is returned as `undefined` with the stderr, so
+   * one unreadable source degrades that one dimension instead of failing the whole pass. That is
+   * the partial-discovery rule applied to ourselves.
+   */
+  async function discoveryRead(
+    deps: RunDeps, base: SessionRequest, session: ProxySession, argv: string[], command: string,
+  ): Promise<{ stdout?: string; problem?: string }> {
+    try {
+      const receipt = await (deps.run ?? runCommand)({
+        ...base,
+        argv,
+        session,
+        secret: token,
+        grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
+        timeoutMs: Math.min(DISCOVERY_TIMEOUT_MS, deps.timeoutMs),
+        command,
+      });
+      if (receipt.exitCode !== 0) {
+        // The REDACTED stderr, never `display.stderr`: this string is put in a note the page
+        // renders, so it is on the same terms as any other stored output.
+        const why = receipt.stderr.trim().split('\n')[0] ?? '';
+        return { problem: `\`${command}\` exited ${String(receipt.exitCode)}${why === '' ? '' : `: ${why}`}` };
+      }
+      return { stdout: receipt.display.stdout };
+    } catch (e) {
+      if (e instanceof RefusedError) return { problem: `\`${command}\` was refused: ${e.reason}` };
+      throw e;
+    }
+  }
+
+  /**
+   * Ask the cluster what it serves and what it permits.
+   *
+   * Three reads on ONE proxy session, in the order they are needed. Measured against
+   * docker-desktop on 16 December 2026: four HTTP requests in all — two for `api-resources`
+   * (aggregated discovery, so a cluster with hundreds of CRDs costs the same two), one for
+   * `get --raw /apis`, one for `auth can-i --list` — and roughly 110 ms wall clock for the whole
+   * pass, of which the proxy session is most of it. **None of that transfers to a remote cluster**,
+   * where each round trip carries TLS and the session may carry a credential-helper invocation.
+   * That cost is unmeasured and is not estimated here.
+   */
+  async function discover(
+    deps: RunDeps, target: Target, binary: Binary, namespace: string,
+  ): Promise<CapabilitySnapshot> {
+    const base: SessionRequest = {
+      target,
+      binary,
+      resolved: await deps.resolvedPath(),
+      kubercPath: await deps.kubercPath(target),
+      kubeconfigPaths: await deps.kubeconfigPaths(),
+      ...(deps.env !== undefined && { env: deps.env() }),
+    };
+    const notes: string[] = [];
+    const session = await openSession(base);
+    let calls = 0;
+    try {
+      const types = await discoveryRead(deps, base, session, ['api-resources', '-o', 'json'], 'kubectl api-resources -o json');
+      const groups = await discoveryRead(deps, base, session, ['get', '--raw', '/apis'], 'kubectl get --raw /apis');
+      const can = await discoveryRead(
+        deps, base, session, ['auth', 'can-i', '--list', '-n', namespace],
+        `kubectl auth can-i --list -n ${namespace}`,
+      );
+      calls = session.calls().length;
+
+      for (const p of [types.problem, groups.problem, can.problem]) if (p !== undefined) notes.push(p);
+
+      const catalogue = types.stdout === undefined ? undefined : parseCatalogue(types.stdout);
+      if (catalogue === undefined && types.problem === undefined) {
+        notes.push('`kubectl api-resources -o json` answered, but not with a resource list this app could read');
+      }
+      const advertised = groups.stdout === undefined ? undefined : parseAdvertisedGroups(groups.stdout);
+      const permissions: Permissions = can.stdout === undefined
+        ? { kind: 'unknown', reason: can.problem ?? 'the permission list was not read', unparsed: 0 }
+        : parsePermissions(can.stdout);
+
+      const resolved: Catalogue = catalogue ?? { types: [], groups: [], truncated: false };
+      if (catalogue === undefined) {
+        notes.push('No resource type was discovered, so nothing below is a capability of this cluster');
+      }
+      if (resolved.truncated) {
+        notes.push('The server returned more resource types than this app models; the list is incomplete');
+      }
+      if (permissions.unparsed > 0) {
+        notes.push(`${String(permissions.unparsed)} rows of the permission list could not be read`);
+      }
+      const missing = catalogue === undefined || advertised === undefined
+        ? []
+        : missingGroups(catalogue, advertised);
+      if (missing.length > 0) {
+        // The measured partial-discovery signal. kubectl prints no warning of its own under
+        // aggregated discovery; without this comparison the list would be silently incomplete,
+        // which is the anti-goal.
+        notes.push(
+          `The server advertises ${String(missing.length)} API group(s) that returned no resources,`
+          + ' so discovery for them is unavailable and anything they serve is missing here:'
+          + ` ${missing.join(', ')}`,
+        );
+      }
+      return {
+        catalogue: resolved,
+        advertised: advertised ?? [],
+        missing,
+        permissions,
+        notes,
+        calls,
+        binary: binary.path,
+        fetchedAt: Date.now(),
+      };
+    } finally {
+      // This function started it, so this function stops it. `runCommand` leaves a session it was
+      // handed alone, so without this a `kubectl proxy` would outlive every discovery pass.
+      await session.stop();
+    }
+  }
+
+  /**
+   * The subresources of one type's group-version, from the cluster's own OpenAPI document.
+   *
+   * This is what turns `kubectl logs` from "RBAC does not forbid it" into "this cluster serves
+   * `pods/log`", and what stops `kubectl scale pods` being offered at all. Fetched only for the
+   * group-version of the type the user selected: it is a megabyte-class document, and fetching
+   * every group-version eagerly is the shape of the anti-goal about being slow enough to skip.
+   *
+   * `undefined` means it was not read, which the capability model reports as `unconfirmed` rather
+   * than resolving either way.
+   */
+  async function subresourcesFor(
+    deps: RunDeps, target: Target, binary: Binary, type: ResourceType, notes: string[],
+  ): Promise<Map<string, string[]> | undefined> {
+    const raw = openApiPathFor(type.group, type.version);
+    if (raw === undefined) {
+      // The group or version is not something this app will put in a URL. It came from a server,
+      // so this is a refusal, not an error: see `openApiPathFor`.
+      notes.push(`The group or version of ${type.name} is not a shape this app will request a schema for`);
+      return undefined;
+    }
+    const key = `${target.id}\u0000${raw}`;
+    const held = subresourceCache.get(key);
+    if (held !== undefined && held.binary === binary.path && Date.now() - held.fetchedAt < CAPABILITIES_TTL_MS) {
+      return held.subresources;
+    }
+    const base: SessionRequest = {
+      target,
+      binary,
+      resolved: await deps.resolvedPath(),
+      kubercPath: await deps.kubercPath(target),
+      kubeconfigPaths: await deps.kubeconfigPaths(),
+      ...(deps.env !== undefined && { env: deps.env() }),
+    };
+    const session = await openSession(base);
+    try {
+      const got = await discoveryRead(deps, base, session, ['get', '--raw', raw], `kubectl get --raw ${raw}`);
+      if (got.problem !== undefined) { notes.push(got.problem); return undefined; }
+      const parsed = got.stdout === undefined ? undefined : parseSubresources(got.stdout);
+      if (parsed === undefined) {
+        notes.push(`\`kubectl get --raw ${raw}\` answered, but not with a schema this app could read`);
+        return undefined;
+      }
+      subresourceCache.set(key, { subresources: parsed, binary: binary.path, fetchedAt: Date.now() });
+      return parsed;
+    } finally {
+      await session.stop();
+    }
+  }
+
+  /**
+   * What you can actually do on this cluster, in this namespace, as you.
+   *
+   * It **informs**; it decides nothing. Everything it returns is server output, redacted on the
+   * way in like any other output and rendered as text by the page. A verb it reports as permitted
+   * is still classified by the gate when the command is sent, and a destructive one still asks.
+   *
+   *   200 a snapshot. `permissions.kind` is `unrestricted` for an admin, `rules` for a scoped
+   *       user, `unknown` when the answer could not be read — which is never a yes.
+   *   400 the namespace is not a namespace
+   *   404 no target with that id
+   *   503 there is no kubectl to ask with, or runs are not configured
+   *
+   * Takes an optional body: `namespace` (defaults to the target's own), `type` (a resource type,
+   * in any spelling kubectl accepts, to get its capabilities), and `refresh` to bypass the cache.
+   */
+  app.post('/v1/targets/:id/capabilities', async (req, reply) => {
+    const deps = opts.run;
+    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+    const raw: unknown = req.body;
+    if (raw !== undefined && raw !== null && !isRecord(raw)) {
+      return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    }
+    const body = isRecord(raw) ? raw : {};
+    const id = (req.params as { id: string }).id;
+    const target = (await deps.targets()).find((t) => t.id === id);
+    if (target === undefined) {
+      return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+    }
+
+    const namespace = body.namespace === undefined ? target.namespace : body.namespace;
+    if (typeof namespace !== 'string' || !NAMESPACE.test(namespace)) {
+      return reply.code(400).send({
+        error: 'bad-namespace',
+        reason: 'namespace must be a DNS label: lowercase letters, digits and dashes, 1-63 characters',
+      });
+    }
+    if (body.type !== undefined && typeof body.type !== 'string') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'type must be a string' });
+    }
+
+    const selection = await deps.binaryFor(target);
+    if (selection.binary === undefined) {
+      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
+    }
+
+    const key = capabilityKey(id, namespace);
+    const held = capabilityCache.get(key);
+    // A cached answer is only this target's answer while the SAME kubectl would produce it: a
+    // different binary can report a different catalogue, so a per-target version change is a
+    // cache miss rather than a stale hit.
+    const fresh = held !== undefined
+      && held.binary === selection.binary.path
+      && Date.now() - held.fetchedAt < CAPABILITIES_TTL_MS;
+    const cached = fresh && body.refresh !== true;
+    const snapshot = cached && held !== undefined ? held : await discover(deps, target, selection.binary, namespace);
+    capabilityCache.set(key, snapshot);
+
+    const wanted = typeof body.type === 'string' ? body.type : undefined;
+    const type = wanted === undefined ? undefined : findType(snapshot.catalogue, wanted);
+    const grants = deps.grants === undefined ? { plugins: [] } : await deps.grants();
+    // Notes from the subresource fetch belong to THIS answer, not to the cached snapshot: the
+    // snapshot is per namespace and this is per group-version, and a cached snapshot must not
+    // accumulate a note every time a different type is selected.
+    const notes = [...snapshot.notes];
+    const subresources = type === undefined
+      ? undefined
+      : await subresourcesFor(deps, target, selection.binary, type, notes);
+
+    return reply.code(200).send({
+      targetId: id,
+      namespace,
+      client: selection.binary.version,
+      binary: selection.binary.path,
+      types: snapshot.catalogue.types,
+      groups: snapshot.catalogue.groups,
+      advertisedGroups: snapshot.advertised,
+      missingGroups: snapshot.missing,
+      permissions: snapshot.permissions,
+      notes,
+      calls: snapshot.calls,
+      fetchedAt: new Date(snapshot.fetchedAt).toISOString(),
+      cached,
+      ...(wanted !== undefined && {
+        requested: wanted,
+        // `null` rather than an omitted field: "this cluster does not serve that type" is an
+        // answer, and an absent key would read as "not asked".
+        type: type ?? null,
+        subresources: type === undefined || subresources === undefined
+          ? null
+          : subresources.get(type.name) ?? [],
+        capabilities: type === undefined
+          ? []
+          : capabilitiesFor(type, snapshot.permissions, grants, subresources),
+      }),
+    });
+  });
+
   /**
    * Parse a command line into fields, or render fields into a command line — whichever the body
    * asks for, with the answer always describing the resulting TEXT. Pure: it reads no file, runs
@@ -846,6 +1207,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
     const binary = selection.binary;
     const run = deps.run ?? runCommand;
+    const grants = deps.grants === undefined ? { plugins: [] } : await deps.grants();
     let receipt: Receipt;
     try {
       receipt = await run({
@@ -860,7 +1222,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         // holder of the token file computes it, so no endpoint hands one out.
         secret: token,
         ...(approval !== undefined && { approval }),
-        grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
+        grants,
         timeoutMs,
         command: resolvedText,
         ...(deps.env !== undefined && { env: deps.env() }),
@@ -873,6 +1235,19 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       }
       throw e;
     }
+    /*
+     * A command the gate did not classify as a plain read may have changed what this cluster
+     * serves or what this user may do -- a CRD applied, a RoleBinding bound, an APIService
+     * registered. The cached capability snapshot for this target is dropped rather than reasoned
+     * about: working out which writes can alter a catalogue would be a second model of what
+     * commands do, and the only cost of being coarse is one more discovery pass.
+     *
+     * `classify` again, on the same frozen argv and the same grants `runCommand` was given, so the
+     * two cannot disagree. It is a pure function and it decides nothing here: invalidation only
+     * ever DROPS an answer, so this cannot widen what runs or what is shown.
+     */
+    if (classify(argv, grants).decision !== 'allow') invalidateCapabilities(target.id);
+
     if (opts.historyDir !== undefined) {
       // The run has happened; failing to remember it must not hide its result.
       // The user's own `keep`, read now rather than at startup, so lowering it in the preferences

@@ -36,29 +36,38 @@
  * no warning at all under aggregated discovery, so the difference between the two lists is the
  * only signal there is that the catalogue is incomplete. See `missingGroups`.
  *
- * ## What none of them answer: subresources
+ * ## Subresources, and the fourth source
  *
- * `pods/log` is why `kubectl logs` works. The aggregated discovery document the API server serves
- * carries every type's subresources — and no command this app may run will show it:
+ * `pods/log` is why `kubectl logs` works, and the three sources above cannot see it. Four ways of
+ * getting it were measured, and three of them do not work here:
  *
  * - `api-resources -o json` drops subresources entirely (measured: 0 of 67 names carry a slash,
  *   and v1.36.1 has no flag to include them).
  * - `get --raw /apis` returns the legacy `APIGroupList`, which carries no resources at all,
  *   because `get --raw` does not send the aggregated `Accept` header.
  * - `get --raw /api/v1` would carry them, but the gate confirms rather than allows any `--raw`
- *   path outside its allowlist, and widening that allowlist to a group-version prefix is not a
- *   trade this feature gets to make.
- * - `/openapi/v3/api/v1` carries them in its path list and is gate-allowed, and is 1.59 MB for
- *   one group-version (measured).
+ *   path outside its allowlist, and widening that allowlist is not a trade this feature gets
+ *   to make.
  * - Reading the body out of the capture proxy's wire log works on a cold cache and returns
  *   NOTHING on a warm one: measured, kubectl revalidates discovery and the server answers
- *   `304 Not Modified` with an empty body, so the recorded call has no body to read.
+ *   `304 Not Modified` with an empty body, so the recorded call has no body to read. A feature
+ *   built on it would work on the machine it was written on and silently return nothing later.
  *
- * So a subresource-driven verb is admitted on `RULE_NAMED` evidence — RBAC itself naming
- * `pods/log` — and otherwise carries `existence: 'unconfirmed'` with the reason. It is never
- * silently promoted to confirmed. That is the anti-goal this feature is most at risk of: a false
- * positive sends someone into an error with no way to tell whether the tool or the cluster is
- * wrong.
+ * The fourth works. `/openapi/v3/<group-version>` is inside the one prefix the gate already
+ * allows, and the subresources of a type are exactly the segments following `/{name}/` in its
+ * path list. `parseSubresources` derives them, and the derivation was checked against the
+ * authoritative aggregated discovery document for the whole core group and for `apps/v1`:
+ * **zero mismatches**, 14 types with subresources and every empty list empty.
+ *
+ * It costs one HTTP request per group-version (1.59 MB for core v1, 0.71 MB for apps/v1,
+ * ~130 ms and ~73 ms end to end through this app) — so it is fetched PER GROUP-VERSION, ON
+ * DEMAND, for the type the user actually selected, and never for the whole cluster at once.
+ *
+ * When that list is in hand, a subresource the cluster does not serve produces NO capability at
+ * all, which is what keeps `kubectl scale pods` from being offered. When it is not in hand, the
+ * capability carries `existence: 'unconfirmed'` and says so. It is never silently promoted: a
+ * false positive sends someone into an error with no way to tell whether the tool or the cluster
+ * is wrong, which is the anti-goal this feature is most at risk of.
  */
 
 import { classify, type Grants } from './gate.js';
@@ -189,6 +198,91 @@ export function parseAdvertisedGroups(stdout: string): string[] | undefined {
 export function missingGroups(catalogue: Catalogue, advertised: readonly string[]): string[] {
   const have = new Set(catalogue.groups);
   return advertised.filter((g) => !have.has(g)).sort();
+}
+
+/* ================================================================== subresources */
+
+/**
+ * A group and version spelled the way the API spells them, so neither can carry a path segment.
+ *
+ * Both come out of a server's own discovery document, and both become segments of a `--raw` path.
+ * The gate allows the whole `/openapi/v3/` subtree, so a group of `foo/../..` would be allowed by
+ * the gate and resolved by the server somewhere else entirely. Refusing here is the check that
+ * stops it, and it is a check on this app's own construction, not a second opinion about the gate.
+ */
+const DNS_SUBDOMAIN = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
+const API_VERSION = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
+
+/**
+ * The `--raw` path of the OpenAPI v3 document for one group-version, or `undefined` when the
+ * group or version is not something this app will put in a URL.
+ *
+ * The core group lives at `/openapi/v3/api/<version>` and every other group at
+ * `/openapi/v3/apis/<group>/<version>`, mirroring `/api` and `/apis`.
+ */
+export function openApiPathFor(group: string, version: string): string | undefined {
+  if (!API_VERSION.test(version)) return undefined;
+  if (group === '') return `/openapi/v3/api/${version}`;
+  if (!DNS_SUBDOMAIN.test(group)) return undefined;
+  return `/openapi/v3/apis/${group}/${version}`;
+}
+
+/**
+ * The subresource of a path, and the resource it hangs off.
+ *
+ * `/api/v1/namespaces/{namespace}/pods/{name}/log` -> pods, log. The object-name placeholder is
+ * the marker: the segment after `/{name}/` is a subresource and the segment before it is the
+ * resource. A namespaced collection path ends `/{namespace}/pods`, which has no `/{name}/` in it
+ * and so matches nothing; the deprecated `/api/v1/watch/...` paths likewise.
+ *
+ * `/{path}` is a trailing wildcard on the proxy subresources (`nodes/{name}/proxy/{path}`) and is
+ * dropped, so `proxy` is counted once and not twice.
+ */
+const SUBRESOURCE_PATH = /\/([a-z0-9-]+)\/\{name\}\/([a-z0-9-]+)(?:\/\{path\})?$/;
+
+/**
+ * The item path of a type: `.../pods/{name}`. Recorded so the map names every type the document
+ * described, not only those that turned out to have a subresource.
+ *
+ * It is NOT what makes an empty answer trustworthy. A subresource path must contain `/{name}/`,
+ * so a type with any subresource at all is in the map by that route alone: once the document has
+ * parsed, a type absent from the map provably has none. That is what lets `kubectl scale` be
+ * ruled OUT on a ConfigMap rather than merely left unknown on it, and an unknown that is really a
+ * no is how a false positive gets in.
+ *
+ * Verified across every group-version on docker-desktop: 68 types, 0 mismatches against the
+ * authoritative aggregated discovery document. The 7 types with no entry at all were the
+ * create-only ones (`bindings`, the review types), whose true subresource list is empty.
+ */
+const ITEM_PATH = /\/([a-z0-9-]+)\/\{name\}$/;
+
+/**
+ * Every type's subresources in one group-version, from `kubectl get --raw /openapi/v3/<gv>`.
+ *
+ * `undefined` when the document could not be read, which is the only answer that means "unknown".
+ * A parsed document is complete for its group-version: see `ITEM_PATH`.
+ */
+export function parseSubresources(stdout: string): Map<string, string[]> | undefined {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+  if (!isObj(doc) || !isObj(doc.paths)) return undefined;
+  const found = new Map<string, Set<string>>();
+  const add = (resource: string): Set<string> => {
+    const set = found.get(resource) ?? new Set<string>();
+    found.set(resource, set);
+    return set;
+  };
+  for (const p of Object.keys(doc.paths).slice(0, MAX_ENTRIES)) {
+    const item = ITEM_PATH.exec(p);
+    if (item !== null) { add(item[1]!); continue; }
+    const sub = SUBRESOURCE_PATH.exec(p);
+    if (sub !== null) add(sub[1]!).add(sub[2]!);
+  }
+  return new Map([...found].map(([k, v]) => [k, [...v].sort()]));
 }
 
 /* ================================================================== permissions */
@@ -356,68 +450,107 @@ function grantedNames(rules: readonly Rule[], group: string, resource: string, s
 /** One API verb, on the type itself or on one of its subresources. */
 export type Requirement = { apiVerb: string; subresource: string };
 
-/**
- * What one kubectl verb needs from the API, as a set of ALTERNATIVES — each alternative a list of
- * requirements that must ALL hold.
- *
- * Alternatives exist for `get`, and they are not a flourish. `kubectl get pods` needs `list`;
- * `kubectl get pod web-1` needs `get`. `list` without `get` is an ordinary RBAC shape and so is
- * `get` without `list`. One requirement set would be wrong for one of those users in the
- * direction that matters: either offering a command that 403s, or hiding one that works.
- *
- * **This table is the only hand-written thing in this module, and every row is a claim that can
- * be wrong in the false-positive direction.** It therefore holds only verbs whose requirement is
- * a property of the SELECTED type. `expose`, `autoscale` and `drain` are deliberately absent:
- * each creates or mutates a DIFFERENT resource (a Service, a HorizontalPodAutoscaler, an
- * eviction on pods the node happens to hold), so modelling them as a capability of the type in
- * the command bar would assert a permission that was never checked.
- */
-export type KubectlVerb = {
-  verb: string;
-  /** Any one alternative suffices. An empty alternative list means the verb needs no API access. */
-  alternatives: Requirement[][];
-  /** Why these, in the user's words. Shown beside the capability. */
+/** One way of satisfying a kubectl verb: every requirement in it must hold. */
+export type Alternative = {
+  requires: Requirement[];
+  /** What this alternative lets you do, in the user's words. Shown beside the capability. */
   note: string;
 };
 
+/**
+ * What one kubectl verb needs from the API, as a set of ALTERNATIVES — any one of which suffices.
+ *
+ * Alternatives are not a flourish. `kubectl get pods` needs `list`; `kubectl get pod web-1` needs
+ * `get`. `list` without `get` is an ordinary RBAC shape and so is `get` without `list`. One
+ * requirement set would be wrong for one of those users in the direction that matters: either
+ * offering a command that 403s, or hiding one that works. The alternative that held is reported,
+ * so the user is told which form of the verb is theirs.
+ *
+ * **This table is the only hand-written thing in this module, and every row is a claim that can
+ * be wrong in the false-positive direction.** It therefore holds only verbs whose requirement is
+ * a property of the SELECTED type. These are deliberately absent, each for the same reason:
+ *
+ * - `expose`, `autoscale` — create a DIFFERENT resource (a Service, a HorizontalPodAutoscaler).
+ * - `drain`, `cordon`, `taint` — act on nodes and evict pods the node happens to hold.
+ * - `events` — `kubectl events` lists Event objects, so what it needs is `list` on `events` in
+ *   this namespace, not anything at all on the type you selected. Offering it from a type's
+ *   capabilities would be asserting a permission nothing had checked. It belonged here in an
+ *   earlier draft and was caught by running it against a scoped ServiceAccount, where it was
+ *   reported available on `nodes` and unavailable on `secrets` — both answers derived from the
+ *   wrong resource.
+ * - `rollout` — kubectl dispatches it on a closed set of kinds it knows about (Deployment,
+ *   DaemonSet, StatefulSet) and errors on anything else. Nothing the cluster serves says which
+ *   those are, and there is no subresource that distinguishes them: DaemonSet has no `scale` and
+ *   ReplicaSet has one without supporting rollout. It too was in an earlier draft, and was caught
+ *   by a live run offering `kubectl rollout` on a Pod.
+ * - `top` — needs `pods.metrics.k8s.io` or `nodes.metrics.k8s.io`, which are TYPES and so appear
+ *   in the catalogue on their own account.
+ * - `edit` — the gate rejects it outright in this milestone.
+ */
+export type KubectlVerb = { verb: string; alternatives: Alternative[] };
+
 const on = (apiVerb: string, subresource = ''): Requirement => ({ apiVerb, subresource });
+const alt = (requires: Requirement[], note: string): Alternative => ({ requires, note });
 
 export const KUBECTL_VERBS: readonly KubectlVerb[] = Object.freeze([
-  { verb: 'get', alternatives: [[on('list')], [on('get')]], note: 'listing needs list; naming one object needs get' },
-  { verb: 'describe', alternatives: [[on('get')]], note: 'reads the object, and its events if you may list them' },
-  { verb: 'explain', alternatives: [[]], note: 'reads the schema from the server, not the object' },
-  { verb: 'events', alternatives: [[on('list')]], note: 'lists events, which is a read of the events type' },
-  { verb: 'diff', alternatives: [[on('get')]], note: 'reads the live object to compare against a file' },
-  { verb: 'wait', alternatives: [[on('get'), on('watch')]], note: 'watches the object until the condition holds' },
-  { verb: 'patch', alternatives: [[on('patch')]], note: 'writes the fields you give it' },
-  { verb: 'apply', alternatives: [[on('patch')], [on('create')]], note: 'patches an existing object, or creates it' },
-  { verb: 'create', alternatives: [[on('create')]], note: 'creates a new object of this type' },
-  { verb: 'replace', alternatives: [[on('update')]], note: 'replaces the whole object' },
-  { verb: 'delete', alternatives: [[on('delete')], [on('deletecollection')]], note: 'deletes one object, or a selected collection' },
-  { verb: 'label', alternatives: [[on('get'), on('patch')]], note: 'reads the object, then patches its labels' },
-  { verb: 'annotate', alternatives: [[on('get'), on('patch')]], note: 'reads the object, then patches its annotations' },
-  { verb: 'set', alternatives: [[on('get'), on('patch')]], note: 'reads the object, then patches the field you name' },
-  { verb: 'rollout', alternatives: [[on('get'), on('patch')]], note: 'reads the controller, then patches it to roll' },
-  // Subresource-driven. These are the ones the design is named for, and the ones this app cannot
-  // confirm the existence of: see the module header.
-  { verb: 'logs', alternatives: [[on('get', 'log')]], note: 'reads the log subresource' },
-  { verb: 'exec', alternatives: [[on('create', 'exec')]], note: 'opens a connection through the exec subresource' },
-  { verb: 'attach', alternatives: [[on('create', 'attach')]], note: 'attaches through the attach subresource' },
-  { verb: 'port-forward', alternatives: [[on('create', 'portforward')]], note: 'forwards a port through the portforward subresource' },
-  { verb: 'cp', alternatives: [[on('create', 'exec')]], note: 'copies by running tar through the exec subresource' },
-  { verb: 'scale', alternatives: [[on('get', 'scale'), on('update', 'scale')]], note: 'reads and writes the scale subresource' },
+  {
+    verb: 'get',
+    alternatives: [
+      alt([on('list')], 'lists every object of this type'),
+      alt([on('get')], 'reads one object you name; listing them needs list, which you do not have'),
+    ],
+  },
+  { verb: 'describe', alternatives: [alt([on('get')], 'reads the object, and its events if you may list those')] },
+  { verb: 'explain', alternatives: [alt([], 'reads the schema from the server, not the object')] },
+  { verb: 'diff', alternatives: [alt([on('get')], 'reads the live object to compare against a file')] },
+  { verb: 'wait', alternatives: [alt([on('get'), on('watch')], 'watches the object until the condition holds')] },
+  { verb: 'patch', alternatives: [alt([on('patch')], 'writes the fields you give it')] },
+  {
+    verb: 'apply',
+    alternatives: [
+      alt([on('patch')], 'patches an existing object into the shape of your file'),
+      alt([on('create')], 'creates the object from your file; changing an existing one needs patch'),
+    ],
+  },
+  { verb: 'create', alternatives: [alt([on('create')], 'creates a new object of this type')] },
+  { verb: 'replace', alternatives: [alt([on('update')], 'replaces the whole object')] },
+  {
+    verb: 'delete',
+    alternatives: [
+      alt([on('delete')], 'deletes one object you name'),
+      alt([on('deletecollection')], 'deletes a selected collection; deleting one by name needs delete'),
+    ],
+  },
+  { verb: 'label', alternatives: [alt([on('get'), on('patch')], 'reads the object, then patches its labels')] },
+  { verb: 'annotate', alternatives: [alt([on('get'), on('patch')], 'reads the object, then patches its annotations')] },
+  { verb: 'set', alternatives: [alt([on('get'), on('patch')], 'reads the object, then patches the field you name')] },
+  // Subresource-driven: the verbs this design is named for.
+  { verb: 'logs', alternatives: [alt([on('get', 'log')], 'reads the log subresource')] },
+  { verb: 'exec', alternatives: [alt([on('create', 'exec')], 'opens a connection through the exec subresource')] },
+  { verb: 'attach', alternatives: [alt([on('create', 'attach')], 'attaches through the attach subresource')] },
+  {
+    verb: 'port-forward',
+    alternatives: [alt([on('create', 'portforward')], 'forwards a port through the portforward subresource')],
+  },
+  { verb: 'cp', alternatives: [alt([on('create', 'exec')], 'copies by running tar through the exec subresource')] },
+  {
+    verb: 'scale',
+    alternatives: [alt([on('get', 'scale'), on('update', 'scale')], 'reads and writes the scale subresource')],
+  },
 ]);
 
 /* ================================================================== the join */
 
 /** How sure we are the thing the verb needs is actually served here. */
 export type Existence =
-  /** The server's own discovery document declares the API verb on the type. */
+  /**
+   * The server says so: its discovery document declares the API verb on the type, and where a
+   * subresource is needed, its OpenAPI document lists that subresource.
+   */
   | 'served'
   /**
-   * A subresource. The server serves the parent type and RBAC does not forbid it, but no command
-   * this app may run lists the subresources of a type, so its existence is not established. See
-   * the module header for the five sources that were measured and what each cost.
+   * A subresource whose group-version's OpenAPI document was not read, so whether this cluster
+   * serves it is not established. Never promoted silently; see the module header.
    */
   | 'unconfirmed';
 
@@ -469,14 +602,20 @@ function assess(
   reqs: readonly Requirement[],
   type: ResourceType,
   perms: Permissions,
+  subresources: ReadonlyMap<string, string[]> | undefined,
 ): { permission: Permission; existence: Existence; names: string[] } | undefined {
   let existence: Existence = 'served';
   for (const r of reqs) {
     if (r.subresource === '') {
       // The server states this one. If it does not declare the verb, there is nothing to discuss.
       if (!type.verbs.includes(r.apiVerb)) return undefined;
-    } else {
+    } else if (subresources === undefined) {
       existence = 'unconfirmed';
+    } else if (!(subresources.get(type.name) ?? []).includes(r.subresource)) {
+      // The document was read and does not list it, so the cluster does not serve it. No
+      // capability at all, exactly as for a verb the server never declared: `kubectl scale pods`
+      // is not a thing to show refused, it is a thing that does not exist.
+      return undefined;
     }
   }
   if (perms.kind === 'unknown') return { permission: 'unknown', existence, names: [] };
@@ -496,17 +635,19 @@ function assess(
 }
 
 /** The words a user reads, assembled from this module's own vocabulary. */
-function explain(verb: KubectlVerb, permission: Permission, existence: Existence, names: string[]): string {
-  const head = permission === 'permitted' ? `you may run kubectl ${verb.verb} here`
-    : permission === 'unrestricted' ? `RBAC does not restrict kubectl ${verb.verb} here`
-      : permission === 'denied' ? `RBAC does not permit kubectl ${verb.verb} here`
-        : `whether you may run kubectl ${verb.verb} here could not be determined`;
+function explain(
+  verb: string, note: string, permission: Permission, existence: Existence, names: string[],
+): string {
+  const head = permission === 'permitted' ? `you may run kubectl ${verb} here`
+    : permission === 'unrestricted' ? `RBAC does not restrict kubectl ${verb} here`
+      : permission === 'denied' ? `RBAC does not permit kubectl ${verb} here`
+        : `whether you may run kubectl ${verb} here could not be determined`;
   const scope = names.length > 0 ? `, and only on ${names.join(', ')}` : '';
   const caveat = existence === 'unconfirmed'
-    ? '. It needs a subresource, and no command this app may run lists a type\'s subresources, so'
-      + ' whether this cluster serves it is unconfirmed'
+    ? '. It needs a subresource, and this cluster\'s schema for that group was not read, so'
+      + ' whether the subresource is served here is unconfirmed'
     : '';
-  return `${head}${scope}: ${verb.note}${caveat}`;
+  return `${head}${scope}: ${note}${caveat}`;
 }
 
 /**
@@ -524,15 +665,23 @@ export function capabilitiesFor(
   type: ResourceType,
   perms: Permissions,
   grants: Grants = { plugins: [] },
+  /**
+   * The subresources of this type's group-version, when they were read. `undefined` means they
+   * were not, and every subresource-driven verb then says `unconfirmed` rather than guessing.
+   */
+  subresources?: ReadonlyMap<string, string[]>,
   verbs: readonly KubectlVerb[] = KUBECTL_VERBS,
 ): Capability[] {
   const out: Capability[] = [];
   for (const kv of verbs) {
-    let best: { permission: Permission; existence: Existence; names: string[]; reqs: Requirement[] } | undefined;
+    let best: {
+      permission: Permission; existence: Existence; names: string[];
+      reqs: Requirement[]; note: string;
+    } | undefined;
     for (const alternative of kv.alternatives) {
-      const got = assess(alternative, type, perms);
+      const got = assess(alternative.requires, type, perms, subresources);
       if (got === undefined) continue;
-      const candidate = { ...got, reqs: alternative };
+      const candidate = { ...got, reqs: alternative.requires, note: alternative.note };
       // Prefer the alternative that actually holds; among those that do not, keep the first, so a
       // verb the server declares always appears, with the honest reason it cannot be used.
       if (best === undefined || (best.permission === 'denied' && candidate.permission !== 'denied')) {
@@ -553,7 +702,7 @@ export function capabilitiesFor(
       effect: decision.decision,
       ...(decision.decision !== 'allow' && { effectReason: decision.reason }),
       names: best.names,
-      reason: explain(kv, best.permission, best.existence, best.names),
+      reason: explain(kv.verb, best.note, best.permission, best.existence, best.names),
     });
   }
   return out;
