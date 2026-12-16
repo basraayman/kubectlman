@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
 import {
@@ -640,6 +641,20 @@ describe('per-verb flag arity', () => {
   });
 });
 
+/*
+ * A working directory these tests can resolve against on any platform, and the paths values
+ * resolve to inside it. `resolveLocalPaths` uses `path.resolve`, which is right: on Windows a
+ * drive-less `/work` is resolved against the process's CURRENT DRIVE, so the answer there is
+ * `D:\\work\\x.yaml` and not `/work/x.yaml`. Written as POSIX literals these assertions said
+ * "macOS" where they meant "wherever the user is standing", so they are built with the same API
+ * the code uses. What they pin is unchanged: which word is rewritten, where in the word the value
+ * lands, and which words are left exactly as they were.
+ */
+const WORK = path.resolve('/work');
+const APP = path.join(WORK, 'app');
+/** The absolute path a value spelled relative to WORK (or to APP) names. */
+const at = (...parts: string[]): string => path.join(WORK, ...parts);
+
 describe('local file paths in an argv', () => {
   it('finds a file-flag path in every spelling kubectl accepts', () => {
     const paths = (argv: string[]): string[] => filePathSites(argv).map((s) => s.value);
@@ -666,7 +681,7 @@ describe('local file paths in an argv', () => {
       ['logs', '-f', 'web-1'], ['logs', '--follow', 'web-1'], ['logs', '-fp', 'web-1'],
       ['logs', '-f', 'web-1', '-c', 'app'],
     ]) expect([argv.join(' '), filePathSites(argv)]).toEqual([argv.join(' '), []]);
-    expect(resolveLocalPaths(['logs', '-f', 'web-1'], '/work')).toEqual(['logs', '-f', 'web-1']);
+    expect(resolveLocalPaths(['logs', '-f', 'web-1'], WORK)).toEqual(['logs', '-f', 'web-1']);
   });
 
   it('calls a path relative only when a working directory would change what it names', () => {
@@ -684,20 +699,21 @@ describe('local file paths in an argv', () => {
   });
 
   it('resolves a relative path in place, keeping the spelling the user wrote', () => {
-    expect(resolveLocalPaths(['apply', '-f', './x.yaml'], '/work'))
-      .toEqual(['apply', '-f', '/work/x.yaml']);
-    expect(resolveLocalPaths(['apply', '--filename=./x.yaml'], '/work'))
-      .toEqual(['apply', '--filename=/work/x.yaml']);
-    expect(resolveLocalPaths(['apply', '-f=x.yaml'], '/work')).toEqual(['apply', '-f=/work/x.yaml']);
-    expect(resolveLocalPaths(['apply', '-fx.yaml'], '/work')).toEqual(['apply', '-f/work/x.yaml']);
-    expect(resolveLocalPaths(['apply', '-Rfx.yaml'], '/work')).toEqual(['apply', '-Rf/work/x.yaml']);
-    expect(resolveLocalPaths(['apply', '-k', 'overlay'], '/work/app'))
-      .toEqual(['apply', '-k', '/work/app/overlay']);
-    expect(resolveLocalPaths(['apply', '-f', '../x.yaml'], '/work/app'))
-      .toEqual(['apply', '-f', '/work/x.yaml']);
+    expect(resolveLocalPaths(['apply', '-f', './x.yaml'], WORK))
+      .toEqual(['apply', '-f', at('x.yaml')]);
+    expect(resolveLocalPaths(['apply', '--filename=./x.yaml'], WORK))
+      .toEqual(['apply', `--filename=${at('x.yaml')}`]);
+    expect(resolveLocalPaths(['apply', '-f=x.yaml'], WORK)).toEqual(['apply', `-f=${at('x.yaml')}`]);
+    expect(resolveLocalPaths(['apply', '-fx.yaml'], WORK)).toEqual(['apply', `-f${at('x.yaml')}`]);
+    expect(resolveLocalPaths(['apply', '-Rfx.yaml'], WORK)).toEqual(['apply', `-Rf${at('x.yaml')}`]);
+    expect(resolveLocalPaths(['apply', '-k', 'overlay'], APP))
+      .toEqual(['apply', '-k', path.join(APP, 'overlay')]);
+    // `..` climbs out of APP and back into WORK, which is the whole point of resolving it here.
+    expect(resolveLocalPaths(['apply', '-f', '../x.yaml'], APP))
+      .toEqual(['apply', '-f', at('x.yaml')]);
     // Several, and the words around them are left exactly as they were.
-    expect(resolveLocalPaths(['-f', 'a.yaml', 'apply', '-n', 'prod', '-f', 'b.yaml'], '/work'))
-      .toEqual(['-f', '/work/a.yaml', 'apply', '-n', 'prod', '-f', '/work/b.yaml']);
+    expect(resolveLocalPaths(['-f', 'a.yaml', 'apply', '-n', 'prod', '-f', 'b.yaml'], WORK))
+      .toEqual(['-f', at('a.yaml'), 'apply', '-n', 'prod', '-f', at('b.yaml')]);
   });
 
   it('leaves alone what a working directory cannot change', () => {
@@ -707,16 +723,16 @@ describe('local file paths in an argv', () => {
       ['apply', '-f', 'https://example.test/x.yaml'],
       ['get', 'pods', '-o', 'yaml'],
       ['apply', '-f'],
-    ]) expect([argv.join(' '), resolveLocalPaths(argv, '/work')]).toEqual([argv.join(' '), argv]);
+    ]) expect([argv.join(' '), resolveLocalPaths(argv, WORK)]).toEqual([argv.join(' '), argv]);
   });
 
   it('rewrites a glued value without disturbing the letters in front of it', () => {
     // `-Rfx.yaml` is `-R -f x.yaml`: the replacement has to keep `-Rf` and swap only the tail,
     // which is why the site records where the value sits rather than searching for it again.
-    const out = resolveLocalPaths(['apply', '-Rf./a/b.yaml'], '/work');
-    expect(out[1]).toBe('-Rf/work/a/b.yaml');
+    const out = resolveLocalPaths(['apply', '-Rf./a/b.yaml'], WORK);
+    expect(out[1]).toBe(`-Rf${at('a', 'b.yaml')}`);
     // A value containing the flag's own letters is still only replaced at the tail.
-    expect(resolveLocalPaths(['apply', '-ff.yaml'], '/work')).toEqual(['apply', '-f/work/f.yaml']);
+    expect(resolveLocalPaths(['apply', '-ff.yaml'], WORK)).toEqual(['apply', `-f${at('f.yaml')}`]);
   });
 });
 
@@ -744,42 +760,42 @@ describe('local paths that no file flag names', () => {
   });
 
   it('rewrites cp’s local side and leaves the pod spec exactly as it was', () => {
-    expect(resolveLocalPaths(['cp', './local', 'pod:/remote'], '/work'))
-      .toEqual(['cp', '/work/local', 'pod:/remote']);
+    expect(resolveLocalPaths(['cp', './local', 'pod:/remote'], WORK))
+      .toEqual(['cp', at('local'), 'pod:/remote']);
     // Which side is local depends on the direction of the copy.
-    expect(resolveLocalPaths(['cp', 'pod:/remote', './local'], '/work'))
-      .toEqual(['cp', 'pod:/remote', '/work/local']);
-    expect(resolveLocalPaths(['cp', 'ns/pod:/var/run/secrets', 'out'], '/work'))
-      .toEqual(['cp', 'ns/pod:/var/run/secrets', '/work/out']);
+    expect(resolveLocalPaths(['cp', 'pod:/remote', './local'], WORK))
+      .toEqual(['cp', 'pod:/remote', at('local')]);
+    expect(resolveLocalPaths(['cp', 'ns/pod:/var/run/secrets', 'out'], WORK))
+      .toEqual(['cp', 'ns/pod:/var/run/secrets', at('out')]);
     // A flag's value is not a positional: `-c app` must survive untouched.
-    expect(resolveLocalPaths(['cp', '-c', 'app', 'out', 'pod:/remote'], '/work'))
-      .toEqual(['cp', '-c', 'app', '/work/out', 'pod:/remote']);
+    expect(resolveLocalPaths(['cp', '-c', 'app', 'out', 'pod:/remote'], WORK))
+      .toEqual(['cp', '-c', 'app', at('out'), 'pod:/remote']);
     // `-` is not stdin to cp — kubectl answers "- doesn't exist in local filesystem".
-    expect(resolveLocalPaths(['cp', '-', 'pod:/remote'], '/work')).toEqual(['cp', '-', 'pod:/remote']);
+    expect(resolveLocalPaths(['cp', '-', 'pod:/remote'], WORK)).toEqual(['cp', '-', 'pod:/remote']);
   });
 
   it('rewrites cluster-info dump’s output directory, in both spellings', () => {
     // Verified: both spellings write the tree under the process's own directory.
-    expect(resolveLocalPaths(['cluster-info', 'dump', '--output-directory=./out'], '/work'))
-      .toEqual(['cluster-info', 'dump', '--output-directory=/work/out']);
-    expect(resolveLocalPaths(['cluster-info', 'dump', '--output-directory', './out'], '/work'))
-      .toEqual(['cluster-info', 'dump', '--output-directory', '/work/out']);
+    expect(resolveLocalPaths(['cluster-info', 'dump', '--output-directory=./out'], WORK))
+      .toEqual(['cluster-info', 'dump', `--output-directory=${at('out')}`]);
+    expect(resolveLocalPaths(['cluster-info', 'dump', '--output-directory', './out'], WORK))
+      .toEqual(['cluster-info', 'dump', '--output-directory', at('out')]);
     // `-o` on cluster-info dump is an output FORMAT, which is why the table is per command.
-    expect(resolveLocalPaths(['cluster-info', 'dump', '-o', 'json'], '/work'))
+    expect(resolveLocalPaths(['cluster-info', 'dump', '-o', 'json'], WORK))
       .toEqual(['cluster-info', 'dump', '-o', 'json']);
   });
 
   it('rewrites kustomize’s directory, the one it writes to, and the one it defaults to', () => {
-    expect(resolveLocalPaths(['kustomize', './overlay'], '/work')).toEqual(['kustomize', '/work/overlay']);
-    expect(resolveLocalPaths(['kustomize', '.'], '/work')).toEqual(['kustomize', '/work']);
-    expect(resolveLocalPaths(['kustomize', '../base'], '/work/app')).toEqual(['kustomize', '/work/base']);
+    expect(resolveLocalPaths(['kustomize', './overlay'], WORK)).toEqual(['kustomize', at('overlay')]);
+    expect(resolveLocalPaths(['kustomize', '.'], WORK)).toEqual(['kustomize', WORK]);
+    expect(resolveLocalPaths(['kustomize', '../base'], APP)).toEqual(['kustomize', at('base')]);
     // Bare `kubectl kustomize` is `kubectl kustomize .`: verified, both report the same directory.
-    expect(resolveLocalPaths(['kustomize'], '/work')).toEqual(['kustomize', '/work']);
+    expect(resolveLocalPaths(['kustomize'], WORK)).toEqual(['kustomize', WORK]);
     // `-o` on kustomize really is a path — it WROTE the file, with no confirmation.
-    expect(resolveLocalPaths(['kustomize', './overlay', '-o', './out.yaml'], '/work'))
-      .toEqual(['kustomize', '/work/overlay', '-o', '/work/out.yaml']);
-    expect(resolveLocalPaths(['kustomize', '-o', './out.yaml'], '/work'))
-      .toEqual(['kustomize', '/work', '-o', '/work/out.yaml']);
+    expect(resolveLocalPaths(['kustomize', './overlay', '-o', './out.yaml'], WORK))
+      .toEqual(['kustomize', at('overlay'), '-o', at('out.yaml')]);
+    expect(resolveLocalPaths(['kustomize', '-o', './out.yaml'], WORK))
+      .toEqual(['kustomize', WORK, '-o', at('out.yaml')]);
   });
 
   it('leaves a kustomize target that is not spelled as a path alone', () => {
@@ -797,7 +813,7 @@ describe('local paths that no file flag names', () => {
       'overlay',
       'a/b',
     ]) {
-      expect([target, resolveLocalPaths(['kustomize', target], '/work')])
+      expect([target, resolveLocalPaths(['kustomize', target], WORK)])
         .toEqual([target, ['kustomize', target]]);
     }
   });

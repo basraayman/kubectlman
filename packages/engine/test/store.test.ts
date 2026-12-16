@@ -53,8 +53,12 @@ describe('run history store', () => {
 
   it('puts the history under dataDir() on every platform, never under the working directory or repo', () => {
     const home = '/h';
-    expect(historyDir({}, 'darwin', home)).toBe('/h/Library/Application Support/kubectlman/runs');
-    expect(historyDir({ XDG_DATA_HOME: '/x' }, 'linux', home)).toBe('/x/kubectlman/runs');
+    // Built with `path.join`, as `dataDir`'s own tests in auth.test.ts are: the `platform`
+    // argument picks the LAYOUT (Application Support, XDG, LOCALAPPDATA), while the separator is
+    // always the host's, so a POSIX literal here asserted the host rather than the layout.
+    expect(historyDir({}, 'darwin', home))
+      .toBe(path.join(home, 'Library', 'Application Support', 'kubectlman', 'runs'));
+    expect(historyDir({ XDG_DATA_HOME: '/x' }, 'linux', home)).toBe(path.join('/x', 'kubectlman', 'runs'));
     expect(historyDir({ LOCALAPPDATA: 'C:\\L' }, 'win32', home)).toContain('kubectlman');
     const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
     for (const p of ['darwin', 'linux', 'win32'] as const) {

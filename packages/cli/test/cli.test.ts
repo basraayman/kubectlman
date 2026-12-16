@@ -99,7 +99,9 @@ describe('run', () => {
   it('prints the resolved PATH and its source when --explain is passed', async () => {
     await serve(async () => receipt());
     await main(['run', '--explain', '--', 'kubectl get pods'], io());
-    expect(errOut).toContain('path     /usr/local/bin:/usr/bin');
+    // Joined with the platform's own separator — `:` on POSIX, `;` on Windows — because that is
+    // the spelling the user's shell would accept. Taken from the receipt so the two cannot drift.
+    expect(errOut).toContain(`path     ${receipt().path.join(path.delimiter)}`);
     expect(errOut).toContain('resolved from: login-shell');
   });
 
@@ -129,10 +131,17 @@ describe('run', () => {
     // the terminal rather than the file next to the service.
     const calls: any[] = [];
     await serve(async (req: any) => { calls.push(req); return receipt({ argv: req.argv }); });
-    expect(await main(['run', '--', 'kubectl', 'diff', '-f', './deploy.yaml'], io({ cwd: '/work/app' }))).toBe(0);
-    expect(calls[0].argv).toEqual(['diff', '-f', '/work/app/deploy.yaml']);
+    // An absolute directory on whatever platform this runs on: the engine resolves against it with
+    // `path.resolve`, so on Windows a drive-less `/work/app` picks up the current drive and the
+    // answer is `D:\\work\\app\\deploy.yaml`. The assertion is built the same way rather than
+    // written as a POSIX literal; what it pins is that the CLI sent ITS directory, not the
+    // service's.
+    const cwd = path.resolve('/work/app');
+    expect(await main(['run', '--', 'kubectl', 'diff', '-f', './deploy.yaml'], io({ cwd }))).toBe(0);
+    expect(calls[0].argv).toEqual(['diff', '-f', path.join(cwd, 'deploy.yaml')]);
+    expect(cwd).not.toBe(process.cwd());  // so "its own directory" is a claim with teeth
     // And the user is shown what they typed, not what was sent.
-    expect(errOut).not.toContain('/work/app/deploy.yaml');
+    expect(errOut).not.toContain(path.join(cwd, 'deploy.yaml'));
   });
 
   it('exits non-zero with a clear message when the service is not running', async () => {
