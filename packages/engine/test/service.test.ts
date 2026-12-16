@@ -15,7 +15,7 @@ import { defaultPrefs, type Prefs } from '../src/prefs.js';
 import { MAX_KEEP } from '../src/store.js';
 import { provenanceOf } from '../src/run.js';
 import {
-  createService, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
+  createService, isUsableCwd, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
 } from '../src/service.js';
 
 const fixture = (name: string) =>
@@ -930,6 +930,48 @@ describe('the preferences window, against the real page source', () => {
     expect(js).toContain('releases.verification ? releases.verification.summary');
     for (const source of [html, js]) {
       expect(source).not.toMatch(/\bsignature verified\b|\bverified publisher\b|\bverified download\b/i);
+    }
+  });
+});
+
+/**
+ * The caller's working directory, as the base for resolving its relative file paths.
+ *
+ * Tested here with an explicit platform rather than through `POST /v1/run`, and that is the whole
+ * point of the test: `path.win32.isAbsolute('\\project')` is TRUE while POSIX's is false, so a
+ * route test of the same thing passes on macOS and Linux whichever predicate the route uses — and
+ * the Windows CI leg skips the entire `POST /v1/run` suite. A regression here would have been
+ * invisible on all three legs. This is the third instance of that trap in this repository.
+ */
+describe('isUsableCwd', () => {
+  it('refuses a Windows rooted path with no drive, which path.isAbsolute accepts', () => {
+    for (const cwd of ['\\project', '\\project\\sub', '/project', '/project/sub']) {
+      expect(path.win32.isAbsolute(cwd)).toBe(true);
+      expect(isUsableCwd(cwd, 'win32')).toBe(false);
+    }
+  });
+
+  it('accepts only a drive-qualified path or a UNC share on Windows', () => {
+    for (const cwd of ['C:\\project', 'c:/project', 'Z:\\', '\\\\server\\share', '//server/share']) {
+      expect(isUsableCwd(cwd, 'win32')).toBe(true);
+    }
+    for (const cwd of ['C:', 'C:work', 'work', './work', '', '\\\\', '\\\\\\x']) {
+      expect(isUsableCwd(cwd, 'win32')).toBe(false);
+    }
+  });
+
+  it('accepts an absolute POSIX path and refuses a relative one', () => {
+    for (const cwd of ['/home/me/project', '/']) expect(isUsableCwd(cwd, 'linux')).toBe(true);
+    for (const cwd of ['home/me', './work', '..', '', 'C:\\project']) {
+      expect(isUsableCwd(cwd, 'linux')).toBe(false);
+    }
+  });
+
+  it('refuses anything that is not a string, on either platform', () => {
+    for (const platform of ['win32', 'linux'] as const) {
+      for (const cwd of [undefined, null, 42, [], {}, ['/ok']]) {
+        expect(isUsableCwd(cwd, platform)).toBe(false);
+      }
     }
   });
 });

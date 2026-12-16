@@ -13,7 +13,7 @@ import { approvalToken } from '../src/gate.js';
 import type { Target } from '../src/kubeconfig.js';
 import { sha256Hex } from '../src/verify.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
-import { createService, type RunDeps } from '../src/service.js';
+import { createService, CWD_REFUSAL, type RunDeps } from '../src/service.js';
 
 /**
  * Every `execFile` and `spawn` this module makes, so the tests can assert that a shell is never
@@ -1048,15 +1048,17 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     }
   });
 
+
   it('refuses a cwd that is not an absolute path rather than resolving against something else', async () => {
     await serve();
     for (const cwd of ['work/app', './work', '', 42, null]) {
       const res = await post({ text: 'kubectl diff -f ./deploy.yaml', cwd });
       expect([JSON.stringify(cwd), res.statusCode, res.json().reason])
-        .toEqual([JSON.stringify(cwd), 400, 'cwd must be an absolute path']);
+        .toEqual([JSON.stringify(cwd), 400, CWD_REFUSAL]);
     }
     expect(execCalls).toHaveLength(0);
   });
+
 
   it('binds the approval to the RESOLVED words, which are the ones a person is shown', async () => {
     await serve();

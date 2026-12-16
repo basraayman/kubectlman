@@ -14,7 +14,7 @@ import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
-import { resolvePublicDir } from './paths.js';
+import { namesOneFile, resolvePublicDir } from './paths.js';
 import { parsePrefs, type Prefs } from './prefs.js';
 import { provenanceOf, RefusedError, runCommand, type Receipt } from './run.js';
 import { checkSkew, type BinarySelection } from './skew.js';
@@ -191,6 +191,35 @@ type Body = {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** The refusal text, in one place so the route and its tests cannot disagree about it. */
+export const CWD_REFUSAL =
+  'cwd must be an absolute path that names one directory (on Windows, with a drive letter or a UNC share)';
+
+/**
+ * Whether a caller's working directory may be used as the base for resolving its relative file
+ * paths.
+ *
+ * **`namesOneFile`, not `path.isAbsolute`** — the third instance of this repository's recurring
+ * Windows trap, and the one the first two fixes missed because it is the BASE rather than the
+ * value. `isRelativeFilePath` was already corrected to ask the right question of `-f deploy.yaml`;
+ * the directory that value is resolved AGAINST was still only checked for being rooted. Measured:
+ * `path.win32.isAbsolute('\project')` is true, and `path.win32.resolve('\project',
+ * 'deploy.yaml')` is `\project\deploy.yaml` — **still drive-less**. kubectl then reads it
+ * against ITS OWN current drive, which is a different file of the same name, and that is precisely
+ * the outcome `isRelativeFilePath` exists to prevent.
+ *
+ * `platform` is a parameter for the same reason it is one on `isRelativeFilePath`: the Windows
+ * branch has to be testable from a POSIX machine. Without it, a test of this through the route
+ * passes on macOS whichever predicate is used — and the Windows CI leg skips the whole
+ * `POST /v1/run` suite, so nothing anywhere would have caught a regression.
+ */
+export function isUsableCwd(
+  cwd: unknown,
+  platform: NodeJS.Platform = process.platform,
+): cwd is string {
+  return typeof cwd === 'string' && namesOneFile(cwd, platform);
+}
+
 /** Validate the request body by hand: it arrives from a client and nothing here may be assumed. */
 function readBody(raw: unknown): { body: Body } | { error: string } {
   if (!isRecord(raw)) return { error: 'the body must be a JSON object' };
@@ -206,10 +235,8 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   }
   // Refused rather than ignored: a caller that sends a directory this service cannot read as one
   // means its paths to be resolved, and resolving them against the wrong base is the failure this
-  // whole seam exists to prevent.
-  if (cwd !== undefined && (typeof cwd !== 'string' || !path.isAbsolute(cwd))) {
-    return { error: 'cwd must be an absolute path' };
-  }
+  // whole seam exists to prevent. See `isUsableCwd` for why the predicate is what it is.
+  if (cwd !== undefined && !isUsableCwd(cwd)) return { error: CWD_REFUSAL };
   return {
     body: {
       text,
