@@ -156,6 +156,11 @@ for (const [urlPath, needle] of [
   ['/', 'class="rail"'],
   ['/app.css', '--'],
   ['/app.js', 'Bearer'],
+  // The two vendored Monaco files. They are the only part of the page made by a build step rather
+  // than copied, so the built tree is the only place it can be shown that the step ran and that
+  // `copy-public.mjs` carried the subdirectory across -- which is the whole point of this script.
+  ['/vendor/monaco/monaco.js', 'self.__monacoReady'],
+  ['/vendor/monaco/monaco.css', '.monaco-editor'],
 ]) {
   const res = await get(urlPath, bearer);
   const body = await res.text();
