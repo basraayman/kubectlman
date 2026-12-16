@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Config
+contexts:
+  - name: dev
+    context: {cluster: dev-c, user: dev-u, namespace: apps}
+  - name: prod
+    context: {cluster: prod-c, user: dev-u}
+clusters:
+  - name: dev-c
+    cluster: {server: "https://dev.example:6443"}
+  - name: prod-c
+    cluster: {server: "https://prod.example:6443"}
+users:
+  - name: dev-u
+    user: {}

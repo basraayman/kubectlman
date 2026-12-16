@@ -1,0 +1,878 @@
+/**
+ * The command model: one literal command line and a structured view of it.
+ *
+ * Pure logic: no filesystem, no network, no subprocess. Four operations:
+ *
+ *   parseCommand  text -> structured fields, or an honest "unstructured" with a reason
+ *   renderCommand structured fields -> canonical text
+ *   interpolate   {{variables}} -> values, refusing any that land in a verb or flag name
+ *   freeze        text -> argv array, with POSIX quoting and no expansion of any kind
+ *
+ * `freeze` is a security boundary: everything downstream executes its output and a later
+ * step classifies it for destructive verbs, after interpolation. So `interpolate` must never
+ * let a variable become a verb or a flag name, and must never let a value split into several
+ * words or break out of its quotes.
+ */
+
+import path from 'node:path';
+import { KUBECTL_FLAG_TABLE } from './generated/kubectl-v1.36.1.js';
+import { rootCommandsOf, type CommandFlags } from './kubectlhelp.js';
+
+export type Flag = { name: string; value?: string; enabled: boolean };
+export type Structured = {
+  verb: string;
+  kind?: string;
+  name?: string;
+  namespace?: string;
+  flags: Flag[];
+};
+export type Parsed =
+  | { kind: 'structured'; value: Structured }
+  | { kind: 'unstructured'; reason: string };
+
+/** A variable in a verb or flag-name position, or a value that would become a flag. */
+export class InterpolationError extends Error {}
+/** Unbalanced quoting, or text that is not a kubectl command line. */
+export class ParseError extends Error {}
+
+/**
+ * kubectl's command list and flag arities, GENERATED from the binary's own `--help`. See
+ * kubectlhelp.ts for why: kubectl defines flags per command, a flat set keyed by spelling cannot
+ * express that, and three corrections to the hand-written table landed in one task of this
+ * milestone — every one found by using it rather than by reading it.
+ *
+ * The command list is generated for the same reason and one more: it is the root of the gate's
+ * "no grant may cover a built-in" property AND the oracle of two coverage tests, so a
+ * hand-written list was its own oracle. `help` and `options` were missing from it, which made the
+ * tables and the tests agree with each other and disagree with kubectl, and both tests passed.
+ */
+export const KUBECTL_VERBS: ReadonlySet<string> = new Set([
+  ...rootCommandsOf(KUBECTL_FLAG_TABLE),
+  /*
+   * Not a kubectl command, and deliberately in this set anyway: the binary's own name. An argv
+   * that includes it is a caller bug, and the gate refuses it by name — but only a member of this
+   * set is guaranteed never to be read as a plugin, which is the property the set exists for.
+   */
+  'kubectl',
+]);
+
+/** Verbs whose grammar is exactly `verb [kind [name]] [flags]`, which is all the model holds. */
+const STRUCTURED_VERBS: ReadonlySet<string> = new Set(['get', 'describe', 'delete', 'top']);
+
+const NAMESPACE_FLAGS: ReadonlySet<string> = new Set(['-n', '--namespace']);
+
+export type FlagArity = 'value' | 'bool' | 'unknown';
+
+function arityMap(flags: CommandFlags): ReadonlyMap<string, FlagArity> {
+  const m = new Map<string, FlagArity>();
+  for (const f of flags.value) m.set(f, 'value');
+  for (const f of flags.bool) m.set(f, 'bool');
+  return m;
+}
+
+/**
+ * Flags that apply to every command, from `kubectl options`.
+ *
+ * `--help`/`-h` is the one hand-written addition, and it is genuinely global: cobra registers it
+ * on every command, but inside `execute()`, so it appears in neither `kubectl options` nor any
+ * command's own `--help` and cannot be generated from either.
+ */
+const GLOBAL_ARITY: ReadonlyMap<string, FlagArity> = new Map([
+  ...arityMap(KUBECTL_FLAG_TABLE.global),
+  ['--help', 'bool' as FlagArity],
+  ['-h', 'bool' as FlagArity],
+]);
+
+/** kubectl's global flags and their arity, for a scan that must admit only a global flag. */
+export const GLOBAL_FLAG_ARITY: ReadonlyMap<string, FlagArity> = GLOBAL_ARITY;
+
+const COMMAND_ARITY: ReadonlyMap<string, ReadonlyMap<string, FlagArity>> = new Map(
+  Object.entries(KUBECTL_FLAG_TABLE.commands).map(([name, flags]) => [name, arityMap(flags)]),
+);
+
+/**
+ * What SOME command defines, for a scan that has no command to ask about — a krew plugin's words,
+ * which kubectl never parses, or a flag read before the verb is resolved.
+ *
+ * A flag that two commands define with DIFFERENT arity is recorded as `unknown` here, not as one
+ * of them. That is the whole thesis of the generated table stated as code: `-f`, `-p`, `-w` and
+ * `--raw` have no arity until the command is known, and every caller already fails closed on
+ * `unknown`. Guessing one of the two is what the hand-written table did.
+ */
+const ANY_ARITY: ReadonlyMap<string, FlagArity> = (() => {
+  const m = new Map<string, FlagArity>();
+  for (const flags of COMMAND_ARITY.values()) {
+    for (const [flag, arity] of flags) {
+      const seen = m.get(flag);
+      if (seen === undefined) m.set(flag, arity);
+      else if (seen !== arity) m.set(flag, 'unknown');
+    }
+  }
+  return m;
+})();
+
+/**
+ * Whether a flag takes the next word as its value, as the named command defines it.
+ *
+ * `unknown` is not "no": a caller reading an argv must fail closed on it, since a flag of unknown
+ * arity hides whatever follows it. The order is the order of certainty — the command's own
+ * definition, then the global flags, then what some command defines, and `unknown` when even that
+ * disagrees with itself.
+ *
+ * A `verb` the table does not know is a krew plugin or a newer kubectl, so its flags fall through
+ * to the last two rather than being declared unknown: kubectl does not parse a plugin's words at
+ * all, and refusing to read them would refuse ordinary spellings for no gain.
+ */
+export function flagArity(flag: string, verb?: string): FlagArity {
+  if (verb !== undefined) {
+    const own = COMMAND_ARITY.get(verb);
+    if (own !== undefined) return own.get(flag) ?? GLOBAL_ARITY.get(flag) ?? 'unknown';
+  }
+  return GLOBAL_ARITY.get(flag) ?? ANY_ARITY.get(flag) ?? 'unknown';
+}
+
+/**
+ * True when the one-letter flag takes a value, so a caller reading a cluster of shorthands
+ * (`-As`, `-nsecrets`) knows where the letters stop and a glued value begins. Flag arity lives
+ * here, with the generated table; nobody else should keep a second copy of it.
+ */
+export function shortFlagTakesValue(letter: string, verb?: string): boolean {
+  return flagArity(`-${letter}`, verb) === 'value';
+}
+
+type Quote = 'none' | 'single' | 'double';
+
+/** One lexical unit of a token: a literal character (or quote mark) or a {{variable}}. */
+type Piece = {
+  /** Exactly as written in the source. */
+  raw: string;
+  /** What it contributes to the word; '' for quote marks and line continuations. */
+  text: string;
+  quote?: true;
+  variable?: { name: string; ctx: Quote };
+};
+type Token = { start: number; end: number; pieces: Piece[] };
+
+const VARIABLE = /\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}/y;
+const isSpace = (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r';
+
+/**
+ * POSIX-style word splitting: single quotes are literal, double quotes honour only
+ * `\$ \` \" \\ \newline`, an unquoted backslash escapes one character. That is all.
+ * With `variables`, `{{name}}` is recognised as one unit (so `{{ name }}` is one word).
+ */
+function scan(text: string, variables: boolean): Token[] {
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (isSpace(text[i]!)) {
+      i++;
+      continue;
+    }
+    const start = i;
+    const pieces: Piece[] = [];
+    let ctx: Quote = 'none';
+    while (i < text.length) {
+      const c = text[i]!;
+      if (ctx === 'none' && isSpace(c)) break;
+      if (variables && c === '{' && text.startsWith('{{', i)) {
+        VARIABLE.lastIndex = i;
+        const m = VARIABLE.exec(text);
+        if (m) {
+          pieces.push({ raw: m[0], text: m[0], variable: { name: m[1]!, ctx } });
+          i += m[0].length;
+          continue;
+        }
+      }
+      if (ctx === 'none') {
+        if (c === "'" || c === '"') {
+          ctx = c === "'" ? 'single' : 'double';
+          pieces.push({ raw: c, text: '', quote: true });
+        } else if (c === '\\') {
+          const next = text[i + 1];
+          if (next === undefined) throw new ParseError('unbalanced quoting: trailing backslash');
+          pieces.push({ raw: c + next, text: next === '\n' ? '' : next });
+          i++;
+        } else {
+          pieces.push({ raw: c, text: c });
+        }
+      } else if (ctx === 'single') {
+        if (c === "'") {
+          ctx = 'none';
+          pieces.push({ raw: c, text: '', quote: true });
+        } else {
+          pieces.push({ raw: c, text: c });
+        }
+      } else if (c === '"') {
+        ctx = 'none';
+        pieces.push({ raw: c, text: '', quote: true });
+      } else if (c === '\\' && i + 1 < text.length && '$`"\\\n'.includes(text[i + 1]!)) {
+        const next = text[i + 1]!;
+        pieces.push({ raw: c + next, text: next === '\n' ? '' : next });
+        i++;
+      } else {
+        pieces.push({ raw: c, text: c });
+      }
+      i++;
+    }
+    if (ctx !== 'none') {
+      throw new ParseError(`unbalanced quoting: unterminated ${ctx} quote`);
+    }
+    tokens.push({ start, end: i, pieces });
+  }
+  return tokens;
+}
+
+const wordOf = (t: Token): string => t.pieces.map((p) => p.text).join('');
+const hasQuote = (t: Token): boolean => t.pieces.some((p) => p.quote);
+
+/** Tokenise with POSIX quoting and no expansion; drop the leading `kubectl`. */
+export function freeze(text: string): string[] {
+  const words = scan(text, false).map(wordOf);
+  if (words.length === 0) throw new ParseError('empty command');
+  if (words[0] !== 'kubectl') throw new ParseError('a command must start with kubectl');
+  if (words.length === 1) throw new ParseError('no verb after kubectl');
+  return words.slice(1);
+}
+
+/* ------------------------------------------------------------------ reading a frozen argv */
+
+/**
+ * The lexical rules for reading a frozen argv. They live here, with `shortFlagTakesValue` and the
+ * arity tables above, because that is the one place that knows how kubectl splits a word into a
+ * flag name, a cluster of shorthands and a value — and because a second copy of any of them
+ * drifts. `gate.ts` and `trace.ts` are callers, not owners.
+ */
+
+/** True when the word is a flag rather than a positional argument or the `--` separator. */
+export function isFlag(word: string): boolean {
+  return word.startsWith('-') && word !== '-' && word !== '--';
+}
+
+/** The name part of a long flag word: `--as=root` -> `--as`. */
+export function longFlagName(word: string): string {
+  const eq = word.indexOf('=');
+  return eq === -1 ? word : word.slice(0, eq);
+}
+
+/**
+ * The one-letter flags a cluster of shorthands actually sets. kubectl reads a cluster letter by
+ * letter and treats the remainder as the value of the first letter that takes one, so `-As x`
+ * sets both `-A` and `-s`, while in `-nsecrets` the `s` is part of the namespace, not `--server`.
+ */
+export function shorthandLetters(word: string, verb?: string): string[] {
+  const letters: string[] = [];
+  for (const ch of word.slice(1)) {
+    if (ch === '=') break;
+    letters.push(ch);
+    if (shortFlagTakesValue(ch, verb)) break;
+  }
+  return letters;
+}
+
+/**
+ * The value glued to the end of a shorthand cluster (`-ojson`, `-o=json`, `-Av9`), or undefined
+ * when the cluster carries none and the value is the next word. Counted from the letters, not
+ * searched for: `-ojson` contains a second `o` inside `json`, and looking for the last one read
+ * the format as `n`.
+ */
+export function gluedValue(word: string, letterCount: number): string | undefined {
+  const glued = word.slice(1 + letterCount).replace(/^=/, '');
+  return glued === '' ? undefined : glued;
+}
+
+/**
+ * The value of one flag at position `i`, in every spelling kubectl accepts: `--output json`,
+ * `--output=json`, `-o json`, `-o=json`, `-ojson`, and the glued tail of a cluster (`-Aojson`).
+ * `undefined` when the word at `i` is not that flag.
+ *
+ * `short` is the one-letter spelling without its dash. A shorthand can only be read when it is
+ * the LAST letter of its cluster, which `shorthandLetters` guarantees for any letter that takes a
+ * value. A flag given as two words takes the next word whatever it looks like, because pflag
+ * does: `--output --dry-run` passes `--dry-run` as the format.
+ */
+export function flagValueAt(
+  argv: readonly string[],
+  i: number,
+  long: string,
+  short?: string,
+  verb?: string,
+): string | undefined {
+  const word = argv[i]!;
+  if (!isFlag(word)) return undefined;
+  const name = longFlagName(word);
+  if (name === long || (short !== undefined && name === `-${short}`)) {
+    return word.includes('=') ? word.slice(word.indexOf('=') + 1) : argv[i + 1];
+  }
+  if (short === undefined || word.startsWith('--')) return undefined;
+  const letters = shorthandLetters(word, verb);
+  if (letters[letters.length - 1] !== short) return undefined;
+  return gluedValue(word, letters.length) ?? argv[i + 1];
+}
+
+/**
+ * Put the app's own flags where kubectl will actually parse them: immediately AFTER the
+ * dispatched command name. There are three places they must not land, all measured against
+ * v1.36.1.
+ *
+ * Not at the END, past a user's `--`. After that separator every word belongs to the program
+ * being run, not to kubectl, so appending there is not "a flag kubectl ignores" but three
+ * failures at once (`exec web-1 -- printenv`):
+ *
+ *   - `--request-timeout` never reaches kubectl, so the only bound left is the SIGKILL;
+ *   - `--kuberc` never reaches it either, so kubectl falls back to discovering
+ *     `$HOME/.kube/kuberc` — and a kuberc ALIAS rewrites the command (`getn` resolves to `get`)
+ *     and `defaults` adds flags, which is a gate bypass through a config file: the argv that runs
+ *     would no longer be the argv that was classified;
+ *   - both words are handed to the program inside the container, changing the user's command and
+ *     disclosing the managed kuberc's path to the workload.
+ *
+ * Not immediately BEFORE that separator either, which is where that fix first put them: a flag
+ * that takes a value and sits last in the flag region eats whatever follows it, our flag
+ * included. `kubectl diff -k --request-timeout=notaduration` reports
+ * `not a valid directory: ... '--request-timeout=notaduration'` — the timeout was never parsed,
+ * and the user's `-k` lost its value. In the position below the same argv reports
+ * `flag needs an argument: 'k' in -k`: kubectl's own honest error about the user's own words.
+ *
+ * After the command name nothing can eat these flags, because the word before them is a command
+ * name rather than a flag, and they cannot eat a word in the other direction because both are
+ * self-contained `--name=value`. Subcommands still resolve: cobra's `Find` skips a `--name=value`
+ * flag without consuming the next word, so `create --request-timeout=5s --kuberc=P secret
+ * docker-registry reg ...` still dispatches three levels down (verified).
+ *
+ * The caller's flags must therefore stay in `--name=value` form. A bare `--flag value` pair here
+ * would be split by nothing, but would itself swallow the word after it.
+ *
+ * ## A PLUGIN is the exception, because kubectl does not parse the plugin's words at all
+ *
+ * It execs the plugin with everything after the name, our flags included. Measured with a plugin
+ * that prints its arguments: after the name it sees `[--request-timeout=5s] [--kuberc=P]
+ * [mysecret]` and its `$1` is a flag instead of its argument; at the end of the flag region it
+ * sees `[mysecret] [--request-timeout=5s] [--kuberc=P]` and `$1` is right. So for a plugin the
+ * flags go LAST, which preserves the order of the words the plugin actually reads.
+ *
+ * They still go in, rather than being dropped: kubectl pre-parses `--kuberc` out of its whole
+ * command line before dispatching, so the flag works from there — verified, a managed file with a
+ * bogus policy still errors out. And it is needed, because a user's `~/.kube/kuberc` ALIAS
+ * hijacks a plugin name outright: with `aliases: [{name: echoargs, command: version}]`,
+ * `kubectl echoargs mysecret` ran `kubectl version` and the plugin never executed. The managed
+ * file at the end of the flag region restores it.
+ *
+ * `--request-timeout` is inert for a plugin either way, since the plugin receives it as a word
+ * rather than kubectl parsing it; the SIGKILL is the only bound on a plugin, as it is on a
+ * kubectl that keeps retrying. A plugin that rejects unknown flags will say so, which is a
+ * visible error rather than a silent change of meaning.
+ */
+export function insertFlags(argv: readonly string[], flags: readonly string[]): string[] {
+  const at = locateCommandName(argv);
+  if (at.kind === 'name' && KUBECTL_VERBS.has(argv[at.index]!)) {
+    return [...argv.slice(0, at.index + 1), ...flags, ...argv.slice(at.index + 1)];
+  }
+  // A plugin, or no command name at all. For a plugin the flags belong after the words it reads;
+  // with no name the gate has already refused the argv for having no verb, so nothing there can
+  // reach exec. Both land at the end of kubectl's own flag region, never past the separator,
+  // which is the one placement with consequences beyond an error.
+  const separator = argv.indexOf('--');
+  if (separator === -1) return [...argv, ...flags];
+  return [...argv.slice(0, separator), ...flags, ...argv.slice(separator)];
+}
+
+const SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+const VARIABLE_ALL = new RegExp(VARIABLE.source, 'g');
+
+/** Quote a value so `freeze` returns it as exactly one word. Bare when that is already true. */
+function shellQuote(value: string): string {
+  if (SAFE_WORD.test(value)) return value;
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * The command line for a frozen argv: the exact inverse of `freeze`, so `freeze(quoteCommand(a))`
+ * is `a` for every array. Quoting lives here with `freeze` and nowhere else, so a receipt showing
+ * a command cannot drift from the words that were executed.
+ */
+export function quoteCommand(argv: readonly string[]): string {
+  return ['kubectl', ...argv].map(shellQuote).join(' ');
+}
+
+/** Like shellQuote, but a template variable stays visible so the text remains a template. */
+function renderWord(value: string): string {
+  return SAFE_WORD.test(value.replace(VARIABLE_ALL, 'x')) ? value : shellQuote(value);
+}
+
+/** Escape a value for insertion inside an existing quote, or bare. */
+function quoteFor(ctx: Quote, value: string): string {
+  if (ctx === 'none') return shellQuote(value);
+  if (ctx === 'single') return value.replaceAll("'", "'\\''");
+  return value.replace(/[\\"$`]/g, '\\$&');
+}
+
+/**
+ * Where the verb is. `ambiguous` carries no single index on purpose: after a flag of unknown
+ * arity the verb may be any later word, so a caller must handle the whole `candidates` set
+ * (indices of every word from the ambiguity onward that does not begin with `-`) and cannot
+ * mistake it for a located verb.
+ */
+export type VerbLocation =
+  | { kind: 'verb'; index: number }
+  | { kind: 'ambiguous'; candidates: number[] }
+  | { kind: 'none' };
+
+/**
+ * The arity of a whole flag WORD: whether it consumes the word after it, carries its own value, or
+ * cannot be read at all. Unlike `flagArity`, which answers about a flag NAME, this understands the
+ * two spellings that carry their value inside the word — `--flag=value` and a shorthand cluster
+ * whose value is glued to it (`-nprod`, `-o=json`, `-Aojson`) — and reports them `bool`, because
+ * for a walker they behave the same way: move on by one word.
+ *
+ * A cluster whose letters are not all accounted for is `unknown`, and the caller fails closed.
+ * kubectl would reject such a cluster outright ("unknown shorthand flag"), so nothing legitimate
+ * is lost by refusing to guess at it.
+ */
+function clusterArity(word: string, verb?: string): FlagArity {
+  if (word.startsWith('--')) {
+    return word.includes('=') ? 'bool' : flagArity(word, verb);
+  }
+  if (word.length < 2) return 'unknown'; // a lone `-` is a positional, not a flag
+  const letters = shorthandLetters(word, verb);
+  for (const ch of letters) if (flagArity(`-${ch}`, verb) === 'unknown') return 'unknown';
+  const last = letters[letters.length - 1];
+  if (last === undefined) return 'unknown';
+  if (flagArity(`-${last}`, verb) !== 'value') {
+    // Every letter is a boolean; a trailing remainder would be an unreadable letter, not a value.
+    return letters.length === word.length - 1 ? 'bool' : 'unknown';
+  }
+  // The last letter takes a value: glued to the cluster, or the next word.
+  return gluedValue(word, letters.length) === undefined ? 'value' : 'bool';
+}
+
+/**
+ * Find the verb in the words that follow `kubectl`: the first word not beginning with `-` and
+ * not consumed as the value of a preceding flag. A preceding flag of unknown arity makes the
+ * position ambiguous (the next word may be its value or the verb, and every later word is then
+ * a possible verb too), which is reported, never guessed.
+ *
+ * This resolves with the VERB's flag arity, which is what kubectl parses with once the verb is
+ * known — so it is the right rule for a word AFTER the verb, such as a resource kind. It is the
+ * wrong rule for the verb itself, because cobra picks the command name with root's flags alone:
+ * use `locateCommandName` for that, and see its comment for why the difference bites.
+ *
+ * `verb` names the command these words follow, when the caller knows it, so that the flags whose
+ * arity that command redefines are read as that command reads them: without it `logs -f web-1`
+ * resolves no word at all, because `-f` is `--filename` everywhere except on `logs`.
+ *
+ * A cluster of shorthands is read letter by letter, as kubectl reads one, so `-nprod` is a
+ * self-contained `--namespace=prod` and not an opaque word of unknown arity. Testing the whole
+ * word against the tables made every glued spelling ambiguous, which left the gate inconsistent
+ * across one verb: `-nprod get pods` asked for confirmation while `get pods -nprod` did not.
+ */
+export function locateVerb(words: readonly string[], verb?: string): VerbLocation {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!;
+    if (!w.startsWith('-')) return { kind: 'verb', index: i };
+    const arity = clusterArity(w, verb);
+    if (w.startsWith('--') && w.includes('=')) {
+      i++; // `--flag=value` is self-contained
+    } else if (arity === 'value') {
+      i += 2; // the next word is this flag's value
+    } else if (arity === 'bool') {
+      i++;
+    } else {
+      const next = words[i + 1];
+      if (next !== undefined && !next.startsWith('-')) {
+        const candidates: number[] = [];
+        for (let k = i + 1; k < words.length; k++) {
+          if (!words[k]!.startsWith('-')) candidates.push(k);
+        }
+        return { kind: 'ambiguous', candidates };
+      }
+      i++;
+    }
+  }
+  return { kind: 'none' };
+}
+
+/** Where the command name is, or that these words hold none. */
+export type CommandLocation = { kind: 'name'; index: number } | { kind: 'none' };
+
+/**
+ * kubectl's root boolean global flags: the only flags that do NOT consume the word after them
+ * while cobra is resolving a command name. Every other flag does, one root does not define at
+ * all included. The four from `kubectl options` (v1.36.1), and nothing else.
+ *
+ * `--help`/`-h` are deliberately absent. cobra registers the help flag in `execute()`, which runs
+ * after `Find`, so at name-resolution time root does not define it and it eats the next word like
+ * any unknown flag. No spelling of it is exploitable, because help short-circuits before anything
+ * runs, but the table must not imply root defines it.
+ *
+ * NEITHER direction of skew is inherently safe. Mis-modelling a value-taking flag as a boolean
+ * resolves the name one word early. Missing a real root boolean resolves it one word late — and
+ * late can land on a read verb while cobra dispatches an earlier, destructive one, which is
+ * exactly the shape of `-A secrets get`. What covers the late direction is the caller refusing to
+ * allow any argv with a positional before the resolved name (the gate's `strandedPositional`),
+ * since cobra's own word then sits in front of it.
+ *
+ * Taken from the generated table's globals rather than copied, which is also what keeps the help
+ * flag out: it is absent from `kubectl options` for the same reason it is absent from `Find`.
+ */
+const ROOT_BOOL_FLAGS: ReadonlySet<string> = new Set(
+  KUBECTL_FLAG_TABLE.global.bool.filter((f) => f.startsWith('--')),
+);
+const ROOT_BOOL_SHORTHANDS: ReadonlySet<string> = new Set(
+  KUBECTL_FLAG_TABLE.global.bool.filter((f) => !f.startsWith('--')).map((f) => f.slice(1)),
+);
+
+/**
+ * Where the word cobra dispatches on is — the command name, which is NOT always the word
+ * `locateVerb` calls the verb, and the difference is load-bearing. cobra resolves the name
+ * against root's flag set, before the verb's own flags exist, and consumes the word after any
+ * flag that is not one of root's booleans. So `kubectl --force events delete --all` runs
+ * `delete`: `--force` is not a root flag, so it eats `events`, and `kubectl --force events` is
+ * answered with "unknown flag: --force" rather than by running `events`. Anything classifying an
+ * argv for safety must resolve the name with this; `locateVerb` would read `events` and allow it.
+ *
+ * Mirrors cobra's `stripFlags`: `--` ends the walk; `--flag=value`, a shorthand cluster of more
+ * than one letter, a bare `-` and an empty word are passed over without consuming anything;
+ * `--flag` and a lone `-x` consume the next word unless root defines the flag as a boolean; and
+ * a consuming flag with one word left ends the walk with no name, as cobra does.
+ */
+export function locateCommandName(words: readonly string[]): CommandLocation {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!;
+    if (w === '--') return { kind: 'none' }; // cobra takes no command name past the separator
+    if (w === '' || w === '-') {
+      i++; // neither is a flag or a name to cobra
+    } else if (!w.startsWith('-')) {
+      return { kind: 'name', index: i };
+    } else {
+      const consumesNext = w.startsWith('--')
+        ? !w.includes('=') && !ROOT_BOOL_FLAGS.has(w)
+        : w.length === 2 && !ROOT_BOOL_SHORTHANDS.has(w.slice(1));
+      if (!consumesNext) {
+        i++;
+      } else if (words.length - i - 1 <= 1) {
+        return { kind: 'none' }; // cobra stops rather than consume the only word left
+      } else {
+        i += 2;
+      }
+    }
+  }
+  return { kind: 'none' };
+}
+
+/** True when the word begins with a literal dash as written (so it is a flag). */
+function startsWithDash(t: Token): boolean {
+  const first = t.pieces.find((p) => p.text !== '' || p.variable);
+  return first !== undefined && !first.variable && first.text.startsWith('-');
+}
+
+/** Names of every `{{variable}}` in the text, in order, without duplicates. */
+export function findVariables(text: string): string[] {
+  const names: string[] = [];
+  for (const t of scan(text, true)) {
+    for (const p of t.pieces) {
+      if (p.variable && !names.includes(p.variable.name)) names.push(p.variable.name);
+    }
+  }
+  return names;
+}
+
+/**
+ * Substitute `{{name}}` with values. Refuses by token position, before anything is substituted,
+ * any variable that is the binary, the verb, the word cobra would dispatch on, or part of a flag
+ * name; and refuses a value that would turn an argument into a flag. Values are quoted so they
+ * stay one word. Unknown variables are left in place (see findVariables).
+ *
+ * The verb and the dispatched name are two positions, not one: in
+ * `kubectl --force events {{x}} --all` the verb is `events` and the name cobra resolves is
+ * `{{x}}`, because `--force` is a boolean to the verb and eats a word at root. Both are refused,
+ * so "a variable may never expand into a verb position" holds whichever rule names the verb.
+ */
+export function interpolate(text: string, vars: Record<string, string>): string {
+  const tokens = scan(text, true);
+  // Words as written (variables as their `{{name}}` text, which never starts with a dash).
+  const words = tokens.slice(1).map((t) => t.pieces.map((p) => p.text).join(''));
+  const located = locateVerb(words);
+  const verbIndex = located.kind === 'verb' ? located.index + 1 : -1;
+  // `+ 1`: located indices are relative to the words after `kubectl`.
+  const ambiguous = new Set(
+    located.kind === 'ambiguous' ? located.candidates.map((c) => c + 1) : [],
+  );
+  const dispatched = locateCommandName(words);
+  const nameIndex = dispatched.kind === 'name' ? dispatched.index + 1 : -1;
+
+  let out = '';
+  let prev = 0;
+  tokens.forEach((t, k) => {
+    out += text.slice(prev, t.start);
+    prev = t.end;
+    if (!t.pieces.some((p) => p.variable)) {
+      out += text.slice(t.start, t.end);
+      return;
+    }
+
+    const where = (name: string): string => `{{${name}}}`;
+    const eq = t.pieces.findIndex((p) => !p.variable && p.text === '=');
+    const dash = startsWithDash(t);
+    t.pieces.forEach((p, idx) => {
+      if (!p.variable) return;
+      const name = p.variable.name;
+      if (k === 0) throw new InterpolationError(`${where(name)} is in the command name`);
+      if (ambiguous.has(k)) {
+        throw new InterpolationError(
+          `${where(name)} follows a flag of unknown arity, so it is ambiguous whether it is the verb`,
+        );
+      }
+      if (k === verbIndex) throw new InterpolationError(`${where(name)} is in the verb position`);
+      // Checked after the verb position so that the familiar message wins when the two agree.
+      // Worded to explain the word count, since the flag before it takes the preceding word.
+      if (k === nameIndex) {
+        throw new InterpolationError(
+          `${where(name)} is the word kubectl would dispatch on, because a flag before it takes the word in between`,
+        );
+      }
+      const inNamePart = eq === -1 ? dash : idx < eq;
+      if (inNamePart) throw new InterpolationError(`${where(name)} is in a flag name`);
+    });
+
+    let word = '';
+    for (const p of t.pieces) {
+      if (p.variable && Object.hasOwn(vars, p.variable.name)) {
+        const value = vars[p.variable.name]!;
+        out += quoteFor(p.variable.ctx, value);
+        word += value;
+      } else {
+        out += p.raw;
+        word += p.text;
+      }
+    }
+    if (!dash && word.startsWith('-')) {
+      throw new InterpolationError(`a value would turn argument ${k} into a flag`);
+    }
+  });
+  return out + text.slice(prev);
+}
+
+const unstructured = (reason: string): Parsed => ({ kind: 'unstructured', reason });
+
+/** Split the text into the structured fields, or say truthfully why it cannot be. */
+export function parseCommand(text: string): Parsed {
+  let tokens: Token[];
+  try {
+    tokens = scan(text, true);
+  } catch (e) {
+    if (e instanceof ParseError) return unstructured(e.message);
+    throw e;
+  }
+  const words = tokens.map((t) =>
+    t.pieces.map((p) => (p.variable ? p.raw : p.text)).join(''),
+  );
+
+  if (words.length === 0) return unstructured('the command is empty');
+  if (words[0] !== 'kubectl') return unstructured('the command does not start with kubectl');
+  if (words.length === 1) return unstructured('there is no verb after kubectl');
+  if (words.includes('--')) {
+    return unstructured('contains an argument separator (--), which the structured view does not model');
+  }
+  if (tokens.some(hasQuote)) {
+    return unstructured('contains a quoted value, which the structured view does not model');
+  }
+
+  const verb = words[1]!;
+  if (verb.startsWith('-')) {
+    return unstructured('has flags before the verb, which the structured view does not model');
+  }
+  if (tokens[1]!.pieces.some((p) => p.variable)) {
+    return unstructured('the verb is a template variable');
+  }
+  if (!KUBECTL_VERBS.has(verb)) return unstructured(`unknown verb "${verb}"`);
+  if (!STRUCTURED_VERBS.has(verb)) {
+    return unstructured(`kubectl ${verb} is not modelled by the structured view`);
+  }
+
+  const positional: string[] = [];
+  const flags: Flag[] = [];
+  let namespace: string | undefined;
+  const setNamespace = (value: string): string | undefined => {
+    if (namespace !== undefined) return 'the namespace is given more than once';
+    namespace = value;
+    return undefined;
+  };
+
+  for (let i = 2; i < words.length; i++) {
+    const w = words[i]!;
+    if (!w.startsWith('-') || w === '-') {
+      positional.push(w);
+      continue;
+    }
+    const eq = w.startsWith('--') ? w.indexOf('=') : -1;
+    const name = eq === -1 ? w : w.slice(0, eq);
+    let value: string | undefined = eq === -1 ? undefined : w.slice(eq + 1);
+    // Asked of THIS verb, not of a flat table: the structured view is only ever built for one of
+    // four verbs, so the verb is always in hand, and `kubectl get --timeout 5s` is not a command.
+    const arity = flagArity(name, verb);
+    if (eq === -1) {
+      if (arity === 'value') {
+        value = words[++i];
+        if (value === undefined) return unstructured(`the flag ${name} needs a value`);
+      } else if (arity !== 'bool') {
+        return unstructured(
+          `the flag ${w} is not recognised, so it is unclear whether it takes a value`,
+        );
+      }
+    } else if (arity === 'unknown' && !name.startsWith('--')) {
+      return unstructured(`the flag ${w} is not recognised`);
+    }
+    if (NAMESPACE_FLAGS.has(name)) {
+      const problem = setNamespace(value!);
+      if (problem) return unstructured(problem);
+    } else {
+      flags.push(value === undefined ? { name, enabled: true } : { name, value, enabled: true });
+    }
+  }
+
+  if (positional.length > 2) return unstructured('names more than one name, which the structured view does not model');
+  const [kind, name] = positional;
+  if (kind?.includes(',')) {
+    return unstructured('names multiple resource types (comma-joined), which the structured view does not model');
+  }
+  if (positional.some((p) => p.includes('/'))) {
+    return unstructured('uses the kind/name form, which the structured view does not model');
+  }
+
+  // Absent fields are omitted, not undefined, so structures compare cleanly.
+  return {
+    kind: 'structured',
+    value: {
+      verb,
+      ...(kind !== undefined && { kind }),
+      ...(name !== undefined && { name }),
+      ...(namespace !== undefined && { namespace }),
+      flags,
+    },
+  };
+}
+
+/** Canonical text for the structured form. Disabled flags are kept in the model, not the text. */
+export function renderCommand(s: Structured): string {
+  const bad = (what: string): never => {
+    throw new TypeError(`cannot render: ${what}`);
+  };
+  const word = (what: string, v: string): string => {
+    if (v === '' || v.startsWith('-')) bad(`${what} must not be empty or start with "-"`);
+    return renderWord(v);
+  };
+  if (s.name !== undefined && s.kind === undefined) bad('a name needs a kind');
+
+  const parts = ['kubectl', word('verb', s.verb)];
+  if (s.kind !== undefined) parts.push(word('kind', s.kind));
+  if (s.name !== undefined) parts.push(word('name', s.name));
+  if (s.namespace !== undefined) parts.push('-n', word('namespace', s.namespace));
+  for (const f of s.flags) {
+    if (!f.enabled) continue;
+    if (!/^-[A-Za-z]$|^--[A-Za-z][A-Za-z0-9-]*$/.test(f.name)) bad(`${f.name} is not a flag name`);
+    if (f.value === undefined) parts.push(f.name);
+    else if (f.name.startsWith('--')) parts.push(`${f.name}=${renderWord(f.value)}`);
+    else parts.push(f.name, renderWord(f.value));
+  }
+  return parts.join(' ');
+}
+
+/* --------------------------------------------------------------- local file paths in an argv */
+
+/**
+ * The flags whose value is a path on the machine kubectl runs on, long spelling and shorthand.
+ * A kubectl fact, and the whole list: everything else kubectl reads from disk arrives through a
+ * kubeconfig this app supplies, or through a path the gate rejects outright (`--profile-output`).
+ */
+const FILE_FLAG_PAIRS: readonly (readonly [string, string])[] = [
+  ['--filename', 'f'],
+  ['--kustomize', 'k'],
+];
+export const FILE_FLAGS: ReadonlySet<string> = new Set(
+  FILE_FLAG_PAIRS.flatMap(([long, short]) => [long, `-${short}`]),
+);
+
+/** One file-flag value, and enough about how it is written to put a different value back. */
+export type FilePathSite = {
+  /** The word this flag starts at. */
+  readonly index: number;
+  /** The long spelling, for a reason a person reads. */
+  readonly flag: string;
+  readonly value: string;
+  /** Where the value is written: in this word, or as the word after it. */
+  readonly inWord: boolean;
+};
+
+/**
+ * Every local path a file flag names, in order.
+ *
+ * Read with the DISPATCHED command's own arity, which is the only way to get this right: on
+ * `logs`, `-f` is `--follow` and the word after it is the POD, so a reader that trusted the
+ * spelling would call `web-1` a filename — and a rewriter that trusted it would replace the pod
+ * name with a path. Words after `--` belong to another program and are left alone.
+ */
+export function filePathSites(argv: readonly string[]): FilePathSite[] {
+  const at = locateCommandName(argv);
+  const verb = at.kind === 'name' ? argv[at.index] : undefined;
+  const sites: FilePathSite[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (word === '--') break;
+    if (!isFlag(word)) continue;
+    for (const [long, short] of FILE_FLAG_PAIRS) {
+      // The spelling used, not the long name: `flagArity('--filename', 'logs')` is unknown, but
+      // `flagValueAt` would still match `-f` against the shorthand and take the next word.
+      const used = word.startsWith('--')
+        ? (longFlagName(word) === long ? long : undefined)
+        : (shorthandLetters(word, verb).includes(short) ? `-${short}` : undefined);
+      if (used === undefined || flagArity(used, verb) !== 'value') continue;
+      const value = flagValueAt(argv, i, long, short, verb);
+      if (value === undefined) continue;
+      const inWord = word.includes('=') || (!word.startsWith('--') && gluedValue(word, shorthandLetters(word, verb).length) !== undefined);
+      sites.push({ index: i, flag: long, value, inWord });
+      break;
+    }
+  }
+  return sites;
+}
+
+/** A path kubectl reads from somewhere other than this machine's filesystem. */
+const REMOTE_PATH = /^(https?|ftp):\/\//i;
+
+/**
+ * True when a file-flag value names a path that this machine would resolve against a working
+ * directory. `-` is stdin, a URL is fetched, and an absolute path means the same thing wherever
+ * it is read from; everything else depends on where the reader happens to be standing.
+ */
+export function isRelativeFilePath(value: string): boolean {
+  if (value === '' || value === '-') return false;
+  if (REMOTE_PATH.test(value)) return false;
+  return !path.isAbsolute(value);
+}
+
+/**
+ * The same argv with every relative file-flag path resolved against `cwd`.
+ *
+ * The service's child inherits the SERVICE's working directory — wherever `npm start` ran — so
+ * `-f ./x.yaml` meant a file in the service's directory, not in the caller's. A caller that knows
+ * where it is standing says so and gets the file it meant; one that does not is refused by the
+ * gate rather than handed a different file. Resolving here, next to the flag table, is what makes
+ * `logs -f web-1` survive it: the pod name is not a file-flag value and is not touched.
+ */
+export function resolveFilePaths(argv: readonly string[], cwd: string): string[] {
+  const out = [...argv];
+  for (const site of filePathSites(argv)) {
+    if (!isRelativeFilePath(site.value)) continue;
+    const absolute = path.resolve(cwd, site.value);
+    if (site.inWord) {
+      const word = out[site.index]!;
+      out[site.index] = word.slice(0, word.length - site.value.length) + absolute;
+    } else {
+      out[site.index + 1] = absolute;
+    }
+  }
+  return out;
+}

@@ -1,0 +1,516 @@
+import { describe, expect, it } from 'vitest';
+import { stringify } from 'yaml';
+import { MAX_TEXT_BYTES } from '../src/trace.js';
+import { credentialHelperPaths, redact, redactArgv, redactText, type RedactTextOptions } from '../src/trace.js';
+
+const rt = (t: string, o: Partial<RedactTextOptions> = {}) => redactText(t, { secretContext: false, ...o });
+const PW = 'aHVudGVyMg==';
+const KEY = 'LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCk1JSUV2UUlCQURBTkJna3Foa2lHOXcwQkFRRUZBQVNDQktjd2dnU2pBZ0VBQW9JQkFRQw==';
+const secretObj = (extra: Record<string, unknown> = {}) => ({
+  apiVersion: 'v1', kind: 'Secret', type: 'Opaque',
+  data: { password: PW, 'tls.key': KEY, '.dockerconfigjson': 'eyJhdXRocyI6e319' },
+  metadata: { name: 'y', namespace: 'x', annotations: { 'kubectl.kubernetes.io/last-applied-configuration': `{"data":{"password":"${PW}"}}` } },
+  ...extra,
+});
+const leaks = (s: string) => [PW, KEY, 'eyJhdXRocyI6e319'].filter((v) => s.includes(v));
+
+describe('redact (ruling 1: by field path, never by key name)', () => {
+  it('removes data and stringData from a Secret', () => {
+    const r = redact('/api/v1/namespaces/x/secrets/y', secretObj({ stringData: { a: 'plain-secret' } }));
+    const b = r.body as Record<string, any>;
+    expect(b.data).toBeUndefined();
+    expect(b.stringData).toBeUndefined();
+    expect(r.redacted).toContain('data');
+    expect(r.redacted).toContain('stringData');
+    expect(JSON.stringify(b)).not.toContain(PW);
+    expect(b.metadata.name).toBe('y');
+  });
+  it('removes data from every item of a SecretList, including items with no kind', () => {
+    const list = { kind: 'SecretList', apiVersion: 'v1', items: [
+      { metadata: { name: 'a' }, data: { k: PW } }, { kind: 'Secret', metadata: { name: 'b' }, data: { z: KEY } } ] };
+    for (const p of ['/api/v1/secrets', '/somewhere/else']) {
+      const s = JSON.stringify(redact(p, list).body);
+      expect(leaks(s)).toEqual([]);
+      expect(s).toContain('"a"');
+    }
+  });
+  it('removes .dockerconfigjson, tls.key and service-account token data', () => {
+    const s = JSON.stringify(redact('/x', secretObj({ type: 'kubernetes.io/service-account-token' })).body);
+    expect(leaks(s)).toEqual([]);
+  });
+  it('the fourth case: a key with any name, an annotation copy, and unknown fields are all gone', () => {
+    const o = secretObj({ surprise: { nested: 'SENTINEL-1' }, data: { 'my innocuous label': 'SENTINEL-2' } });
+    (o.metadata as any).managedFields = [{ fieldsV1: { 'f:data': { 'f:SENTINEL-3': {} } } }];
+    const s = JSON.stringify(redact('/x', o).body);
+    for (const v of ['SENTINEL-1', 'SENTINEL-2', 'SENTINEL-3', PW]) expect(s).not.toContain(v);
+  });
+  it('matches kind case-insensitively and any kind that mentions secret', () => {
+    expect(JSON.stringify(redact('/x', { KIND: 'secret', data: { a: 'SENT' } }).body)).not.toContain('SENT');
+    expect(JSON.stringify(redact('/x', { kind: 'SealedSecret', spec: { encryptedData: 'SENT' } }).body)).not.toContain('SENT');
+  });
+  it('finds a Secret nested anywhere: watch events, List, Table rows', () => {
+    const doc = { kind: 'List', items: [{ type: 'ADDED', object: secretObj() }], rows: [{ object: secretObj() }] };
+    expect(leaks(JSON.stringify(redact('/x', doc).body))).toEqual([]);
+  });
+  it('treats every body on a secrets path as a Secret, even with no kind (a patch)', () => {
+    const patch = redact('/api/v1/namespaces/x/secrets/y', { data: { password: PW } });
+    expect(JSON.stringify(patch.body)).not.toContain(PW);
+    const jsonPatch = redact('/api/v1/namespaces/x/secrets/y?x=1', [{ op: 'add', path: '/data/p', value: PW }]);
+    expect(JSON.stringify(jsonPatch.body)).not.toContain(PW);
+    expect(redact('/api/v1/namespaces/x/secrets/y', 'raw ' + PW).body).not.toContain(PW);
+  });
+  it('strips data from a kindless object, unless its parent list says it is not a Secret', () => {
+    expect(JSON.stringify(redact('/x', { data: { a: 'SENT' } }).body)).not.toContain('SENT');
+    const cm = { kind: 'ConfigMapList', items: [{ metadata: { name: 'c' }, data: { a: 'keep-me' } }] };
+    expect(redact('/api/v1/configmaps', cm).body).toEqual(cm);
+  });
+  it('redacts a Secret embedded as a string, parsed or truncated', () => {
+    const embedded = JSON.stringify(secretObj());
+    expect(leaks(JSON.stringify(redact('/x', { kind: 'Foo', v: embedded }).body))).toEqual([]);
+    const truncated = embedded.slice(0, embedded.indexOf('"type"') - 5);
+    expect(leaks(JSON.stringify(redact('/x', { kind: 'Foo', v: truncated }).body))).toEqual([]);
+  });
+  it('withholds token subresources and TokenRequest status', () => {
+    expect(redact('/api/v1/namespaces/x/serviceaccounts/s/token', { status: { token: 'TOK' } }).body).not.toEqual(expect.objectContaining({ status: expect.anything() }));
+    expect(JSON.stringify(redact('/x', { kind: 'TokenRequest', status: { token: 'TOK' } }).body)).not.toContain('TOK');
+  });
+  it('removes credentials from kubeconfig-shaped documents', () => {
+    const cfg = { kind: 'Config', users: [{ name: 'u', user: { token: 'TOK', exec: { command: '/home/me/helper' } } }] };
+    const s = JSON.stringify(redact('/x', cfg).body);
+    expect(s).not.toContain('TOK');
+    expect(s).not.toContain('/home/me/helper');
+  });
+  it('leaves a ConfigMap and a Status untouched', () => {
+    const cm = { kind: 'ConfigMap', data: { a: 'b' }, metadata: { name: 'c', annotations: { x: 'y' } } };
+    expect(redact('/api/v1/namespaces/x/configmaps/c', cm)).toEqual({ body: cm, redacted: [] });
+    const st = { kind: 'Status', status: 'Failure', message: 'secrets "y" not found' };
+    expect(redact('/api/v1/namespaces/x/secrets/y', st).body).toEqual(st);
+  });
+  it('keeps a ConfigMap string that merely looks like JSON', () => {
+    const cm = { kind: 'ConfigMap', data: { 'a.json': '{ "a": 1 }' } };
+    expect(redact('/x', cm).body).toEqual(cm);
+  });
+});
+
+describe('redactText (stdout and stderr: ruling 2)', () => {
+  const secretYaml = stringify(secretObj());
+  it('redacts a Secret in YAML', () => {
+    const r = rt(secretYaml);
+    expect(leaks(r.text)).toEqual([]);
+    expect(r.text).toContain('name: y');
+    expect(r.redacted.length).toBeGreaterThan(0);
+  });
+  it('redacts a Secret in pretty JSON and in NDJSON', () => {
+    expect(leaks(rt(JSON.stringify(secretObj(), null, 2)).text)).toEqual([]);
+    const nd = JSON.stringify({ type: 'ADDED', object: secretObj() }) + '\n' + JSON.stringify({ type: 'ADDED', object: secretObj() });
+    expect(leaks(rt(nd).text)).toEqual([]);
+  });
+  it('redacts a --v=9 response body on stderr, complete or cut off', () => {
+    const body = JSON.stringify(secretObj());
+    const log = `I1215 12:00:01.000000 1 round_trippers.go:466] curl -v -XGET 'https://x/api/v1/namespaces/x/secrets/y'\nI1215 12:00:01.1 round_trippers.go:632] Response Body: ${body}\n`;
+    expect(leaks(rt(log).text)).toEqual([]);
+    const cut = log.slice(0, log.indexOf('"data"') + 40);
+    expect(leaks(rt(cut).text)).toEqual([]);
+    const cutBeforeKind = `Response Body: ${body.slice(0, body.indexOf('"kind"') - 2)}`;
+    expect(leaks(rt(cutBeforeKind).text)).toEqual([]);
+    expect(rt(log).text).toContain('round_trippers.go:466');
+  });
+  it('treats unparseable input as redactable: truncated YAML with data before kind', () => {
+    const cut = secretYaml.slice(0, secretYaml.indexOf('kind:'));
+    expect(leaks(rt(cut).text)).toEqual([]);
+    const midLine = secretYaml.slice(0, secretYaml.indexOf(PW) + 4);
+    expect(leaks(rt(midLine).text)).toEqual([]);
+  });
+  it('withholds flat key lines and long opaque tokens in free text', () => {
+    expect(rt(`tls.key: ${KEY}`).text).not.toContain(KEY);
+    expect(rt(`something went wrong near ${KEY} ok`).text).not.toContain(KEY);
+    expect(rt('-----BEGIN PRIVATE KEY-----\nabc\ndef\n-----END PRIVATE KEY-----').text).not.toContain('abc');
+    expect(rt('-----BEGIN PRIVATE KEY-----\nabc\ndef').text).not.toContain('abc');
+  });
+  it('passes ordinary error text through', () => {
+    const e = 'Error from server (NotFound): secrets "y" not found\nerror: unable to connect';
+    expect(rt(e)).toEqual({ text: e, redacted: [] });
+    const u = 'GET https://host/apis/apps/v1/namespaces/default/deployments/foo-bar 404';
+    expect(rt(u).text).toBe(u);
+  });
+  it('withholds the whole stream above the size cap', () => {
+    const r = rt('x '.repeat(5_000_000) + KEY);
+    expect(r.text).not.toContain(KEY);
+    expect(r.text.length).toBeLessThan(200);
+  });
+  it('never throws on binary, empty or hostile input', () => {
+    for (const s of ['', '\u0000\u0001�', '{'.repeat(100000), '[['.repeat(50000), 'a: &a [*a]', '&a ' + '*a '.repeat(10)]) {
+      expect(() => rt(s)).not.toThrow();
+    }
+  });
+});
+
+describe('redactText on unified diffs (ruling 3)', () => {
+  const diffFor = (hdr: string, body: string) =>
+    `diff -u -N /tmp/LIVE-1/${hdr} /tmp/MERGED-2/${hdr}\n--- /tmp/LIVE-1/${hdr}\t2026-01-01\n+++ /tmp/MERGED-2/${hdr}\t2026-01-01\n${body}`;
+  it('withholds the body of a Secret diff, even when the hunk shows neither data: nor kind:', () => {
+    const body = `@@ -8,7 +8,7 @@\n   a: 1\n   b: 2\n   c: 3\n-  zzz: ${PW}\n+  zzz: ${KEY}\n   d: 4\n   e: 5\n   f: 6\n`;
+    const r = rt(diffFor('v1.Secret.default.name', body));
+    expect(leaks(r.text)).toEqual([]);
+    expect(r.text).toContain('v1.Secret.default.name');
+  });
+  it('withholds a diff whose header cannot be classified, or has no header at all', () => {
+    expect(leaks(rt(diffFor('weird', `@@ -1 +1 @@\n-  p: ${PW}\n+  p: ${KEY}\n`)).text)).toEqual([]);
+    expect(leaks(rt(`@@ -1 +1 @@\n-  p: ${PW}\n+  p: ${KEY}\n`).text)).toEqual([]);
+    expect(leaks(rt(`--- a\n+++ b\n@@ -1 +1 @@\n-  p: ${PW}\n`).text)).toEqual([]);
+  });
+  it('withholds a non-Secret-labelled diff whose body says secret', () => {
+    const r = rt(diffFor('v1.ConfigMap.default.x', `@@ -1 +1 @@\n-kind: Secret\n+  p: ${PW}\n`));
+    expect(leaks(r.text)).toEqual([]);
+  });
+  it('handles several files, redacting only the Secret one', () => {
+    const t = diffFor('v1.ConfigMap.default.cm', '@@ -1 +1 @@\n-  a: old\n+  a: new\n')
+      + diffFor('v1.Secret.default.s', `@@ -1 +1 @@\n-  p: ${PW}\n+  p: ${KEY}\n`);
+    const r = rt(t);
+    expect(r.text).toContain('+  a: new');
+    expect(leaks(r.text)).toEqual([]);
+  });
+});
+
+describe('credential helper path (ruling 4)', () => {
+  const kc = stringify({ users: [{ name: 'u', user: { exec: { command: '/Users/jane.doe/bin/acct-123-login', args: ['x'] } } }, { name: 'v', user: { token: 't' } }] });
+  it('extracts exec commands from a kubeconfig', () => {
+    expect(credentialHelperPaths(kc)).toEqual(['/Users/jane.doe/bin/acct-123-login']);
+    expect(credentialHelperPaths('not: [valid')).toEqual([]);
+  });
+  it('replaces a known path wherever it appears', () => {
+    const r = rt('Unable to connect: getting credentials: exec: executable /Users/jane.doe/bin/acct-123-login failed with exit code 1',
+      { literals: credentialHelperPaths(kc) });
+    expect(r.text).not.toContain('jane.doe');
+    expect(r.text).toContain('failed with exit code 1');
+  });
+  it('replaces an unknown helper path by the shape of the error', () => {
+    for (const e of ['getting credentials: exec: executable /opt/u-9/helper failed with exit code 1',
+      'fork/exec /opt/u-9/helper: no such file or directory', 'exec: "acct-9-login": executable file not found in $PATH']) {
+      const r = rt(e);
+      expect(r.text).not.toMatch(/u-9|acct-9/);
+    }
+  });
+});
+
+describe('fix round 1', () => {
+  it('secretContext withholds output that is nothing but Secret values', () => {
+    for (const out of [PW, `{"password":"${PW}"}`, PW + '\n']) {
+      expect(leaks(rt(out, { secretContext: true }).text)).toEqual([]);
+    }
+    expect(rt('', { secretContext: true }).text).toBe('');
+    expect(rt(PW).text).toBe(PW); // without context there is nothing to recognise: the caller must pass it
+  });
+  it('does not vouch for a kind-less object just because its parent has a kind', () => {
+    const pod = { kind: 'Pod', foo: { data: { password: 'SENT' } }, spec: { deep: { data: { p: 'SENT2' } } } };
+    const s = JSON.stringify(redact('/x', pod).body);
+    expect(s).not.toMatch(/SENT/);
+  });
+  it('a bare List does not vouch for its kind-less items; a typed list does', () => {
+    const l = { kind: 'List', items: [{ data: { p: 'SENT' } }] };
+    expect(JSON.stringify(redact('/x', l).body)).not.toContain('SENT');
+  });
+  it('admits only string label values, so an alias cannot smuggle the data map', () => {
+    const text = 'kind: Secret\ndata: &d\n  password: hunter2\nmetadata:\n  name: n\n  labels: *d\n';
+    expect(rt(text).text).not.toContain('hunter2');
+    const nested = redact('/x', { kind: 'Secret', metadata: { labels: { a: 'ok', b: { deep: 'SENT' } } } });
+    expect(JSON.stringify(nested.body)).not.toContain('SENT');
+    expect(JSON.stringify(nested.body)).toContain('"a":"ok"');
+  });
+  it('withholds an ExecCredential token', () => {
+    const s = JSON.stringify(redact('/x', { kind: 'ExecCredential', apiVersion: 'v1', status: { token: 'SENT' } }).body);
+    expect(s).not.toContain('SENT');
+  });
+  it('removes home paths and unrecognised helper error spellings without being told', () => {
+    for (const e of ['unable to read /Users/jane.doe/.kube/acct-123-config',
+      'exec plugin /Users/jane.doe/bin/gke-gcloud-auth-plugin returned 1', 'exec: aws-acct-123456789-login: not found',
+      'cannot open C:\\Users\\jane.doe\\bin\\login.exe', 'x /home/jdoe/.config/y z']) {
+      expect(rt(e).text).not.toMatch(/jane|jdoe|acct-123/);
+    }
+  });
+  it('scrubs a long opaque token on a line of a diff judged safe', () => {
+    const t = 'diff -u -N /tmp/LIVE-1/v1.ConfigMap.d.x /tmp/MERGED-2/v1.ConfigMap.d.x\n--- a\n+++ b\n@@ -1 +1 @@\n+  blob: ' + KEY + '\n+  a: new\n';
+    const r = rt(t);
+    expect(r.text).not.toContain(KEY);
+    expect(r.text).toContain('+  a: new');
+  });
+  it('is bounded: the cap is 4 MiB and hostile nesting is cheap', () => {
+    expect(MAX_TEXT_BYTES).toBe(4 * 1024 * 1024);
+    const t0 = performance.now();
+    rt('{'.repeat(MAX_TEXT_BYTES - 1));
+    rt('["a",'.repeat(200_000));
+    expect(performance.now() - t0).toBeLessThan(6000);
+  });
+});
+
+describe('withheld reason', () => {
+  it('distinguishes oversize from secret-context, and neither is set for ordinary output', () => {
+    const big = rt('x '.repeat(MAX_TEXT_BYTES) + KEY);
+    expect(big).toMatchObject({ withheld: 'oversize', redacted: ['oversize'] });
+    expect(big.text).not.toContain(KEY);
+    const sec = rt(PW, { secretContext: true });
+    expect(sec).toMatchObject({ withheld: 'secret-context' });
+    expect(big.withheld).not.toBe(sec.withheld);
+    expect(rt('Error from server: boom').withheld).toBeUndefined();
+    expect(rt(stringify(secretObj())).withheld).toBeUndefined();
+  });
+  it('scans a multi-megabyte, realistic document under the cap rather than withholding it', () => {
+    const pod = (i: number) => ({ apiVersion: 'v1', kind: 'Pod', metadata: { name: 'p' + i, namespace: 'd' }, spec: { containers: [{ name: 'c', image: 'nginx:1' }] }, status: { phase: 'Running' } });
+    const t = stringify({ apiVersion: 'v1', kind: 'List', items: Array.from({ length: 12000 }, (_, i) => pod(i)) });
+    expect(t.length).toBeGreaterThan(2 * 1024 * 1024);
+    expect(t.length).toBeLessThan(MAX_TEXT_BYTES);
+    const r = rt(t);
+    expect(r.withheld).toBeUndefined();
+    expect(r.text).toBe(t);
+  });
+});
+
+describe('fix round 3', () => {
+  it('withholds a document with duplicate keys instead of trusting either one', () => {
+    const t = 'kind: Secret\ndata:\n  password: hunter2\nkind: ConfigMap\n';
+    expect(rt(t).text).not.toContain('hunter2');
+    expect(rt('kind: ConfigMap\ndata:\n  p: hunter2\nkind: Secret\n').text).not.toContain('hunter2');
+  });
+  it('withholds, rather than downgrades, a document with an alias', () => {
+    const t = 'kind: Secret\npassword: hunter2\ndummy: &a 1\nref: *a\n';
+    const r = rt(t);
+    expect(r.text).not.toContain('hunter2');
+    expect(r.withheld).toBe('unscannable');
+  });
+  it('reports secret-context before oversize', () => {
+    expect(rt('x'.repeat(MAX_TEXT_BYTES + 1), { secretContext: true }).withheld).toBe('secret-context');
+  });
+  it('measures the cap in UTF-8 bytes', () => {
+    const r = rt('\u20ac'.repeat(1_500_000)); // 1.5M code units, 4.5 MB
+    expect(r.withheld).toBe('oversize');
+    expect(r.text).toContain('bytes');
+  });
+  it('redact never throws, even on a body nested past the stack', () => {
+    let deep: unknown = { data: { p: 'SENT' } };
+    for (let i = 0; i < 100_000; i++) deep = { a: deep };
+    const r = redact('/api/v1/x', deep);
+    expect(JSON.stringify(r.body)).not.toContain('SENT');
+    expect(r.redacted).toContain('unscannable');
+  });
+  it('does not inject a match offset into redacted helper errors', () => {
+    expect(rt('exec: executable /opt/u-9/helper failed').text).toBe('exec: executable [redacted] failed');
+  });
+  it('strips a kind-less Data/STRINGDATA in any case', () => {
+    expect(JSON.stringify(redact('/x', { Data: { password: 'SENT' } }).body)).not.toContain('SENT');
+    expect(JSON.stringify(redact('/x', { STRINGDATA: { password: 'SENT' } }).body)).not.toContain('SENT');
+  });
+  it('collects exec args and env, and auth-provider cmd-path, as account-identifying literals', () => {
+    const kc = stringify({ users: [
+      { name: 'a', user: { exec: { command: 'aws', args: ['--region', 'eks', 'get-token', '--role-arn', 'arn:aws:iam::123456789012:role/x'], env: [{ name: 'P', value: 'acct-prod-77' }] } } },
+      { name: 'b', user: { 'auth-provider': { name: 'gcp', config: { 'cmd-path': '/opt/gcloud/bin/gcloud', 'cmd-args': 'config config-helper' } } } },
+    ] });
+    const l = credentialHelperPaths(kc);
+    expect(l).toEqual(expect.arrayContaining(['arn:aws:iam::123456789012:role/x', 'acct-prod-77', '/opt/gcloud/bin/gcloud']));
+    expect(l).not.toContain('--region');
+    const r = rt('failed: assume arn:aws:iam::123456789012:role/x for acct-prod-77', { literals: l });
+    expect(r.text).not.toMatch(/123456789012|acct-prod-77/);
+  });
+});
+
+describe('fix round 4', () => {
+  it('withholds every duplicate-key shape, reporting unscannable rather than scanned', () => {
+    for (const t of [
+      'kind: Secret\npassword: hunter2\nkind: ConfigMap\n',
+      'kind: ConfigMap\ndata:\n  p: hunter2\nkind: Secret\n',
+      'kind: List\nitems:\n- kind: Secret\n  data:\n    p: hunter2\n  kind: ConfigMap\n',
+    ]) {
+      const r = rt(t);
+      expect(r.text).not.toContain('hunter2');
+      expect(r.withheld).toBe('unscannable');
+    }
+  });
+  it('checks duplicates in linear time: a ConfigMap with 100k distinct keys', () => {
+    const data = Object.fromEntries(Array.from({ length: 100_000 }, (_, i) => ['k' + i, 'v']));
+    const t = stringify({ kind: 'ConfigMap', data });
+    const t0 = performance.now();
+    const r = rt(t);
+    expect(performance.now() - t0).toBeLessThan(5000);
+    expect(r.withheld).toBeUndefined();
+  });
+  it('withholds a malformed document that shows document keys, but scrubs prose with colons', () => {
+    expect(rt('kind: Secret\n\tpassword: hunter2\ndata: {').text).not.toContain('hunter2');
+    expect(rt('kind: Secret\npassword: hunter2\n\tdummy: x').withheld).toBe('unscannable');
+    const prose = 'Unable to connect: getting credentials: exec: failed: boom';
+    expect(rt(prose).text).toBe(prose);
+  });
+  it('withholds an alias document even with a brace run, and a brace bomb', () => {
+    expect(rt('kind: Secret\npassword: hunter2\nx: &a ' + '{'.repeat(40) + '\ny: *a\n').withheld).toBe('unscannable');
+    expect(rt('kind: x\n' + '['.repeat(100)).withheld).toBe('unscannable');
+  });
+  it('account-identifier literals do not shred ordinary output', () => {
+    const kc = stringify({ users: [{ name: 'u', user: { exec: { command: 'aws', args: ['--region', 'eu-west-1', 'eks', 'get-token', 'prod', 'json', '--role-arn', 'arn:aws:iam::123456789012:role/x'] } } }] });
+    const lits = credentialHelperPaths(kc);
+    expect(lits).toContain('arn:aws:iam::123456789012:role/x');
+    for (const w of ['prod', 'eks', 'json', 'get-token', 'eu-west-1']) expect(lits).not.toContain(w);
+    const out = 'pod/prod-api-7c9 in namespace prod\nconfigmaps "eks-config" not found\naws-node-7x9d2 1/1 Running\nvolume "aws-iam-token"\nkubectl.kubernetes.io/last-applied-configuration';
+    const r = rt(out, { literals: lits });
+    expect(r.text).toBe(out);
+    expect(r.redacted).toEqual([]);
+  });
+  it('collects static credentials from a kubeconfig', () => {
+    const kc = stringify({ users: [
+      { name: 'a', user: { token: 'tok-abc', password: 'pw12', 'client-key-data': 'KEYDATA' } },
+      { name: 'b', user: { 'auth-provider': { name: 'oidc', config: { 'id-token': 'IDT', 'refresh-token': 'refresh-1', 'client-secret': 'cs-123' } } } },
+    ] });
+    const l = credentialHelperPaths(kc);
+    expect(l).toEqual(expect.arrayContaining(['tok-abc', 'pw12', 'KEYDATA', 'refresh-1', 'cs-123']));
+    expect(rt('refresh failed: refresh-1 for cs-123', { literals: l }).text).not.toMatch(/refresh-1|cs-123/);
+  });
+});
+
+describe('fix round 5', () => {
+  it('a decoy-cased kind key cannot hide a Secret, in text and on the wire', () => {
+    const y = 'KIND: ConfigMap\nkind: Secret\ndata:\n  password: hunter2\n';
+    expect(rt(y).text).not.toContain('hunter2');
+    expect(rt(JSON.stringify({ KIND: 'ConfigMap', kind: 'Secret', data: { password: 'hunter2' } })).text).not.toContain('hunter2');
+    expect(JSON.stringify(redact('/apis/x/v1/crs/y', { Kind: 'Foo', kind: 'Secret', data: { p: 'hunter2' } }).body)).not.toContain('hunter2');
+    const nested = { kind: 'MyCR', spec: { KIND: 'ConfigMap', kind: 'Secret', data: { p: 'hunter2' } } };
+    expect(JSON.stringify(redact('/apis/x/v1/crs/y', nested).body)).not.toContain('hunter2');
+  });
+  it('a command named `aws` or `kubectl` is not a global literal', () => {
+    for (const command of ['aws', 'kubectl', 'gke-gcloud-auth-plugin']) {
+      expect(credentialHelperPaths(stringify({ users: [{ name: 'u', user: { exec: { command } } }] }))).toEqual([]);
+    }
+    expect(credentialHelperPaths(stringify({ users: [{ name: 'u', user: { exec: { command: '/usr/local/bin/aws' } } }] }))).toEqual(['/usr/local/bin/aws']);
+    expect(rt('x /Users/jane.doe/bin/acct-123-login failed', { literals: credentialHelperPaths(stringify({ users: [{ name: 'u', user: { exec: { command: 'acct-123-login' } } }] })) }).text).not.toContain('acct-123');
+  });
+  it('does not let an explain-looking header exempt what follows it', () => {
+    expect(rt('KIND: Secret\nVERSION: v1\n data:\n   password: hunter2\n').text).not.toContain('hunter2');
+    expect(rt('KIND: Secret\nVERSION: v1\ndata:\n  password: hunter2\n').text).not.toContain('hunter2');
+  });
+});
+
+describe('documentation, stated by the caller', () => {
+  const explain = [
+    'KIND:       Secret',
+    'VERSION:    v1',
+    '',
+    'DESCRIPTION:',
+    '    Secret holds secret data of a certain type.',
+    '',
+    'FIELDS:',
+    '  data\t<map[string]string>',
+    '    Data contains the secret data.',
+    '',
+  ].join('\n');
+
+  it('keeps an explain page that the document reducers would have withheld', () => {
+    // Without the caller saying so, this is a kind-ful document that cannot be read: withheld.
+    const guessed = rt(explain);
+    expect(guessed.text).not.toContain('Data contains the secret data.');
+    // With the caller saying so, it survives whole.
+    const stated = rt(explain, { documentation: true });
+    expect(stated.text).toBe(explain);
+    expect(stated.withheld).toBeUndefined();
+  });
+
+  it('does not turn the scrubs off: a prefix cannot smuggle the rest of a stream past them', () => {
+    const token = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6';
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAK\n-----END RSA PRIVATE KEY-----';
+    const r = rt(`${explain}\n${token}\n${pem}\n/Users/jane.doe/secrets\n`, { documentation: true, literals: ['/opt/acct-123/login'] });
+    expect(r.text).not.toContain(token);
+    expect(r.text).not.toContain('MIIBOgIBAAJBAK');
+    expect(r.text).not.toContain('jane.doe');
+    expect(r.redacted).toEqual(expect.arrayContaining(['token', 'pem', 'home-path']));
+    expect(rt(`${explain}\n/opt/acct-123/login\n`, { documentation: true, literals: ['/opt/acct-123/login'] }).text)
+      .not.toContain('acct-123');
+  });
+
+  it('never outranks secretContext, which is decided first', () => {
+    const r = rt(explain, { documentation: true, secretContext: true });
+    expect(r.withheld).toBe('secret-context');
+    expect(r.text).not.toContain('FIELDS');
+  });
+});
+
+describe('redactArgv', () => {
+  it('replaces the value and keeps the key, in both spellings', () => {
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-literal=password=hunter2']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-literal=password=[redacted]']);
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-literal', 'password=hunter2']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-literal', 'password=[redacted]']);
+  });
+
+  it('replaces every occurrence, not the first', () => {
+    const argv = ['create', 'secret', 'generic', 'db',
+      '--from-literal=user=admin', '--from-literal', 'password=hunter2', '--from-literal=token=t0ken'];
+    expect(redactArgv(argv)).toEqual(['create', 'secret', 'generic', 'db',
+      '--from-literal=user=[redacted]', '--from-literal', 'password=[redacted]', '--from-literal=token=[redacted]']);
+    expect(redactArgv(argv).join(' ')).not.toMatch(/admin|hunter2|t0ken/);
+  });
+
+  it('replaces a whole value that carries no key, such as a path', () => {
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-file=/Users/jane.doe/.ssh/id_rsa']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-file=[redacted]']);
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-env-file', '/Users/jane.doe/.env']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-env-file', '[redacted]']);
+    // `key=path` keeps the key, which says what the secret is for.
+    expect(redactArgv(['--from-file=ssh-privatekey=/Users/jane.doe/.ssh/id_rsa']))
+      .toEqual(['--from-file=ssh-privatekey=[redacted]']);
+  });
+
+  it('covers the whole docker-registry credential, but not the registry itself', () => {
+    expect(redactArgv(['create', 'secret', 'docker-registry', 'reg', '--docker-server=registry.example.com',
+      '--docker-username=jane', '--docker-password', 'hunter2', '--docker-email=jane@example.com']))
+      .toEqual(['create', 'secret', 'docker-registry', 'reg', '--docker-server=registry.example.com',
+        '--docker-username=[redacted]', '--docker-password', '[redacted]', '--docker-email=[redacted]']);
+  });
+
+  it('removes the WHOLE value of a flag with no key side, `=` signs and all', () => {
+    // Keeping a key side here retained 26 of 28 characters: base64 padding is not a separator.
+    const pw = 'QWxhZGRpbjpvcGVuIHNlc2FtZQ==';
+    expect(redactArgv(['create', 'secret', 'docker-registry', 'r', `--docker-password=${pw}`]))
+      .toEqual(['create', 'secret', 'docker-registry', 'r', '--docker-password=[redacted]']);
+    expect(redactArgv(['--docker-password', pw])).toEqual(['--docker-password', '[redacted]']);
+    // The GCR `_json_key` form, where the first `=` is padding inside the private key itself.
+    const jsonKey = '{"type":"service_account","private_key":"-----BEGIN PRIVATE KEY-----\nMIIEvQ==\n"}';
+    expect(redactArgv(['--docker-password', jsonKey]).join(' ')).not.toContain('private_key');
+    expect(redactArgv([`--docker-email=jane=doe@example.com`])).toEqual(['--docker-email=[redacted]']);
+    expect(redactArgv(['--from-env-file=/Users/jane.doe/a=b.env'])).toEqual(['--from-env-file=[redacted]']);
+  });
+
+  it('keeps only the FIRST `=` as the key boundary for a keyed flag', () => {
+    // A literal value may itself contain `=`; everything after the first one is the value.
+    expect(redactArgv(['--from-literal=password=hunter2==padded=']))
+      .toEqual(['--from-literal=password=[redacted]']);
+    expect(redactArgv(['--from-literal=password=hunter2==padded=']).join('')).not.toContain('hunter2');
+  });
+
+  it('covers `create secret tls`, whose key and cert are paths like --from-file’s', () => {
+    expect(redactArgv(['create', 'secret', 'tls', 'web', '--key=/Users/jane.doe/certs/web.key', '--cert', '/Users/jane.doe/certs/web.crt']))
+      .toEqual(['create', 'secret', 'tls', 'web', '--key=[redacted]', '--cert', '[redacted]']);
+    // Only these exact flags: kubectl v1.36.1 defines --key/--cert on `create secret tls` alone.
+    expect(redactArgv(['get', 'pods', '--allow-missing-template-keys=true']))
+      .toEqual(['get', 'pods', '--allow-missing-template-keys=true']);
+  });
+
+  it('leaves every other word alone, shorthands and separators included', () => {
+    const argv = ['get', 'secret', 'db', '-o', 'jsonpath={.data.password}', '--', '--from-literal'];
+    expect(redactArgv(argv)).toEqual(argv);
+    expect(redactArgv(['apply', '-f', '/work/deploy.yaml', '-n', 'prod'])).toEqual(['apply', '-f', '/work/deploy.yaml', '-n', 'prod']);
+  });
+
+  it('does not stop at `--`: a credential on a command line is a credential', () => {
+    expect(redactArgv(['exec', 'web-1', '--', 'app', '--from-literal=p=hunter2']))
+      .toEqual(['exec', 'web-1', '--', 'app', '--from-literal=p=[redacted]']);
+  });
+
+  it('takes the next word whatever it looks like, because pflag does', () => {
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-literal', '--dry-run=client']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-literal', '--dry-run=[redacted]']);
+    // Nothing follows it at all: there is no value to replace and nothing to drop.
+    expect(redactArgv(['create', 'secret', 'generic', 'db', '--from-literal']))
+      .toEqual(['create', 'secret', 'generic', 'db', '--from-literal']);
+    expect(redactArgv(['--from-literal='])).toEqual(['--from-literal=[redacted]']);
+  });
+
+  it('is idempotent, so a receipt redacted twice is unchanged', () => {
+    const once = redactArgv(['--from-literal=password=hunter2', '--docker-password', 'hunter2']);
+    expect(redactArgv(once)).toEqual(once);
+  });
+});

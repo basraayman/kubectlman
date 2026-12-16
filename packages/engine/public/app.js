@@ -1,0 +1,724 @@
+/*
+  The workbench page. No framework, no bundler, no build step: this file is served as it is.
+
+  Three rules it keeps everywhere:
+
+    1. The token lives in this closure and nowhere else — never localStorage, never
+       sessionStorage, never a cookie, never a query string. It arrives in the URL fragment,
+       which the browser does not send to a server.
+    2. Command output is untrusted text. It reaches the DOM through textContent or an input's
+       value, never through innerHTML, and never as an attribute a browser would fetch.
+    3. The structured row and the literal line are bound through the ENGINE's parser
+       (POST /v1/command -> parseCommand / renderCommand / locateVerb), so what the fields say
+       and what the engine will execute cannot drift apart. There is no parser in this file.
+*/
+
+(() => {
+  'use strict';
+
+  /* ------------------------------------------------------------------ the token and the API */
+
+  const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+
+  async function api(method, url, body) {
+    const headers = { Authorization: 'Bearer ' + token };
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    let res;
+    try {
+      res = await fetch(url, {
+        method,
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch (e) {
+      return { status: 0, body: { error: 'unreachable', reason: String(e && e.message) } };
+    }
+    const text = await res.text();
+    let parsed = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
+    return { status: res.status, body: parsed, text };
+  }
+
+  /* ------------------------------------------------------------------ tiny DOM helpers */
+
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text; // the only way text gets in
+    return n;
+  };
+  const clear = (n) => { while (n.firstChild) n.removeChild(n.firstChild); };
+
+  /* ------------------------------------------------------------------ state */
+
+  const state = {
+    targets: [],
+    targetId: null,
+    /** Namespaces learned per context by running `kubectl get ns -o name`. */
+    namespaces: {},
+    /** Flags the last successful parse found, so re-rendering the fields keeps them. */
+    flags: [],
+    structured: false,
+    vars: {},
+    receipt: null,
+    stream: 'retained',
+    sending: false,
+  };
+
+  /** The four verbs the engine's structured view actually models; everything else is literal. */
+  const VERBS = ['get', 'describe', 'delete', 'top'];
+  const OUTPUTS = [['', 'output: default'], ['wide', '-o wide'], ['json', '-o json'],
+                   ['yaml', '-o yaml'], ['name', '-o name']];
+
+  const COLLECTIONS = [
+    {
+      name: 'Incident runbook',
+      items: [
+        { label: 'pods in kube-system', text: 'kubectl get pods -n kube-system' },
+        { label: 'describe a node', text: 'kubectl describe node {{node}}' },
+        { label: 'recent logs', text: 'kubectl logs {{pod}} -n {{ns}} --tail=20' },
+      ],
+    },
+    {
+      name: 'What the gate does',
+      items: [
+        { label: 'read a Secret · withheld', text: 'kubectl get secret -n kube-system -o yaml' },
+        { label: 'delete a pod · confirm', text: 'kubectl delete pod {{pod}} -n {{ns}}' },
+        { label: 'a denied flag · refused', text: 'kubectl get pods --token abc' },
+      ],
+    },
+  ];
+
+  /** Plain words for `redaction.<stream>.withheld`. Not an empty box, and not a category code. */
+  const WITHHELD = {
+    'secret-context': 'not retained: output of a command that reads Secrets',
+    'oversize': 'not retained: the stream was larger than the scan cap',
+    'unscannable': 'not retained: the stream looked like a document and could not be read',
+  };
+
+  /* ------------------------------------------------------------------ the command bar */
+
+  const fVerb = $('fVerb'), fKind = $('fKind'), fName = $('fName');
+  const fNamespace = $('fNamespace'), fOutput = $('fOutput');
+  const literal = $('literal'), sync = $('sync'), syncText = $('syncText');
+  const fieldsRow = $('fieldsRow'), extraFlags = $('extraFlags');
+
+  for (const v of VERBS) fVerb.append(new Option(v, v));
+  for (const [v, label] of OUTPUTS) fOutput.append(new Option(label, v));
+
+  const FIELDS = [fVerb, fKind, fName, fNamespace, fOutput];
+  /** True while one side of the binding is writing the other, so the write does not echo back. */
+  let binding = false;
+
+  const isOutputFlag = (f) => f.name === '-o' || f.name === '--output';
+
+  function currentStructured() {
+    const s = { verb: fVerb.value, flags: state.flags.filter((f) => !isOutputFlag(f)) };
+    const kind = fKind.value.trim(), name = fName.value.trim(), ns = fNamespace.value.trim();
+    if (kind) s.kind = kind;
+    if (name) s.name = name;
+    if (ns) s.namespace = ns;
+    if (fOutput.value) s.flags = s.flags.concat([{ name: '-o', value: fOutput.value, enabled: true }]);
+    return s;
+  }
+
+  /**
+   * Show an output format the dropdown does not list (`-o jsonpath=…`, `-o custom-columns=…`)
+   * rather than losing it: a select cannot hold a value it has no option for, and the next render
+   * from the fields would quietly drop the flag.
+   */
+  function setOutput(value) {
+    const known = Array.from(fOutput.options).some((o) => o.value === value);
+    if (!known) {
+      let custom = fOutput.querySelector('option[data-custom]');
+      if (!custom) {
+        custom = new Option('', '');
+        custom.dataset.custom = '1';
+        fOutput.append(custom);
+      }
+      custom.value = value;
+      custom.text = '-o ' + value;
+    }
+    fOutput.value = value;
+  }
+
+  function setSync(kind, text) {
+    sync.className = 'sync' + (kind === 'ok' ? '' : ' ' + kind);
+    syncText.textContent = text;
+  }
+
+  /** Apply one `/v1/command` answer to the page. `fields` false when the fields caused it. */
+  function applyView(view, fields) {
+    state.structured = view.parsed.kind === 'structured';
+    fieldsRow.classList.toggle('off', !state.structured);
+    for (const f of FIELDS) f.disabled = !state.structured;
+
+    if (state.structured) {
+      const s = view.parsed.value;
+      state.flags = s.flags || [];
+      if (fields) {
+        binding = true;
+        fVerb.value = VERBS.includes(s.verb) ? s.verb : VERBS[0];
+        fKind.value = s.kind || '';
+        fName.value = s.name || '';
+        fNamespace.value = s.namespace || '';
+        const out = state.flags.find(isOutputFlag);
+        setOutput(out && out.value ? out.value : '');
+        binding = false;
+      }
+      clear(extraFlags);
+      for (const f of state.flags) {
+        if (isOutputFlag(f)) continue;
+        extraFlags.append(el('span', 'chip', f.name + (f.value !== undefined ? '=' + f.value : '')));
+      }
+      const dispatched = view.dispatched.kind === 'name' ? view.dispatched.word : null;
+      setSync('ok', dispatched
+        ? 'in sync — kubectl will dispatch on "' + dispatched + '"'
+        : 'in sync with the command line');
+    } else {
+      clear(extraFlags);
+      let why = 'fields unavailable: ' + view.parsed.reason;
+      if (view.dispatched.kind === 'name') {
+        why += ' · kubectl will dispatch on "' + view.dispatched.word + '"';
+      } else if (view.verb.kind === 'ambiguous') {
+        why += ' · the verb position is ambiguous (' + view.verb.candidates.join(', ') + ')';
+      }
+      setSync(view.freezeError ? 'bad' : 'warn',
+        view.freezeError ? 'not a command line: ' + view.freezeError : why);
+    }
+    renderVars(view.variables);
+  }
+
+  async function fromFields() {
+    if (binding) return;
+    const r = await api('POST', '/v1/command', { structured: currentStructured() });
+    if (r.status !== 200) {
+      setSync('bad', (r.body && r.body.reason) || 'the fields cannot be rendered');
+      return;
+    }
+    binding = true;
+    literal.value = r.body.text;
+    binding = false;
+    applyView(r.body, false);
+  }
+
+  /**
+   * The engine's own marker for a value it did not keep (trace.ts WITHHELD). History stores
+   * commands with credential values replaced by it; sending one back would transmit the word
+   * itself, silently creating something other than what the user meant to repeat. Detected by
+   * the marker, not by guessing which flags carry credentials, so a new credential flag is
+   * covered without a change here. Checked on every change to the line, so retyping the value
+   * lifts the block, and again in send() as the last word.
+   */
+  const MARKER = '[redacted]';
+  function checkUnstored() {
+    const hit = literal.value.includes(MARKER);
+    literal.classList.toggle('unstored-field', hit);
+    $('send').disabled = hit || state.sending;
+    const n = $('unstored');
+    n.hidden = !hit;
+    n.textContent = hit
+      ? 'This command contains ' + MARKER + ': a value that was deliberately not stored in history. '
+        + 'Replace it with the real value before sending; Send is blocked until you do.'
+      : '';
+    return hit;
+  }
+  literal.addEventListener('input', checkUnstored);
+
+  let literalTimer = 0;
+  function fromLiteral() {
+    if (binding) return;
+    clearTimeout(literalTimer);
+    literalTimer = setTimeout(async () => {
+      const r = await api('POST', '/v1/command', { text: literal.value });
+      if (r.status !== 200) {
+        setSync('bad', (r.body && r.body.reason) || 'the command line could not be read');
+        return;
+      }
+      applyView(r.body, true);
+    }, 130);
+  }
+
+  /** Typing in a field re-renders the line, but not once per keystroke. */
+  let fieldTimer = 0;
+  function fromFieldsSoon() {
+    clearTimeout(fieldTimer);
+    fieldTimer = setTimeout(fromFields, 130);
+  }
+
+  for (const f of FIELDS) f.addEventListener('change', fromFields);
+  for (const f of [fKind, fName, fNamespace]) f.addEventListener('input', fromFieldsSoon);
+  literal.addEventListener('input', fromLiteral);
+  literal.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) { e.preventDefault(); send(); }
+  });
+
+  /** Load a command into the bar from anywhere else in the page. */
+  function load(text) {
+    binding = true;
+    literal.value = text;
+    binding = false;
+    fromLiteral();
+    checkUnstored();
+    literal.focus();
+  }
+
+  /* ------------------------------------------------------------------ variables */
+
+  function renderVars(names) {
+    const row = $('varsRow');
+    clear(row);
+    row.hidden = names.length === 0;
+    for (const name of names) {
+      const wrap = el('span', 'var');
+      wrap.append(el('label', null, '{{' + name + '}}'));
+      const input = el('input');
+      input.value = state.vars[name] || '';
+      input.spellcheck = false;
+      input.addEventListener('input', () => { state.vars[name] = input.value; });
+      wrap.append(input);
+      row.append(wrap);
+    }
+  }
+
+  /* ------------------------------------------------------------------ left rail */
+
+  async function loadTargets() {
+    const notes = $('treeNotes');
+    clear(notes);
+    const r = await api('GET', '/v1/targets');
+    if (r.status !== 200) {
+      notes.append(note('bad', 'targets', 'the service answered ' + r.status +
+        ((r.body && r.body.error) ? ' (' + r.body.error + ')' : '')));
+      return;
+    }
+    state.targets = r.body.targets || [];
+    if (state.targetId === null && state.targets.length > 0) state.targetId = state.targets[0].id;
+    renderTree();
+    renderEnv();
+    for (const w of r.body.warnings || []) notes.append(note('warn', w.context, w.kind + ': ' + w.detail));
+    for (const f of r.body.fileErrors || []) notes.append(note('bad', f.file, f.reason));
+  }
+
+  function note(kind, head, detail) {
+    const n = el('div', 'note' + (kind === 'bad' ? ' bad' : ''));
+    n.append(el('b', null, head + ' — '));
+    n.append(document.createTextNode(detail));
+    return n;
+  }
+
+  function renderTree() {
+    const tree = $('tree');
+    clear(tree);
+    if (state.targets.length === 0) {
+      tree.append(el('div', 'hint', 'No usable context in the kubeconfig.'));
+      return;
+    }
+    for (const t of state.targets) {
+      const group = el('div', 'group');
+      const ctx = el('button', 'node' + (t.id === state.targetId ? ' on' : ''));
+      ctx.append(el('span', 'tw', '▾'));
+      ctx.append(el('span', null, t.context));
+      const reload = el('span', 'kind', 'namespaces ⟳');
+      ctx.append(reload);
+      ctx.addEventListener('click', (e) => {
+        selectTarget(t.id);
+        if (e.target === reload) listNamespaces(t);
+      });
+      group.append(ctx);
+      group.append(el('div', 'server', t.server));
+      const known = state.namespaces[t.id] || [t.namespace];
+      for (const ns of known) {
+        const leaf = el('button', 'node child' + (ns === fNamespace.value ? ' on' : ''));
+        leaf.append(el('span', null, ns));
+        if (ns === t.namespace) leaf.append(el('span', 'kind', 'default'));
+        leaf.addEventListener('click', () => {
+          selectTarget(t.id);
+          if (!fNamespace.disabled) { fNamespace.value = ns; fromFields(); }
+          else { setSync('warn', 'the command line is not modelled by the fields; set -n there'); }
+          renderTree();
+        });
+        group.append(leaf);
+      }
+      tree.append(group);
+    }
+  }
+
+  /**
+   * The namespaces under a context, by running the command the user could have typed. The names
+   * are filtered to the shape Kubernetes allows before they become option values — that is tidying,
+   * not a defence: every one of them reaches the DOM as text, never as markup.
+   */
+  async function listNamespaces(t) {
+    const r = await api('POST', '/v1/run', { text: 'kubectl get ns -o name', vars: {}, targetId: t.id });
+    if (r.status !== 200) {
+      $('treeNotes').append(note('warn', t.context, 'could not list namespaces (' + r.status + ')'));
+      return;
+    }
+    const names = String(r.body.stdout || '')
+      .split('\n')
+      .map((line) => line.trim().replace(/^namespace\//, ''))
+      .filter((n) => /^[a-z0-9][a-z0-9-]{0,62}$/.test(n));
+    if (names.length > 0) state.namespaces[t.id] = names;
+    renderTree();
+    renderNamespaceList();
+    showReceipt(r.body);
+  }
+
+  function renderNamespaceList() {
+    const list = $('namespaces');
+    clear(list);
+    const seen = new Set();
+    for (const t of state.targets) {
+      for (const ns of (state.namespaces[t.id] || [t.namespace])) {
+        if (seen.has(ns)) continue;
+        seen.add(ns);
+        list.append(new Option(ns, ns));
+      }
+    }
+  }
+
+  function selectTarget(id) {
+    state.targetId = id;
+    $('env').value = id;
+    renderTree();
+  }
+
+  function renderEnv() {
+    const env = $('env');
+    clear(env);
+    for (const t of state.targets) {
+      env.append(new Option(t.context + ' · ' + t.namespace, t.id));
+    }
+    if (state.targetId !== null) env.value = state.targetId;
+  }
+
+  $('env').addEventListener('change', (e) => selectTarget(e.target.value));
+  $('refreshTargets').addEventListener('click', loadTargets);
+
+  function renderCollections() {
+    const box = $('collections');
+    clear(box);
+    for (const c of COLLECTIONS) {
+      const group = el('div', 'group');
+      group.append(el('div', 'label', '▾ ' + c.name));
+      for (const item of c.items) {
+        const b = el('button', 'node leaf');
+        b.append(el('span', null, item.label));
+        b.title = item.text;
+        b.addEventListener('click', () => load(item.text));
+        group.append(b);
+      }
+      box.append(group);
+    }
+  }
+
+  /* ------------------------------------------------------------------ history */
+
+  /**
+   * Every field of an entry is untrusted (it is command text from a file on disk): it reaches the
+   * DOM through textContent and `title` only. Clicking loads the stored command into the bar; it
+   * does not run it.
+   */
+  async function loadHistory() {
+    const box = $('history');
+    const r = await api('GET', '/v1/runs?limit=100');
+    clear(box);
+    if (r.status !== 200) {
+      box.append(el('p', 'hint', r.status === 503 ? 'History is not enabled on this service.' : 'History: the service answered ' + r.status));
+      return;
+    }
+    const runs = r.body.runs || [];
+    if (runs.length === 0) box.append(el('p', 'hint', 'Nothing yet. Send a command and it appears here.'));
+    for (const run of runs) {
+      const b = el('button', 'node leaf');
+      const ok = run.exitCode === 0 && !run.timedOut;
+      b.append(el('span', ok ? 'hist-ok' : 'hist-bad', ok ? '●' : '✕'));
+      b.append(el('span', 'hist-cmd', run.command.replace(/^kubectl\s+/, '')));
+      b.append(el('span', 'kind', new Date(run.at).toLocaleTimeString()));
+      b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at;
+      b.addEventListener('click', () => load(run.command));
+      box.append(b);
+    }
+  }
+
+  function showRail(which) {
+    for (const t of document.querySelectorAll('.railtab')) t.classList.toggle('on', t.dataset.rail === which);
+    $('collections').hidden = which !== 'collections';
+    $('history').hidden = which !== 'history';
+    if (which === 'history') loadHistory();
+  }
+  for (const t of document.querySelectorAll('.railtab')) {
+    t.addEventListener('click', () => showRail(t.dataset.rail));
+  }
+
+  /* ------------------------------------------------------------------ binaries */
+
+  async function loadBinaries() {
+    const line = $('binaryLine');
+    const r = await api('GET', '/v1/binaries');
+    clear(line);
+    if (r.status !== 200) {
+      line.append(el('span', 'flag', 'binaries: the service answered ' + r.status));
+      return;
+    }
+    const list = r.body.binaries || [];
+    const chosen = list.find((b) => b.path === r.body.selected) || list[0];
+    if (!chosen) {
+      line.append(el('span', 'flag', 'no kubectl found on ' + (r.body.resolved.path || []).length + ' PATH entries'));
+      return;
+    }
+    const bits = ['kubectl ' + chosen.version, chosen.path,
+      chosen.managed ? 'managed · signature ' + (chosen.signature || 'not-recorded') : 'found on PATH, never verified',
+      'PATH from ' + r.body.resolved.source];
+    if (list.length > 1) bits.push('+' + (list.length - 1) + ' more');
+    line.append(document.createTextNode(bits.join('  ·  ')));
+  }
+
+  /* ------------------------------------------------------------------ sending */
+
+  const send = async (approval) => {
+    if (state.sending || checkUnstored()) return;
+    state.sending = true;
+    $('send').disabled = true;
+    setStatus('running…', null);
+    const body = { text: literal.value, vars: state.vars };
+    if (state.targetId !== null) body.targetId = state.targetId;
+    if (approval) body.approval = approval;
+    const r = await api('POST', '/v1/run', body);
+    state.sending = false;
+    checkUnstored();
+
+    if (r.status === 200) { showReceipt(r.body); loadHistory(); return; }
+    if (r.status === 409) { openConfirm(r.body); return; }
+    showFailure(r);
+  };
+  $('send').addEventListener('click', () => send());
+
+  function setStatus(text, ok) {
+    const s = $('runStatus');
+    clear(s);
+    s.append(el('span', ok === null ? '' : ok ? 'good' : 'bad', text));
+  }
+
+  function showFailure(r) {
+    const b = r.body || {};
+    const reason = b.reason || b.error || ('the service answered ' + r.status);
+    setStatus('refused · ' + r.status, false);
+    showTab('response');
+    state.receipt = null;
+    for (const name of ['stdout', 'stderr']) {
+      $(name).textContent = '';
+      $(name + 'Note').hidden = true;
+    }
+    banner($('stdoutNote'), 'err', labelFor(r.status, b.error), reason);
+    clear($('rArgv'));
+    for (const w of b.argv || []) $('rArgv').append(el('span', 'word', w));
+    clear($('rFacts')); clear($('rRedaction')); clear($('rProvenance')); clear($('rCalls'));
+    fact($('rFacts'), 'status', String(r.status), 'plain');
+    fact($('rFacts'), 'error', String(b.error || '—'), 'bad');
+    fact($('rFacts'), 'reason', reason, 'plain');
+  }
+
+  function labelFor(status, error) {
+    if (status === 403 && error === 'interpolation') return 'refused: a variable landed in a verb or flag name';
+    if (status === 403) return 'refused by the gate';
+    if (status === 400) return 'the request was not a command this engine runs';
+    if (status === 404) return 'no such target';
+    if (status === 503) return 'this service was started without the ability to run commands';
+    if (status === 0) return 'the service did not answer';
+    return 'the run did not happen';
+  }
+
+  function banner(node, kind, head, detail) {
+    clear(node);
+    node.className = 'banner' + (kind === 'err' ? ' err' : '');
+    node.append(el('b', null, head));
+    if (detail) node.append(document.createTextNode(' — ' + detail));
+    node.hidden = false;
+  }
+
+  /* ------------------------------------------------------------------ the confirm dialog */
+
+  let pendingArgv = null;
+
+  function openConfirm(body) {
+    pendingArgv = body.argv || [];
+    $('confirmReason').textContent = body.reason || 'this command needs confirmation';
+    const box = $('confirmArgv');
+    clear(box);
+    box.append(el('span', 'word binaryname', 'kubectl'));
+    for (const w of pendingArgv) box.append(el('span', 'word', w));
+    const t = state.targets.find((x) => x.id === state.targetId);
+    $('confirmTarget').textContent = t
+      ? 'Against ' + t.context + ' · ' + t.namespace + ' · ' + t.server
+      : '';
+    setStatus('waiting for confirmation', null);
+    $('confirmDialog').showModal();
+  }
+
+  $('confirmCancel').addEventListener('click', () => {
+    $('confirmDialog').close();
+    pendingArgv = null;
+    setStatus('not run · confirmation declined', false);
+  });
+
+  $('confirmRun').addEventListener('click', async () => {
+    const argv = pendingArgv;
+    $('confirmDialog').close();
+    pendingArgv = null;
+    if (argv) send(await approvalFor(argv));
+  });
+
+  /**
+   * The approval the engine asks for: HMAC-SHA256 over this exact argv, keyed by the launch token.
+   * The page is a holder of that token, which is the whole design — the service never hands an
+   * approval out. The encoding below MUST stay identical to `encodeArgv` in
+   * packages/engine/src/gate.ts (context string, then one `\n<bytes>:<word>` per word). If it ever
+   * drifts, the engine answers 409 again and nothing runs unapproved.
+   */
+  async function approvalFor(argv) {
+    const enc = new TextEncoder();
+    let encoded = 'kubectlman/approval/v1';
+    for (const word of argv) encoded += '\n' + enc.encode(word).length + ':' + word;
+    const key = await crypto.subtle.importKey(
+      'raw', enc.encode(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const mac = await crypto.subtle.sign('HMAC', key, enc.encode(encoded));
+    return Array.from(new Uint8Array(mac)).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  /* ------------------------------------------------------------------ response and receipt */
+
+  function showReceipt(receipt) {
+    state.receipt = receipt;
+    // Every run starts on the retained view. Seeing the child's own bytes is a deliberate act for
+    // the run in front of you, not a mode that quietly carries over to the next one.
+    setStreamView('retained');
+    const ok = receipt.exitCode === 0;
+    setStatus('exit ' + String(receipt.exitCode) + ' · ' + receipt.durationMs + ' ms'
+      + (receipt.timedOut ? ' · timed out' : '') + (receipt.truncated ? ' · truncated' : ''), ok);
+    renderStreams();
+    renderReceipt();
+  }
+
+  function renderStreams() {
+    const r = state.receipt;
+    if (!r) return;
+    const verbatim = state.stream === 'verbatim';
+    for (const name of ['stdout', 'stderr']) {
+      // textContent, always: this is a command's output and nothing in it is markup.
+      $(name).textContent = verbatim ? (r.display ? r.display[name] : '') : r[name];
+      const red = (r.redaction && r.redaction[name]) || { redacted: [] };
+      const node = $(name + 'Note');
+      if (red.withheld) {
+        const words = WITHHELD[red.withheld] || ('not retained: ' + red.withheld);
+        banner(node, 'warn', words, verbatim
+          ? 'shown here as the child wrote it, on your screen only'
+          : 'the bytes are still on your screen under “Verbatim”');
+      } else if ((red.redacted || []).length > 0) {
+        banner(node, 'warn', 'retained with ' + red.redacted.length + ' removal(s)',
+          red.redacted.join(', '));
+      } else {
+        node.hidden = true;
+      }
+    }
+  }
+
+  function setStreamView(which) {
+    state.stream = which;
+    for (const o of $('viewToggle').children) o.classList.toggle('on', o.dataset.view === which);
+  }
+
+  for (const b of $('viewToggle').children) {
+    b.addEventListener('click', () => {
+      setStreamView(b.dataset.view);
+      renderStreams();
+    });
+  }
+
+  function fact(into, key, value, cls) {
+    into.append(el('div', 'k', key));
+    into.append(el('div', 'v' + (cls ? ' ' + cls : ''), value));
+  }
+
+  function renderReceipt() {
+    const r = state.receipt;
+    const argv = $('rArgv');
+    clear(argv);
+    argv.append(el('span', 'word binaryname', r.binary ? r.binary.path : 'kubectl'));
+    for (const w of r.argv || []) {
+      // The app's own spliced flags are marked, so "what ran" is not confused with "what I typed".
+      const own = w.startsWith('--request-timeout=') || w.startsWith('--kuberc=');
+      argv.append(el('span', 'word' + (own ? ' app' : ''), w));
+    }
+
+    const f = $('rFacts');
+    clear(f);
+    fact(f, 'command', r.command);
+    fact(f, 'exit code', String(r.exitCode), r.exitCode === 0 ? 'good' : 'bad');
+    fact(f, 'duration', r.durationMs + ' ms');
+    if (r.signal) fact(f, 'signal', String(r.signal), 'bad');
+    if (r.timedOut) fact(f, 'timed out', 'the deadline stopped it', 'bad');
+    if (r.truncated) fact(f, 'truncated', 'the output outgrew the buffer', 'warn');
+    fact(f, 'target', r.target.context + ' · ' + r.target.namespace);
+    fact(f, 'server', r.target.server);
+    fact(f, 'binary', (r.binary ? r.binary.path + ' (' + r.binary.version + ')' : '—'));
+    fact(f, 'PATH source', String(r.pathSource) + ' · ' + (r.path || []).length + ' entries');
+    if (r.pid !== undefined) fact(f, 'pid', String(r.pid));
+
+    const red = $('rRedaction');
+    clear(red);
+    for (const name of ['stdout', 'stderr']) {
+      const s = (r.redaction && r.redaction[name]) || { redacted: [] };
+      const words = s.withheld
+        ? (WITHHELD[s.withheld] || ('not retained: ' + s.withheld))
+        : ((s.redacted || []).length > 0
+            ? 'retained, with ' + s.redacted.join(', ') + ' removed'
+            : 'retained in full');
+      fact(red, name, words, s.withheld ? 'warn' : 'plain');
+    }
+
+    const p = $('rProvenance');
+    clear(p);
+    if (r.provenance) {
+      fact(p, 'source', r.provenance.source, r.provenance.source === 'managed' ? 'good' : 'warn');
+      fact(p, 'digest', r.provenance.digest, r.provenance.digest === 'rechecked' ? 'good' : 'warn');
+      fact(p, 'signature', r.provenance.signature,
+        r.provenance.signature === 'ok' ? 'good' : 'warn');
+      fact(p, 'in words', r.provenance.summary, 'plain');
+    }
+
+    const calls = $('rCalls');
+    clear(calls);
+    const list = r.calls || [];
+    if (list.length === 0) {
+      calls.append(el('div', 'hint', 'This command made no call through the capture proxy.'));
+    }
+    for (const c of list) {
+      const row = el('div', 'call');
+      row.append(el('span', 'st' + (c.status >= 400 || c.status === 0 ? ' bad' : ''), String(c.status)));
+      row.append(el('span', 'p', c.verb + ' ' + c.path));
+      row.append(el('span', 'ms', c.ms + ' ms'));
+      calls.append(row);
+    }
+  }
+
+  /* ------------------------------------------------------------------ tabs and boot */
+
+  function showTab(name) {
+    for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.dataset.tab === name);
+    $('pane-response').hidden = name !== 'response';
+    $('pane-receipt').hidden = name !== 'receipt';
+  }
+  for (const t of document.querySelectorAll('.tab')) {
+    t.addEventListener('click', () => showTab(t.dataset.tab));
+  }
+
+  renderCollections();
+  loadHistory();
+  load('kubectl get pods -n kube-system');
+  loadTargets().then(renderNamespaceList);
+  loadBinaries();
+  if (!token) setSync('bad', 'no token in the URL fragment: nothing can be sent');
+})();

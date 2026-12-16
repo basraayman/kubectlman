@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Config
+contexts:
+  - name: broken
+    context: {cluster: c, user: u}
+users:
+  - name: u
+    user:
+      exec:
+        command: helper
+        args: ["--secret-key=AKIA-SUPER-SECRET-VALUE"
+        env: [{name: TOKEN, value: "hunter2-REAL-TOKEN"}]

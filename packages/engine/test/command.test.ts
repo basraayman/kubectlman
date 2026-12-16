@@ -1,0 +1,719 @@
+import { describe, expect, it } from 'vitest';
+import {
+  filePathSites,
+  findVariables,
+  freeze,
+  flagArity,
+  insertFlags,
+  isRelativeFilePath,
+  resolveFilePaths,
+  interpolate,
+  locateCommandName,
+  locateVerb,
+  shortFlagTakesValue,
+  shorthandLetters,
+  InterpolationError,
+  parseCommand,
+  ParseError,
+  renderCommand,
+  type Structured,
+} from '../src/command.js';
+
+function structured(text: string): Structured {
+  const p = parseCommand(text);
+  if (p.kind !== 'structured') throw new Error(`expected structured, got: ${p.reason}`);
+  return p.value;
+}
+
+function reasonOf(text: string): string {
+  const p = parseCommand(text);
+  if (p.kind !== 'unstructured') throw new Error('expected unstructured');
+  return p.reason;
+}
+
+describe('parseCommand', () => {
+  it('parses a simple get into a structured form', () => {
+    expect(structured('kubectl get pods -n kube-system')).toEqual({
+      verb: 'get',
+      kind: 'pods',
+      namespace: 'kube-system',
+      flags: [],
+    });
+  });
+
+  it('parses a name, long and short flags and both value spellings', () => {
+    // `get`, not `describe`: `kubectl describe` has no `-o` at all, which the hand-written flag
+    // table could not say and the generated one does ("unknown shorthand flag: 'o' in -o", v1.36.1).
+    expect(structured('kubectl get pod web-1 --namespace=prod -o wide -A --show-labels')).toEqual({
+      verb: 'get',
+      kind: 'pod',
+      name: 'web-1',
+      namespace: 'prod',
+      flags: [
+        { name: '-o', value: 'wide', enabled: true },
+        { name: '-A', enabled: true },
+        { name: '--show-labels', enabled: true },
+      ],
+    });
+    // And a flag the verb does not define is refused rather than guessed at, in either spelling.
+    expect(parseCommand('kubectl describe pod web-1 -o wide')).toEqual({
+      kind: 'unstructured',
+      reason: 'the flag -o is not recognised, so it is unclear whether it takes a value',
+    });
+    expect(parseCommand('kubectl get pods --timeout 5s').kind).toBe('unstructured');
+    expect(structured('kubectl get pods --output json').flags).toEqual([
+      { name: '--output', value: 'json', enabled: true },
+    ]);
+  });
+
+  it('keeps {{variables}} as plain values in the structured form', () => {
+    expect(structured('kubectl get pods -n {{ns}}').namespace).toBe('{{ns}}');
+  });
+
+  it.each([
+    ['kubectl exec pod -- sh -c "a && b"', /argument separator/],
+    ['kubectl get pods,svc', /multiple resource types/],
+    ["kubectl get -o jsonpath='{.items[*].metadata.name}'", /quoted/],
+    ['kubectl node-shell node-1', /unknown verb/],
+  ])('falls back to unstructured for %s', (text, reason) => {
+    const p = parseCommand(text);
+    expect(p.kind).toBe('unstructured');
+    if (p.kind === 'unstructured') expect(p.reason).toMatch(reason);
+  });
+
+  it('does not call a real verb unknown when the reason is something else', () => {
+    for (const text of ['kubectl rollout status deploy/web', 'kubectl config use-context dev', 'kubectl logs web-1']) {
+      expect(reasonOf(text)).not.toMatch(/unknown verb/);
+      expect(reasonOf(text)).toMatch(/not modelled/);
+    }
+    // `exec` with `--` is blamed on the separator, not on the verb.
+    expect(reasonOf('kubectl exec web-1 -- ls')).not.toMatch(/unknown verb|not modelled/);
+  });
+
+  it.each([
+    ['kubectl get pods --frobnicate', /--frobnicate/],
+    ['kubectl get pod/web-1', /kind\/name/],
+    ['kubectl get pods a b', /more than one name/],
+    ['kubectl -n prod get pods', /before the verb/],
+    ['kubectl get pods -n a -n b', /namespace.*more than once/],
+    ['kubectl get pods -n', /needs a value/],
+    ['kubectl get "my pods"', /quoted/],
+    ['kubectl', /no verb/],
+    ['', /empty/],
+    ['helm get pods', /kubectl/],
+    ['kubectl get pods "unterminated', /unbalanced/],
+  ])('explains why %j is unstructured', (text, reason) => {
+    expect(reasonOf(text)).toMatch(reason);
+  });
+
+  it('round-trips structured -> text -> structured without changing the text', () => {
+    const s: Structured = {
+      verb: 'get',
+      kind: 'pods',
+      name: 'web-1',
+      namespace: 'kube-system',
+      flags: [
+        { name: '-o', value: 'yaml', enabled: true },
+        { name: '--selector', value: 'app=web', enabled: true },
+        { name: '--show-labels', enabled: true },
+      ],
+    };
+    const text = renderCommand(s);
+    expect(text).toBe('kubectl get pods web-1 -n kube-system -o yaml --selector=app=web --show-labels');
+    const back = structured(text);
+    expect(back).toEqual(s);
+    expect(renderCommand(back)).toBe(text);
+  });
+
+  it('normalises equivalent spellings to one canonical text', () => {
+    const a = renderCommand(structured('kubectl get -n x pods --output=json'));
+    const b = renderCommand(structured('kubectl get pods --namespace x --output json'));
+    expect(a).toBe('kubectl get pods -n x --output=json');
+    expect(b).toBe('kubectl get pods -n x --output=json');
+  });
+});
+
+describe('renderCommand', () => {
+  it('omits disabled flags but keeps them in the structure', () => {
+    const s: Structured = {
+      verb: 'get',
+      kind: 'pods',
+      flags: [
+        { name: '-A', enabled: false },
+        { name: '-o', value: 'wide', enabled: true },
+      ],
+    };
+    expect(renderCommand(s)).toBe('kubectl get pods -o wide');
+  });
+
+  it('quotes values so the rendered text freezes back to the same words', () => {
+    const s: Structured = {
+      verb: 'get',
+      kind: 'pods',
+      namespace: "it's a ns; rm -rf $HOME",
+      flags: [{ name: '--selector', value: 'a b', enabled: true }],
+    };
+    expect(freeze(renderCommand(s))).toEqual([
+      'get',
+      'pods',
+      '-n',
+      "it's a ns; rm -rf $HOME",
+      '--selector=a b',
+    ]);
+  });
+
+  it('leaves {{variables}} bare so the template stays a template', () => {
+    expect(renderCommand({ verb: 'get', kind: 'pods', namespace: '{{ns}}', flags: [] })).toBe(
+      'kubectl get pods -n {{ns}}',
+    );
+  });
+
+  it('refuses structure that would render a different command than it describes', () => {
+    expect(() => renderCommand({ verb: 'get', kind: '--all', flags: [] })).toThrow(TypeError);
+    expect(() => renderCommand({ verb: 'get', name: 'x', flags: [] })).toThrow(TypeError);
+    expect(() => renderCommand({ verb: '-n', flags: [] })).toThrow(TypeError);
+    expect(() =>
+      renderCommand({ verb: 'get', flags: [{ name: 'force', enabled: true }] }),
+    ).toThrow(TypeError);
+  });
+});
+
+describe('interpolate', () => {
+  it('substitutes a value into an argument position', () => {
+    expect(interpolate('kubectl get pods -n {{ns}}', { ns: 'prod' })).toBe('kubectl get pods -n prod');
+    expect(interpolate('kubectl get pods --selector=app={{app}}', { app: 'web' })).toBe(
+      'kubectl get pods --selector=app=web',
+    );
+    expect(interpolate('kubectl get pods {{ name }}', { name: 'web-1' })).toBe('kubectl get pods web-1');
+  });
+
+  it.each(['kubectl {{action}} pods', 'kubectl get pods {{flag}}=x', 'kubectl get pods --{{f}}'])(
+    'refuses %s because the variable lands in a verb or flag position',
+    (t) =>
+      expect(() => interpolate(t, { action: 'delete', flag: '--force', f: 'force' })).toThrow(
+        InterpolationError,
+      ),
+  );
+
+  it('refuses variables in verb or flag-name position even when the variable is unknown', () => {
+    expect(() => interpolate('kubectl {{action}} ns prod', {})).toThrow(InterpolationError);
+    expect(() => interpolate('kubectl get pods --{{f}}=1', {})).toThrow(InterpolationError);
+    expect(() => interpolate('kubectl get pods -{{f}}', {})).toThrow(InterpolationError);
+    expect(() => interpolate('{{bin}} get pods', { bin: 'kubectl' })).toThrow(InterpolationError);
+  });
+
+  it('refuses a variable in a quoted verb or flag position too', () => {
+    expect(() => interpolate('kubectl "{{action}}" pods', { action: 'delete' })).toThrow(InterpolationError);
+    expect(() => interpolate("kubectl get pods '--{{f}}'", { f: 'force' })).toThrow(InterpolationError);
+  });
+
+  it('refuses a value that would turn an argument into a flag', () => {
+    expect(() => interpolate('kubectl get pods {{n}}', { n: '--all-namespaces' })).toThrow(InterpolationError);
+    expect(() => interpolate('kubectl get pods "{{n}}"', { n: '-A' })).toThrow(InterpolationError);
+    // an empty value must not let the following literal become a flag
+    expect(() => interpolate('kubectl get pods {{e}}-A', { e: '' })).toThrow(InterpolationError);
+  });
+
+  it('allows a dash that is not at the start of the token', () => {
+    expect(interpolate('kubectl get pods --selector={{s}}', { s: '-x' })).toBe(
+      'kubectl get pods --selector=-x',
+    );
+  });
+
+  it('never lets a value add, split or break out of a word', () => {
+    const evil = "web-1 -n prod; $(id) `id` 'q\" x";
+    for (const text of [
+      'kubectl get pods {{v}}',
+      "kubectl get pods '{{v}}'",
+      'kubectl get pods "{{v}}"',
+      'kubectl get pods --selector=x={{v}}',
+    ]) {
+      const argv = freeze(interpolate(text, { v: evil }));
+      expect(argv).toHaveLength(3);
+      expect(argv.slice(0, 2)).toEqual(['get', 'pods']);
+      expect(argv[2]).toContain(evil);
+    }
+  });
+
+  it('does not re-expand a value that itself looks like a variable', () => {
+    expect(freeze(interpolate('kubectl get pods {{a}}', { a: '{{b}}', b: 'x' }))).toEqual(['get', 'pods', '{{b}}']);
+  });
+
+  it('does not match inherited object properties as variables', () => {
+    expect(interpolate('kubectl get pods {{constructor}}', {})).toBe('kubectl get pods {{constructor}}');
+    expect(findVariables('kubectl get pods {{constructor}}')).toEqual(['constructor']);
+  });
+
+  it('leaves an unknown variable untouched and reports it', () => {
+    const out = interpolate('kubectl get pods -n {{ns}} {{missing}}', { ns: 'prod' });
+    expect(out).toBe('kubectl get pods -n prod {{missing}}');
+    expect(findVariables(out)).toEqual(['missing']);
+  });
+
+  it('does not put the value in the error message', () => {
+    expect(() => interpolate('kubectl {{a}} pods', { a: 's3cret' })).toThrow(/\{\{a\}\}/);
+    try {
+      interpolate('kubectl {{a}} pods', { a: 's3cret' });
+    } catch (e) {
+      expect((e as Error).message).not.toContain('s3cret');
+    }
+  });
+});
+
+describe('interpolate and the verb position', () => {
+  it.each([
+    ['kubectl -n {{ns}} get pods', 'kubectl -n prod get pods'],
+    ['kubectl --namespace {{ns}} get pods', 'kubectl --namespace prod get pods'],
+    ['kubectl --namespace={{ns}} get pods', 'kubectl --namespace=prod get pods'],
+    ['kubectl --context {{c}} -n {{ns}} get pods', 'kubectl --context prod -n prod get pods'],
+    ['kubectl -A get pods {{ns}}', 'kubectl -A get pods prod'],
+  ])('allows %s', (t, expected) => {
+    expect(interpolate(t, { ns: 'prod', c: 'prod' })).toBe(expected);
+    expect(freeze(expected)).toContain('get');
+  });
+
+  it('still refuses a variable in the verb position with no flag before it', () => {
+    expect(() => interpolate('kubectl {{action}} ns prod', { action: 'delete' })).toThrow(/verb position/);
+  });
+
+  it('still refuses a variable in the verb position after a value flag has its value', () => {
+    expect(() => interpolate('kubectl -n prod {{action}} pods', { action: 'delete' })).toThrow(/verb position/);
+    expect(() => interpolate('kubectl -A {{action}} pods', { action: 'delete' })).toThrow(/verb position/);
+  });
+
+  it('refuses after a flag of unknown arity and says the position is ambiguous', () => {
+    for (const t of [
+      'kubectl --frob {{x}} get pods',
+      'kubectl --frob {{x}}',
+      'kubectl --frob y {{x}}',
+      // the variable is not adjacent to the first unknown flag
+      'kubectl --frob 5s --insecure-skip-tls-verify {{x}} pods',
+      'kubectl --frob 5s --other-frob {{x}} pods',
+      'kubectl --frob 5s -n prod {{x}} pods',
+    ]) {
+      expect(() => interpolate(t, { x: 'delete' })).toThrow(/ambiguous/);
+      expect(() => interpolate(t, { x: 'delete' })).not.toThrow(/in the verb position/);
+    }
+  });
+
+  it('refuses a variable after a flag whose arity differs between commands', () => {
+    // `-w` is `--watch` (a boolean) on `get` and `events` and `--www` (a value) on `proxy`, so
+    // with no command resolved it has NO arity, and the generated table says so rather than
+    // picking one. Still refused — by the ambiguity rule instead of the dispatch rule.
+    const t = 'kubectl -w events {{x}} --all';
+    expect(() => interpolate(t, { x: 'delete' })).toThrow(InterpolationError);
+    expect(() => interpolate(t, { x: 'delete' })).toThrow(/ambiguous/);
+  });
+
+  it.each([
+    'kubectl --force events {{x}} --all',
+    'kubectl -A events {{x}} --all',
+    'kubectl --recursive events {{x}} --all',
+    'kubectl --show-labels events {{x}} --all',
+  ])('refuses a variable where cobra would dispatch, in %s', (t) => {
+    // `--force` is a boolean to the verb, so locateVerb reads the verb as `events` and this
+    // variable as a resource kind — but cobra eats `events` and dispatches on the variable, so
+    // `x=delete` would hide a delete inside a template that reads as a list of events.
+    expect(() => interpolate(t, { x: 'delete' })).toThrow(InterpolationError);
+    expect(() => interpolate(t, { x: 'delete' })).toThrow(/would dispatch on/);
+    // Distinct from the verb-position message, which would not match the words the user counts.
+    expect(() => interpolate(t, { x: 'delete' })).not.toThrow(/in the verb position/);
+  });
+
+  it('does not refuse after a boolean flag root does define', () => {
+    expect(interpolate('kubectl --warnings-as-errors get {{kind}}', { kind: 'pods' })).toBe(
+      'kubectl --warnings-as-errors get pods',
+    );
+    expect(interpolate('kubectl --insecure-skip-tls-verify get {{kind}}', { kind: 'pods' })).toBe(
+      'kubectl --insecure-skip-tls-verify get pods',
+    );
+  });
+
+  it('still calls it the verb position when both rules name the same word', () => {
+    expect(() => interpolate('kubectl --warnings-as-errors {{action}} ns', { action: 'delete' }))
+      .toThrow(/in the verb position/);
+  });
+});
+
+describe('global flags of known arity', () => {
+  it('locates the verb after --request-timeout and refuses a variable there', () => {
+    const t = 'kubectl --request-timeout 5s --insecure-skip-tls-verify {{action}} pods';
+    expect(() => interpolate(t, { action: 'delete' })).toThrow(/verb position/);
+    expect(interpolate('kubectl --request-timeout {{t}} get pods', { t: '5s' })).toBe(
+      'kubectl --request-timeout 5s get pods',
+    );
+  });
+  it.each([
+    '--as', '--as-group', '--as-uid', '--as-user-extra', '--cache-dir', '--certificate-authority',
+    '--client-certificate', '--client-key', '--cluster', '--context', '--kubeconfig', '--kuberc',
+    '--log-flush-frequency', '--password', '--profile', '--profile-output', '--request-timeout',
+    '--tls-server-name', '--token', '--user', '--username', '--vmodule', '-n', '--namespace',
+    '-s', '--server', '-v', '--v',
+  ])('%s takes a value', (flag) => {
+    expect(locateVerb([flag, 'x', 'get'])).toEqual({ kind: 'verb', index: 2 });
+  });
+  it.each(['--disable-compression', '--insecure-skip-tls-verify', '--match-server-version', '--warnings-as-errors'])(
+    '%s takes no value',
+    (flag) => expect(locateVerb([flag, 'get'])).toEqual({ kind: 'verb', index: 1 }),
+  );
+});
+
+describe('locateVerb', () => {
+  it('finds the verb with no flags before it', () => {
+    expect(locateVerb(['get', 'pods'])).toEqual({ kind: 'verb', index: 0 });
+  });
+  it('skips a value flag and its value, in all spellings', () => {
+    expect(locateVerb(['-n', 'prod', 'get', 'pods'])).toEqual({ kind: 'verb', index: 2 });
+    expect(locateVerb(['--namespace', 'prod', 'delete'])).toEqual({ kind: 'verb', index: 2 });
+    expect(locateVerb(['--namespace=prod', 'get'])).toEqual({ kind: 'verb', index: 1 });
+    expect(locateVerb(['--context', 'a', '-n', 'b', 'get'])).toEqual({ kind: 'verb', index: 4 });
+  });
+  it('does not consume a word after a boolean flag', () => {
+    expect(locateVerb(['-A', 'get', 'pods'])).toEqual({ kind: 'verb', index: 1 });
+    expect(locateVerb(['--all-namespaces', '--show-labels', 'get'])).toEqual({ kind: 'verb', index: 2 });
+  });
+  it('reports ambiguity after a flag of unknown arity instead of guessing', () => {
+    expect(locateVerb(['--frob', 'delete', 'pods'])).toEqual({ kind: 'ambiguous', candidates: [1, 2] });
+    expect(locateVerb(['-x', 'delete'])).toEqual({ kind: 'ambiguous', candidates: [1] });
+  });
+  it('lists every later non-dash word as a candidate, not just the next one', () => {
+    expect(locateVerb(['--frob', '5s', '--insecure-skip-tls-verify', 'delete', 'pods'])).toEqual({
+      kind: 'ambiguous',
+      candidates: [1, 3, 4],
+    });
+  });
+  it('treats an unknown flag followed by another flag, or nothing, as unambiguous', () => {
+    expect(locateVerb(['--frob', '-A', 'get'])).toEqual({ kind: 'verb', index: 2 });
+    expect(locateVerb(['--frob=1', 'get'])).toEqual({ kind: 'verb', index: 1 });
+    expect(locateVerb(['--frob'])).toEqual({ kind: 'none' });
+    expect(locateVerb([])).toEqual({ kind: 'none' });
+  });
+  it('returns none when a value flag swallows the last word', () => {
+    expect(locateVerb(['-n', 'prod'])).toEqual({ kind: 'none' });
+  });
+});
+
+describe('locateCommandName', () => {
+  it('finds the name with no flags before it', () => {
+    expect(locateCommandName(['get', 'pods'])).toEqual({ kind: 'name', index: 0 });
+  });
+
+  it('lets a flag root does not define eat the word after it, as cobra does', () => {
+    // Verified against kubectl: `--force events delete --all` routes to delete, and
+    // `--force events` answers "unknown flag: --force" rather than running events.
+    expect(locateCommandName(['--force', 'events', 'delete', '--all'])).toEqual({ kind: 'name', index: 2 });
+    expect(locateCommandName(['--recursive', 'pods', 'delete', '--all'])).toEqual({ kind: 'name', index: 2 });
+    expect(locateCommandName(['-A', 'get', 'pods'])).toEqual({ kind: 'name', index: 2 });
+    expect(locateCommandName(['--force', 'top', 'drain', 'node-1'])).toEqual({ kind: 'name', index: 2 });
+  });
+
+  it('keeps the next word after a boolean flag root does define', () => {
+    expect(locateCommandName(['--warnings-as-errors', 'get', 'pods'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['--insecure-skip-tls-verify', 'delete', 'ns'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['--disable-compression', 'get', 'pods'])).toEqual({ kind: 'name', index: 1 });
+  });
+
+  it('treats the help flag as a word-eater, since root has not registered it at Find time', () => {
+    // cobra adds the help flag in execute(), which runs after Find. Nothing is exploitable
+    // (help short-circuits), but the walker must not pretend root defines it.
+    expect(locateCommandName(['-h', 'get'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['--help', 'get'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['get', '--help'])).toEqual({ kind: 'name', index: 0 });
+  });
+
+  it('skips a self-contained flag without consuming anything', () => {
+    expect(locateCommandName(['--namespace=prod', 'get'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['-nprod', 'get'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['-As', 'get'])).toEqual({ kind: 'name', index: 1 });
+  });
+
+  it('consumes the value of a global flag that takes one', () => {
+    expect(locateCommandName(['-n', 'prod', 'get', 'pods'])).toEqual({ kind: 'name', index: 2 });
+    expect(locateCommandName(['--context', 'a', '-n', 'b', 'get'])).toEqual({ kind: 'name', index: 4 });
+  });
+
+  it('stops rather than consume the only word left, as cobra does', () => {
+    expect(locateCommandName(['--force', 'events'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['-n', 'prod'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['--show-labels'])).toEqual({ kind: 'none' });
+  });
+
+  it('takes no name from past a -- separator, or from an empty or bare-dash word', () => {
+    expect(locateCommandName(['--', 'get', 'pods'])).toEqual({ kind: 'none' });
+    expect(locateCommandName(['get', '--', 'pods'])).toEqual({ kind: 'name', index: 0 });
+    expect(locateCommandName(['', 'get', 'pods'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName(['-', 'get'])).toEqual({ kind: 'name', index: 1 });
+    expect(locateCommandName([])).toEqual({ kind: 'none' });
+  });
+
+  it('differs from locateVerb exactly where cobra differs from the verb’s own flags', () => {
+    const argv = ['--force', 'events', 'delete', '--all'];
+    expect(locateVerb(argv)).toEqual({ kind: 'verb', index: 1 }); // "events": a read
+    expect(locateCommandName(argv)).toEqual({ kind: 'name', index: 2 }); // "delete": what runs
+  });
+});
+
+describe('freeze', () => {
+  it('returns an argv array with no shell metacharacter interpretation', () => {
+    expect(freeze('kubectl get pods -n "my ns"')).toEqual(['get', 'pods', '-n', 'my ns']);
+  });
+
+  it('does not expand $(…) or backticks', () => {
+    expect(freeze('kubectl get $(whoami)')).toEqual(['get', '$(whoami)']);
+    expect(freeze('kubectl get `whoami`')).toEqual(['get', '`whoami`']);
+    expect(freeze('kubectl get "$(whoami)" "`whoami`"')).toEqual(['get', '$(whoami)', '`whoami`']);
+  });
+
+  it('does not expand variables, globs, braces, tilde or operators', () => {
+    expect(freeze('kubectl get $HOME ${HOME} * ? [a] {a,b} ~ a;b a|b a&&b >x')).toEqual([
+      'get', '$HOME', '${HOME}', '*', '?', '[a]', '{a,b}', '~', 'a;b', 'a|b', 'a&&b', '>x',
+    ]);
+  });
+
+  it('drops only the leading kubectl', () => {
+    expect(freeze('kubectl get kubectl')).toEqual(['get', 'kubectl']);
+  });
+
+  it('follows POSIX quoting rules', () => {
+    expect(freeze("kubectl get 'a b' \"c d\" e\\ f")).toEqual(['get', 'a b', 'c d', 'e f']);
+    expect(freeze("kubectl get 'a\\b' \"a\\\"b\" \"a\\$b\" \"a\\nb\"")).toEqual([
+      'get', 'a\\b', 'a"b', 'a$b', 'a\\nb',
+    ]);
+    expect(freeze("kubectl get a'b c'\"d e\"")).toEqual(['get', 'ab cd e']);
+    expect(freeze("kubectl get '' \"\"")).toEqual(['get', '', '']);
+    expect(freeze("kubectl get '{{x}}' {{ y }}")).toEqual(['get', '{{x}}', '{{', 'y', '}}']);
+  });
+
+  it('treats tabs and newlines as separators and a backslash-newline as a continuation', () => {
+    expect(freeze('kubectl\tget\npods')).toEqual(['get', 'pods']);
+    expect(freeze('kubectl get po\\\nds')).toEqual(['get', 'pods']);
+  });
+
+  it.each(['kubectl get "x', "kubectl get 'x", 'kubectl get x\\', 'kubectl get "x\\"'])(
+    'throws ParseError for unbalanced quoting in %j',
+    (t) => expect(() => freeze(t)).toThrow(ParseError),
+  );
+
+  it.each(['', '   ', 'helm get pods', 'kubectl'])('throws ParseError for %j', (t) =>
+    expect(() => freeze(t)).toThrow(ParseError),
+  );
+
+  it('freezes interpolated text to exactly the words the template showed', () => {
+    const argv = freeze(interpolate('kubectl get pods -n {{ns}}', { ns: 'a b' }));
+    expect(argv).toEqual(['get', 'pods', '-n', 'a b']);
+  });
+});
+
+describe('insertFlags', () => {
+  const F = ['--request-timeout=5s', '--kuberc=/p/kuberc'];
+
+  it('puts them immediately after the dispatched command name', () => {
+    expect(insertFlags(['get', 'pods'], F)).toEqual(['get', ...F, 'pods']);
+    // A global flag before the verb: the name is not at index 0, and `-n` keeps its own value.
+    expect(insertFlags(['-n', 'prod', 'get', 'pods'], F)).toEqual(['-n', 'prod', 'get', ...F, 'pods']);
+    // Subcommands resolve past a `--name=value` flag, so one splice point serves every depth.
+    expect(insertFlags(['create', 'secret', 'generic', 'db'], F)).toEqual(['create', ...F, 'secret', 'generic', 'db']);
+  });
+
+  it('never lands past a `--`, nor immediately before it', () => {
+    expect(insertFlags(['exec', 'web-1', '--', 'printenv'], F)).toEqual(['exec', ...F, 'web-1', '--', 'printenv']);
+    // The case the position exists for: `-c` takes a value and sits last in the flag region, so
+    // anything inserted after it becomes its value instead of a flag.
+    expect(insertFlags(['exec', 'web-1', '-c', '--', 'sh'], F)).toEqual(['exec', ...F, 'web-1', '-c', '--', 'sh']);
+    expect(insertFlags(['diff', '-k', './overlay', '--', 'x'], F)).toEqual(['diff', ...F, '-k', './overlay', '--', 'x']);
+  });
+
+  it('puts them after a PLUGIN’s own words, because kubectl hands the plugin everything', () => {
+    // Measured with a plugin that prints its arguments: after the name it sees
+    // `[--request-timeout=5s] [--kuberc=P] [mysecret]` and reads a flag as its `$1`. kubectl
+    // pre-parses --kuberc out of the whole line, so the flag still works from the end -- and it
+    // is needed there, because a `~/.kube/kuberc` alias hijacks a plugin name outright.
+    expect(insertFlags(['view-secret', 'db'], F)).toEqual(['view-secret', 'db', ...F]);
+    expect(insertFlags(['node-shell', 'node-1', '--', 'sh'], F)).toEqual(['node-shell', 'node-1', ...F, '--', 'sh']);
+    // A built-in is still a built-in, including the ones that look like nouns.
+    expect(insertFlags(['version', '--client'], F)).toEqual(['version', ...F, '--client']);
+    expect(insertFlags(['plugin', 'list'], F)).toEqual(['plugin', ...F, 'list']);
+  });
+
+  it('falls back to the flag region when there is no command name to follow', () => {
+    // The gate refuses both of these for having no verb, so neither reaches a child; the
+    // fallback only has to keep the flags out of the program's own words.
+    expect(insertFlags(['--', 'printenv'], F)).toEqual([...F, '--', 'printenv']);
+    expect(locateCommandName(['-n'])).toEqual({ kind: 'none' });
+    expect(insertFlags(['-n'], F)).toEqual(['-n', ...F]);
+  });
+
+  it('changes nothing when there are no flags to add', () => {
+    expect(insertFlags(['get', 'pods'], [])).toEqual(['get', 'pods']);
+  });
+});
+
+describe('per-verb flag arity', () => {
+  /**
+   * Enumerated BY HAND from `kubectl <verb> --help` (v1.36.1), keeping only the letters whose
+   * arity differs between verbs, and kept after the table became generated: this is the
+   * independent reading that the generator must agree with. `kubectlhelp.test.ts` checks the
+   * generated table against the binary; this checks it against a human's eyes.
+   *
+   * A flag printed as `--name=''`/`=[]`/`=0` takes a value; `=false`/`=true` is a boolean.
+   * Nothing else differed: `-c`, `-l`, `-o` and `-L` take a value everywhere they are defined,
+   * and `-A`, `-R`, `-i`, `-t`, `-q` are boolean everywhere.
+   */
+  const MEASURED: Readonly<Record<string, { value: string[]; bool: string[] }>> = {
+    '-f': {
+      value: ['annotate', 'apply', 'autoscale', 'create', 'debug', 'delete', 'describe', 'diff',
+        'edit', 'exec', 'expose', 'get', 'label', 'patch', 'replace', 'run', 'scale', 'wait'],
+      bool: ['logs'], // --follow
+    },
+    '-p': { value: ['patch', 'proxy'], bool: ['logs'] },      // --patch/--port vs --previous
+    '-w': { value: ['proxy'], bool: ['events', 'get'] },      // --www vs --watch
+  };
+
+  for (const [flag, { value, bool }] of Object.entries(MEASURED)) {
+    it(`reads ${flag} as kubectl defines it per verb`, () => {
+      for (const verb of value) expect([verb, flagArity(flag, verb)]).toEqual([verb, 'value']);
+      for (const verb of bool) expect([verb, flagArity(flag, verb)]).toEqual([verb, 'bool']);
+    });
+  }
+
+  it('reports no arity at all for a flag two commands define differently', () => {
+    // The thesis of the generated table, as behaviour. With no command in hand, `-f` is neither
+    // `--filename` nor `--follow`; the hand-written table had to pick one, and picking `value` is
+    // what made `kubectl logs -f web-1` read as a file.
+    for (const flag of ['-f', '-p', '-w', '--raw']) {
+      expect([flag, flagArity(flag)]).toEqual([flag, 'unknown']);
+    }
+    expect(flagArity('--definitely-not-a-flag')).toBe('unknown');
+    // The LONG spellings do not collide — `--filename` and `--follow` are different names for the
+    // same letter — so they keep an answer. It is the letters that have no arity of their own.
+    expect(flagArity('--filename')).toBe('value');
+    expect(flagArity('--follow')).toBe('bool');
+  });
+
+  it('falls back to what some command defines only when the command itself is unknown', () => {
+    // A krew plugin: kubectl does not parse its words at all, so refusing to read an ordinary
+    // spelling would cost something and buy nothing.
+    expect(flagArity('-c', 'view-secret')).toBe('value');
+    // A flag the named command does NOT define is unknown, not borrowed from another command.
+    // `kubectl get pods --timeout 5s` really is "unknown flag: --timeout" on v1.36.1.
+    expect(flagArity('--timeout', 'get')).toBe('unknown');
+    expect(flagArity('-o', 'describe')).toBe('unknown');
+    // A global applies everywhere, including to a command the table has never heard of.
+    expect(flagArity('--namespace', 'get')).toBe('value');
+    expect(flagArity('-n', 'view-secret')).toBe('value');
+    expect(flagArity('--insecure-skip-tls-verify', 'logs')).toBe('bool');
+  });
+
+  it('splits a shorthand cluster by the verb’s own arity', () => {
+    // `-fc app`: on logs the f is a boolean, so the cluster continues to the c that takes `app`.
+    expect(shorthandLetters('-fc', 'logs')).toEqual(['f', 'c']);
+    expect(shorthandLetters('-fc', 'apply')).toEqual(['f']);
+    expect(shortFlagTakesValue('f', 'logs')).toBe(false);
+    expect(shortFlagTakesValue('f', 'apply')).toBe(true);
+  });
+
+  it('locates the word after a verb’s boolean flag, which is otherwise eaten as its value', () => {
+    expect(locateVerb(['-f', 'web-1'], 'logs')).toEqual({ kind: 'verb', index: 1 });
+    // With no verb, `-f` has no arity, so the position is ambiguous rather than guessed.
+    expect(locateVerb(['-f', 'web-1'])).toEqual({ kind: 'ambiguous', candidates: [1] });
+    expect(locateVerb(['--follow', 'web-1'], 'logs')).toEqual({ kind: 'verb', index: 1 });
+    // And the other direction: a value flag still hides the word after it.
+    expect(locateVerb(['-f', 'pod.yaml', 'secret'], 'apply')).toEqual({ kind: 'verb', index: 2 });
+    expect(locateVerb(['-p', '{"spec":{}}', 'secret'], 'patch')).toEqual({ kind: 'verb', index: 2 });
+  });
+
+  it('reads a glued shorthand cluster as self-contained, in every spelling kubectl accepts', () => {
+    // Testing the whole word against the tables made every glued spelling ambiguous, which left
+    // the gate inconsistent across one verb: `-nprod get pods` confirmed while `get pods -nprod`
+    // allowed. kubectl reads the cluster letter by letter, and so does this.
+    for (const word of ['-nprod', '-n=prod', '-owide', '-ojson', '-Aowide']) {
+      expect([word, locateVerb([word, 'get', 'pods'], 'get')]).toEqual([word, { kind: 'verb', index: 1 }]);
+    }
+    // A bare value-taking letter still takes the next word.
+    expect(locateVerb(['-n', 'prod', 'get'], 'get')).toEqual({ kind: 'verb', index: 2 });
+    // All-boolean clusters move on by one word, and the word after them is not eaten.
+    expect(locateVerb(['-AR', 'get', 'pods'], 'get')).toEqual({ kind: 'verb', index: 1 });
+    // A letter the verb does not define makes the whole cluster unreadable, which fails closed.
+    expect(locateVerb(['-zq', 'get', 'pods'], 'get')).toEqual({ kind: 'ambiguous', candidates: [1, 2] });
+  });
+});
+
+describe('local file paths in an argv', () => {
+  it('finds a file-flag path in every spelling kubectl accepts', () => {
+    const paths = (argv: string[]): string[] => filePathSites(argv).map((s) => s.value);
+    expect(paths(['apply', '-f', 'x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-f=x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-fx.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '--filename', 'x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '--filename=x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-Rf', 'x.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-Rfx.yaml'])).toEqual(['x.yaml']);
+    expect(paths(['apply', '-k', './overlay'])).toEqual(['./overlay']);
+    expect(paths(['apply', '--kustomize=./overlay'])).toEqual(['./overlay']);
+    // Both, in order, and both sides of the verb.
+    expect(paths(['-f', 'a.yaml', 'apply', '-f', 'b.yaml'])).toEqual(['a.yaml', 'b.yaml']);
+    // After `--` the words belong to another program.
+    expect(paths(['exec', 'web-1', '--', 'cat', '-f', 'x.yaml'])).toEqual([]);
+  });
+
+  it('does not read `logs -f` as a path, which is what makes rewriting them safe', () => {
+    // The reason this lives beside the flag table. On `logs`, `-f` is `--follow` and the word
+    // after it is the POD: a rewriter that trusted the spelling would replace `web-1` with a file
+    // path, in the most common command this app will ever run.
+    for (const argv of [
+      ['logs', '-f', 'web-1'], ['logs', '--follow', 'web-1'], ['logs', '-fp', 'web-1'],
+      ['logs', '-f', 'web-1', '-c', 'app'],
+    ]) expect([argv.join(' '), filePathSites(argv)]).toEqual([argv.join(' '), []]);
+    expect(resolveFilePaths(['logs', '-f', 'web-1'], '/work')).toEqual(['logs', '-f', 'web-1']);
+  });
+
+  it('calls a path relative only when a working directory would change what it names', () => {
+    for (const value of ['x.yaml', './x.yaml', '../x.yaml', 'dir/x.yaml', '.', '..']) {
+      expect([value, isRelativeFilePath(value)]).toEqual([value, true]);
+    }
+    for (const value of [
+      '/abs/x.yaml',                      // already absolute
+      '-',                                // stdin
+      '',                                 // no path at all; the gate has its own answer for this
+      'https://example.test/x.yaml',      // kubectl fetches these
+      'http://example.test/x.yaml',
+      'HTTPS://example.test/x.yaml',
+    ]) expect([value, isRelativeFilePath(value)]).toEqual([value, false]);
+  });
+
+  it('resolves a relative path in place, keeping the spelling the user wrote', () => {
+    expect(resolveFilePaths(['apply', '-f', './x.yaml'], '/work'))
+      .toEqual(['apply', '-f', '/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '--filename=./x.yaml'], '/work'))
+      .toEqual(['apply', '--filename=/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '-f=x.yaml'], '/work')).toEqual(['apply', '-f=/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '-fx.yaml'], '/work')).toEqual(['apply', '-f/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '-Rfx.yaml'], '/work')).toEqual(['apply', '-Rf/work/x.yaml']);
+    expect(resolveFilePaths(['apply', '-k', 'overlay'], '/work/app'))
+      .toEqual(['apply', '-k', '/work/app/overlay']);
+    expect(resolveFilePaths(['apply', '-f', '../x.yaml'], '/work/app'))
+      .toEqual(['apply', '-f', '/work/x.yaml']);
+    // Several, and the words around them are left exactly as they were.
+    expect(resolveFilePaths(['-f', 'a.yaml', 'apply', '-n', 'prod', '-f', 'b.yaml'], '/work'))
+      .toEqual(['-f', '/work/a.yaml', 'apply', '-n', 'prod', '-f', '/work/b.yaml']);
+  });
+
+  it('leaves alone what a working directory cannot change', () => {
+    for (const argv of [
+      ['apply', '-f', '/abs/x.yaml'],
+      ['apply', '-f', '-'],
+      ['apply', '-f', 'https://example.test/x.yaml'],
+      ['get', 'pods', '-o', 'yaml'],
+      ['apply', '-f'],
+    ]) expect([argv.join(' '), resolveFilePaths(argv, '/work')]).toEqual([argv.join(' '), argv]);
+  });
+
+  it('rewrites a glued value without disturbing the letters in front of it', () => {
+    // `-Rfx.yaml` is `-R -f x.yaml`: the replacement has to keep `-Rf` and swap only the tail,
+    // which is why the site records where the value sits rather than searching for it again.
+    const out = resolveFilePaths(['apply', '-Rf./a/b.yaml'], '/work');
+    expect(out[1]).toBe('-Rf/work/a/b.yaml');
+    // A value containing the flag's own letters is still only replaced at the tail.
+    expect(resolveFilePaths(['apply', '-ff.yaml'], '/work')).toEqual(['apply', '-f/work/f.yaml']);
+  });
+});

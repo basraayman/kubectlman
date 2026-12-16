@@ -1,0 +1,632 @@
+/**
+ * What the app is allowed to remember. Every byte of command output and every wire body passes
+ * through here before it is stored, shown to an LLM, or written to a trace file.
+ *
+ * The design rule is: redact a whole region whose contents are untrusted, never recognise a
+ * secret by what it looks like. A Secret is therefore reduced to an ALLOWLIST of fields (name,
+ * namespace, type, labels, ...); everything else is dropped, whatever it is called. `data`,
+ * `stringData`, `.dockerconfigjson`, `tls.key`, a key a user invented, the last-applied
+ * annotation that carries a second copy of the data, and fields no one has thought of yet all
+ * go the same way, because none of them is on the list.
+ *
+ * Three entry points:
+ *
+ *   redact      a parsed wire body (the proxy's view), keyed by request path
+ *   redactText  a raw byte stream, stdout or stderr (the runner's view)
+ *   redactArgv  the command line itself, whose credential-bearing flag values the user typed
+ *
+ * The text path FAILS CLOSED. It can be handed truncated documents, diffs, klog output with a
+ * response body inline, binary, or something enormous. "Cannot parse this" means "withhold it".
+ * The only way text survives untouched is by parsing as a document with nothing to remove, or by
+ * showing no structure at all (prose, such as an error message).
+ *
+ * Pattern matching is used in exactly these places, and they are backstops, not the rule:
+ *   - the shape of exec-credential-plugin errors (the helper path is also replaced by exact
+ *     string when the caller supplies it: see credentialHelperPaths);
+ *   - PEM blocks and long base64-looking tokens in text that did not parse. This cannot catch a
+ *     short secret in unstructured prose (`the password is hunter2`), or a long one that is all
+ *     lowercase or all digits.
+ */
+
+import os from 'node:os';
+import { longFlagName } from './command.js';
+import { isScalar, parse as parseYaml, parseAllDocuments, stringify as stringifyYaml, visit } from 'yaml';
+
+export const WITHHELD = '[redacted]';
+
+/**
+ * Above this a stream is not scanned, and so is not retained: the trace gets a marker and
+ * `withheld: 'oversize'`. The cap bounds retention, not the data path: the caller still holds
+ * the original output and may show it to the user, who owns those credentials. It must never
+ * store or send it onward (trace file, MCP response).
+ */
+export const MAX_TEXT_BYTES = 4 * 1024 * 1024;
+
+/** Why a stream was not retained. Distinct reasons, because the caller treats them differently. */
+export type WithheldReason = 'secret-context' | 'oversize' | 'unscannable';
+export type RedactTextResult = { text: string; redacted: string[]; withheld?: WithheldReason };
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/* ---------------------------------------------------------------- structured bodies */
+
+const SECRET_TOP = new Set(['apiVersion', 'kind', 'type', 'immutable']);
+const SECRET_META = new Set([
+  'name', 'namespace', 'uid', 'resourceVersion', 'creationTimestamp', 'deletionTimestamp', 'generation', 'labels',
+]);
+const LIST_META = new Set(['resourceVersion', 'continue', 'remainingItemCount']);
+
+/**
+ * The `kind` of an object, matched case-insensitively because Go's decoder is. When more than one
+ * key folds to `kind` (`KIND: ConfigMap` beside `kind: Secret`) the decoder and this function could
+ * disagree about which one counts, and a decoy is the only reason to write that: treat it as a Secret.
+ */
+function kindOf(o: Obj): string | undefined {
+  let found: string | undefined;
+  for (const [k, v] of Object.entries(o)) {
+    if (k.toLowerCase() !== 'kind' || typeof v !== 'string') continue;
+    if (found !== undefined) return 'Secret';
+    found = v.trim();
+  }
+  return found;
+}
+
+/** Kubernetes label syntax. A base64 value ends in `=` or contains `+`/`/`, so a smuggled Secret value mostly fails it. */
+const LABEL_KEY = /^(?:[A-Za-z0-9.-]{1,253}\/)?[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/;
+const LABEL_VALUE = /^(?:[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$/;
+
+function keepOnly(o: Obj, allowed: ReadonlySet<string>, removed: Set<string>, prefix = ''): Obj {
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (k === 'labels' && allowed.has(k) && isObj(v)) {
+      // Allowlisted by name, so the contents still have to be shown to be what the name says:
+      // string values only. An alias or a nested object here would carry the whole data map.
+      const labels: Obj = {};
+      for (const [lk, lv] of Object.entries(v)) {
+        if (typeof lv === 'string' && LABEL_KEY.test(lk) && LABEL_VALUE.test(lv)) labels[lk] = lv;
+        else removed.add(`${prefix}labels.${lk}`);
+      }
+      out[k] = labels;
+    } else if (allowed.has(k) && k !== 'labels' && (typeof v !== 'object' || v === null)) out[k] = v;
+    else removed.add(prefix + k);
+  }
+  return out;
+}
+
+function secretView(o: Obj, removed: Set<string>): Obj {
+  const out = keepOnly(o, new Set([...SECRET_TOP, 'metadata']), removed);
+  if (isObj(o.metadata)) out.metadata = keepOnly(o.metadata, SECRET_META, removed, 'metadata.');
+  else if ('metadata' in o) removed.add('metadata');
+  return out;
+}
+
+function secretList(o: Obj, removed: Set<string>): Obj {
+  const out = keepOnly(o, new Set(['apiVersion', 'kind', 'metadata', 'items']), removed);
+  if (isObj(o.metadata)) out.metadata = keepOnly(o.metadata, LIST_META, removed, 'metadata.');
+  if (Array.isArray(o.items)) out.items = o.items.map((i) => forceSecret(i, removed));
+  return out;
+}
+
+/** Treat `node` as Secret content regardless of what it says it is. */
+function forceSecret(node: unknown, removed: Set<string>): unknown {
+  if (Array.isArray(node)) {
+    removed.add('body');
+    return node.map((n) => forceSecret(n, removed));
+  }
+  if (!isObj(node)) {
+    if (node !== null && node !== undefined && node !== '') removed.add('body');
+    return node === null || node === undefined ? node : WITHHELD;
+  }
+  if (kindOf(node)?.toLowerCase() === 'status') return walk(node, removed, false);
+  if (Array.isArray(node.items)) return secretList(node, removed);
+  if (typeof node.type === 'string' && isObj(node.object) && Object.keys(node).length <= 2) {
+    return { type: node.type, object: forceSecret(node.object, removed) }; // watch event
+  }
+  return secretView(node, removed);
+}
+
+const JSONISH = /[{[]\s*"/;
+const SECRET_KIND_TEXT = /kind["']?\s*[:=]\s*["']?[A-Za-z]*secret/i;
+
+function walkString(s: string, removed: Set<string>): string {
+  if (JSONISH.test(s)) {
+    const before = removed.size;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(s);
+    } catch {
+      removed.add('embedded-json');
+      return WITHHELD; // looks like structure, will not parse: cannot be shown to be safe
+    }
+    const walked = walk(parsed, removed, false);
+    if (removed.size === before) return s;
+    return JSON.stringify(walked);
+  }
+  if (SECRET_KIND_TEXT.test(s)) {
+    removed.add('embedded-secret');
+    return WITHHELD;
+  }
+  return s;
+}
+
+/**
+ * @param known true when a parent list has already said what these items are, which is what
+ *   lets a ConfigMapList's kind-less items keep their data while a bare kind-less object loses it.
+ */
+function walk(node: unknown, removed: Set<string>, known: boolean): unknown {
+  if (typeof node === 'string') return walkString(node, removed);
+  if (Array.isArray(node)) return node.map((n) => walk(n, removed, known));
+  if (!isObj(node)) return node;
+
+  const kind = kindOf(node);
+  const k = kind?.toLowerCase();
+  if (k !== undefined) {
+    if (k.includes('secret')) return k.endsWith('list') ? secretList(node, removed) : secretView(node, removed);
+    if (k === 'tokenrequest' || k === 'tokenreview' || k === 'execcredential') {
+      const out = keepOnly(node, new Set(['apiVersion', 'kind', 'metadata']), removed);
+      if (isObj(node.metadata)) out.metadata = keepOnly(node.metadata, new Set(['name', 'namespace']), removed, 'metadata.');
+      return out;
+    }
+  }
+  // A bare `List` says nothing about its items; only a typed list (ConfigMapList) vouches for them.
+  const listItemsKnown = k !== undefined && k !== 'list' && k.endsWith('list');
+  const out: Obj = {};
+  for (const [key, v] of Object.entries(node)) {
+    if (k === undefined && !known && (key.toLowerCase() === 'data' || key.toLowerCase() === 'stringdata') && v !== undefined) {
+      removed.add(key); // a kind-less object cannot be shown not to be a Secret
+      continue;
+    }
+    if (k === 'config' && key === 'users' && Array.isArray(v)) {
+      removed.add('users[].user');
+      out[key] = v.map((u) => (isObj(u) ? { name: u.name } : WITHHELD));
+      continue;
+    }
+    out[key] = walk(v, removed, key === 'items' && listItemsKnown);
+  }
+  return out;
+}
+
+/** Resource segments that make everything beneath them untrusted, whatever the body claims. */
+function pathSegments(path: string): string[] {
+  return path.split('?')[0]!.split('#')[0]!.toLowerCase().split('/').filter(Boolean);
+}
+const isSecretPath = (segs: string[]) => segs.some((s) => s === 'secrets' || s.includes('secret'));
+const isTokenPath = (segs: string[]) =>
+  segs.includes('token') || segs.includes('tokenreviews') || segs.includes('tokenrequests') || segs.includes('authentication.k8s.io');
+
+/**
+ * Redact a parsed wire body. `redacted` names what was removed, so the receipt can say what was
+ * hidden rather than hiding that it hid something.
+ */
+export function redact(path: string, body: unknown): { body: unknown; redacted: string[] } {
+  try {
+    return redactUnsafe(path, body);
+  } catch {
+    // Fail closed, as redactText does: this runs inside an HTTP handler, and `walk` recurses.
+    return { body: WITHHELD, redacted: ['unscannable'] };
+  }
+}
+
+function redactUnsafe(path: string, body: unknown): { body: unknown; redacted: string[] } {
+  const removed = new Set<string>();
+  const segs = pathSegments(path);
+  let out: unknown;
+  if (isTokenPath(segs) && body !== undefined && body !== null) {
+    removed.add('body');
+    out = WITHHELD;
+  } else if (isSecretPath(segs)) {
+    out = forceSecret(body, removed);
+  } else {
+    out = walk(body, removed, false);
+  }
+  return { body: out, redacted: [...removed].sort() };
+}
+
+/* ---------------------------------------------------------------- credential helper */
+
+/** A cloud region is not an account identifier, and is a word in ordinary output. */
+const REGION = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
+/** Args that are only a flag name carry nothing and would be replaced everywhere they occur. */
+const BARE_FLAG = /^--?[A-Za-z][A-Za-z-]*$/;
+
+/**
+ * Strings in a kubeconfig that name the credential helper or identify the account it logs in
+ * to, for removal by exact match: `exec.command` (only if it looks like a path or identifier: a bare
+ * `aws` or `kubectl` is not a literal, and the error-shape rules cover it), `exec.args` (AWS and GKE carry account ids
+ * and role ARNs there), `exec.env` values, and the legacy `auth-provider` `cmd-path`/`cmd-args`.
+ * Unparseable input yields nothing.
+ */
+export function credentialHelperPaths(kubeconfigText: string): string[] {
+  let doc: unknown;
+  try {
+    doc = parseYaml(kubeconfigText);
+  } catch {
+    return [];
+  }
+  if (!isObj(doc) || !Array.isArray(doc.users)) return [];
+  const out: string[] = [];
+  /**
+   * A command, argument or env value is a literal replaced everywhere, so it has to look like an account
+   * identifier (a digit, `:`, `/`, `@` or `.`) and be long enough not to be a word: `prod`, `eks`,
+   * `get-token` and `eu-west-1` would otherwise shred namespace and resource names in ordinary output.
+   */
+  const addArg = (v: unknown) => {
+    if (typeof v === 'string' && v.length >= 8 && /[0-9:/@.]/.test(v) && !BARE_FLAG.test(v) && !REGION.test(v)) out.push(v);
+  };
+  /** A static credential: always removed, however short. */
+  const addCred = (v: unknown) => {
+    if (typeof v === 'string' && v.length >= 4) out.push(v);
+  };
+  for (const u of doc.users) {
+    const user = isObj(u) && isObj(u.user) ? u.user : undefined;
+    if (!user) continue;
+    for (const k of ['token', 'password', 'client-key-data']) addCred(user[k]);
+    const exec = user.exec;
+    if (isObj(exec)) {
+      addArg(exec.command);
+      if (Array.isArray(exec.args)) exec.args.forEach(addArg);
+      if (Array.isArray(exec.env)) for (const e of exec.env) if (isObj(e)) addArg(e.value);
+    }
+    const cfg = isObj(user['auth-provider']) ? (user['auth-provider'] as Obj).config : undefined;
+    if (isObj(cfg)) {
+      addArg(cfg['cmd-path']);
+      for (const a of String(cfg['cmd-args'] ?? '').split(/\s+/)) addArg(a);
+      for (const k of ['id-token', 'refresh-token', 'access-token', 'client-secret']) addCred(cfg[k]);
+    }
+  }
+  return out;
+}
+
+const HELPER_SHAPES: readonly RegExp[] = [
+  /(exec: executable )("[^"]*"|\S+)()/g,
+  /(fork\/exec )([^\n]*?)(: )/g,
+  /(exec: )("[^"]*")(: executable file not found)/g,
+  /(exec: )([^\s"]+)(: (?:not found|no such file))/g,
+  /(exec plugin:? )(\S+)( returned| failed| not found)/g,
+];
+
+/* ---------------------------------------------------------------- text */
+
+/** An absolute path under a user's home names the user. Credential-plugin errors are full of them. */
+const HOME_PATHS: readonly RegExp[] = [
+  /\/(?:Users|home)\/[^/\s:'"]+(?:\/[^\s:'"]*)?/g,
+  /[A-Za-z]:\\Users\\[^\\\s]+(?:\\[^\s:'"]*)?/g,
+];
+const PEM = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g;
+const OPAQUE = /[A-Za-z0-9+/_=-]{32,}/g;
+
+function isOpaque(tok: string): boolean {
+  return /[a-z]/.test(tok) && /[A-Z]/.test(tok) && /[0-9]/.test(tok);
+}
+
+function parseJsonLines(text: string): unknown[] | undefined {
+  const lines = text.split('\n').filter((l) => l.trim() !== '');
+  if (lines.length < 2) return undefined;
+  const out: unknown[] = [];
+  for (const l of lines) {
+    try {
+      out.push(JSON.parse(l));
+    } catch {
+      return undefined;
+    }
+  }
+  return out;
+}
+
+function redactJson(text: string, removed: Set<string>): string | undefined {
+  const t = text.trim();
+  if (!/^[{[]/.test(t)) return undefined;
+  try {
+    return JSON.stringify(walk(JSON.parse(t), removed, false), null, 2) + '\n';
+  } catch {
+    /* fall through to JSON lines */
+  }
+  const lines = parseJsonLines(t);
+  return lines && lines.map((l) => JSON.stringify(walk(l, removed, false))).join('\n') + '\n';
+}
+
+/** Keys a Kubernetes object has at its top level. Seeing one means a failed parse was a document that failed, not prose. */
+const DOC_SIGNAL = /^[ \t]*["']?(?:kind|apiVersion|metadata|data|stringData|items)["']?[ \t]*:/im;
+
+/**
+ * A parse error withholds when the text shows document keys (a truncated or malformed Secret is
+ * exactly this), and falls to the scrub when it does not: kubectl's own errors are prose full of
+ * colons ("getting credentials: exec: ..."), which is YAML-invalid and must stay readable.
+ * Pattern limit: a malformed document with none of those keys is scrubbed, not withheld.
+ */
+function unreadable(text: string): undefined {
+  if (DOC_SIGNAL.test(text)) throw new Error('YAML parse error: cannot be scanned');
+  return undefined;
+}
+
+/**
+ * Every exit that means "this looks like a document and I could not read it" THROWS, which
+ * `redactText` turns into `withheld: 'unscannable'`. Returning `undefined` routes to the free-text
+ * scrub, which keeps unindented lines, so it is reserved for input that is not a document at all.
+ */
+function redactYaml(text: string, removed: Set<string>): string | undefined {
+  // The parser allocates per nesting level; a megabyte of `{{{{` is hundreds of MB. It must run before the parse,
+  // and it withholds either way, so it does not matter that an alias check cannot precede it.
+  if (/[{[]{32}/.test(text)) throw new Error('YAML nesting: cannot be scanned');
+  let docs;
+  try {
+    // uniqueKeys is off because the parser's own check is quadratic in distinct keys (minutes on a
+    // big ConfigMap); duplicates are found below in linear time and withheld.
+    docs = parseAllDocuments(text, { prettyErrors: false, uniqueKeys: false });
+  } catch {
+    return unreadable(text);
+  }
+  const parts: string[] = [];
+  for (const d of docs) {
+    if (d.errors.length > 0 || d.warnings.length > 0) return unreadable(text);
+    // An alias lets one value appear somewhere the walk treats as harmless. kubectl never emits one.
+    let hazard: string | undefined;
+    visit(d, {
+      Alias() { hazard = 'alias'; return visit.BREAK; },
+      Map(_key, map) {
+        // Go's decoder keeps the last duplicate; reading either one is weaker than withholding.
+        const seen = new Set<string>();
+        for (const pair of map.items) {
+          const k = isScalar(pair.key) ? `${typeof pair.key.value}:${String(pair.key.value)}` : JSON.stringify((pair.key as { toJSON?: () => unknown } | null)?.toJSON?.() ?? null);
+          if (seen.has(k)) { hazard = 'duplicate key'; return visit.BREAK; }
+          seen.add(k);
+        }
+        return undefined;
+      },
+    });
+    if (hazard !== undefined) throw new Error(`YAML ${hazard}: cannot be scanned`);
+    const v: unknown = d.toJS({ maxAliasCount: 50 });
+    if (v === null || v === undefined) continue;
+    if (typeof v !== 'object') return undefined; // a bare scalar is prose, not a document
+    // A kind-less map cannot be shown not to be a fragment of a Secret (a tail cut off a stream).
+    // This one stays a scrub: it is not a Kubernetes document, and is most of what `logs` prints.
+    if (isObj(v) && kindOf(v) === undefined) return undefined;
+    parts.push(stringifyYaml(walk(v, removed, false)));
+  }
+  return parts.length === 0 ? undefined : parts.join('---\n');
+}
+
+const STRUCTURE_AT = /\{|\[\s*["{]/;
+const KEY_LINE = /^[+-]?\s*(?:-\s+)?(?:"[^"]*"|'[^']*'|[\w.\-/]+)\s*:(?:\s|$)/;
+
+/** Free text: scrub what looks like structure, leave prose. Used only when nothing parsed. */
+function scrubFreeText(text: string, removed: Set<string>): string {
+  const out: string[] = [];
+  let withheld = false;
+  const push = (line: string, w: boolean) => {
+    if (w) {
+      if (!withheld) out.push('[redacted: unparsed structure]');
+      withheld = true;
+    } else {
+      out.push(line);
+      withheld = false;
+    }
+  };
+  for (let line of text.split('\n')) {
+    const at = line.search(STRUCTURE_AT);
+    if (at >= 0) {
+      const tail = line.slice(at).trimEnd();
+      let replacement: string;
+      try {
+        replacement = JSON.stringify(walk(JSON.parse(tail), removed, false));
+      } catch {
+        replacement = '[redacted: unparsed structure]';
+        removed.add('line');
+      }
+      line = line.slice(0, at) + replacement;
+    }
+    const indented = /^[+-]|^\s/.test(line);
+    const structural = indented && (KEY_LINE.test(line) || /^\s+(?:-\s+\S|["{}[\]])/.test(line));
+    if (structural) removed.add('line');
+    push(line, structural);
+  }
+  return scrubOpaque(out.join('\n'), removed);
+}
+
+function scrubOpaque(text: string, removed: Set<string>): string {
+  return text.replace(OPAQUE, (m) => {
+    if (!isOpaque(m)) return m;
+    removed.add('token');
+    return WITHHELD;
+  });
+}
+
+const DIFF_HEAD = /^(?:diff |--- |\+\+\+ |index |new file|deleted file|similarity|rename |old mode|new mode)/;
+const KIND_IN_HEADER = /(?:^|\.)v\d+(?:(?:alpha|beta)\d+)?\.([A-Z][A-Za-z0-9]*)\./;
+
+function redactDiff(text: string, removed: Set<string>): string | undefined {
+  const lines = text.split('\n');
+  if (!lines.some((l) => /^@@ /.test(l) || /^diff /.test(l))) return undefined;
+  const sections: string[][] = [[]];
+  for (const l of lines) {
+    if (l.startsWith('diff ') && sections[sections.length - 1]!.length > 0) sections.push([]);
+    sections[sections.length - 1]!.push(l);
+  }
+  return sections
+    .map((sec) => {
+      let h = 0;
+      while (h < sec.length && DIFF_HEAD.test(sec[h]!)) h++;
+      const head = sec.slice(0, h);
+      const body = sec.slice(h);
+      if (body.every((l) => l === '')) return sec.join('\n');
+      // kubectl names the files <group>.<version>.<Kind>.<namespace>.<name> under LIVE-*/MERGED-*.
+      const m = /\/(?:LIVE|MERGED)-[^/\s]*\/(\S+)/.exec(head[0] ?? '');
+      const kind = m ? KIND_IN_HEADER.exec(m[1]!)?.[1] : undefined;
+      const safe = kind !== undefined && !/secret/i.test(sec.join('\n'));
+      if (safe) return scrubOpaque(sec.join('\n'), removed);
+      removed.add('diff');
+      return [...head, '[redacted: diff body withheld, it may contain Secret values]', ''].join('\n');
+    })
+    .join('\n');
+}
+
+export type RedactTextOptions = {
+  /** Exact strings to remove wherever they occur: the credential helper paths. */
+  literals?: readonly string[];
+  /**
+   * The command read, or may have read, Secrets (`namesSecrets` in the gate). Output that is
+   * nothing but Secret values (`-o jsonpath='{.data.password}'`) has no structure to recognise,
+   * so context is the only thing that can protect it: the whole stream is withheld.
+   */
+  secretContext: boolean;
+  /**
+   * The caller knows FROM THE ARGV that this stream is API schema documentation — `kubectl
+   * explain`, whose argument is a resource type and never a live object — so the document
+   * reducers are skipped and an explain page is not withheld for looking like a truncated
+   * Secret. Everything else still runs: the literals, the credential-helper shapes, home paths,
+   * PEM blocks and the opaque-token scrub.
+   *
+   * Never inferred from the bytes. An earlier attempt recognised explain output by its shape,
+   * and a two-line prefix was then enough to turn the scrub off for the rest of a stream. Only
+   * a caller that resolved the verb itself may set this, and `secretContext` still wins: it is
+   * checked first.
+   */
+  documentation?: boolean;
+};
+
+/**
+ * Redact a raw output stream. `literals` are exact strings to remove wherever they occur: pass
+ * the credential helper paths from credentialHelperPaths.
+ */
+function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextResult {
+  // Secret context first: an over-cap stream from a command that reads Secrets must not carry the benign reason.
+  if (opts.secretContext && input.length > 0) {
+    return { text: '[redacted: output of a command that reads Secrets is not stored]', redacted: ['secret-context'], withheld: 'secret-context' };
+  }
+  const bytes = Buffer.byteLength(input, 'utf8');
+  if (bytes > MAX_TEXT_BYTES) {
+    return { text: `[redacted: ${bytes} bytes withheld, over the ${MAX_TEXT_BYTES} byte cap]`, redacted: ['oversize'], withheld: 'oversize' };
+  }
+  const removed = new Set<string>();
+  let text = input;
+  // Longest first: a short literal (`aws`) must not break up a longer one that contains it.
+  for (const lit of [...(opts.literals ?? []), os.homedir()].sort((x, y) => y.length - x.length)) {
+    if (lit.length >= 2 && text.includes(lit)) {
+      text = text.split(lit).join(WITHHELD);
+      removed.add('credential-helper');
+    }
+  }
+  for (const re of HELPER_SHAPES) {
+    text = text.replace(re, (_m, a: string, b: string, c: string) => {
+      if (b === WITHHELD || b === `"${WITHHELD}"`) return _m;
+      removed.add('credential-helper');
+      return `${a}${WITHHELD}${c}`;
+    });
+  }
+  for (const re of HOME_PATHS) {
+    text = text.replace(re, () => {
+      removed.add('home-path');
+      return WITHHELD;
+    });
+  }
+  text = text.replace(PEM, () => {
+    removed.add('pem');
+    return WITHHELD;
+  });
+
+  // Stated by the caller from the argv, never recognised from the bytes: see `documentation`.
+  if (opts.documentation === true) {
+    return { text: scrubOpaque(text, removed), redacted: [...removed].sort() };
+  }
+
+  const structured = redactJson(text, removed) ?? redactDiff(text, removed) ?? redactYaml(text, removed);
+  if (structured === undefined) return { text: scrubFreeText(text, removed), redacted: [...removed].sort() };
+  // A document we did not change keeps its original bytes; re-serialising is only for output we altered.
+  return { text: removed.size === 0 ? text : structured, redacted: [...removed].sort() };
+}
+
+/** Fail closed: any exception while scanning withholds the whole stream. */
+export function redactText(input: string, opts: RedactTextOptions): RedactTextResult {
+  try {
+    return redactTextUnsafe(input, opts);
+  } catch {
+    return { text: '[redacted: output could not be scanned and was withheld]', redacted: ['unscannable'], withheld: 'unscannable' };
+  }
+}
+
+/* ---------------------------------------------------------------- the command line itself */
+
+/**
+ * Flags whose VALUE the user typed, and whose value is the credential. These are the only way a
+ * secret reaches the cluster from a command line rather than a file, and the argv is remembered
+ * for every run: in the receipt, in history, and in whatever an agent is shown. Nothing
+ * downstream can recover a value removed here, and nothing downstream has to remember to.
+ *
+ * Two shapes, and telling them apart is the whole of the rule. `--from-literal` and `--from-file`
+ * take `key=value`, so the key is kept and only the value side goes; for every other flag here the
+ * value is ONE opaque string and the whole of it goes. Keeping the key for those four retained
+ * almost all of a credential: `--docker-password=QWxhZGRpbjpvcGVuIHNlc2FtZQ==` kept 26 of its 28
+ * characters, because base64 padding is not a separator. A GCR `_json_key` password is worse — the
+ * first `=` is padding inside the private key, so nearly the whole service-account key survived.
+ *
+ *   --from-literal     `key=value`: the key stays, the value goes
+ *   --from-file        `key=path` or bare `path`: the key stays when there is one
+ *   --from-env-file    a path, every line of which is a `KEY=secret` pair
+ *   --docker-password  a registry password, whole
+ *   --docker-username  half of that credential pair
+ *   --docker-email     an email address, which is the user, not the cluster
+ *   --key / --cert     `create secret tls`: the same path class as `--from-file`, and the private
+ *                      key's path is exactly what that flag names
+ *
+ * Not scoped to `create secret`: the same `--from-literal` on a ConfigMap is a secret the user
+ * typed too, and scoping it would mean a subcommand-resolution bug became a leak. Not stopped at
+ * `--` either, for the same reason — `exec pod -- app --from-literal=p=hunter2` is a credential
+ * on a command line like any other. The cost both ways is a filename missing from a stored
+ * receipt while the verbatim argv is still on screen.
+ *
+ * `--docker-server` is deliberately absent: a registry hostname is infrastructure, it identifies
+ * nobody, and it is what makes the stored command intelligible at all.
+ */
+const KEYED_CREDENTIAL_FLAGS: ReadonlySet<string> = new Set(['--from-literal', '--from-file']);
+
+/** The rest, whose value is one opaque string with no key side to keep. */
+const OPAQUE_CREDENTIAL_FLAGS: ReadonlySet<string> = new Set([
+  '--from-env-file', '--docker-password', '--docker-username', '--docker-email', '--key', '--cert',
+]);
+
+/**
+ * What replaces one flag's value. For a `key=value` flag the key names the field and is not the
+ * field's contents, so it stays; for everything else the whole value goes, because an `=` inside
+ * it is part of the secret (base64 padding) and not a separator.
+ */
+function redactFlagValue(flag: string, value: string): string {
+  if (!KEYED_CREDENTIAL_FLAGS.has(flag)) return WITHHELD;
+  const eq = value.indexOf('=');
+  return eq === -1 ? WITHHELD : `${value.slice(0, eq)}=${WITHHELD}`;
+}
+
+/**
+ * The argv as it may be remembered: the value of every credential-bearing flag replaced, the key
+ * kept readable, every other word untouched. `create secret generic db --from-literal=p=hunter2`
+ * is remembered as `--from-literal=p=[redacted]`, which still says what the command did.
+ *
+ * Every occurrence is replaced, not the first; both spellings are covered. A flag given as two
+ * words takes the next word whatever it looks like, because pflag does — `--from-literal
+ * --dry-run=client` passes `--dry-run=client` as the literal, so that is what gets replaced.
+ *
+ * Idempotent, so a receipt that is redacted twice is unchanged: the value side of
+ * `--from-literal=p=[redacted]` is already the marker.
+ */
+export function redactArgv(argv: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const word = argv[i]!;
+    const name = longFlagName(word);
+    if (!KEYED_CREDENTIAL_FLAGS.has(name) && !OPAQUE_CREDENTIAL_FLAGS.has(name)) {
+      out.push(word);
+      continue;
+    }
+    if (word.includes('=')) {
+      out.push(`${name}=${redactFlagValue(name, word.slice(name.length + 1))}`);
+      continue;
+    }
+    out.push(word);
+    const value = argv[i + 1];
+    if (value !== undefined) {
+      out.push(redactFlagValue(name, value));
+      i++;
+    }
+  }
+  return out;
+}

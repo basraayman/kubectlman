@@ -1,0 +1,421 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { stringify } from 'yaml';
+import { sha256File } from './verify.js';
+
+const execFileP = promisify(execFile);
+
+export type ResolvedPath = {
+  path: string[];
+  source: 'process' | 'login-shell' | 'configured';
+  /** The login shell that supplied the PATH, when source is 'login-shell'. */
+  shell?: string;
+  /**
+   * Set when the inherited PATH looked like a GUI launch, recovery from the
+   * login shell was attempted, and it failed; `path` is then the inherited PATH.
+   * Only a category and the shell name: never the shell's output.
+   */
+  recoveryFailed?: { shell?: string; reason: LoginShellFailureReason };
+};
+
+/**
+ * Why a binary sitting in this app's own download cache cannot be vouched for. Each of these
+ * means the same thing operationally — we hold no usable record of having installed it — and the
+ * distinction exists so the receipt can say which, rather than only that something is wrong.
+ */
+export type UnverifiableReason =
+  /** No install record beside it at all: the app did not put it there, or the record was removed. */
+  | 'no-install-record'
+  /** A record that is missing, malformed, or describes a different version. */
+  | 'install-record-unreadable'
+  /** A record whose digest does not match the file beside it: the binary was replaced. */
+  | 'digest-mismatch';
+
+export type Binary = {
+  path: string;
+  version: string;
+  /**
+   * True only when this app installed the binary AND still holds the install record proving which
+   * bytes it installed — so `assertStillVerified` has something to re-hash against. A binary in
+   * the cache whose record is gone is NOT managed: see `unverifiable`.
+   */
+  managed: boolean;
+  /**
+   * Hex SHA-256 recorded when we installed and verified the binary, read back from the install
+   * record and re-checked against the file at discovery. Absent for binaries discovered on PATH,
+   * which we never verified.
+   */
+  sha256?: string;
+  /**
+   * Signature state recorded at install time. 'unavailable' means only the
+   * checksum was verified: it comes from the same origin as the binary, so it
+   * detects corruption but not a compromised origin. Absent for PATH binaries.
+   * Anything that displays a managed binary must not present 'unavailable' as
+   * full verification.
+   */
+  signature?: 'ok' | 'unavailable' | 'failed';
+  /**
+   * Set when the binary was found in the download cache but carries no usable install record.
+   * Such a binary is neither managed nor a PATH find: it is runnable, because refusing it would
+   * leave a user whose only kubectl is in the cache with no way to run anything, but it is never
+   * PREFERRED (see `pickBinary`) and the receipt says plainly that nothing about it was verified.
+   */
+  unverifiable?: UnverifiableReason;
+};
+
+/**
+ * Which of the discovered binaries a run should use. Prefer one this app installed and verified
+ * over one found on PATH: a managed binary is re-hashed against its recorded digest immediately
+ * before every exec, and a PATH binary carries no digest at all. The receipt says which, every
+ * time, so the choice is visible rather than assumed.
+ *
+ * The middle rung is the one that matters. A binary sitting in the download cache with no usable
+ * install record is NOT managed and must not be promoted as if it were: it ranks BELOW a PATH
+ * binary, because the user chose what is on their PATH and nobody chose this. It is still
+ * returned when it is the only candidate — refusing it there would leave a user whose only
+ * kubectl is in the cache unable to run anything, which is the failure the install record exists
+ * to end. The order is written out rather than left to the order `discoverBinaries` returns.
+ */
+export function pickBinary(binaries: readonly Binary[]): Binary | undefined {
+  return binaries.find((b) => b.managed)
+    ?? binaries.find((b) => b.unverifiable === undefined)
+    ?? binaries[0];
+}
+
+export type LoginShellResult = { shell: string; path: string };
+export type LoginShellFailureReason = 'timeout' | 'error' | 'empty' | 'unavailable';
+export type LoginShellFailure = { shell?: string; failure: LoginShellFailureReason };
+export type LoginShellOutcome = LoginShellResult | LoginShellFailure | undefined;
+
+const POSIX_SYSTEM_DEFAULTS = new Set([
+  '/usr/bin', '/bin', '/usr/sbin', '/sbin', '/usr/local/bin', '/usr/local/sbin',
+]);
+
+const trimTrailingSlashes = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') : p);
+
+/**
+ * True when the PATH holds nothing beyond the platform's system defaults, which
+ * means the process was almost certainly launched by a GUI (Dock, launchd, a
+ * desktop file) rather than a shell, so the user's real PATH is not in it.
+ * Windows has no login-shell concept, so it is never "default-only".
+ */
+export function isSystemDefaultPath(
+  entries: string[],
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform === 'win32') return false;
+  return entries.every((e) => POSIX_SYSTEM_DEFAULTS.has(trimTrailingSlashes(e)));
+}
+
+const START = '__KUBECTLMAN_PATH_START__';
+const END = '__KUBECTLMAN_PATH_END__';
+
+/**
+ * Ask the user's login shell for its PATH. argv array only. The bound is
+ * unconditional: interactive shells ignore SIGTERM, so the child is killed with
+ * SIGKILL, and an outer timer settles the result even if the child or a
+ * grandchild keeps a pipe open. Shell output is parsed for the PATH between
+ * markers and is never logged or placed in an error.
+ */
+export async function runLoginShell(
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = 5000,
+): Promise<LoginShellOutcome> {
+  const shell = env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh');
+  if (!path.isAbsolute(shell)) return { failure: 'unavailable' };
+  return new Promise<LoginShellOutcome>((resolve) => {
+    let settled = false;
+    const settle = (o: LoginShellOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(o);
+    };
+    const child = execFile(
+      shell,
+      ['-l', '-i', '-c', `echo ${START}; printenv PATH; echo ${END}`],
+      {
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        // PATH is deliberately omitted: it is the thing being recovered, and
+        // the shell's profile rebuilds it. HOME/USER/SHELL let the profile load.
+        env: { HOME: env.HOME, USER: env.USER, SHELL: shell, TERM: 'dumb' },
+        windowsHide: true,
+        maxBuffer: 1 << 20,
+      },
+      (err, stdout) => {
+        if (err) {
+          settle({ shell, failure: (err as { killed?: boolean }).killed === true ? 'timeout' : 'error' });
+          return;
+        }
+        const m = new RegExp(`${START}\\r?\\n([^\\r\\n]*)\\r?\\n${END}`).exec(stdout);
+        const p = m?.[1]?.trim();
+        settle(p ? { shell, path: p } : { shell, failure: 'empty' });
+      },
+    );
+    const deadline = setTimeout(() => {
+      child.kill('SIGKILL');
+      settle({ shell, failure: 'timeout' });
+    }, timeoutMs + 250);
+    child.on('error', () => settle({ shell, failure: 'error' }));
+  });
+}
+
+/** Wrap a login-shell runner so it executes at most once. */
+export function cachedLoginShell(
+  run: () => Promise<LoginShellOutcome>,
+): () => Promise<LoginShellOutcome> {
+  let pending: Promise<LoginShellOutcome> | undefined;
+  return () => (pending ??= run());
+}
+
+const defaultLoginShell = cachedLoginShell(() => runLoginShell());
+
+export async function resolvePath(
+  env: NodeJS.ProcessEnv,
+  opts: {
+    configured?: string[];
+    platform?: NodeJS.Platform;
+    loginShell?: () => Promise<LoginShellOutcome>;
+  } = {},
+): Promise<ResolvedPath> {
+  if (opts.configured && opts.configured.length > 0) {
+    return { path: [...opts.configured], source: 'configured' };
+  }
+  const platform = opts.platform ?? process.platform;
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const inherited = (env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean);
+  if (platform !== 'win32' && isSystemDefaultPath(inherited, platform)) {
+    let outcome: LoginShellOutcome;
+    try {
+      outcome = await (opts.loginShell ?? defaultLoginShell)();
+    } catch {
+      outcome = { failure: 'error' };
+    }
+    if (outcome && 'path' in outcome) {
+      return { path: outcome.path.split(':').filter(Boolean), source: 'login-shell', shell: outcome.shell };
+    }
+    const reason = outcome?.failure ?? 'unavailable';
+    return {
+      path: inherited,
+      source: 'process',
+      recoveryFailed: outcome?.shell ? { shell: outcome.shell, reason } : { reason },
+    };
+  }
+  return { path: inherited, source: 'process' };
+}
+
+/**
+ * Write the kuberc that governs credential plugins. With nothing allowed the
+ * policy is DenyAll: kubectl rejects `Allowlist` with no list as a startup
+ * error, so that combination is never written. Allowlist items match on
+ * `command` only; callers pass absolute resolved paths.
+ */
+export async function managedKuberc(dir: string, allowedCommands: string[]): Promise<string> {
+  const doc: Record<string, unknown> = {
+    apiVersion: 'kubectl.config.k8s.io/v1beta1',
+    kind: 'Preference',
+    credentialPluginPolicy: allowedCommands.length === 0 ? 'DenyAll' : 'Allowlist',
+  };
+  if (allowedCommands.length > 0) {
+    doc.credentialPluginAllowlist = allowedCommands.map((command) => ({ command }));
+  }
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'kuberc');
+  await fs.writeFile(file, stringify(doc), { mode: 0o600 });
+  return file;
+}
+
+const exeName = (platform: NodeJS.Platform) => (platform === 'win32' ? 'kubectl.exe' : 'kubectl');
+
+/* ------------------------------------------------------------------ the install record */
+
+/**
+ * What `installRelease` wrote down beside the binary. This is the ONLY thing that carries the
+ * install-time digest across a restart: the digest is produced during a download, the TOCTOU
+ * re-check before every exec needs it, and nothing in between kept it. Without this file a
+ * cached binary was discovered as `managed` with no digest, `assertStillVerified` refused it, and
+ * every run answered 403 with no way out but deleting the cache.
+ *
+ * It is not a trust anchor, and must not be read as one. Anyone who can write into the cache
+ * directory can write both a binary and a record that matches it; what protects the cache is that
+ * it lives under the user's own data directory at mode 0700. What this file does buy, and the
+ * reason the digest is CHECKED here rather than believed, is that a record cannot vouch for bytes
+ * it does not describe: swap the binary and leave the record, and discovery sees the mismatch and
+ * refuses to call it managed instead of promoting it over the user's own kubectl on PATH.
+ */
+export type InstallRecord = {
+  /** Bumped if the fields change; an unknown schema is treated as unreadable. */
+  schema: 1;
+  /** The version this record is for, cross-checked against the cache directory it sits in. */
+  version: string;
+  sha256: string;
+  signature: 'ok' | 'unavailable' | 'failed';
+  /** Informational only; nothing branches on it. */
+  installedAt: string;
+};
+
+/** A record is small by construction; a large file at this path is not one. */
+const MAX_RECORD_BYTES = 4096;
+
+export const installRecordPath = (binaryPath: string): string => `${binaryPath}.install.json`;
+
+const SIGNATURE_STATES: ReadonlySet<string> = new Set(['ok', 'unavailable', 'failed']);
+
+/**
+ * Read and validate the install record beside a cached binary. Returns the reason it cannot be
+ * used, never a partially-trusted record: every field is checked, and the digest is compared
+ * against the file itself before the record is believed about anything.
+ */
+export async function readInstallRecord(
+  binaryPath: string,
+  version: string,
+): Promise<{ record: InstallRecord } | { unverifiable: UnverifiableReason }> {
+  let text: string;
+  try {
+    const handle = await fs.open(installRecordPath(binaryPath), 'r');
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > MAX_RECORD_BYTES) return { unverifiable: 'install-record-unreadable' };
+      text = await handle.readFile('utf8');
+    } finally {
+      await handle.close();
+    }
+  } catch (e) {
+    return {
+      unverifiable: (e as NodeJS.ErrnoException).code === 'ENOENT'
+        ? 'no-install-record'
+        : 'install-record-unreadable',
+    };
+  }
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { unverifiable: 'install-record-unreadable' };
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { unverifiable: 'install-record-unreadable' };
+  }
+  const r = raw as Record<string, unknown>;
+  // The version must match the directory the record sits in, so a record cannot be copied from
+  // one cached version to vouch for another.
+  if (r.schema !== 1 || r.version !== version) return { unverifiable: 'install-record-unreadable' };
+  if (typeof r.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(r.sha256)) {
+    return { unverifiable: 'install-record-unreadable' };
+  }
+  if (typeof r.signature !== 'string' || !SIGNATURE_STATES.has(r.signature)) {
+    return { unverifiable: 'install-record-unreadable' };
+  }
+
+  // Checked, not believed: a record that does not describe the file beside it vouches for nothing.
+  let actual: string;
+  try {
+    actual = await sha256File(binaryPath);
+  } catch {
+    return { unverifiable: 'install-record-unreadable' };
+  }
+  if (actual !== r.sha256) return { unverifiable: 'digest-mismatch' };
+
+  return {
+    record: {
+      schema: 1,
+      version,
+      sha256: r.sha256,
+      signature: r.signature as InstallRecord['signature'],
+      installedAt: typeof r.installedAt === 'string' ? r.installedAt : '',
+    },
+  };
+}
+
+async function isFile(p: string): Promise<boolean> {
+  try {
+    return (await fs.stat(p)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function clientVersion(binary: string, platform: NodeJS.Platform): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileP(
+      binary,
+      ['version', '--client', '-o', 'json', '--request-timeout=5s'],
+      {
+        timeout: 10_000,
+        windowsHide: true,
+        // Minimal env: no user kuberc, kubeconfig, proxy or TLS settings.
+        env: platform === 'win32'
+          ? { KUBERC: 'off', SystemRoot: process.env.SystemRoot }
+          : { KUBERC: 'off', HOME: process.env.HOME },
+      },
+    );
+    const v = (JSON.parse(stdout) as { clientVersion?: { gitVersion?: unknown } }).clientVersion?.gitVersion;
+    return typeof v === 'string' && v ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Find kubectl binaries: every absolute PATH entry (walked here, never left to
+ * the OS to search, which on Windows includes the current directory) plus
+ * downloads at `<cacheDir>/<version>/kubectl`.
+ *
+ * A cached binary is `managed` only if the install record beside it reads back cleanly AND its
+ * digest still matches the file. Anything else in the cache is reported with an `unverifiable`
+ * reason: still runnable, never preferred, and never described as verified. Returning it as
+ * `managed` with no digest is what made every run answer 403.
+ */
+export async function discoverBinaries(
+  resolved: ResolvedPath,
+  cacheDir: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<Binary[]> {
+  const name = exeName(platform);
+  /** `cached` carries the cache directory's version, which the install record must agree with. */
+  const candidates: { path: string; cached?: string }[] = [];
+  const seen = new Set<string>();
+  const add = (p: string, cached?: string) => {
+    if (seen.has(p)) return;
+    seen.add(p);
+    candidates.push({ path: p, ...(cached !== undefined && { cached }) });
+  };
+
+  for (const entry of resolved.path) {
+    if (!path.isAbsolute(entry)) continue;
+    const candidate = path.join(entry, name);
+    if (await isFile(candidate)) add(candidate);
+  }
+  let versions: string[] = [];
+  try {
+    versions = (await fs.readdir(cacheDir)).sort();
+  } catch { /* no cache yet */ }
+  for (const v of versions) {
+    const candidate = path.join(cacheDir, v, name);
+    if (await isFile(candidate)) add(candidate, v);
+  }
+
+  const results = await Promise.all(
+    candidates.map(async (c): Promise<Binary | undefined> => {
+      const version = await clientVersion(c.path, platform);
+      if (!version) return undefined;
+      if (c.cached === undefined) return { path: c.path, version, managed: false };
+      const read = await readInstallRecord(c.path, c.cached);
+      if ('unverifiable' in read) {
+        return { path: c.path, version, managed: false, unverifiable: read.unverifiable };
+      }
+      return {
+        path: c.path,
+        version,
+        managed: true,
+        sha256: read.record.sha256,
+        signature: read.record.signature,
+      };
+    }),
+  );
+  return results.filter((b): b is Binary => b !== undefined);
+}

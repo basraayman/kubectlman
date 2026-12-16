@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Config
+contexts:
+  - name: orphan
+    context: {cluster: missing-c, user: u}
+users:
+  - name: u
+    user:
+      exec:
+        apiVersion: client.authentication.k8s.io/v1
+        command: aws
+        interactiveMode: Always

@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kubectlman</title>
+<style>
+  /* Enough to keep the page dark while app.css is on its way; the rest is in app.css. */
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #1b1c21; color: #d7dae0;
+         font: 13px/1.5 ui-sans-serif, -apple-system, Segoe UI, system-ui, sans-serif; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">kubectlman<span class="sub">workbench</span></div>
+  <div class="binary mono" id="binaryLine">…</div>
+</header>
+
+<main class="shell">
+
+  <aside class="rail">
+    <section class="rail-sec cluster">
+      <h2>Cluster <button class="icon" id="refreshTargets" title="Re-read the kubeconfig">⟳</button></h2>
+      <div class="tree" id="tree"></div>
+      <div class="notes" id="treeNotes"></div>
+    </section>
+    <section class="rail-sec collections">
+      <h2>
+        <span class="railtabs">
+          <button class="railtab on" id="tabCollections" data-rail="collections">Collections</button>
+          <button class="railtab" id="tabHistory" data-rail="history">History</button>
+        </span>
+      </h2>
+      <div class="tree" id="collections"></div>
+      <div class="tree" id="history" hidden></div>
+      <p class="hint" id="railHint">Collections are examples. Runs you send are kept under History, on this machine only.</p>
+    </section>
+  </aside>
+
+  <section class="work">
+
+    <!-- The stacked command bar: fields on top, the literal command directly beneath, both
+         always visible and bound to each other through the engine's own parser. -->
+    <div class="bar">
+      <div class="row fields" id="fieldsRow">
+        <select id="fVerb" class="pill" title="verb"></select>
+        <input id="fKind" class="fld" list="kinds" placeholder="resource" spellcheck="false" autocomplete="off" title="resource">
+        <input id="fName" class="fld" placeholder="name" spellcheck="false" autocomplete="off" title="name">
+        <span class="affix mono">-n</span>
+        <input id="fNamespace" class="fld ns" list="namespaces" placeholder="namespace" spellcheck="false" autocomplete="off" title="namespace">
+        <select id="fOutput" class="pill" title="output format"></select>
+        <span class="chips" id="extraFlags"></span>
+      </div>
+
+      <div class="sync" id="sync"><span class="arrows">⇅</span><span id="syncText"></span></div>
+
+      <div class="row literal">
+        <input id="literal" class="cmd mono" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <select id="env" class="env" title="Environment: the target a run resolves against"></select>
+        <button id="send" class="send">Send</button>
+      </div>
+      <div class="unstored" id="unstored" role="alert" hidden></div>
+
+      <div class="row vars" id="varsRow" hidden></div>
+    </div>
+
+    <nav class="tabs">
+      <button class="tab on" data-tab="response">Response</button>
+      <button class="tab" data-tab="receipt">Receipt</button>
+      <span class="runstatus" id="runStatus"></span>
+    </nav>
+
+    <div class="pane" id="pane-response">
+      <div class="panehead">
+        <h3>stdout</h3>
+        <div class="seg" id="viewToggle">
+          <button data-view="retained" class="on" title="What a stored trace would keep">Retained</button>
+          <button data-view="verbatim" title="The child's own bytes — your screen only, never stored">Verbatim</button>
+        </div>
+      </div>
+      <div class="banner" id="stdoutNote" hidden></div>
+      <pre class="out mono" id="stdout"></pre>
+      <h3>stderr</h3>
+      <div class="banner" id="stderrNote" hidden></div>
+      <pre class="out mono" id="stderr"></pre>
+    </div>
+
+    <div class="pane" id="pane-receipt" hidden>
+      <h3>Executed argv</h3>
+      <p class="hint">What the binary was given, the app's own spliced flags included.</p>
+      <div class="argv mono" id="rArgv"></div>
+      <div class="facts" id="rFacts"></div>
+      <h3>Redaction</h3>
+      <div class="facts" id="rRedaction"></div>
+      <h3>Provenance</h3>
+      <div class="facts" id="rProvenance"></div>
+      <h3>Wire calls</h3>
+      <div class="calls mono" id="rCalls"></div>
+    </div>
+
+  </section>
+</main>
+
+<dialog id="confirmDialog">
+  <h2>The engine will not run this without a confirmation</h2>
+  <p class="reason" id="confirmReason"></p>
+  <p class="hint">The engine froze these words and will run exactly them. The approval is an
+     HMAC over this argv and this launch only.</p>
+  <div class="argv mono" id="confirmArgv"></div>
+  <p class="hint" id="confirmTarget"></p>
+  <div class="dialog-actions">
+    <button id="confirmCancel" class="ghost">Cancel</button>
+    <button id="confirmRun" class="danger">Run it</button>
+  </div>
+</dialog>
+
+<datalist id="kinds">
+  <option value="pods"></option><option value="deployments"></option><option value="services"></option>
+  <option value="nodes"></option><option value="namespaces"></option><option value="configmaps"></option>
+  <option value="secrets"></option><option value="events"></option><option value="ingresses"></option>
+  <option value="statefulsets"></option><option value="daemonsets"></option><option value="jobs"></option>
+  <option value="pvc"></option><option value="serviceaccounts"></option>
+</datalist>
+<datalist id="namespaces"></datalist>
+
+<script>
+/*
+  The loader. A browser cannot put a bearer on a <link> or a <script src>, and nothing here is
+  served without one, so the page's CSS and JS are fetched with the token and inserted as text.
+  The token itself lives in this closure and in app.js — never in storage, never in a cookie.
+*/
+(async () => {
+  const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
+  const auth = { Authorization: 'Bearer ' + token };
+  const grab = async (p) => {
+    const r = await fetch(p, { headers: auth });
+    if (!r.ok) throw new Error(p + ' answered ' + r.status);
+    return r.text();
+  };
+  try {
+    const [css, js] = await Promise.all([grab('/app.css'), grab('/app.js')]);
+    const style = document.createElement('style');
+    style.textContent = css;
+    document.head.append(style);
+    const script = document.createElement('script');
+    script.textContent = js;
+    document.body.append(script);
+  } catch (e) {
+    document.body.textContent = 'Could not load the workbench: ' + e.message;
+  }
+})();
+</script>
+</body>
+</html>

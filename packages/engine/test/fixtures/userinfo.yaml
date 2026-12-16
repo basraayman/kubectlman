@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Config
+contexts:
+  - name: creds
+    context: {cluster: c, user: u}
+clusters:
+  - name: c
+    cluster: {server: "https://u:p@host.example:6443"}
+users:
+  - name: u
+    user: {}

@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Config
+contexts:
+  - name: serverless
+    context: {cluster: c, user: u}
+clusters:
+  - name: c
+    cluster: {}
+users:
+  - name: u
+    user: {}

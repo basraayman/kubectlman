@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Config
+contexts:
+  - name: dev
+    context: {cluster: other-c, user: dev-u, namespace: shadow}
+  - name: extra
+    context: {cluster: other-c, user: dev-u}
+clusters:
+  - name: other-c
+    cluster: {server: "https://other.example:6443"}
+  - name: dev-c
+    cluster: {server: "https://shadow.example:6443"}
