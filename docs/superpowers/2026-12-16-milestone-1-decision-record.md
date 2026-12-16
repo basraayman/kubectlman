@@ -107,6 +107,38 @@ spliced **after the dispatched command name**, where nothing can eat it.
 - TypeScript 5.9.3 accepts `module: node20`; `node22` does not exist.
 - BSD `sed -E` and `grep -E` do not support `\s` — use `[[:space:]]`.
 
+### Windows, measured on the first three CI runs (16 December 2026)
+
+Added when CI first ran on `windows-2025`. Everything above was measured on macOS and most of it is
+platform-independent; these are not.
+
+- **`path.win32.isAbsolute` is not Go's `filepath.IsAbs`.** Node calls a rooted path with no volume
+  absolute — `\configs\app.yaml`, `/usr/local/bin/aws` — and Go refuses both, because
+  `volumeNameLen` is 0. Go is right about the consequence: Windows resolves such a path against the
+  process's **current drive**, so it names a different file on every drive. Two predicates in this
+  engine turned on the question and both were wrong on Windows; they now share `namesOneFile` in
+  `paths.ts`. A drive letter plus separator, or a UNC share, is the only spelling that pins a file.
+- **`path.win32.resolve` is not `filepath.Clean`.** It reads the process's current directory, and
+  its per-drive directory for `C:x`, so on a Windows host `resolve('/usr/local/bin/aws')` is
+  `D:\usr\local\bin\aws` — a drive nobody named. `normalize` is the lexical one, but it keeps a
+  trailing separator that `Clean` strips, so it cannot replace `resolve` in a `Clean`-stability
+  check either. `resolve` is `Clean` and nothing more **only** for a path that already names a
+  volume, which is why `isGrantableCommand` now checks that first.
+- **`path.delimiter` is `;`.** An assertion spelling a PATH with `:` asserts POSIX.
+- **Vitest's default test timeout is 5 s, and a synchronous test body cannot be interrupted**, so
+  an over-budget synchronous test reports `Test timed out in 5000ms` only once it has finished —
+  the number in the message is the budget, never the cost.
+- **The redaction scan costs 2.5–6.9 s for a 2.26 MB document on CI-class hardware**: ubuntu-24.04
+  2532 ms, macos-15 3822 ms, windows-2025 6861 ms, against ~1010 ms on an M-series laptop. Of a
+  ~790 ms laptop scan, ~513 ms is `yaml`'s own `parseAllDocuments` — the parse this section
+  requires, because the alternative returns partial data including secrets. Windows is 1.8x macOS
+  and 2.7x Linux here; the 4 MiB cap therefore admits roughly 4.5–12 s of synchronous,
+  single-threaded work during which the service answers nothing. See §5 item 8.
+- **The runners vary by 3x.** `checks duplicates in linear time` took 1956 ms and then 5950 ms on
+  ubuntu-24.04 on byte-identical code, an hour apart (runs 49748314346 and 49750258869). A
+  wall-clock budget in this suite is a ceiling that separates orders of magnitude, not a
+  measurement; the budgets now say which, and carry the numbers.
+
 ## 3. Decisions whose reasoning is not in the commit
 
 97 rulings were recorded during execution. These changed what got built and cannot be recovered
@@ -235,6 +267,20 @@ An item closed after the record was written says so, and says what is left.
    CLI's own promise about piping into `jq`.
 7. **`isSecretPath` matches any path segment containing "secret"**, so a namespace named `*secret*`
    destroys every body in its trace. Worth a release note.
+8. **The redaction scan is single-threaded and costs seconds.** §2's local-DoS note, now measured:
+   2.26 MB takes 2532 ms on Linux, 3822 ms on macOS and 6861 ms on Windows, so the 4 MiB cap admits
+   something like 4.5–12 s per stream during which the event loop runs nothing else. Most of it is
+   the YAML parse that ruling 1 requires, so it is not a loop to tighten — it is the price of
+   parsing properly, and the remedy, if one is wanted, is a worker rather than a faster scan.
+9. **`resolvePluginCommand` does not append `PATHEXT`,** so on Windows a kubeconfig whose
+   `exec.command` is a bare `aws` resolves to nothing and cannot be granted, while kubectl's own
+   `exec.LookPath` would find `aws.exe`. `aws eks update-kubeconfig` writes a bare `aws` on every
+   platform, so this is the common EKS case, and credential plugins are unusable on Windows for
+   anyone whose kubeconfig does not spell the extension. Not fixed because the fix needs a
+   measurement against kubectl on Windows that nothing here can make: Go's `findExecutable` checks
+   `name+ext` for each `PATHEXT` entry and checks the bare name **only** when it already has an
+   extension, so an emulation written from the published source rather than from behaviour could
+   produce a grant path kubectl does not match — which fails closed, silently.
 
 ## 6. Verification status, stated plainly
 

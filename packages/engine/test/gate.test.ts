@@ -7,6 +7,17 @@ import {
 
 const NO_GRANTS: { plugins: string[] } = { plugins: [] };
 
+/*
+ * An absolute path spelled for the host platform. On POSIX this is the identity, so every
+ * assertion below reads as it always did; on Windows it becomes `C:\work\x.yaml`, because a
+ * drive-less `/work/x.yaml` is NOT absolute there -- Windows reads it against the process's
+ * current drive, so it names a different file on every drive, and `isRelativeFilePath` refuses it
+ * for the same reason it refuses `./x.yaml`. Without this the gate's relative-path rule was being
+ * tested with a path the rule correctly calls relative.
+ */
+const abs = (p: string): string =>
+  process.platform === 'win32' ? `C:${p.replace(/\//g, '\\')}` : p;
+
 function decisionOf(argv: string[], grants = NO_GRANTS): Classification['decision'] {
   return classify(argv, grants).decision;
 }
@@ -76,8 +87,8 @@ describe('destructive verbs', () => {
   // `cp` is swept separately because its arguments are PATHS, not a resource: a bare `x` is a
   // relative local path, which the gate refuses before it ever reaches the verb's own policy.
   it('confirms cp, whose arguments are file specs rather than a resource', () => {
-    expect(decisionOf(['cp', '/work/x', 'pod:/remote'])).toBe('confirm');
-    expect(decisionOf(['cp', 'pod:/remote', '/work/x'])).toBe('confirm');
+    expect(decisionOf(['cp', abs('/work/x'), 'pod:/remote'])).toBe('confirm');
+    expect(decisionOf(['cp', 'pod:/remote', abs('/work/x')])).toBe('confirm');
   });
 });
 
@@ -299,11 +310,11 @@ describe('secret reads', () => {
   });
 
   it.each([
-    [['get', '-f', '/work/secret.yaml', '-o', 'yaml']],
-    [['get', '--filename=/work/secret.yaml']],
-    [['get', '-k', '/work/overlay']],
-    [['describe', '-f', '/work/x.yaml']],
-    [['describe', '--kustomize=/work/overlay']],
+    [['get', '-f', abs('/work/secret.yaml'), '-o', 'yaml']],
+    [['get', `--filename=${abs('/work/secret.yaml')}`]],
+    [['get', '-k', abs('/work/overlay')]],
+    [['describe', '-f', abs('/work/x.yaml')]],
+    [['describe', `--kustomize=${abs('/work/overlay')}`]],
   ])('confirms a get or describe whose resource comes from a file: %s', (argv) => {
     // A filename is not a resource kind — which means the kind is unknown, and unknown is the
     // thing this module answers with confirm everywhere else. `get -f /work/secret.yaml -o yaml`
@@ -316,11 +327,11 @@ describe('secret reads', () => {
     // Confirming here would confirm every diff and delete a first-class feature. diff is a dry
     // run; its disclosure hazard belongs to capture-time redaction (Task 7), not to the gate.
     for (const argv of [
-      ['diff', '-f', '/work/x.yaml'],
-      ['diff', '-f', '/work/secret.yaml'],
-      ['diff', '-k', '/work/overlay'],
-      ['diff', '--kustomize=/work/overlay'],
-      ['diff', '--filename=/work/secret.yaml', '--server-side'],
+      ['diff', '-f', abs('/work/x.yaml')],
+      ['diff', '-f', abs('/work/secret.yaml')],
+      ['diff', '-k', abs('/work/overlay')],
+      ['diff', `--kustomize=${abs('/work/overlay')}`],
+      ['diff', `--filename=${abs('/work/secret.yaml')}`, '--server-side'],
     ]) {
       expect([argv.join(' '), decisionOf(argv)]).toEqual([argv.join(' '), 'allow']);
     }
@@ -363,7 +374,7 @@ describe('secret reads', () => {
       ['-f', 'deploy.yaml', 'apply'],
       ['diff', '-f', './x.yaml'],            // diff is exempt from the Secret rule, not from this
       ['get', '-f', 'secret.yaml'],
-      ['apply', '-f', '/abs/a.yaml', '-f', 'b.yaml'], // one relative among absolutes is enough
+      ['apply', '-f', abs('/abs/a.yaml'), '-f', 'b.yaml'], // one relative among absolutes is enough
     ]) {
       expect([argv.join(' '), decisionOf(argv)]).toEqual([argv.join(' '), 'reject']);
       expect([argv.join(' '), reasonOf(argv)]).toEqual([argv.join(' '), expect.stringContaining('absolute path')]);
@@ -372,10 +383,10 @@ describe('secret reads', () => {
 
   it('allows a file path a working directory cannot change', () => {
     for (const argv of [
-      ['diff', '-f', '/work/x.yaml'],
+      ['diff', '-f', abs('/work/x.yaml')],
       ['diff', '-f', '-'],                               // stdin
       ['diff', '-f', 'https://example.test/x.yaml'],     // kubectl fetches these itself
-      ['diff', '-k', '/work/overlay'],
+      ['diff', '-k', abs('/work/overlay')],
       ['logs', '-f', 'web-1'],                           // not a path at all: -f is --follow
       ['logs', '-fp', 'relative-looking-pod'],
     ]) expect([argv.join(' '), decisionOf(argv)]).not.toEqual([argv.join(' '), 'reject']);
@@ -385,10 +396,10 @@ describe('secret reads', () => {
     // Verified: `--filename=/no/such/file.yaml get` errors "the path does not exist", so kubectl
     // really reads the file. `-f` slipped through precisely because its arity IS known, so the
     // verb resolved cleanly past the pair.
-    expect(decisionOf(['-f', '/work/secret.yaml', 'get'])).toBe('confirm');
-    expect(reasonOf(['-f', '/work/secret.yaml', 'get'])).toMatch(/comes from a file/);
-    expect(decisionOf(['--filename=/work/secret.yaml', 'get'])).toBe('confirm');
-    expect(decisionOf(['-k', '/work/overlay', 'describe'])).toBe('confirm');
+    expect(decisionOf(['-f', abs('/work/secret.yaml'), 'get'])).toBe('confirm');
+    expect(reasonOf(['-f', abs('/work/secret.yaml'), 'get'])).toMatch(/comes from a file/);
+    expect(decisionOf([`--filename=${abs('/work/secret.yaml')}`, 'get'])).toBe('confirm');
+    expect(decisionOf(['-k', abs('/work/overlay'), 'describe'])).toBe('confirm');
   });
 
   it('rejects a repeated --raw, which kubectl would resolve to the last one', () => {
@@ -444,8 +455,8 @@ describe('auth', () => {
     expect(decisionOf(['auth', 'can-i', 'get', 'pods'])).toBe('allow'));
 
   it('confirms auth reconcile, which writes RBAC', () => {
-    expect(decisionOf(['auth', 'reconcile', '-f', '/work/rbac.yaml'])).toBe('confirm');
-    expect(reasonOf(['auth', 'reconcile', '-f', '/work/rbac.yaml'])).toMatch(/can-i/);
+    expect(decisionOf(['auth', 'reconcile', '-f', abs('/work/rbac.yaml')])).toBe('confirm');
+    expect(reasonOf(['auth', 'reconcile', '-f', abs('/work/rbac.yaml')])).toMatch(/can-i/);
   });
 
   it('confirms auth with no subcommand', () => expect(decisionOf(['auth'])).toBe('confirm'));
@@ -460,7 +471,7 @@ describe('auth', () => {
     // cobra resolves the subcommand against auth's flag set, which has no -R, -w or
     // --show-labels, and eats the next word: `auth -R can-i reconcile` routes to reconcile.
     for (const argv of [
-      ['auth', '-R', 'can-i', 'reconcile', '-f', '/work/rbac.yaml'],
+      ['auth', '-R', 'can-i', 'reconcile', '-f', abs('/work/rbac.yaml')],
       ['auth', '-w', 'can-i', 'get', 'pods'],
       ['auth', '--show-labels', 'can-i', 'get', 'pods'],
       ['auth', '-o', 'yaml', 'can-i', 'get', 'pods'],
@@ -510,13 +521,13 @@ describe('cluster-info', () => {
   });
 
   it('confirms cluster-info dump that would write to disk', () =>
-    expect(decisionOf(['cluster-info', 'dump', '--output-directory=/tmp/out'])).toBe('confirm'));
+    expect(decisionOf(['cluster-info', 'dump', `--output-directory=${abs('/tmp/out')}`])).toBe('confirm'));
 
   it('confirms dump even when a flag stands before it', () => {
     // cobra still reaches the subcommand; verified against kubectl, which takes dump's code path.
     for (const argv of [
-      ['cluster-info', '--output-directory', '/tmp/x', 'dump'],
-      ['cluster-info', '--output-directory=/tmp/x', 'dump'],
+      ['cluster-info', '--output-directory', abs('/tmp/x'), 'dump'],
+      ['cluster-info', `--output-directory=${abs('/tmp/x')}`, 'dump'],
       ['cluster-info', '--frobnicate', 'dump'],
       ['cluster-info', '--', 'dump'],
     ]) {
@@ -550,7 +561,7 @@ describe('local paths that no file flag names', () => {
       ['kustomize', './overlay'],
       ['kustomize', '.'],
       ['kustomize'],                                 // its default directory is the caller's
-      ['kustomize', '/abs/overlay', '-o', './out.yaml'],
+      ['kustomize', abs('/abs/overlay'), '-o', './out.yaml'],
     ]) {
       expect([argv.join(' '), decisionOf(argv)]).toEqual([argv.join(' '), 'reject']);
       expect([argv.join(' '), reasonOf(argv)])
@@ -562,14 +573,14 @@ describe('local paths that no file flag names', () => {
 
   it('leaves alone what a working directory cannot change', () => {
     for (const argv of [
-      ['cp', '/work/local', 'pod:/remote'],
-      ['cp', 'pod:/remote', '/work/local'],
+      ['cp', abs('/work/local'), 'pod:/remote'],
+      ['cp', 'pod:/remote', abs('/work/local')],
       ['cp', '-', 'pod:/remote'],                    // not stdin, and not a path to resolve either
       ['cp', 'pod:/a', 'pod2:/b'],                   // kubectl's own error, not the gate's business
-      ['kustomize', '/work/overlay'],
+      ['kustomize', abs('/work/overlay')],
       ['kustomize', 'github.com/kubernetes-sigs/kustomize/examples/helloWorld'],
-      ['kustomize', '/work/overlay', '-o', '/work/out.yaml'],
-      ['cluster-info', 'dump', '--output-directory=/tmp/out'],
+      ['kustomize', abs('/work/overlay'), '-o', abs('/work/out.yaml')],
+      ['cluster-info', 'dump', `--output-directory=${abs('/tmp/out')}`],
       ['cluster-info', 'dump', '-o', 'json'],        // a FORMAT on this command, not a path
     ]) expect([argv.join(' '), decisionOf(argv)]).not.toEqual([argv.join(' '), 'reject']);
   });
@@ -577,7 +588,7 @@ describe('local paths that no file flag names', () => {
   it('still classifies kustomize as a read once its directory is named', () => {
     // The verb table above records the BARE form, which is refused for its implicit directory;
     // the verb itself is still a read and must not have become a confirmation.
-    expect(decisionOf(['kustomize', '/work/overlay'])).toBe('allow');
+    expect(decisionOf(['kustomize', abs('/work/overlay')])).toBe('allow');
     expect(decisionOf(['kustomize', 'github.com/org/repo'])).toBe('allow');
   });
 });
@@ -739,8 +750,8 @@ describe('the verb cobra will dispatch on', () => {
     expect(decisionOf(['-f', 'web-1', 'logs'])).toBe('confirm');
     expect(reasonOf(['-f', 'web-1', 'logs'])).toMatch(/a word before the verb becomes a resource argument/);
     // ...and `apply` defines the same letter as `--filename`, so nothing is stranded there.
-    expect(decisionOf(['-f', '/work/x.yaml', 'apply'])).toBe('confirm'); // on its own account, not stranded
-    expect(reasonOf(['-f', '/work/x.yaml', 'apply'])).not.toMatch(/before the verb/);
+    expect(decisionOf(['-f', abs('/work/x.yaml'), 'apply'])).toBe('confirm'); // on its own account, not stranded
+    expect(reasonOf(['-f', abs('/work/x.yaml'), 'apply'])).not.toMatch(/before the verb/);
 
     // `--raw` takes a VALUE on get, so the space form and the `=` form now agree. They did not:
     // the space form was refused as ambiguous while `--raw=/openapi/v3 get` allowed.
