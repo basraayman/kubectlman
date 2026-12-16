@@ -3,8 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  allowedCommandsFor, grantPlugin, isGrantableCommand, pluginGrantsPath, pluginReport,
-  readPluginGrants, resolvePluginCommand, revokePlugin,
+  allowedCommandsFor, grantConsent, grantPlugin, isGrantableCommand, pluginGrantsPath,
+  pluginReport, readPluginGrants, resolveGrantRequest, resolvePluginCommand, revokePlugin,
 } from '../src/grants.js';
 
 describe('isGrantableCommand', () => {
@@ -270,5 +270,79 @@ describe('allowedCommandsFor: the allowlist ONE run gets', () => {
   it('is empty when the needed command resolves somewhere other than the grant', () => {
     expect(allowedCommandsFor('eks', needs, granted, ['/usr/bin'], 'darwin', (p) => p === '/usr/bin/aws'))
       .toEqual([]);
+  });
+});
+
+describe('grantConsent: what the user is told, at the point of granting', () => {
+  const status = {
+    command: 'aws', resolved: '/opt/homebrew/bin/aws', granted: false,
+    contexts: ['eks-prod', 'eks-staging'], interactive: false,
+  };
+
+  it('names the exact binary, that it runs as the user, and when', () => {
+    const text = grantConsent(status).join(' ');
+    expect(text).toContain('/opt/homebrew/bin/aws');
+    expect(text).toContain('as you');
+    expect(text).toContain('eks-prod, eks-staging');
+  });
+
+  it('says the allowlist does not pin the arguments, which is the measured behaviour', () => {
+    expect(grantConsent(status).join(' ')).toMatch(/matches the binary and nothing else/);
+  });
+
+  it('says who inherits the grant: whoever can write that file', () => {
+    expect(grantConsent(status).join(' ')).toMatch(/write to \/opt\/homebrew\/bin\/aws/);
+  });
+
+  it('tells the user how to revoke it, with the command that works', () => {
+    expect(grantConsent(status).join(' ')).toContain('kubectlman plugins revoke /opt/homebrew/bin/aws');
+  });
+
+  it('warns that an interactive helper cannot prompt here, and only when it is one', () => {
+    expect(grantConsent(status).join(' ')).not.toMatch(/interactiveMode/);
+    expect(grantConsent({ ...status, interactive: true }).join(' ')).toMatch(/interactiveMode: Always/);
+  });
+
+  it('explains why an unresolvable command cannot be granted at all', () => {
+    expect(grantConsent({ command: 'aws', unresolved: 'not-on-path', granted: false, contexts: ['c'], interactive: false }).join(' '))
+      .toMatch(/no executable by that name is on the PATH/);
+    expect(grantConsent({ command: './aws', unresolved: 'relative', granted: false, contexts: ['c'], interactive: false }).join(' '))
+      .toMatch(/relative path/);
+  });
+
+  it('says nothing reassuring: no "safe", "secure", "only" or "trusted"', () => {
+    const text = grantConsent(status).join(' ').toLowerCase();
+    for (const word of ['safe', 'secure', 'trusted', 'don\'t worry', 'simply']) {
+      expect(text).not.toContain(word);
+    }
+  });
+});
+
+describe('resolveGrantRequest: only a plugin the kubeconfig needs can be granted', () => {
+  const report = pluginReport(
+    [{ context: 'eks', command: 'aws', interactive: false },
+      { context: 'bad', command: 'kubelogin', interactive: false }],
+    [], ['/opt/homebrew/bin'], 'darwin', (p) => p === '/opt/homebrew/bin/aws',
+  );
+
+  it('accepts the command as the kubeconfig writes it and grants the resolved path', () => {
+    expect(resolveGrantRequest('aws', report)).toMatchObject({ command: '/opt/homebrew/bin/aws' });
+  });
+
+  it('accepts the resolved path the report showed', () => {
+    expect(resolveGrantRequest('/opt/homebrew/bin/aws', report)).toMatchObject({ command: '/opt/homebrew/bin/aws' });
+  });
+
+  it('refuses a binary no context needs, so a caller cannot grant an arbitrary program', () => {
+    // The path written into the allowlist is computed from the kubeconfig and the app's own PATH.
+    // It is never taken from the caller, which is what stops `/bin/sh` being granted by a typo or
+    // by anything local that has the bearer token.
+    for (const hostile of ['/bin/sh', '/usr/bin/aws', 'sh', '', '../../bin/sh']) {
+      expect(resolveGrantRequest(hostile, report)).toEqual({ refused: 'unknown' });
+    }
+  });
+
+  it('refuses a needed command that resolves nowhere, rather than inventing a path', () => {
+    expect(resolveGrantRequest('kubelogin', report)).toEqual({ refused: 'unresolved' });
   });
 });

@@ -298,6 +298,72 @@ export function pluginReport(
 }
 
 /**
+ * What granting one plugin actually does, in the words shown at the point of granting. Written
+ * here rather than in the CLI or the page so that both say the same thing, and so that every
+ * sentence is one the measurements support.
+ *
+ * It is not reassuring on purpose. Each clause is a fact:
+ *  - the binary runs as the user, because that is what an exec credential plugin is;
+ *  - it is handed the kubeconfig's own `args` and `env` for that user, which the app never reads;
+ *  - the allowlist matches the COMMAND ONLY -- measured: an entry with deliberately wrong args
+ *    still ran the plugin -- so the grant does not pin the arguments and a later edit to them is
+ *    covered by the same grant;
+ *  - the grant is the exact path, so whoever can write that file inherits the grant.
+ */
+export function grantConsent(status: PluginStatus): string[] {
+  if (status.resolved === undefined) {
+    return [
+      `"${status.command}" cannot be granted: ${
+        status.unresolved === 'relative'
+          ? 'it is a relative path, so which file it names depends on the working directory.'
+          : 'no executable by that name is on the PATH this app resolved, so there is nothing to grant.'
+      }`,
+    ];
+  }
+  const where = status.contexts.length === 1
+    ? `the context ${status.contexts[0]}`
+    : `the contexts ${status.contexts.join(', ')}`;
+  const lines = [
+    `Granting this runs ${status.resolved} on this machine, as you, every time a command targets ${where}.`,
+    `It is given the arguments and environment your kubeconfig sets for that user, which this app`
+    + ` does not read, and whatever it returns is used to authenticate to the cluster.`,
+    `kubectl's allowlist matches the binary and nothing else -- not its arguments -- so editing`
+    + ` that user's exec args later needs no new grant.`,
+    `Anything that can write to ${status.resolved} can therefore run as part of your cluster`
+    + ` authentication. Revoke with: kubectlman plugins revoke ${status.resolved}`,
+  ];
+  if (status.interactive) {
+    lines.push(
+      `This helper declares interactiveMode: Always, meaning it expects to prompt. It runs with no`
+      + ` terminal here, so if it needs to ask you something it will fail instead of asking.`,
+    );
+  }
+  return lines;
+}
+
+/** Why a command named for granting cannot be granted. */
+export type GrantRefusal = 'unknown' | 'unresolved';
+
+/**
+ * Turn the command a caller named -- as the report showed it, either verbatim from the kubeconfig
+ * or already resolved -- into the absolute path to grant.
+ *
+ * It must be a plugin some context in the CURRENT kubeconfig needs. That is the point: the path
+ * written into the allowlist is computed here from the kubeconfig and the app's own PATH, never
+ * taken from the caller, so neither a typo nor a hostile local client can grant `/bin/sh`. A grant
+ * for a binary nothing asks for would also be invisible in the report that is supposed to show it.
+ */
+export function resolveGrantRequest(
+  command: string,
+  report: PluginReport,
+): { command: string; status: PluginStatus } | { refused: GrantRefusal } {
+  const match = report.plugins.find((p) => p.command === command || p.resolved === command);
+  if (match === undefined) return { refused: 'unknown' };
+  if (match.resolved === undefined) return { refused: 'unresolved' };
+  return { command: match.resolved, status: match };
+}
+
+/**
  * The allowlist for ONE run: the plugin that run's target needs, and only if it is granted.
  *
  * This is the whole of the least-privilege claim, so it is worth being exact about. A run against

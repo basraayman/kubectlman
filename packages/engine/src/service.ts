@@ -10,6 +10,9 @@ import {
   type Structured,
 } from './command.js';
 import type { Grants } from './gate.js';
+import {
+  grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
+} from './grants.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
 import { RefusedError, runCommand, type Receipt } from './run.js';
 import { appendRun, DEFAULT_LIST, listRuns, readRun } from './store.js';
@@ -56,6 +59,20 @@ export interface ViewDeps {
   binaries(): Promise<BinariesReport> | BinariesReport;
 }
 
+/**
+ * The credential-plugin surface: what the kubeconfig needs, what is granted, and the two ways to
+ * change that. Separate from `ViewDeps` because it both reads and writes, and because a service
+ * can usefully answer what the kubeconfig offers without being able to change a grant.
+ *
+ * Granting takes the command as the report shows it and resolves the path itself: see
+ * `resolveGrantRequest` for why the path is never taken from the caller.
+ */
+export interface PluginDeps {
+  report(): Promise<PluginReport & { dropped: DroppedGrant[] }> | (PluginReport & { dropped: DroppedGrant[] });
+  grant(command: string): Promise<void> | void;
+  revoke(command: string): Promise<boolean> | boolean;
+}
+
 /** `discoverBinaries`' output, the PATH it was found on, and the one a run would use. */
 export type BinariesReport = {
   binaries: Binary[];
@@ -73,6 +90,8 @@ export interface ServiceOptions {
   run?: RunDeps;
   /** Omit to serve a service with no views: the two read-only routes then answer 503. */
   view?: ViewDeps;
+  /** Omit and the credential-plugin routes answer 503: nothing can be granted or listed. */
+  plugins?: PluginDeps;
   /**
    * Where run history is kept (see `historyDir()`). Omit and nothing is recorded and the history
    * routes answer 503: there is deliberately no default, because any default would be a path
@@ -335,6 +354,69 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (view === undefined) return reply.code(503).send({ error: 'views-not-configured' });
     const { credentialPlugins: _omitted, ...rest } = await view.targets();
     return reply.code(200).send(rest);
+  });
+
+  /**
+   * The credential plugins this kubeconfig needs, what each one resolves to, whether it is
+   * granted, and -- for each -- exactly what granting it would mean. This is the one route that
+   * serves a field from the kubeconfig's `users` block, and it exists because consent cannot be
+   * asked for without naming the binary being consented to.
+   */
+  app.get('/v1/plugins', async (_req, reply) => {
+    const plugins = opts.plugins;
+    if (plugins === undefined) return reply.code(503).send({ error: 'plugins-not-configured' });
+    const report = await plugins.report();
+    return reply.code(200).send({
+      ...report,
+      // The policy a target with no granted plugin gets, named so a client never has to infer it.
+      policy: 'DenyAll',
+      plugins: report.plugins.map((p) => ({ ...p, consent: grantConsent(p) })),
+    });
+  });
+
+  /**
+   * Grant one credential plugin. The body names it as the report showed it; the absolute path
+   * written into the allowlist is derived here from the kubeconfig and this app's own PATH.
+   *
+   * There is no confirmation step on the wire. The bearer token IS the authorisation -- it is the
+   * same token an approval is keyed by -- and a dialog in the engine could not tell a person from
+   * a script anyway. Asking a human is the client's job: see `kubectlman plugins grant`, which
+   * refuses without a terminal unless --yes is given.
+   */
+  app.post('/v1/plugins/grant', async (req, reply) => {
+    const plugins = opts.plugins;
+    if (plugins === undefined) return reply.code(503).send({ error: 'plugins-not-configured' });
+    const raw = req.body;
+    const command = isRecord(raw) ? raw.command : undefined;
+    if (typeof command !== 'string' || command === '') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'command must be a non-empty string' });
+    }
+    const report = await plugins.report();
+    const wanted = resolveGrantRequest(command, report);
+    if ('refused' in wanted) {
+      return reply.code(wanted.refused === 'unknown' ? 404 : 409).send({
+        error: wanted.refused === 'unknown' ? 'unknown-plugin' : 'unresolvable-plugin',
+        reason: wanted.refused === 'unknown'
+          ? 'no context in your kubeconfig needs that credential plugin, so there is nothing to grant'
+          : 'that command could not be resolved to a file on this machine, so there is nothing to grant',
+      });
+    }
+    await plugins.grant(wanted.command);
+    return reply.code(200).send({ granted: wanted.command, consent: grantConsent(wanted.status) });
+  });
+
+  /** Revoke one grant, by the absolute path it was granted as. */
+  app.post('/v1/plugins/revoke', async (req, reply) => {
+    const plugins = opts.plugins;
+    if (plugins === undefined) return reply.code(503).send({ error: 'plugins-not-configured' });
+    const raw = req.body;
+    const command = isRecord(raw) ? raw.command : undefined;
+    if (typeof command !== 'string' || command === '') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'command must be a non-empty string' });
+    }
+    // Unlike granting, this takes the caller's string as given: a grant whose context has left the
+    // kubeconfig must still be revocable, and removing something is the safe direction.
+    return reply.code(200).send({ revoked: await plugins.revoke(command) });
   });
 
   /** Which kubectl binaries were found, with the version each one reported. */

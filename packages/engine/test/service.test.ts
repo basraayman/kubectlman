@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
 import { freeze } from '../src/command.js';
 import { approvalToken, checkApproval } from '../src/gate.js';
+import { pluginReport } from '../src/grants.js';
 import { readTargets } from '../src/kubeconfig.js';
 import { createService, type BinariesReport, type ViewDeps } from '../src/service.js';
 
@@ -390,5 +391,132 @@ describe('the page’s copy of the approval encoding', () => {
     // Named here so a change to either side is a visible edit rather than a silent mismatch.
     expect(source).toContain("'kubectlman/approval/v1'");
     expect(source).toContain("hash: 'SHA-256'");
+  });
+});
+
+describe('the credential-plugin routes', () => {
+  let granted: string[];
+  const needs = () => readTargets([fixture('exec-mixed.yaml')]);
+  const report = async () => ({
+    ...pluginReport(
+      (await needs()).credentialPlugins, granted, ['/opt/homebrew/bin'], 'darwin',
+      (p) => p === '/opt/homebrew/bin/aws' || p === '/opt/homebrew/bin/gke-gcloud-auth-plugin',
+    ),
+    dropped: [],
+  });
+  const servePlugins = async () => {
+    granted = [];
+    const tokenPath = path.join(tmp, 'token');
+    token = await issueToken(tokenPath);
+    app = createService({
+      tokenPath,
+      bindHost: '127.0.0.1',
+      view,
+      plugins: {
+        report,
+        grant: (c) => { if (!granted.includes(c)) granted.push(c); },
+        revoke: (c) => {
+          const before = granted.length;
+          granted = granted.filter((g) => g !== c);
+          return granted.length !== before;
+        },
+      },
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+  };
+
+  it('answers 401 without the bearer token and 403 for a foreign Host', async () => {
+    await servePlugins();
+    expect((await get('/v1/plugins', { authorization: 'Bearer wrong' })).statusCode).toBe(401);
+    expect((await get('/v1/plugins', { host: 'evil.example' })).statusCode).toBe(403);
+    expect((await post('/v1/plugins/grant', { command: 'aws' }, { host: 'evil.example' })).statusCode).toBe(403);
+  });
+
+  it('answers 503 when the service was started with no plugin surface', async () => {
+    await serve();
+    expect((await get('/v1/plugins')).statusCode).toBe(503);
+    expect((await post('/v1/plugins/grant', { command: 'aws' })).statusCode).toBe(503);
+    expect((await post('/v1/plugins/revoke', { command: 'aws' })).statusCode).toBe(503);
+  });
+
+  it('says what is needed, what it resolves to, that nothing is granted, and what granting means', async () => {
+    await servePlugins();
+    const body = (await get('/v1/plugins')).json();
+    expect(body.policy).toBe('DenyAll');
+    expect(body.plugins.map((p: { command: string; resolved?: string; granted: boolean }) =>
+      [p.command, p.resolved, p.granted])).toEqual([
+      ['aws', '/opt/homebrew/bin/aws', false],
+      ['/opt/homebrew/bin/gke-gcloud-auth-plugin', '/opt/homebrew/bin/gke-gcloud-auth-plugin', false],
+    ]);
+    expect(body.plugins[0].consent.join(' ')).toContain('/opt/homebrew/bin/aws');
+    expect(body.plugins[0].contexts).toEqual(['eks-prod', 'eks-staging']);
+  });
+
+  it('grants by the command the kubeconfig writes, and records the resolved path', async () => {
+    await servePlugins();
+    const res = await post('/v1/plugins/grant', { command: 'aws' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().granted).toBe('/opt/homebrew/bin/aws');
+    expect(granted).toEqual(['/opt/homebrew/bin/aws']);
+    expect((await get('/v1/plugins')).json().plugins[0].granted).toBe(true);
+  });
+
+  it('refuses to grant a binary no context needs, however the caller spells it', async () => {
+    await servePlugins();
+    for (const hostile of ['/bin/sh', 'sh', '/usr/bin/aws', '../../bin/sh']) {
+      const res = await post('/v1/plugins/grant', { command: hostile });
+      expect(res.statusCode).toBe(404);
+      expect(res.json().error).toBe('unknown-plugin');
+    }
+    expect(granted).toEqual([]);
+  });
+
+  it('refuses a JSON body whose command field is not a command, and grants nothing', async () => {
+    await servePlugins();
+    for (const body of [{}, { command: '' }, { command: 42 }, { command: ['aws'] }, { command: null }]) {
+      const res = await post('/v1/plugins/grant', body);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error).toBe('bad-request');
+    }
+    expect(granted).toEqual([]);
+  });
+
+  it('refuses a body that is not a JSON object at all, and grants nothing', async () => {
+    await servePlugins();
+    // Fastify answers 415 for a body it has no parser for, before this route's handler runs, so
+    // these do not reach the field check above and are not 400. Asserted as "refused, and nothing
+    // granted" rather than as a specific code: which 4xx the framework picks is not the property
+    // worth pinning, and `expect(415).toBe(400)` was this test failing for the wrong reason.
+    for (const payload of ['aws', '"aws"', '[]']) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/plugins/grant',
+        headers: { host: host(), authorization: `Bearer ${token}` },
+        payload,
+      });
+      expect(res.statusCode).toBeGreaterThanOrEqual(400);
+      expect(res.statusCode).toBeLessThan(500);
+    }
+    expect(granted).toEqual([]);
+  });
+
+  it('revokes, and says whether there was anything to revoke', async () => {
+    await servePlugins();
+    await post('/v1/plugins/grant', { command: 'aws' });
+    expect((await post('/v1/plugins/revoke', { command: '/opt/homebrew/bin/aws' })).json())
+      .toEqual({ revoked: true });
+    expect(granted).toEqual([]);
+    expect((await post('/v1/plugins/revoke', { command: '/opt/homebrew/bin/aws' })).json())
+      .toEqual({ revoked: false });
+  });
+
+  it('never returns a credential from the kubeconfig, only the command and what it resolves to', async () => {
+    await servePlugins();
+    const text = (await get('/v1/plugins')).body;
+    for (const secret of ['static-bearer-value', 'AKIA-NOT-REAL', 'hunter2']) {
+      expect(text).not.toContain(secret);
+    }
+    // args and env are never read for this: only exec.command and interactiveMode.
+    expect(text).not.toContain('get-token');
   });
 });

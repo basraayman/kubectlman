@@ -15,7 +15,9 @@ import { issueToken } from './auth.js';
 import {
   discoverBinaries, managedKuberc, pickBinary, resolvePath, type ResolvedPath,
 } from './binaries.js';
-import { allowedCommandsFor, readPluginGrants } from './grants.js';
+import {
+  allowedCommandsFor, grantPlugin, pluginReport, readPluginGrants, revokePlugin,
+} from './grants.js';
 import { readTargets, type Target } from './kubeconfig.js';
 import { dataDir, defaultPortPath, defaultTokenPath, historyDir } from './paths.js';
 import { start, type BinariesReport, type ViewDeps } from './service.js';
@@ -61,6 +63,21 @@ async function main(): Promise<void> {
     return managedKuberc(dir, allowedCommandsFor(target.context, credentialPlugins, granted, resolved.path));
   };
 
+  /**
+   * The credential-plugin surface, reading the same kubeconfig and the same PATH that `kubercFor`
+   * does. Built from one place so that what the user is shown before granting and what a run is
+   * actually given cannot disagree.
+   */
+  const plugins = {
+    report: async () => {
+      const { credentialPlugins } = await readTargets(files);
+      const { granted, dropped } = await readPluginGrants(dir);
+      return { ...pluginReport(credentialPlugins, granted, resolved.path), dropped };
+    },
+    grant: (command: string) => grantPlugin(dir, command),
+    revoke: (command: string) => revokePlugin(dir, command),
+  };
+
   const report: BinariesReport = {
     binaries,
     resolved,
@@ -77,6 +94,7 @@ async function main(): Promise<void> {
     bindHost: '127.0.0.1',
     port: Number(process.env.KUBECTLMAN_PORT ?? 0) || 0,
     view,
+    plugins,
     historyDir: historyDir(),
     // Without a kubectl there is nothing to run: `POST /v1/run` then answers 503 and the page says
     // so, which is better than a service that accepts a command and fails on exec.
@@ -106,6 +124,37 @@ async function main(): Promise<void> {
     `  engine ${where} · ${targets.length} target${targets.length === 1 ? '' : 's'}`
     + ` from ${files.join(path.delimiter)} · Ctrl-C to stop\n\n`,
   );
+
+  /*
+   * A target needing an ungranted credential plugin is information, not an error — but it is
+   * information nobody would look for until a run failed, and kubectl's own failure
+   * (`plugin "aws" not allowed: policy set to "DenyAll"`) reads like a broken install rather than
+   * a decision waiting to be made. So it is said once, at launch, with the command to resolve it.
+   */
+  const { plugins: needed, dropped } = await plugins.report();
+  const ungranted = needed.filter((p) => !p.granted);
+  if (ungranted.length > 0) {
+    process.stdout.write(
+      `  plugins ${ungranted.length} target group${ungranted.length === 1 ? '' : 's'} authenticate`
+      + ' with a credential plugin that is not granted, so those contexts cannot reach a cluster yet:\n',
+    );
+    for (const p of ungranted) {
+      process.stdout.write(
+        `          ${p.command}${p.resolved !== undefined && p.resolved !== p.command ? ` → ${p.resolved}` : ''}`
+        + `  (${p.contexts.join(', ')})\n`,
+      );
+    }
+    process.stdout.write('          see `kubectlman plugins`, which says what granting one means\n\n');
+  }
+  for (const d of dropped) {
+    // Not merely cosmetic: kubectl refuses a kuberc containing a non-normalised path and then
+    // fails EVERY command, so an entry like this is dropped on the way out and said out loud.
+    process.stdout.write(
+      `  plugins ignoring the granted command ${JSON.stringify(d.command)} in`
+      + ` ${path.join(dir, 'credential-plugins.json')}: it is not an absolute, normalised path,`
+      + ' and kubectl refuses a kuberc that contains one\n\n',
+    );
+  }
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.once(signal, () => {
