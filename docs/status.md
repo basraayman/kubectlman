@@ -239,6 +239,56 @@ wrong answer first:
   exist, `api-resources` omitted the group, exited 0 and wrote nothing to stderr. The only signal
   is that `get --raw /apis` still advertises it, which is why that read is in the pass.
 
+## The manifest editor
+
+An editor tab with YAML suggestions, diagnostics and an opt-in server dry run. `POST /v1/manifest`
+answers all three from the cluster's own OpenAPI documents; `POST /v1/targets/:id/manifest/dry-run`
+is the one thing in the tab that reaches a cluster. The reasoning is in
+[the design](superpowers/specs/2026-12-16-manifest-editor-design.md).
+
+**Schemas are the cluster's, never bundled.** They come from `/openapi/v3`, fetched lazily, only
+for the group-versions a buffer actually names, and cached under the `hash=` the server put on its
+own index entry — so a CRD installed while the app is open is suggested and checked the next time
+it is asked for, and nothing has to know in advance that it exists.
+
+**Verified against a real cluster.** docker-desktop v1.36.1. `/openapi/v3` lists 47 documents, 22
+of them group-versions; `api/v1` is 1.59 MB and parses to 251 schemas in 5 ms; `apis/apps/v1` is
+711 KB. Cold, through the engine: 130 ms for `apps/v1`, 105 ms for the core group. Warm: 9 ms to
+validate, 18 ms to complete. A broken Deployment produced four diagnostics — a missing required
+`selector`, a string where an integer belongs, a value outside an enum and an unknown field —
+**and `kubectl apply --dry-run=server` reported only the first one it reached and stopped**, which
+is the argument for validating locally first rather than a nice-to-have. The path spelling is
+byte-identical to the API server's own, `spec.template.spec.containers[0].bogusField`.
+
+**Not verified: the approved half of the dry run against a live cluster.** The 409 refusal and its
+warning were driven through the real page against docker-desktop; the run that follows a
+confirmation is covered by tests with the kubectl stand-in only.
+
+Three things measured while building it:
+
+- **Redaction mangles schemas silently, and the retained copy is the dangerous one.** Run output
+  exists as the child's own bytes and as a redacted form that is safe to store, and the document
+  reducers fire on everything but `kubectl explain`. On the real `api/v1`: ConfigMap loses `data`,
+  Secret loses `data` and `stringData`, three schemas lose part of their
+  `x-kubernetes-group-version-kind` — Secret's becomes `{"kind":"Secret"}`, with no group or
+  version left to find it by — and five descriptions are replaced wholesale. **The document still
+  parses.** It is a shorter, confident, wrong answer, which is the worst shape a bug can have.
+  Discovery reads `receipt.display.stdout`, and a test fails if anyone swaps them.
+- **A warm HTTP cache answers `304` with an empty body.** The server's index entries carry a
+  `hash=` on every URL and it is tempting to pass it through. It is used here as a cache key and
+  is deliberately not sent, because an answer of "no schemas" and an answer of "nothing changed"
+  would arrive identically.
+- **A group-version typed into a buffer is not a path.** `foo/../..` would walk out of
+  `/openapi/v3/`. Three fences: `groupVersionOf` refuses a leading slash, `openApiPathFor` builds
+  the path, and nothing is fetched unless the cluster's own index listed it.
+
+**Monaco costs about one megabyte of what you download.** Two files are concatenated out of
+`monaco-editor` at build time — 3.9 MB of the package's 14 MB `min/vs`, leaving behind 8.0 MB of
+web workers this app does not run and 69 languages that are not YAML. In the packaged app on
+arm64: `app.asar` 3.20 → 7.06 MiB, the dmg 114.67 → 115.71 MiB. The package itself stays a
+devDependency and `scripts/check-artifact.mjs` fails the build if its 94 MB ever enters the
+archive.
+
 ## The flag table
 
 The gate reads argv the way kubectl does, from a table generated from the binary's own `--help`.

@@ -77,7 +77,9 @@ menu.
 
 ## What to download
 
-Every artifact is about 100–130 MB, which is Electron. The app's own code is 3 MiB of that.
+Every artifact is about 100–130 MB, which is Electron. The app's own code and the editor it
+embeds are 7 MiB of that — 3 MiB of kubectlman and 3.9 MB of Monaco, which adds about one
+megabyte to what you download, because minified JavaScript compresses well.
 
 | platform | file | notes |
 |---|---|---|
