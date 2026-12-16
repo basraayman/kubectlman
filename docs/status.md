@@ -144,8 +144,17 @@ assumption the whole transport rests on, so treat it as unsettled.
 
 ## How it is installed and run
 
-**There is no installer and nothing is signed.** That is the next piece of work: packaging,
-notarization, and Windows signing, which needs FIPS-140-2-L2 hardware keys.
+**There are installers now, and nothing is signed.** `npm run package` builds them, and a
+workflow builds all three platforms on a tag. Signing and notarization are still open, and Windows
+signing needs FIPS-140-2-L2 hardware keys. What that costs a user is in
+[packaging.md](packaging.md).
+
+**Only the macOS build has ever been built or launched.** The arm64 and x64 DMGs were produced on
+this machine, the arm64 app was installed to `/Applications` and opened, and it ran
+`kubectl get pods -n kube-system -o wide` against docker-desktop, exit 0 in 44 ms, with the receipt
+showing the spliced argv, the provenance and three wire calls. The Windows and Linux artifacts have
+never been built, by anyone, anywhere: the workflow that would build them has not run. No release
+has been published yet.
 
 What exists now is a build. `npm run build` emits `packages/engine/dist/`, and `node dist/main.js`
 runs the service on plain Node with no flags — the experimental-flags path (`npm start`) is the

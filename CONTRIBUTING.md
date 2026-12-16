@@ -6,7 +6,7 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 
 ```
 npm install
-npm test          # 714 tests, engine and CLI
+npm test          # 866 tests, engine, CLI and app
 npm run typecheck
 npm start         # prints a loopback URL with a launch token
 ```
