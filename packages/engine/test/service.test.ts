@@ -1310,7 +1310,8 @@ describe('the manifest editor, against the real page source', () => {
   it('says why a completion list is empty rather than letting Monaco say nothing', async () => {
     const js = await read('app.js');
     expect(js).toContain("if (c.items.length === 0 && c.status !== 'cluster')");
-    expect(js).toContain("banner($('schemaNote'), '', 'no suggestions here', c.reason)");
+    expect(js).toContain("banner($('completionNote'), '', 'no suggestions here', c.reason)");
+    expect(await read('index.html')).toContain('id="completionNote"');
   });
 
   it('sends the manifest with no target when there is none, so the tab works with no cluster', async () => {

@@ -963,9 +963,8 @@
     editor: null,
     /** The load promise, so two clicks on the tab do not fetch 3.9 MB twice. */
     loading: null,
-    /** The last answer from POST /v1/manifest, for the problems list. */
-    answer: null,
-    timer: 0,
+    /** Engine notes already shown, so a debounced check does not stack the same sentence. */
+    notes: new Set(),
   };
 
   const STARTER = [
@@ -1065,13 +1064,13 @@
     /*
       An empty list that means "there are none here" and an empty list that means "nobody asked
       the cluster" are different answers, and Monaco renders both as "No suggestions". So the
-      engine's own reason goes in the banner, where there is room to say which one this is. The
-      status is only ever `cluster` when the list came from a schema this cluster served.
+      engine's own reason is shown instead -- on its own line, not in the schema banner, which is
+      about the document and would otherwise flip back and forth as someone types.
     */
     if (c.items.length === 0 && c.status !== 'cluster') {
-      banner($('schemaNote'), '', 'no suggestions here', c.reason);
-    } else if (c.status === 'cluster') {
-      banner($('schemaNote'), '', c.reason, '');
+      banner($('completionNote'), '', 'no suggestions here', c.reason);
+    } else {
+      $('completionNote').hidden = true;
     }
     const start = model.getPositionAt(c.wordStart);
     const kinds = window.monaco.languages.CompletionItemKind;
@@ -1111,18 +1110,25 @@
     checkTimer = setTimeout(checkManifest, ms === undefined ? 250 : ms);
   }
 
+  /*
+    Two checks can be in flight at once -- a cold one that has to fetch 1.5 MB of schema takes
+    about 130 ms against a loopback cluster and a warm one takes 9 ms -- so the older answer can
+    land second and put stale markers on a document that has moved on. The sequence number is
+    what makes the newest answer the one that wins.
+  */
+  let checkSeq = 0;
   async function checkManifest() {
     if (!ed.editor) return;
+    const mine = ++checkSeq;
     const model = ed.editor.getModel();
-    const text = model.getValue();
-    const r = await api('POST', '/v1/manifest', manifestBody(text));
+    const r = await api('POST', '/v1/manifest', manifestBody(model.getValue()));
+    if (mine !== checkSeq) return;
     if (r.status !== 200) {
       const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
       banner($('schemaNote'), 'err', 'this manifest could not be checked', why);
       window.monaco.editor.setModelMarkers(model, 'kubectlman', []);
       return;
     }
-    ed.answer = r.body;
     setMarkers(model, r.body);
     renderSchemaNote(r.body);
     renderProblems(r.body);
@@ -1167,8 +1173,14 @@
         ? 'not checked against any schema'
         : checked.length + ' of ' + docs.length + ' documents checked against this cluster';
     const why = other.map((d) => (d.kind || 'a document') + ': ' + d.reason).join(' · ');
-    banner($('schemaNote'), other.length > 0 && checked.length === 0 ? '' : '', head, why);
-    for (const n of answer.notes || []) $('treeNotes').append(note('warn', 'schema', n));
+    banner($('schemaNote'), '', head, why);
+    // Each note ONCE. This runs on a debounced keystroke, so appending unconditionally would
+    // stack the same sentence about an unreadable schema document a hundred times in a minute.
+    for (const n of answer.notes || []) {
+      if (ed.notes.has(n)) continue;
+      ed.notes.add(n);
+      $('treeNotes').append(note('warn', 'schema', n));
+    }
   }
 
   function renderProblems(answer) {
