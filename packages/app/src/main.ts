@@ -233,6 +233,21 @@ function createWindow(): BrowserWindow {
       partition: 'kubectlman',
     },
   });
+  /*
+   * Nothing the page displays may ask the OS for anything.
+   *
+   * Chromium treats `http://127.0.0.1` as a SECURE CONTEXT — the localhost exception — so
+   * notifications, clipboard-read, geolocation, media capture, WebUSB, serial and HID are all
+   * askable from this origin, and the service's `default-src 'none'` CSP has nothing to say about
+   * permissions. The page asks for none of them; these three handlers make that a property of the
+   * window rather than a property of the page, which matters in a window whose whole job is
+   * rendering output from a cluster.
+   */
+  const { session } = win.webContents;
+  session.setPermissionRequestHandler((_contents, _permission, done) => done(false));
+  session.setPermissionCheckHandler(() => false);
+  session.setDevicePermissionHandler(() => false);
+
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { mainWindow = null; });
   return win;
