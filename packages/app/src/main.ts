@@ -25,12 +25,31 @@
  *    shipping a second runtime. That fuse is disabled; see scripts/apply-fuses.mjs.
  */
 
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, Menu, utilityProcess, type UtilityProcess } from 'electron';
 import {
   attach, dataDir, isServiceUrl, waitForService, windowUrl,
   type DiscoveryIo, type Launch,
 } from './discovery.js';
+
+/**
+ * The macOS app menu is built from `app.getName()`, so without this it reads "About Electron",
+ * "Hide Electron" and "Quit Electron" — which is what an unpackaged Electron app is called.
+ *
+ * The same name also picks Electron's own `userData` directory, and THAT is the part worth
+ * spelling out. On macOS, naming the app `kubectlman` makes `userData`
+ * `~/Library/Application Support/kubectlman` — which is the ENGINE's data directory, mode 0700,
+ * holding the launch token, the credential-plugin grants and the run history. Electron would then
+ * drop `Cache/`, `GPUCache/` and `Crashpad/` in beside them. (Windows and Linux would not collide:
+ * Electron uses `%APPDATA%` and `~/.config` where the engine uses `%LOCALAPPDATA%` and
+ * `$XDG_DATA_HOME`. One explicit path is better than three platform rules, two of which happen to
+ * be safe.)
+ *
+ * Both calls are before `whenReady`, which is the only time either can be set.
+ */
+app.setName('kubectlman');
+app.setPath('userData', path.join(app.getPath('appData'), 'kubectlman-app'));
 
 /** How long to wait for a service we just started. Slow first launches walk PATH for a kubectl. */
 const START_TIMEOUT_MS = 45_000;
