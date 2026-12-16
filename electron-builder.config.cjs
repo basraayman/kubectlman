@@ -267,6 +267,12 @@ module.exports = {
   },
 
   linux: {
+    /*
+      deb and rpm both refuse to build without one, and it ends up in package metadata that gets
+      indexed and scraped. A GitHub noreply address publishes nothing that the repository does not
+      already say out loud. Change it if you would rather be reachable at something else.
+    */
+    maintainer: 'Bas Raayman <basraayman@users.noreply.github.com>',
     category: 'Development',
     synopsis: 'A local workbench for kubectl',
     description:
