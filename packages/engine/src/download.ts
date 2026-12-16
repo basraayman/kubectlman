@@ -33,6 +33,29 @@ function assertTrustedUrl(url: string): void {
   }
 }
 
+/**
+ * What actually went wrong, out of a `fetch` rejection.
+ *
+ * Node's `fetch` rejects with a bare `TypeError: fetch failed` — or, mid-body, with the even less
+ * helpful `terminated` — and puts the real error in `cause`. Reported as-is, an install that could
+ * not resolve DNS, could not open a socket, or hit a TLS failure all read identically and tell the
+ * user nothing they can act on. This is the one place that digs the cause out, so every caller
+ * gets a message naming the actual failure.
+ *
+ * Measured: a CDN connect timeout surfaced as `TypeError: fetch failed` with
+ * `cause.code = 'UND_ERR_CONNECT_TIMEOUT'`, and the route reported the word "terminated".
+ */
+export function describeFetchFailure(e: unknown): string {
+  const err = e as { message?: unknown; cause?: { code?: unknown; message?: unknown } } | null;
+  const cause = err?.cause;
+  const code = typeof cause?.code === 'string' ? cause.code : undefined;
+  const detail = typeof cause?.message === 'string' && cause.message !== ''
+    ? cause.message
+    : typeof err?.message === 'string' ? err.message : 'unknown error';
+  // The code first: it is the part that distinguishes DNS from TLS from a refused connection.
+  return code === undefined ? detail : `${code}: ${detail}`;
+}
+
 export const defaultFetch: FetchLike = async (url, opts) => {
   const res = await fetch(url, { redirect: 'follow', ...(opts?.signal ? { signal: opts.signal } : {}) });
   return {
@@ -71,7 +94,15 @@ async function get(fetchLike: FetchLike, url: string, { maxBytes = MAX_SMALL_BYT
 }
 
 async function read(fetchLike: FetchLike, url: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
-  const res = await fetchLike(url, { signal });
+  let res: Awaited<ReturnType<FetchLike>>;
+  try {
+    res = await fetchLike(url, { signal });
+  } catch (e) {
+    // The HOST, not the whole URL: it is the part a user can check, and a release URL carries
+    // nothing secret either way. Wrapped here rather than in `defaultFetch` so that every
+    // implementation of `FetchLike` reports a reachability failure the same way.
+    throw new Error(`could not reach ${new URL(url).host}: ${describeFetchFailure(e)}`);
+  }
   if (!res.ok) {
     await res.cancel?.().catch(() => {});
     throw new Error(`download failed (${res.status}): ${url}`);
@@ -90,10 +121,19 @@ async function read(fetchLike: FetchLike, url: string, maxBytes: number, signal:
   }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of res.stream()) {
-    total += chunk.length;
-    if (total > maxBytes) throw tooBig(); // leaving the loop cancels the stream
-    chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+  try {
+    for await (const chunk of res.stream()) {
+      total += chunk.length;
+      if (total > maxBytes) throw tooBig(); // leaving the loop cancels the stream
+      chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+    }
+  } catch (e) {
+    // The size cap is this function's own refusal and already says what it means; anything else
+    // is the connection dying part-way, which `fetch` reports as the bare word `terminated`.
+    if (e instanceof Error && e.message.startsWith('download exceeds')) throw e;
+    throw new Error(
+      `download of ${url} failed after ${total} bytes: ${describeFetchFailure(e)}`,
+    );
   }
   return Buffer.concat(chunks);
 }

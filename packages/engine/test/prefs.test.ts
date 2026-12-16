@@ -1,0 +1,157 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  defaultPrefs, parseChoice, parsePrefs, PREFS_FILE, readPrefs, writePrefs,
+} from '../src/prefs.js';
+import { MAX_KEEP } from '../src/store.js';
+
+let dir: string;
+beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kcm-prefs-')); });
+afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+const file = () => path.join(dir, PREFS_FILE);
+const write = (text: string) => fs.writeFile(file(), text);
+
+describe('defaultPrefs', () => {
+  it('follows the system theme and keeps the store default', () => {
+    expect(defaultPrefs()).toEqual({ schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {} });
+  });
+});
+
+describe('parseChoice', () => {
+  it('accepts the three kinds', () => {
+    expect(parseChoice({ kind: 'latest' })).toEqual({ kind: 'latest' });
+    expect(parseChoice({ kind: 'version', version: 'v1.37.4' })).toEqual({ kind: 'version', version: 'v1.37.4' });
+    expect(parseChoice({ kind: 'path', path: '/usr/local/bin/kubectl' }))
+      .toEqual({ kind: 'path', path: '/usr/local/bin/kubectl' });
+  });
+
+  it('drops everything it cannot vouch for', () => {
+    for (const bad of [undefined, null, 42, 'latest', [], {}, { kind: 'other' },
+      { kind: 'version' }, { kind: 'version', version: 'v1.37' }, { kind: 'version', version: 'latest' },
+      { kind: 'version', version: 'v1.37.4-rc.1' }, { kind: 'version', version: '../../etc' },
+      { kind: 'path' }, { kind: 'path', path: 'kubectl' }, { kind: 'path', path: './kubectl' }]) {
+      expect(parseChoice(bad)).toBeUndefined();
+    }
+  });
+
+  it('keeps no extra field a caller sent', () => {
+    expect(parseChoice({ kind: 'latest', evil: 1 })).toEqual({ kind: 'latest' });
+    expect(parseChoice({ kind: 'version', version: 'v1.37.4', path: '/x' }))
+      .toEqual({ kind: 'version', version: 'v1.37.4' });
+  });
+
+  /**
+   * The exact Windows trap this repository has been bitten by twice: Node calls a drive-less
+   * rooted path absolute and Windows resolves it against the process's current drive, so it names
+   * a different file per drive. This value is handed to `execFile`, so it must name one file.
+   */
+  it('judges a path by namesOneFile, not by path.isAbsolute', () => {
+    const windowsRootedNoDrive = '\\Users\\me\\kubectl';
+    expect(path.win32.isAbsolute(windowsRootedNoDrive)).toBe(true);
+    // On Windows that must be refused; on POSIX a backslash name is not absolute at all. Either
+    // way it is not a choice this accepts.
+    expect(parseChoice({ kind: 'path', path: windowsRootedNoDrive })).toBeUndefined();
+  });
+
+  it.skipIf(process.platform !== 'win32')('accepts a drive-letter path on Windows', () => {
+    expect(parseChoice({ kind: 'path', path: 'C:\\tools\\kubectl.exe' }))
+      .toEqual({ kind: 'path', path: 'C:\\tools\\kubectl.exe' });
+  });
+});
+
+describe('parsePrefs', () => {
+  it('reads a whole document', () => {
+    expect(parsePrefs({
+      schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
+    })).toEqual({ schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } } });
+  });
+
+  it('falls back to the defaults for a non-document or an unknown schema', () => {
+    for (const bad of [undefined, null, 'x', [], 42, {}, { schema: 2, appearance: 'dark' }]) {
+      expect(parsePrefs(bad)).toEqual(defaultPrefs());
+    }
+  });
+
+  it('keeps the valid entries and drops only the bad one', () => {
+    const p = parsePrefs({
+      schema: 1,
+      kubectl: { a: { kind: 'latest' }, b: { kind: 'version', version: 'nonsense' }, c: { kind: 'path', path: '/bin/kubectl' } },
+    });
+    expect(Object.keys(p.kubectl).sort()).toEqual(['a', 'c']);
+  });
+
+  it('clamps keep into [1, MAX_KEEP] and ignores a non-number', () => {
+    expect(parsePrefs({ schema: 1, keep: 0 }).keep).toBe(1);
+    expect(parsePrefs({ schema: 1, keep: -5 }).keep).toBe(1);
+    expect(parsePrefs({ schema: 1, keep: 999_999 }).keep).toBe(MAX_KEEP);
+    expect(parsePrefs({ schema: 1, keep: 12.7 }).keep).toBe(12);
+    expect(parsePrefs({ schema: 1, keep: Number.NaN }).keep).toBe(MAX_KEEP);
+    expect(parsePrefs({ schema: 1, keep: '20' }).keep).toBe(MAX_KEEP);
+  });
+
+  it('ignores an appearance it does not offer', () => {
+    expect(parsePrefs({ schema: 1, appearance: 'solarized' }).appearance).toBe('system');
+    expect(parsePrefs({ schema: 1, appearance: 'light' }).appearance).toBe('light');
+  });
+
+  it('copies no unknown top-level field', () => {
+    const p = parsePrefs({ schema: 1, appearance: 'dark', telemetry: true, token: 'secret' }) as Record<string, unknown>;
+    expect(Object.keys(p).sort()).toEqual(['appearance', 'keep', 'kubectl', 'schema']);
+  });
+
+  it('refuses a target key that is empty, a prototype name, or carries a NUL', () => {
+    const p = parsePrefs({
+      schema: 1,
+      kubectl: { '': { kind: 'latest' }, __proto__: { kind: 'latest' }, 'a\0b': { kind: 'latest' }, ok: { kind: 'latest' } },
+    });
+    expect(Object.keys(p.kubectl)).toEqual(['ok']);
+    expect(Object.getPrototypeOf(p.kubectl)).toBe(Object.prototype);
+  });
+});
+
+describe('readPrefs and writePrefs', () => {
+  it('round-trips', async () => {
+    const p = { ...defaultPrefs(), appearance: 'light' as const, keep: 7, kubectl: { prod: { kind: 'latest' as const } } };
+    await writePrefs(dir, p);
+    expect(await readPrefs(dir)).toEqual(p);
+  });
+
+  it('answers the defaults when there is no file at all', async () => {
+    expect(await readPrefs(dir)).toEqual(defaultPrefs());
+    expect(await readPrefs(path.join(dir, 'does', 'not', 'exist'))).toEqual(defaultPrefs());
+  });
+
+  /** An unopenable workbench is a worse failure than a forgotten theme. */
+  it('answers the defaults rather than throwing for a corrupt or hostile file', async () => {
+    for (const text of ['', '{', 'null', '[]', '"a string"', '{"schema":1,"keep":', 'not json at all']) {
+      await write(text);
+      expect(await readPrefs(dir)).toEqual(defaultPrefs());
+    }
+  });
+
+  it('writes at 0600 and creates the directory at 0700', async () => {
+    if (process.platform === 'win32') return;
+    const nested = path.join(dir, 'fresh');
+    await writePrefs(nested, defaultPrefs());
+    expect((await fs.stat(path.join(nested, PREFS_FILE))).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(nested)).mode & 0o777).toBe(0o700);
+  });
+
+  it('leaves no temp file behind and keeps the previous file on a failed write', async () => {
+    await writePrefs(dir, { ...defaultPrefs(), keep: 5 });
+    // A value JSON.stringify refuses: the write throws before the rename.
+    await expect(writePrefs(dir, { ...defaultPrefs(), keep: 9n as unknown as number })).rejects.toThrow();
+    expect((await fs.readdir(dir)).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    expect((await readPrefs(dir)).keep).toBe(5);
+  });
+
+  it('does not re-serialise an unknown field a hand-edited file carries', async () => {
+    await write(JSON.stringify({ schema: 1, appearance: 'dark', telemetry: true }));
+    const read = await readPrefs(dir);
+    await writePrefs(dir, read);
+    expect(JSON.parse(await fs.readFile(file(), 'utf8'))).not.toHaveProperty('telemetry');
+  });
+});

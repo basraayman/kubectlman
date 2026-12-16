@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { installRecordPath, readInstallRecord } from '../src/binaries.js';
 import {
-  assertStillVerified, HISTORY_MINORS, hostPlatform, installRelease, listChannels, listReleases,
+  assertStillVerified, describeFetchFailure, HISTORY_MINORS, hostPlatform, installRelease, listChannels, listReleases,
   removeRelease, singleFlight, type FetchLike,
 } from '../src/download.js';
 import { sha256Hex, Sha256Verifier, type Verifier } from '../src/verify.js';
@@ -438,5 +438,58 @@ describe('singleFlight', () => {
     expect(await fs.readdir(path.join(dir, 'v1.34.0'))).toEqual(['kubectl', 'kubectl.install.json']);
     // No staging directory survived either call.
     expect((await fs.readdir(dir)).filter((f) => f.startsWith('.install-'))).toEqual([]);
+  });
+});
+
+/**
+ * Node's `fetch` rejects with a bare `TypeError: fetch failed` and hides the real error in
+ * `cause`; mid-body it rejects with the single word `terminated`. Both reached a user as a word
+ * they could do nothing with, which is what this is for.
+ */
+describe('download failures say what actually went wrong', () => {
+  it('names the cause code and message out of a fetch rejection', () => {
+    const e = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+    });
+    expect(describeFetchFailure(e)).toBe('UND_ERR_CONNECT_TIMEOUT: Connect Timeout Error');
+  });
+
+  it('falls back to the outer message when there is no cause', () => {
+    expect(describeFetchFailure(new Error('terminated'))).toBe('terminated');
+    expect(describeFetchFailure(undefined)).toBe('unknown error');
+    expect(describeFetchFailure({ cause: {} })).toBe('unknown error');
+  });
+
+  it('names the host when the connection could not be made at all', async () => {
+    const failing: FetchLike = async () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND' } });
+    };
+    await expect(listReleases(failing)).rejects.toThrow(/dl\.k8s\.io/);
+  });
+
+  it('says how far a body got when the connection dies part-way', async () => {
+    const dying: FetchLike = async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://dl.k8s.io/release/stable.txt',
+      bytes: async () => Buffer.alloc(0),
+      // eslint-disable-next-line require-yield
+      stream: async function* () {
+        yield new Uint8Array([1, 2, 3]);
+        throw new Error('terminated');
+      },
+    });
+    await expect(listReleases(dying)).rejects.toThrow(/failed after 3 bytes: terminated/);
+  });
+
+  it('still reports the size cap as the size cap, not as a connection failure', async () => {
+    const huge: FetchLike = async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://dl.k8s.io/release/stable.txt',
+      bytes: async () => Buffer.alloc(0),
+      stream: async function* () { yield new Uint8Array(1 << 16); },
+    });
+    await expect(listReleases(huge)).rejects.toThrow(/download exceeds 4096 bytes/);
   });
 });

@@ -172,7 +172,7 @@ describe('history routes', () => {
     app.inject({ method: 'GET', url, headers: { host: host(), authorization: `Bearer ${token}`, ...headers } });
   const run: RunDeps = {
     targets: () => [receipt().target],
-    binaryFor: () => receipt().binary,
+    binaryFor: () => ({ choice: { kind: 'latest' as const }, binary: receipt().binary, reason: 'test' }),
     resolvedPath: () => ({ path: [], source: 'login-shell' } as never),
     kubercPath: () => '/k',
     kubeconfigPaths: () => [],

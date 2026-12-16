@@ -15,7 +15,9 @@ import {
 } from './grants.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
 import { resolvePublicDir } from './paths.js';
+import { parsePrefs, type Prefs } from './prefs.js';
 import { provenanceOf, RefusedError, runCommand, type Receipt } from './run.js';
+import { checkSkew, type BinarySelection } from './skew.js';
 import { appendRun, DEFAULT_LIST, listRuns, readRun } from './store.js';
 
 /**
@@ -34,7 +36,7 @@ export interface RunDeps {
    * impossible would stay that way until a restart, which would make the install button look
    * broken at precisely the moment it had just worked.
    */
-  binaryFor(target: Target): Promise<Binary | undefined> | Binary | undefined;
+  binaryFor(target: Target): Promise<BinarySelection> | BinarySelection;
   resolvedPath(): Promise<ResolvedPath> | ResolvedPath;
   /**
    * The managed kuberc for THIS run, which is why it takes the target. The credential-plugin
@@ -83,6 +85,33 @@ export interface PluginDeps {
   revoke(command: string): Promise<boolean> | boolean;
 }
 
+/**
+ * Reading and replacing the stored preferences. A thin seam over `prefs.ts`, here rather than in
+ * `ViewDeps` because it writes, and because the directory it writes to is whoever started the
+ * service's business and not this module's.
+ */
+export interface PrefsDeps {
+  read(): Promise<Prefs> | Prefs;
+  write(prefs: Prefs): Promise<void> | void;
+}
+
+/** How long `POST /v1/targets/:id/skew` gives `kubectl version`. */
+const SKEW_TIMEOUT_MS = 15_000;
+
+/**
+ * The server's `gitVersion` out of `kubectl version -o json`, or `undefined` when there is none —
+ * which is what an unreachable cluster produces, since kubectl still prints the CLIENT version and
+ * exits non-zero. Validated as a string rather than trusted: this is parsed output.
+ */
+function serverGitVersion(stdout: string): string | undefined {
+  try {
+    const v = (JSON.parse(stdout) as { serverVersion?: { gitVersion?: unknown } }).serverVersion?.gitVersion;
+    return typeof v === 'string' && v !== '' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `discoverBinaries`' output, the PATH it was found on, and the one a run would use. */
 export type BinariesReport = {
   binaries: Binary[];
@@ -126,6 +155,8 @@ export interface ServiceOptions {
    * cannot reach the network at all, which is what every release up to 0.1.0 shipped.
    */
   binaries?: BinaryDeps;
+  /** Omit and the two preferences routes answer 503: nothing is stored and nothing is read. */
+  prefs?: PrefsDeps;
   /**
    * Where run history is kept (see `historyDir()`). Omit and nothing is recorded and the history
    * routes answer 503: there is deliberately no default, because any default would be a path
@@ -559,6 +590,111 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
   });
 
+  /* ------------------------------------------------------------------ preferences */
+
+  /** The stored preferences. Holds no credential; it is served to the page like the rest. */
+  app.get('/v1/prefs', async (_req, reply) => {
+    const prefs = opts.prefs;
+    if (prefs === undefined) return reply.code(503).send({ error: 'prefs-not-configured' });
+    return reply.code(200).send(await prefs.read());
+  });
+
+  /**
+   * Replace the preferences. A whole document, validated field by field by `parsePrefs` — so a
+   * client that sends an unknown field, a theme this app does not offer, a `keep` outside the
+   * store's range or a malformed per-target choice gets a document with those parts dropped
+   * rather than a 400, and the answer is **what was actually stored**. A client that cares can
+   * compare; one that does not cannot drift from the file.
+   *
+   * PUT rather than PATCH deliberately: a per-target choice can be REMOVED (back to `latest`),
+   * and a merge semantics would make deletion unexpressible without a sentinel.
+   */
+  app.put('/v1/prefs', async (req, reply) => {
+    const prefs = opts.prefs;
+    if (prefs === undefined) return reply.code(503).send({ error: 'prefs-not-configured' });
+    if (!isRecord(req.body)) {
+      return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    }
+    const stored = parsePrefs(req.body);
+    await prefs.write(stored);
+    return reply.code(200).send(stored);
+  });
+
+  /**
+   * Whether this target's kubectl is within kubectl's supported skew of its server.
+   *
+   * The server version is learned by **running `kubectl version -o json` through the ordinary run
+   * pipeline** — the gate, the capture proxy, the managed kuberc and redaction all apply, and
+   * `version` is already on the read allowlist. That is the design's own rule: kubectl is the only
+   * interface to a cluster, and this route does not get an exception from it.
+   *
+   * It **warns and offers; it never installs**. `verdict.fix` names a minor; acting on it is a
+   * separate, explicit POST to the install route.
+   *
+   *   200 a verdict, or `verdict: null` when the server version could not be read
+   *   503 there is no kubectl to ask with, or runs are not configured
+   *
+   * It takes no body. A client must therefore send **no** `Content-Type: application/json`, or
+   * send `{}`: Fastify refuses an empty body against that content type in its own parser, before
+   * any handler runs, and the 400 it produces mentions neither this route nor the real problem.
+   * The page's `api()` only sets the header when there is a body, so it is already correct.
+   */
+  app.post('/v1/targets/:id/skew', async (req, reply) => {
+    const deps = opts.run;
+    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+    const id = (req.params as { id: string }).id;
+    const target = (await deps.targets()).find((t) => t.id === id);
+    if (target === undefined) return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+
+    const selection = await deps.binaryFor(target);
+    if (selection.binary === undefined) {
+      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
+    }
+    const argv = ['version', '-o', 'json'];
+    let receipt: Receipt;
+    try {
+      receipt = await (deps.run ?? runCommand)({
+        argv,
+        target,
+        binary: selection.binary,
+        selection,
+        resolved: await deps.resolvedPath(),
+        kubercPath: await deps.kubercPath(target),
+        kubeconfigPaths: await deps.kubeconfigPaths(),
+        secret: token,
+        grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
+        timeoutMs: Math.min(SKEW_TIMEOUT_MS, deps.timeoutMs),
+        command: 'kubectl version -o json',
+        ...(deps.env !== undefined && { env: deps.env() }),
+      });
+    } catch (e) {
+      if (e instanceof RefusedError) return reply.code(403).send({ error: e.kind, reason: e.reason });
+      throw e;
+    }
+    /*
+     * `display.stdout` and not `stdout`: the retained copy has been through the document
+     * reducers, and what is parsed here must be the bytes kubectl wrote. This never leaves the
+     * engine -- only the two version strings and a verdict built from them do -- and `version -o
+     * json` carries no credential: it is the client's build info and the server's build info.
+     */
+    const server = serverGitVersion(receipt.display.stdout);
+    const verdict = server === undefined ? undefined : checkSkew(selection.binary.version, server);
+    return reply.code(200).send({
+      targetId: id,
+      client: selection.binary.version,
+      binary: selection.binary.path,
+      selection,
+      verdict: verdict ?? null,
+      ...(server === undefined && {
+        reason: receipt.exitCode === 0
+          ? 'kubectl answered, but its output carried no server version: the cluster may be unreachable'
+          : `kubectl exited ${String(receipt.exitCode)} without reaching the server`,
+      }),
+      exitCode: receipt.exitCode,
+      calls: receipt.calls.length,
+    });
+  });
+
   /**
    * Parse a command line into fields, or render fields into a command line — whichever the body
    * asks for, with the answer always describing the resulting TEXT. Pure: it reads no file, runs
@@ -662,13 +798,18 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     // Resolved here, after the target and before anything is executed. A machine with no kubectl
     // gets a reason it can act on, not a 500 -- and it stops being true the moment one is
     // installed, with no restart.
-    const binary = await deps.binaryFor(target);
-    if (binary === undefined) {
+    const selection = await deps.binaryFor(target);
+    if (selection.binary === undefined) {
+      // The reason is `resolveBinary`'s own sentence, which names the missing version or path.
+      // A generic "no kubectl" would be useless to a user who pinned one deliberately.
       return reply.code(503).send({
         error: 'no-kubectl',
-        reason: 'no kubectl is available for this target: install one, or put one on your PATH',
+        unmet: selection.unmet,
+        choice: selection.choice,
+        reason: selection.reason,
       });
     }
+    const binary = selection.binary;
     const run = deps.run ?? runCommand;
     let receipt: Receipt;
     try {
@@ -676,6 +817,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         argv,
         target,
         binary,
+        selection,
         resolved: await deps.resolvedPath(),
         kubercPath: await deps.kubercPath(target),
         kubeconfigPaths: await deps.kubeconfigPaths(),

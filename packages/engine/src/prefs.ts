@@ -1,0 +1,155 @@
+/**
+ * User preferences: appearance, how much history to keep, and which kubectl each target runs with.
+ *
+ * One file, `prefs.json`, beside the launch token in the per-user data directory, at mode 0600 —
+ * not because it holds a credential (it does not) but because it names filesystem paths, and the
+ * directory it sits in is already the one protected for that reason.
+ *
+ * ## Why the per-target choice lives here and not on the target
+ *
+ * A `Target` is derived from kubeconfig and is re-read on every request, because kubeconfig
+ * changes under the app whenever `aws eks update-kubeconfig`, `gcloud`, `tsh` or `kubelogin` runs.
+ * A choice written onto a target would therefore not survive the next one of those. Keyed by
+ * `Target.id` — the context name — it survives both that and a restart, which is the requirement.
+ *
+ * ## Reading is tolerant; writing is strict
+ *
+ * `readPrefs` never throws and never refuses to start the app: a missing, truncated, hand-edited
+ * or future-schema file yields the defaults, because preferences are not a security boundary and
+ * an unopenable workbench is a worse failure than a forgotten theme. `parsePrefs` keeps whatever
+ * it can validate field by field and drops the rest, so one bad entry does not discard the others.
+ */
+
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { namesOneFile } from './paths.js';
+import { MAX_KEEP } from './store.js';
+
+export type Appearance = 'light' | 'dark' | 'system';
+
+/**
+ * Which kubectl a target runs with.
+ *
+ * `latest` is a **resolution rule, not an install trigger**, and that is what reconciles the two
+ * decisions that would otherwise collide: new targets default to the latest release, and
+ * installing is an explicit, network-touching act. A target on `latest` uses the newest binary
+ * this app has installed; with none installed it falls back to whatever kubectl is present and
+ * says so. Nothing downloads without being asked.
+ *
+ * `version` and `path` are pins, and a pin **never moves on its own** — not to a newer release,
+ * and not to a different binary when the pinned one is missing. Falling back quietly is the one
+ * behaviour "a version the user has set stays set, no silent changes ever" rules out.
+ */
+export type BinaryChoice =
+  | { kind: 'latest' }
+  | { kind: 'version'; version: string }
+  | { kind: 'path'; path: string };
+
+export type Prefs = {
+  /** Bumped if the shape changes; an unknown schema reads as "no preferences yet". */
+  schema: 1;
+  appearance: Appearance;
+  /** Runs kept on disk, within `[1, MAX_KEEP]`. */
+  keep: number;
+  /** Per-target choice, keyed by `Target.id`. A target with no entry is on `latest`. */
+  kubectl: Record<string, BinaryChoice>;
+};
+
+export const PREFS_FILE = 'prefs.json';
+
+/** What a fresh install behaves as, and what an unreadable file falls back to. */
+export function defaultPrefs(): Prefs {
+  return { schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {} };
+}
+
+const APPEARANCES: ReadonlySet<string> = new Set<Appearance>(['light', 'dark', 'system']);
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** `vMAJOR.MINOR.PATCH`: the same allowlist `installRelease` and `removeRelease` use. */
+const RELEASE = /^v\d+\.\d+\.\d+$/;
+
+/**
+ * Validate one choice arriving from a client or from the file. Returns `undefined` for anything
+ * it cannot vouch for, which the callers treat as "no entry" rather than as an error — one
+ * unusable entry must not discard a user's other choices.
+ *
+ * A `version` is checked against the release allowlist here as well as at the install route,
+ * because this value ends up selecting a cache directory.
+ *
+ * A `path` must satisfy `namesOneFile`, **not** `path.isAbsolute`. This value is handed to
+ * `execFile` as the binary to run, so it has to name the same file wherever it is read from, and
+ * Node calls `\Users\me\kubectl` absolute while Windows resolves it against the process's
+ * current drive. Two bugs in this repository came from exactly that difference; both now ask this
+ * one predicate. A relative path is refused for the related reason: it would resolve against
+ * whatever directory the service happens to be in, which is nobody's project.
+ */
+export function parseChoice(raw: unknown): BinaryChoice | undefined {
+  if (!isRecord(raw)) return undefined;
+  if (raw.kind === 'latest') return { kind: 'latest' };
+  if (raw.kind === 'version') {
+    return typeof raw.version === 'string' && RELEASE.test(raw.version)
+      ? { kind: 'version', version: raw.version }
+      : undefined;
+  }
+  if (raw.kind === 'path') {
+    return typeof raw.path === 'string' && namesOneFile(raw.path)
+      ? { kind: 'path', path: raw.path }
+      : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Validate a whole preferences document, field by field. Nothing is spread: an unknown key in the
+ * file or in a request body is simply not copied, so a future version's field cannot be smuggled
+ * through this one.
+ */
+export function parsePrefs(raw: unknown): Prefs {
+  const out = defaultPrefs();
+  if (!isRecord(raw) || raw.schema !== 1) return out;
+  if (typeof raw.appearance === 'string' && APPEARANCES.has(raw.appearance)) {
+    out.appearance = raw.appearance as Appearance;
+  }
+  if (typeof raw.keep === 'number' && Number.isFinite(raw.keep)) {
+    out.keep = Math.min(Math.max(Math.trunc(raw.keep), 1), MAX_KEEP);
+  }
+  if (isRecord(raw.kubectl)) {
+    for (const [id, value] of Object.entries(raw.kubectl)) {
+      // A key that could name a path is refused outright: ids are kubeconfig context names and
+      // nothing downstream should have to re-check one.
+      if (id === '' || id === '__proto__' || id.includes('\0')) continue;
+      const choice = parseChoice(value);
+      if (choice !== undefined) out.kubectl[id] = choice;
+    }
+  }
+  return out;
+}
+
+/** The preferences on disk, or the defaults. Never throws: see the module comment. */
+export async function readPrefs(dir: string): Promise<Prefs> {
+  try {
+    return parsePrefs(JSON.parse(await fs.readFile(path.join(dir, PREFS_FILE), 'utf8')));
+  } catch {
+    return defaultPrefs();
+  }
+}
+
+/**
+ * Replace the preferences. Written through a temp file in the same directory and renamed, so a
+ * crash mid-write leaves the previous file rather than a truncated one — the same shape run
+ * history uses, for the same reason.
+ */
+export async function writePrefs(dir: string, prefs: Prefs): Promise<void> {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, PREFS_FILE);
+  const tmp = `${file}.${randomBytes(3).toString('hex')}.tmp`;
+  try {
+    await fs.writeFile(tmp, `${JSON.stringify(prefs, null, 2)}\n`, { mode: 0o600 });
+    await fs.rename(tmp, file);
+  } catch (e) {
+    await fs.rm(tmp, { force: true }).catch(() => undefined);
+    throw e;
+  }
+}

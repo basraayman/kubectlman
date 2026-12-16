@@ -22,8 +22,12 @@ import {
   allowedCommandsFor, grantPlugin, pluginReport, readPluginGrants, revokePlugin,
 } from './grants.js';
 import { readTargets, type Target } from './kubeconfig.js';
+import { defaultPrefs, readPrefs, writePrefs, type BinaryChoice } from './prefs.js';
+import { resolveBinary, type BinarySelection } from './skew.js';
 import { dataDir, defaultPortPath, defaultTokenPath, historyDir } from './paths.js';
-import { start, type BinariesReport, type BinaryDeps, type ViewDeps } from './service.js';
+import {
+  start, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
+} from './service.js';
 import { Sha256Verifier } from './verify.js';
 
 /** kubectl's own precedence: `KUBECONFIG` when it is set, otherwise `~/.kube/config`. */
@@ -92,6 +96,28 @@ async function main(): Promise<void> {
     revoke: (command: string) => revokePlugin(dir, command),
   };
 
+  /**
+   * Preferences, re-read per request rather than captured at launch, for the same reason the
+   * grants and the kubeconfig are: a choice that needed a restart to take effect would be a
+   * choice the user could not trust they had made.
+   */
+  const prefs: PrefsDeps = {
+    read: () => readPrefs(dir),
+    write: (p) => writePrefs(dir, p),
+  };
+
+  /**
+   * Which kubectl this target runs with, and why. The choice comes from preferences, the
+   * candidates from the cached discovery, and `resolveBinary` puts them together -- including the
+   * refusal to substitute anything for a pin the user set. The sentence it returns is what the
+   * receipt shows and what a 503 says.
+   */
+  const binaryFor = async (target: Target): Promise<BinarySelection> => {
+    const { kubectl } = await readPrefs(dir);
+    const choice: BinaryChoice = kubectl[target.id] ?? { kind: 'latest' };
+    return resolveBinary(choice, binaries);
+  };
+
   const view: ViewDeps = {
     // Re-read per request, so the tree answers a kubeconfig that changed under it.
     targets: () => readTargets(files),
@@ -136,6 +162,7 @@ async function main(): Promise<void> {
     view,
     plugins,
     binaries: binaryDeps,
+    prefs,
     historyDir: historyDir(),
     /*
      * Always configured, even with no kubectl on the machine. `binaryFor` answers `undefined`
@@ -146,7 +173,7 @@ async function main(): Promise<void> {
     run: {
       // The same call the page lists, so the target a user picks is the target a run resolves.
       targets: async () => (await view.targets()).targets,
-      binaryFor: () => selected,
+      binaryFor,
       resolvedPath: () => resolved,
       kubercPath: kubercFor,
       kubeconfigPaths: () => files,

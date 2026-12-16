@@ -11,8 +11,12 @@ import { approvalToken, checkApproval } from '../src/gate.js';
 import { pluginReport } from '../src/grants.js';
 import { readTargets } from '../src/kubeconfig.js';
 import { resolvePublicDir } from '../src/paths.js';
+import { defaultPrefs, type Prefs } from '../src/prefs.js';
+import { MAX_KEEP } from '../src/store.js';
 import { provenanceOf } from '../src/run.js';
-import { createService, type BinariesReport, type BinaryDeps, type ViewDeps } from '../src/service.js';
+import {
+  createService, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
+} from '../src/service.js';
 
 const fixture = (name: string) =>
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
@@ -42,7 +46,7 @@ let token: string;
 const host = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
 const origin = () => `http://${host()}`;
 
-const serve = async (opts: { view?: ViewDeps; binaries?: BinaryDeps } = { view }) => {
+const serve = async (opts: { view?: ViewDeps; binaries?: BinaryDeps; prefs?: PrefsDeps } = { view }) => {
   const tokenPath = path.join(tmp, 'token');
   token = await issueToken(tokenPath);
   app = createService({ tokenPath, bindHost: '127.0.0.1', ...opts });
@@ -55,6 +59,14 @@ const get = (url: string, headers: Record<string, string> = {}) =>
 const post = (url: string, payload: unknown, headers: Record<string, string> = {}) =>
   app.inject({
     method: 'POST',
+    url,
+    headers: { host: host(), authorization: `Bearer ${token}`, ...headers },
+    payload: payload as object,
+  });
+
+const put = (url: string, payload: unknown, headers: Record<string, string> = {}) =>
+  app.inject({
+    method: 'PUT',
     url,
     headers: { host: host(), authorization: `Bearer ${token}`, ...headers },
     payload: payload as object,
@@ -719,5 +731,76 @@ describe('POST /v1/binaries/remove', () => {
     const r = await post('/v1/binaries/remove', { version: 'v1.36.8' });
     expect(r.statusCode).toBe(409);
     expect(r.json().reason).toMatch(/not a directory/);
+  });
+});
+
+/* ------------------------------------------------------------------ preferences */
+
+describe('the preferences routes', () => {
+  const store = (initial = defaultPrefs()) => {
+    let held = initial;
+    return { read: () => held, write: (p: Prefs) => { held = p; }, get held() { return held; } };
+  };
+
+  it('answer 503 when the service was started without them', async () => {
+    await serve({ view });
+    expect((await get('/v1/prefs')).statusCode).toBe(503);
+    expect((await put('/v1/prefs', defaultPrefs())).statusCode).toBe(503);
+  });
+
+  it('answer 401 without the bearer', async () => {
+    await serve({ view, prefs: store() });
+    expect((await app.inject({ method: 'GET', url: '/v1/prefs', headers: { host: host() } })).statusCode).toBe(401);
+  });
+
+  it('serve the stored document', async () => {
+    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } } });
+    await serve({ view, prefs: s });
+    expect((await get('/v1/prefs')).json()).toEqual(s.held);
+  });
+
+  it('store a replacement and answer with exactly what was stored', async () => {
+    const s = store();
+    await serve({ view, prefs: s });
+    const sent = { schema: 1, appearance: 'light', keep: 10, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } } };
+    const r = await put('/v1/prefs', sent);
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual(sent);
+    expect(s.held).toEqual(sent);
+  });
+
+  /** The answer is what was stored, so a client cannot end up believing something the file denies. */
+  it('drop what they cannot validate and answer with the result rather than a 400', async () => {
+    const s = store();
+    await serve({ view, prefs: s });
+    const r = await put('/v1/prefs', {
+      schema: 1,
+      appearance: 'solarized',
+      keep: 10_000_000,
+      telemetry: true,
+      kubectl: { good: { kind: 'latest' }, bad: { kind: 'version', version: 'nightly' } },
+    });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().appearance).toBe('system');
+    expect(r.json().keep).toBe(MAX_KEEP);
+    expect(r.json()).not.toHaveProperty('telemetry');
+    expect(Object.keys(r.json().kubectl)).toEqual(['good']);
+    expect(s.held).toEqual(r.json());
+  });
+
+  it('refuse a body that is not an object', async () => {
+    const s = store();
+    await serve({ view, prefs: s });
+    for (const body of [[], 42, null]) {
+      expect((await put('/v1/prefs', body)).statusCode).toBe(400);
+    }
+    expect(s.held).toEqual(defaultPrefs());
+  });
+
+  it('allow a per-target choice to be removed, which PATCH semantics could not express', async () => {
+    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } } });
+    await serve({ view, prefs: s });
+    await put('/v1/prefs', { ...s.held, kubectl: { prod: { kind: 'latest' } } });
+    expect(Object.keys(s.held.kubectl)).toEqual(['prod']);
   });
 });

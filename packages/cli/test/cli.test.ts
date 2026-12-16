@@ -50,7 +50,7 @@ async function serve(run: (req: any) => Promise<Receipt>) {
   app = createService({
     tokenPath, bindHost: '127.0.0.1',
     run: {
-      targets: () => [target], binaryFor: () => receipt().binary, resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
+      targets: () => [target], binaryFor: () => ({ choice: { kind: 'latest' as const }, binary: receipt().binary, reason: 'test' }), resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
       kubercPath: () => '/k', kubeconfigPaths: () => [], timeoutMs: 1000, run: run as any,
     },
   });
