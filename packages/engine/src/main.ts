@@ -15,7 +15,8 @@ import { issueToken } from './auth.js';
 import {
   discoverBinaries, managedKuberc, pickBinary, resolvePath, type ResolvedPath,
 } from './binaries.js';
-import { readTargets } from './kubeconfig.js';
+import { allowedCommandsFor, readPluginGrants } from './grants.js';
+import { readTargets, type Target } from './kubeconfig.js';
 import { dataDir, defaultPortPath, defaultTokenPath, historyDir } from './paths.js';
 import { start, type BinariesReport, type ViewDeps } from './service.js';
 
@@ -39,9 +40,26 @@ async function main(): Promise<void> {
   const binaries = await discoverBinaries(resolved, cacheDir);
   const selected = pickBinary(binaries);
   const files = kubeconfigPaths();
-  // DenyAll. No credential plugin runs until the user grants one, so a context whose user has an
-  // `exec` helper fails with kubectl's own error instead of quietly running a third-party binary.
-  const kubercPath = await managedKuberc(dir, []);
+
+  /**
+   * The managed kuberc for one run: the credential plugin THIS target needs, and only if the user
+   * has granted it. Everything else gets `DenyAll`, which is still what a fresh install produces
+   * for every target, because `credential-plugins.json` does not exist yet.
+   *
+   * Written per run rather than once at launch, which is the least-privilege half of the design:
+   * a run against docker-desktop carries an empty allowlist even when `aws` is granted for an EKS
+   * context, so a granted-but-unneeded plugin is not live for commands that never needed it.
+   *
+   * Both the targets and the grants are re-read here rather than captured at launch. The grant
+   * store is edited by `POST /v1/plugins/grant` while the service is running, and the kubeconfig
+   * is already re-read per request for the same reason; a grant that needed a restart to take
+   * effect would be a grant the user could not trust they had made.
+   */
+  const kubercFor = async (target: Target): Promise<string> => {
+    const { credentialPlugins } = await readTargets(files);
+    const { granted } = await readPluginGrants(dir);
+    return managedKuberc(dir, allowedCommandsFor(target.context, credentialPlugins, granted, resolved.path));
+  };
 
   const report: BinariesReport = {
     binaries,
@@ -68,7 +86,7 @@ async function main(): Promise<void> {
         targets: async () => (await view.targets()).targets,
         binaryFor: () => selected,
         resolvedPath: () => resolved,
-        kubercPath: () => kubercPath,
+        kubercPath: kubercFor,
         kubeconfigPaths: () => files,
         timeoutMs: TIMEOUT_MS,
       },

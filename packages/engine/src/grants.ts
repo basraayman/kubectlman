@@ -231,6 +231,105 @@ export async function grantPlugin(
   await write(dir, entries);
 }
 
+/* -------------------------------------------------------------- needed versus granted */
+
+/** One credential plugin the current kubeconfig needs, and where it stands. */
+export type PluginStatus = {
+  /** Verbatim from the kubeconfig, so the user recognises their own file. */
+  command: string;
+  /** The absolute path a grant names. Absent when the command could not be resolved. */
+  resolved?: string;
+  /** Why it could not be resolved. A command nobody can resolve can never be granted. */
+  unresolved?: UnresolvedPlugin;
+  granted: boolean;
+  /** Every context that needs it, in kubeconfig order. */
+  contexts: string[];
+  /** The helper may prompt (`interactiveMode: Always`); it cannot, run under the proxy. */
+  interactive: boolean;
+};
+
+export type PluginReport = {
+  plugins: PluginStatus[];
+  /**
+   * Granted commands no context currently needs. Still in force, so they are listed rather than
+   * hidden: a grant the user cannot see is a grant they cannot revoke.
+   */
+  unusedGrants: string[];
+};
+
+/**
+ * Join what the kubeconfig needs with what the user has granted. Grouped by the command as
+ * written, because that is what the user reads in their own file; two contexts naming the same
+ * bare `aws` are one decision, not two.
+ */
+export function pluginReport(
+  needs: readonly { context: string; command: string; interactive: boolean }[],
+  granted: readonly string[],
+  pathEntries: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+  exists?: (p: string) => boolean,
+): PluginReport {
+  const grantSet = new Set(granted);
+  const used = new Set<string>();
+  const byCommand = new Map<string, PluginStatus>();
+  for (const need of needs) {
+    let status = byCommand.get(need.command);
+    if (status === undefined) {
+      const r = resolvePluginCommand(need.command, pathEntries, platform, exists);
+      const isGranted = 'command' in r && grantSet.has(r.command);
+      if (isGranted) used.add((r as { command: string }).command);
+      status = {
+        command: need.command,
+        ...('command' in r ? { resolved: r.command } : { unresolved: r.unresolved }),
+        granted: isGranted,
+        contexts: [],
+        interactive: false,
+      };
+      byCommand.set(need.command, status);
+    }
+    status.contexts.push(need.context);
+    // One warning for the group if ANY context asks for an interactive helper.
+    if (need.interactive) status.interactive = true;
+  }
+  return {
+    plugins: [...byCommand.values()],
+    unusedGrants: granted.filter((g) => !used.has(g)),
+  };
+}
+
+/**
+ * The allowlist for ONE run: the plugin that run's target needs, and only if it is granted.
+ *
+ * This is the whole of the least-privilege claim, so it is worth being exact about. A run against
+ * docker-desktop gets `DenyAll` even when `aws` is granted, because the kuberc it is handed names
+ * nothing. Returning every granted command instead would mean each run carries the union of the
+ * user's decisions, and a grant made for one cluster would be live for all of them.
+ *
+ * Empty means `DenyAll`, which is also what a context with no `exec` user, an ungranted plugin, or
+ * a command that resolves somewhere other than the grant all produce. Fail-closed in every
+ * direction: the only way to a non-empty list is a needed command that resolves to a granted path.
+ */
+export function allowedCommandsFor(
+  context: string,
+  needs: readonly { context: string; command: string }[],
+  granted: readonly string[],
+  pathEntries: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+  exists?: (p: string) => boolean,
+): string[] {
+  const out = new Set<string>();
+  for (const need of needs) {
+    if (need.context !== context) continue;
+    const r = resolvePluginCommand(need.command, pathEntries, platform, exists);
+    // Checked again rather than trusted: this is the last point before the path is written into a
+    // file kubectl reads, and a non-normalised entry there stops every command the app runs.
+    if ('command' in r && granted.includes(r.command) && isGrantableCommand(r.command, platform)) {
+      out.add(r.command);
+    }
+  }
+  return [...out].sort();
+}
+
 /** Revoke one grant. `false` means there was nothing to revoke, which is not an error. */
 export async function revokePlugin(dir: string, command: string): Promise<boolean> {
   const entries = await readFile(dir);

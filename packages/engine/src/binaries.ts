@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -253,22 +254,43 @@ export async function resolvePath(
 }
 
 /**
- * Write the kuberc that governs credential plugins. With nothing allowed the
- * policy is DenyAll: kubectl rejects `Allowlist` with no list as a startup
- * error, so that combination is never written. Allowlist items match on
- * `command` only; callers pass absolute resolved paths.
+ * Write the kuberc that governs credential plugins. With nothing allowed the policy is DenyAll:
+ * kubectl rejects `Allowlist` with no list as a startup error, so that combination is never
+ * written. Allowlist items match on `command` only — measured, not assumed: an entry carrying
+ * deliberately wrong `args` still ran the plugin, so `args` and `env` here would be decoration.
+ * Callers pass absolute, normalised paths; see `isGrantableCommand` for why that matters.
+ *
+ * ## Why the file name is derived from the contents
+ *
+ * This is written PER RUN, with only the plugin that run's target needs. Two runs in flight at
+ * once therefore hold different policies, and with one fixed filename they would overwrite each
+ * other between the write and the exec — a run could execute holding an allowlist it never asked
+ * for. Naming the file after its contents removes the race rather than locking around it: the
+ * same policy is always the same file, so a concurrent write is idempotent, and a different policy
+ * is a different file, so nothing is clobbered. The set of files is bounded by the number of
+ * distinct allowlists the user's grants can produce.
+ *
+ * DenyAll keeps the plain `kuberc` name: it is nearly every run, and it is the name the rest of
+ * the code and the documentation already use.
  */
 export async function managedKuberc(dir: string, allowedCommands: string[]): Promise<string> {
+  const sorted = [...new Set(allowedCommands)].sort();
   const doc: Record<string, unknown> = {
     apiVersion: 'kubectl.config.k8s.io/v1beta1',
     kind: 'Preference',
-    credentialPluginPolicy: allowedCommands.length === 0 ? 'DenyAll' : 'Allowlist',
+    credentialPluginPolicy: sorted.length === 0 ? 'DenyAll' : 'Allowlist',
   };
-  if (allowedCommands.length > 0) {
-    doc.credentialPluginAllowlist = allowedCommands.map((command) => ({ command }));
+  if (sorted.length > 0) {
+    doc.credentialPluginAllowlist = sorted.map((command) => ({ command }));
   }
   await fs.mkdir(dir, { recursive: true });
-  const file = path.join(dir, 'kuberc');
+  const name = sorted.length === 0
+    ? 'kuberc'
+    // Length-prefixed, so ['a','bc'] and ['ab','c'] cannot hash alike.
+    : `kuberc-${createHash('sha256')
+      .update(sorted.map((c) => `${Buffer.byteLength(c, 'utf8')}:${c}`).join('\n'))
+      .digest('hex').slice(0, 16)}`;
+  const file = path.join(dir, name);
   await fs.writeFile(file, stringify(doc), { mode: 0o600 });
   return file;
 }

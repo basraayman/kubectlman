@@ -23,7 +23,13 @@ export interface RunDeps {
   targets(): Promise<Target[]> | Target[];
   binaryFor(target: Target): Promise<Binary> | Binary;
   resolvedPath(): Promise<ResolvedPath> | ResolvedPath;
-  kubercPath(): Promise<string> | string;
+  /**
+   * The managed kuberc for THIS run, which is why it takes the target. The credential-plugin
+   * allowlist it carries names only the plugin this target needs, and only if it is granted — a
+   * run against docker-desktop gets DenyAll even when `aws` is granted for an EKS context. A
+   * kuberc written once at launch would instead hand every run the union of the user's decisions.
+   */
+  kubercPath(target: Target): Promise<string> | string;
   /** The user's kubeconfig file(s). Read by the proxy's layer A, never by the command's child. */
   kubeconfigPaths(): Promise<readonly string[]> | readonly string[];
   grants?(): Promise<Grants> | Grants;
@@ -446,7 +452,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         target,
         binary: await deps.binaryFor(target),
         resolved: await deps.resolvedPath(),
-        kubercPath: await deps.kubercPath(),
+        kubercPath: await deps.kubercPath(target),
         kubeconfigPaths: await deps.kubeconfigPaths(),
         // The approval is an HMAC keyed by the launch token, which is also the bearer: the
         // holder of the token file computes it, so no endpoint hands one out.

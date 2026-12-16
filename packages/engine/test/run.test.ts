@@ -989,3 +989,57 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(res.json().argv).toContain('--request-timeout=2s');
   });
 });
+
+describe.skipIf(process.platform === 'win32')('the kuberc one run is given', () => {
+  // The least-privilege half of the credential-plugin design: the allowlist a run carries names
+  // the plugin THAT target needs, so a run against a cluster needing none carries DenyAll even
+  // when another target's plugin is granted. The route has to pass the target for that to be
+  // possible at all, which is what this pins.
+  let app: FastifyInstance;
+
+  afterEach(async () => { await app?.close(); });
+
+  it('asks for a kuberc per run, naming the target that run resolved', async () => {
+    const binary = await fakeKubectl({ stdout: 'ok\n' });
+    const tokenPath = path.join(dir, 'token2');
+    const token = await issueToken(tokenPath);
+    const asked: string[] = [];
+    const other = { ...target, id: 'other', context: 'other-ctx' };
+    const kubercs: Record<string, string> = {};
+    for (const ctx of [target.context, other.context]) {
+      const f = path.join(dir, `kuberc-${ctx}`);
+      await fs.writeFile(f, 'apiVersion: kubectl.config.k8s.io/v1beta1\nkind: Preference\ncredentialPluginPolicy: DenyAll\n');
+      kubercs[ctx] = f;
+    }
+    app = createService({
+      tokenPath,
+      bindHost: '127.0.0.1',
+      run: {
+        targets: () => [target, other],
+        binaryFor: () => binary,
+        resolvedPath: () => resolved,
+        kubercPath: (t) => { asked.push(t.context); return kubercs[t.context]!; },
+        kubeconfigPaths: () => [userKubeconfig],
+        env: () => ({ HOME: os.homedir(), PATH: resolved.path.join(path.delimiter) }),
+        timeoutMs: 5000,
+      },
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const host = `127.0.0.1:${(app.server.address() as net.AddressInfo).port}`;
+    const post = (targetId: string) => app.inject({
+      method: 'POST', url: '/v1/run',
+      headers: { host, authorization: `Bearer ${token}` },
+      payload: { text: 'kubectl get pods', targetId },
+    });
+
+    const a = await post(target.id);
+    expect(a.statusCode).toBe(200);
+    expect(flagRegion((a.json() as Receipt).argv)).toContain(`--kuberc=${kubercs[target.context]}`);
+    const b = await post('other');
+    expect(b.statusCode).toBe(200);
+    expect(flagRegion((b.json() as Receipt).argv)).toContain(`--kuberc=${kubercs[other.context]}`);
+
+    // Asked once per run, with that run's own target: not once at launch for all of them.
+    expect(asked).toEqual([target.context, other.context]);
+  });
+});

@@ -3,8 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  grantPlugin, isGrantableCommand, pluginGrantsPath, readPluginGrants, resolvePluginCommand,
-  revokePlugin,
+  allowedCommandsFor, grantPlugin, isGrantableCommand, pluginGrantsPath, pluginReport,
+  readPluginGrants, resolvePluginCommand, revokePlugin,
 } from '../src/grants.js';
 
 describe('isGrantableCommand', () => {
@@ -191,5 +191,84 @@ describe('the grant store', () => {
     await grantPlugin(dir, '/opt/homebrew/bin/aws');
     expect((await readPluginGrants(dir)).granted)
       .toEqual(['/opt/homebrew/bin/aws', '/usr/local/bin/kubelogin']);
+  });
+});
+
+describe('pluginReport: what is needed, what is granted, and what granting would mean', () => {
+  const needs = [
+    { context: 'eks-prod', command: 'aws', interactive: false },
+    { context: 'eks-staging', command: 'aws', interactive: false },
+    { context: 'gke', command: '/opt/homebrew/bin/gke-gcloud-auth-plugin', interactive: true },
+    { context: 'broken', command: 'kubelogin', interactive: false },
+  ];
+  const onPath = (p: string) => p === '/opt/homebrew/bin/aws';
+  const report = (granted: string[]) =>
+    pluginReport(needs, granted, ['/opt/homebrew/bin', '/usr/bin'], 'darwin', onPath);
+
+  it('resolves each needed command to the absolute path a grant would name', () => {
+    expect(report([]).plugins).toEqual([
+      {
+        command: 'aws', resolved: '/opt/homebrew/bin/aws', granted: false,
+        contexts: ['eks-prod', 'eks-staging'], interactive: false,
+      },
+      {
+        command: '/opt/homebrew/bin/gke-gcloud-auth-plugin',
+        resolved: '/opt/homebrew/bin/gke-gcloud-auth-plugin',
+        granted: false, contexts: ['gke'], interactive: true,
+      },
+      { command: 'kubelogin', unresolved: 'not-on-path', granted: false, contexts: ['broken'], interactive: false },
+    ]);
+  });
+
+  it('marks a command granted only when the resolved path is the granted one', () => {
+    expect(report(['/opt/homebrew/bin/aws']).plugins.map((p) => [p.command, p.granted]))
+      .toEqual([['aws', true], ['/opt/homebrew/bin/gke-gcloud-auth-plugin', false], ['kubelogin', false]]);
+    // The same basename at a different path is NOT the granted binary; kubectl agrees.
+    expect(report(['/usr/bin/aws']).plugins[0]?.granted).toBe(false);
+  });
+
+  it('never calls an unresolvable command granted, whatever is in the store', () => {
+    expect(report(['/usr/bin/kubelogin', '/opt/homebrew/bin/kubelogin']).plugins[2])
+      .toMatchObject({ command: 'kubelogin', granted: false });
+  });
+
+  it('lists a grant that matches no context, so a stale grant is visible and revocable', () => {
+    expect(report(['/usr/local/bin/oidc-login']).unusedGrants).toEqual(['/usr/local/bin/oidc-login']);
+    expect(report(['/opt/homebrew/bin/aws']).unusedGrants).toEqual([]);
+  });
+
+  it('has nothing to report when the kubeconfig needs nothing', () => {
+    expect(pluginReport([], [], ['/usr/bin'], 'darwin', onPath))
+      .toEqual({ plugins: [], unusedGrants: [] });
+  });
+});
+
+describe('allowedCommandsFor: the allowlist ONE run gets', () => {
+  const needs = [
+    { context: 'eks', command: 'aws', interactive: false },
+    { context: 'gke', command: '/opt/gke', interactive: false },
+  ];
+  const onPath = (p: string) => p === '/opt/homebrew/bin/aws';
+  const granted = ['/opt/homebrew/bin/aws', '/opt/gke'];
+  const forCtx = (c: string, g = granted) =>
+    allowedCommandsFor(c, needs, g, ['/opt/homebrew/bin'], 'darwin', onPath);
+
+  it('names only the plugin that context needs, not every granted plugin', () => {
+    expect(forCtx('eks')).toEqual(['/opt/homebrew/bin/aws']);
+    expect(forCtx('gke')).toEqual(['/opt/gke']);
+  });
+
+  it('is empty for a context that needs no plugin, however much is granted', () => {
+    expect(forCtx('docker-desktop')).toEqual([]);
+  });
+
+  it('is empty for a needed plugin that is not granted: DenyAll is the default', () => {
+    expect(forCtx('eks', [])).toEqual([]);
+    expect(forCtx('eks', ['/opt/gke'])).toEqual([]);
+  });
+
+  it('is empty when the needed command resolves somewhere other than the grant', () => {
+    expect(allowedCommandsFor('eks', needs, granted, ['/usr/bin'], 'darwin', (p) => p === '/usr/bin/aws'))
+      .toEqual([]);
   });
 });

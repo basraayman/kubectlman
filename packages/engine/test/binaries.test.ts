@@ -124,7 +124,41 @@ describe('managedKuberc', () => {
     const file = await managedKuberc(dir, cmds);
     const doc = parse(await fs.readFile(file, 'utf8'));
     expect(doc.credentialPluginPolicy).toBe('Allowlist');
-    expect(doc.credentialPluginAllowlist).toEqual(cmds.map((command) => ({ command })));
+    // Sorted and deduplicated, because the file's NAME is derived from its contents and the same
+    // allowlist has to produce the same name however the caller ordered it. kubectl matches each
+    // entry independently, so order carries no meaning to it.
+    expect(doc.credentialPluginAllowlist).toEqual([...cmds].sort().map((command) => ({ command })));
+  });
+
+  // The kuberc is written PER RUN with only the plugin that run's target needs, so two runs in
+  // flight at once hold different policies. With one filename they would overwrite each other
+  // between write and exec, and a DenyAll run could execute holding an allowlist it never asked
+  // for -- or worse, the reverse. The name is derived from the contents instead: same policy,
+  // same file (so a concurrent write is idempotent); different policy, different file.
+  it('gives a different file to every distinct allowlist', async () => {
+    const a = await managedKuberc(dir, ['/usr/bin/aws']);
+    const b = await managedKuberc(dir, ['/usr/bin/kubelogin']);
+    const c = await managedKuberc(dir, ['/usr/bin/aws', '/usr/bin/kubelogin']);
+    const deny = await managedKuberc(dir, []);
+    expect(new Set([a, b, c, deny]).size).toBe(4);
+    // Each still says what it was asked to say, after all four writes.
+    expect(parse(await fs.readFile(a, 'utf8')).credentialPluginAllowlist).toEqual([{ command: '/usr/bin/aws' }]);
+    expect(parse(await fs.readFile(deny, 'utf8')).credentialPluginPolicy).toBe('DenyAll');
+  });
+
+  it('gives the same file to the same allowlist, whatever order it arrives in', async () => {
+    const a = await managedKuberc(dir, ['/usr/bin/aws', '/usr/bin/kubelogin']);
+    const b = await managedKuberc(dir, ['/usr/bin/kubelogin', '/usr/bin/aws']);
+    expect(a).toBe(b);
+  });
+
+  it('keeps the plain `kuberc` name for DenyAll, which is nearly every run', async () => {
+    expect(await managedKuberc(dir, [])).toBe(path.join(dir, 'kuberc'));
+  });
+
+  it('writes every kuberc 0600', async () => {
+    const file = await managedKuberc(dir, ['/usr/bin/aws']);
+    if (process.platform !== 'win32') expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
   });
 });
 
