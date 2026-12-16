@@ -26,8 +26,8 @@
  *     So `isGrantableCommand` requires an absolute path, and discovery resolves bare names itself
  *     so the user is shown the exact file before granting it. On Windows "absolute" means **names
  *     a volume** -- a drive letter or a UNC share -- and not merely what `path.win32.isAbsolute`
- *     accepts: see `namesAVolume`. A rooted path with no drive hands the same decision to the
- *     current drive.
+ *     accepts: see `namesOneFile` in `paths.ts`. A rooted path with no drive hands the same
+ *     decision to the current drive, which changes as readily as PATH does.
  *  2. **Resolution must use the PATH the child will get.** It is `resolved.path`, the same list
  *     `discoverBinaries` walks -- which is why npm's injected `node_modules/.bin` entries are
  *     dropped there and not in `childEnv`.
@@ -75,24 +75,20 @@ export const pluginGrantsPath = (dir: string): string => path.join(dir, 'credent
 /** A grant list is small by construction; a large file at this path is not one. */
 const MAX_BYTES = 256 * 1024;
 
-/*
- * "Absolute" here is `namesOneFile` (paths.ts) and not `path.win32.isAbsolute`, which accepts a
- * rooted path with no volume. Go's `filepath.IsAbs` -- the one kubectl uses -- refuses one, and Go
- * is right about why: `\usr\local\bin\aws` is resolved against the process's CURRENT DRIVE, so
- * it names a different binary on every drive. That is the same hazard a bare name carries, with
- * the current drive in PATH's place, and refusing bare names is the whole reason a grant must be
- * absolute.
- *
- * The case that found it is a POSIX path reaching the Windows build: `/usr/local/bin/aws` was
- * accepted as absolute and then refused one line later as "not normalised", with a replacement
- * suggested by `path.win32.resolve` -- which is not `filepath.Clean`; it reads the process's own
- * directory and drive -- so the suggestion carried whatever drive the service was started from.
- */
-
 /**
  * Whether a command may be written into the allowlist: absolute, and byte-for-byte what the
  * platform's path normaliser produces. Both halves are load-bearing — see the header. A bare name
  * is refused on purpose: PATH, not the grant, would decide what runs.
+ *
+ * "Absolute" is `namesOneFile` (paths.ts), not `path.win32.isAbsolute`, which accepts a rooted path
+ * with no volume. Go's `filepath.IsAbs` -- the one kubectl uses -- refuses one, and Go is right
+ * about why: `\usr\local\bin\aws` is read against the process's CURRENT DRIVE, so it names a
+ * different binary on every drive. That is the hazard a bare name carries, with the current drive
+ * in PATH's place. The case that found it was a POSIX path reaching the Windows build:
+ * `/usr/local/bin/aws` was accepted as absolute and then refused one line later as "not
+ * normalised", with a replacement suggested by `path.win32.resolve` -- which is not
+ * `filepath.Clean`; it reads the process's own directory and drive -- so the suggestion carried
+ * whatever drive the service happened to be started from.
  */
 export function isGrantableCommand(
   command: string,
@@ -135,6 +131,13 @@ const isExecutable = (p: string): boolean => {
  * A relative command is refused rather than resolved. `readTargets` already refuses such a
  * context outright, and resolving one here against this process's working directory would name a
  * different file from the one kubectl would run.
+ *
+ * This asks `p.isAbsolute`, deliberately, where `isGrantableCommand` asks the narrower
+ * `namesOneFile`: the two answer different questions. This one is "what will kubectl run", and
+ * kubectl runs as a child of this process, so a drive-less `\usr\bin\aws` really does resolve
+ * against this process's drive — `resolve` then produces the volume-rooted path the child will
+ * open. Granting asks "which one file does this name", and a path whose answer depends on the
+ * drive names no one file, whoever reads it.
  */
 export function resolvePluginCommand(
   command: string,

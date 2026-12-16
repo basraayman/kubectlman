@@ -5,7 +5,7 @@ import path from 'node:path';
  * Whether a path names one file wherever it is read from — what `path.isAbsolute` means on POSIX
  * and does NOT mean on Windows.
  *
- * Node calls `\\configs\\app.yaml` absolute. Windows reads it against the process's CURRENT DRIVE,
+ * Node calls `\configs\app.yaml` absolute. Windows reads it against the process's CURRENT DRIVE,
  * and Go's `filepath.IsAbs` agrees with Windows by requiring a volume name. So a rooted path with
  * no drive letter names a different file on every drive, which is the same hazard a relative path
  * carries: `D:` is as much "where the reader happens to be standing" as `.` is. A drive letter
