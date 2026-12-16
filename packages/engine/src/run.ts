@@ -254,7 +254,12 @@ function approved(argv: readonly string[], approval: unknown, secret: string): b
   }
 }
 
-function provenanceOf(binary: Binary): Provenance {
+/**
+ * What is known about one binary's bytes. Exported because the install route reports the SAME
+ * words the receipt will: a page that said "verified" on install and "signature unavailable" in
+ * the receipt would be two answers to one question, and the honest one would be the quiet one.
+ */
+export function provenanceOf(binary: Binary): Provenance {
   if (binary.unverifiable !== undefined) {
     return {
       source: 'unverifiable',

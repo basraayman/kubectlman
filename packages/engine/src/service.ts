@@ -8,13 +8,14 @@ import {
   parseCommand, ParseError, renderCommand, resolveLocalPaths, type Flag, type Parsed,
   type Structured,
 } from './command.js';
+import type { ReleaseList } from './download.js';
 import type { Grants } from './gate.js';
 import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
 import { resolvePublicDir } from './paths.js';
-import { RefusedError, runCommand, type Receipt } from './run.js';
+import { provenanceOf, RefusedError, runCommand, type Receipt } from './run.js';
 import { appendRun, DEFAULT_LIST, listRuns, readRun } from './store.js';
 
 /**
@@ -24,7 +25,16 @@ import { appendRun, DEFAULT_LIST, listRuns, readRun } from './store.js';
  */
 export interface RunDeps {
   targets(): Promise<Target[]> | Target[];
-  binaryFor(target: Target): Promise<Binary> | Binary;
+  /**
+   * The kubectl this target runs with, resolved PER RUN and not captured at launch.
+   *
+   * `undefined` means there is no kubectl to run at all, and the route answers 503 with a reason
+   * rather than 500. It is resolved per run because `POST /v1/binaries/install` can produce the
+   * first kubectl on a machine that had none: a service that decided at launch that runs were
+   * impossible would stay that way until a restart, which would make the install button look
+   * broken at precisely the moment it had just worked.
+   */
+  binaryFor(target: Target): Promise<Binary | undefined> | Binary | undefined;
   resolvedPath(): Promise<ResolvedPath> | ResolvedPath;
   /**
    * The managed kuberc for THIS run, which is why it takes the target. The credential-plugin
@@ -81,6 +91,25 @@ export type BinariesReport = {
   selected?: string;
 };
 
+/**
+ * Downloading and removing a kubectl. Separate from `ViewDeps` because **these are the only
+ * routes in the service that touch the network or write a binary to disk**, and a service can
+ * usefully list what it found without being able to install anything: omit this and the three
+ * routes answer 503, which is exactly what 0.1.0 did.
+ *
+ * `install` takes a version and nothing else. It is deliberately not given a URL, a path, an os
+ * or an arch — the host platform is resolved server-side and the version is matched against an
+ * allowlist, because it becomes both a URL segment and a path segment.
+ */
+export interface BinaryDeps {
+  /** What dl.k8s.io offers for this host. The one outbound call this service makes. */
+  releases(): Promise<ReleaseList>;
+  /** Download, verify and install one release. Throws with a reason; installs nothing on failure. */
+  install(version: string): Promise<Binary>;
+  /** Remove one installed release. False when it was not installed. */
+  remove(version: string): Promise<boolean>;
+}
+
 export interface ServiceOptions {
   tokenPath: string;
   bindHost: '127.0.0.1';
@@ -92,6 +121,11 @@ export interface ServiceOptions {
   view?: ViewDeps;
   /** Omit and the credential-plugin routes answer 503: nothing can be granted or listed. */
   plugins?: PluginDeps;
+  /**
+   * Omit and the three kubectl-download routes answer 503. A service configured without this
+   * cannot reach the network at all, which is what every release up to 0.1.0 shipped.
+   */
+  binaries?: BinaryDeps;
   /**
    * Where run history is kept (see `historyDir()`). Omit and nothing is recorded and the history
    * routes answer 503: there is deliberately no default, because any default would be a path
@@ -426,6 +460,105 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     return reply.code(200).send(await view.binaries());
   });
 
+  /* ------------------------------------------------------- downloading a kubectl */
+
+  /**
+   * What this app will offer to install, and — stated in the same answer — **exactly what it
+   * verifies**, because this is the route a client builds an install button from.
+   *
+   * `verification` is not decoration. Signature verification is blocked upstream (see
+   * `sigstore-limitation.test.ts`), so an installed binary is checked against a checksum served
+   * from the same origin as the binary: that detects corruption and truncation, and does not
+   * detect a compromised origin. A UI that renders this verbatim cannot accidentally claim more.
+   */
+  app.get('/v1/releases', async (_req, reply) => {
+    const binaries = opts.binaries;
+    if (binaries === undefined) return reply.code(503).send({ error: 'downloads-not-configured' });
+    try {
+      return reply.code(200).send({
+        ...(await binaries.releases()),
+        verification: {
+          digest: 'sha256 published beside the binary on dl.k8s.io',
+          signature: 'unavailable',
+          summary:
+            'Downloads are checked against the SHA-256 published beside them. That checksum comes'
+            + ' from the same origin as the binary, so it detects a corrupted or truncated'
+            + ' download and does not detect a compromised origin. Signature verification is not'
+            + ' performed: Kubernetes publishes detached cosign artifacts with no Rekor bundle,'
+            + ' which the sigstore library cannot verify safely.',
+        },
+      });
+    } catch (e) {
+      // A network failure is not a server fault; say which host could not be reached, not a stack.
+      return reply.code(502).send({ error: 'release-list-unavailable', reason: (e as Error).message });
+    }
+  });
+
+  /**
+   * Install one kubectl release. **The only route in this service that touches the network**, and
+   * the only one that writes an executable to disk, so it is explicit by construction: a POST
+   * naming a version, never a side effect of listing or selecting.
+   *
+   * `latest` resolves to the `stable.txt` channel and the resolved version is echoed back, so a
+   * client never has to guess what it got. It is NOT `latest.txt`, which tracks pre-releases —
+   * measured at `v1.39.0-alpha.0`, which `installRelease`'s own allowlist would then refuse.
+   *
+   * A failure installs nothing: `installRelease` stages into a private temp directory inside the
+   * cache and atomically renames, and removes the staging directory on every path out.
+   */
+  app.post('/v1/binaries/install', async (req, reply) => {
+    const binaries = opts.binaries;
+    if (binaries === undefined) return reply.code(503).send({ error: 'downloads-not-configured' });
+    const raw = req.body;
+    const asked = isRecord(raw) ? raw.version : undefined;
+    if (typeof asked !== 'string' || asked === '') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'version must be a non-empty string' });
+    }
+    let version = asked;
+    if (asked === 'latest' || asked === 'stable') {
+      try {
+        version = (await binaries.releases()).stable;
+      } catch (e) {
+        return reply.code(502).send({ error: 'release-list-unavailable', reason: (e as Error).message });
+      }
+    }
+    if (!/^v\d+\.\d+\.\d+$/.test(version)) {
+      return reply.code(400).send({
+        error: 'bad-version',
+        reason: `'${asked}' is not a kubectl release version: give vMAJOR.MINOR.PATCH, or 'latest'`,
+      });
+    }
+    let binary: Binary;
+    try {
+      binary = await binaries.install(version);
+    } catch (e) {
+      // 502, not 500: what failed is the download or its verification, not this service.
+      return reply.code(502).send({ error: 'install-failed', version, reason: (e as Error).message });
+    }
+    // The same words the receipt will use for this binary, from the same function. See
+    // `provenanceOf`: one answer to "what is known about these bytes", not two.
+    return reply.code(200).send({ installed: binary, requested: asked, provenance: provenanceOf(binary) });
+  });
+
+  /**
+   * Remove one installed release. Takes the version, never a path: the cache directory is this
+   * service's own and a caller has no business naming a file inside it.
+   */
+  app.post('/v1/binaries/remove', async (req, reply) => {
+    const binaries = opts.binaries;
+    if (binaries === undefined) return reply.code(503).send({ error: 'downloads-not-configured' });
+    const raw = req.body;
+    const version = isRecord(raw) ? raw.version : undefined;
+    if (typeof version !== 'string' || !/^v\d+\.\d+\.\d+$/.test(version)) {
+      return reply.code(400).send({ error: 'bad-version', reason: 'version must be vMAJOR.MINOR.PATCH' });
+    }
+    try {
+      return reply.code(200).send({ removed: await binaries.remove(version), version });
+    } catch (e) {
+      return reply.code(409).send({ error: 'remove-failed', version, reason: (e as Error).message });
+    }
+  });
+
   /**
    * Parse a command line into fields, or render fields into a command line — whichever the body
    * asks for, with the answer always describing the resulting TEXT. Pure: it reads no file, runs
@@ -526,13 +659,23 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
     // The service's own bound wins: a caller cannot ask for a longer one.
     const timeoutMs = Math.min(parsed.body.timeoutMs ?? deps.timeoutMs, deps.timeoutMs);
+    // Resolved here, after the target and before anything is executed. A machine with no kubectl
+    // gets a reason it can act on, not a 500 -- and it stops being true the moment one is
+    // installed, with no restart.
+    const binary = await deps.binaryFor(target);
+    if (binary === undefined) {
+      return reply.code(503).send({
+        error: 'no-kubectl',
+        reason: 'no kubectl is available for this target: install one, or put one on your PATH',
+      });
+    }
     const run = deps.run ?? runCommand;
     let receipt: Receipt;
     try {
       receipt = await run({
         argv,
         target,
-        binary: await deps.binaryFor(target),
+        binary,
         resolved: await deps.resolvedPath(),
         kubercPath: await deps.kubercPath(target),
         kubeconfigPaths: await deps.kubeconfigPaths(),

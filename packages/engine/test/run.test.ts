@@ -824,6 +824,27 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     await app?.close();
   });
 
+  /**
+   * The capability is resolved per run, not at launch, so that installing the first kubectl on a
+   * machine that had none starts working without a restart. A 503 naming the cause is what the
+   * page turns into an install prompt; a 500 would not be.
+   */
+  it('answers 503 with a reason, not 500, when there is no kubectl for the target', async () => {
+    await serve({ binaryFor: () => undefined });
+    const res = await post({ text: 'kubectl get pods' });
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ error: 'no-kubectl' });
+    expect(res.json().reason).toMatch(/install one, or put one on your PATH/);
+  });
+
+  it('asks for the binary again on every run, so a newly installed one is picked up', async () => {
+    let current: Binary | undefined;
+    await serve({ binaryFor: () => current });
+    expect((await post({ text: 'kubectl get pods' })).statusCode).toBe(503);
+    current = await fakeKubectl({ stdout: 'NAME\n' });
+    expect((await post({ text: 'kubectl get pods' })).statusCode).toBe(200);
+  });
+
   it('runs an allowed command and answers with the receipt', async () => {
     await serve();
     const res = await post({ text: 'kubectl get pods -n {{ns}}', vars: { ns: 'prod' } });

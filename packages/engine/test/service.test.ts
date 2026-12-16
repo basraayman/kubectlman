@@ -5,12 +5,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
+import type { Binary } from '../src/binaries.js';
 import { freeze } from '../src/command.js';
 import { approvalToken, checkApproval } from '../src/gate.js';
 import { pluginReport } from '../src/grants.js';
 import { readTargets } from '../src/kubeconfig.js';
 import { resolvePublicDir } from '../src/paths.js';
-import { createService, type BinariesReport, type ViewDeps } from '../src/service.js';
+import { provenanceOf } from '../src/run.js';
+import { createService, type BinariesReport, type BinaryDeps, type ViewDeps } from '../src/service.js';
 
 const fixture = (name: string) =>
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
@@ -40,7 +42,7 @@ let token: string;
 const host = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
 const origin = () => `http://${host()}`;
 
-const serve = async (opts: { view?: ViewDeps } = { view }) => {
+const serve = async (opts: { view?: ViewDeps; binaries?: BinaryDeps } = { view }) => {
   const tokenPath = path.join(tmp, 'token');
   token = await issueToken(tokenPath);
   app = createService({ tokenPath, bindHost: '127.0.0.1', ...opts });
@@ -568,5 +570,154 @@ describe('the credential-plugin routes', () => {
     }
     // args and env are never read for this: only exec.command and interactiveMode.
     expect(text).not.toContain('get-token');
+  });
+});
+
+/* ------------------------------------------------------- downloading a kubectl */
+
+const RELEASES = {
+  stable: 'v1.37.4',
+  hostOs: 'linux',
+  hostArch: 'amd64',
+  channels: [{ minor: '1.37', version: 'v1.37.4' }, { minor: '1.36', version: 'v1.36.8' }],
+};
+
+const installed: Binary = {
+  path: '/cache/v1.37.4/kubectl', version: 'v1.37.4', managed: true,
+  sha256: 'cd'.repeat(32), signature: 'unavailable',
+};
+
+/** Records what it was asked for, so a test can assert the caller supplied no path and no arch. */
+function stubBinaries(over: Partial<BinaryDeps> = {}): BinaryDeps & { asked: string[] } {
+  const asked: string[] = [];
+  return {
+    asked,
+    releases: async () => RELEASES,
+    install: async (v) => { asked.push(`install:${v}`); return installed; },
+    remove: async (v) => { asked.push(`remove:${v}`); return true; },
+    ...over,
+  };
+}
+
+describe('GET /v1/releases', () => {
+  it('answers 503 when the service was started without the ability to download', async () => {
+    await serve({ view });
+    expect((await get('/v1/releases')).statusCode).toBe(503);
+    expect((await post('/v1/binaries/install', { version: 'v1.37.4' })).statusCode).toBe(503);
+    expect((await post('/v1/binaries/remove', { version: 'v1.37.4' })).statusCode).toBe(503);
+  });
+
+  it('answers 401 without the bearer, like every other route', async () => {
+    await serve({ view, binaries: stubBinaries() });
+    const r = await app.inject({ method: 'GET', url: '/v1/releases', headers: { host: host() } });
+    expect(r.statusCode).toBe(401);
+  });
+
+  it('lists the channels and states exactly what an install verifies', async () => {
+    await serve({ view, binaries: stubBinaries() });
+    const r = await get('/v1/releases');
+    expect(r.statusCode).toBe(200);
+    const body = r.json();
+    expect(body.channels).toEqual(RELEASES.channels);
+    expect(body.stable).toBe('v1.37.4');
+    // The honesty requirement, as a test: nothing here may read as a verified publisher.
+    expect(body.verification.signature).toBe('unavailable');
+    expect(body.verification.summary).toMatch(/same origin as the binary/);
+    expect(body.verification.summary).toMatch(/not detect a compromised origin/);
+    expect(JSON.stringify(body)).not.toMatch(/\bverified\b/i);
+  });
+
+  it('answers 502 when the release server cannot be reached, naming nothing else', async () => {
+    await serve({ view, binaries: stubBinaries({ releases: async () => { throw new Error('getaddrinfo ENOTFOUND dl.k8s.io'); } }) });
+    const r = await get('/v1/releases');
+    expect(r.statusCode).toBe(502);
+    expect(r.json().error).toBe('release-list-unavailable');
+  });
+});
+
+describe('POST /v1/binaries/install', () => {
+  it('installs an exact version and reports the same provenance the receipt will', async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    const r = await post('/v1/binaries/install', { version: 'v1.37.4' });
+    expect(r.statusCode).toBe(200);
+    expect(deps.asked).toEqual(['install:v1.37.4']);
+    const body = r.json();
+    expect(body.installed).toEqual(installed);
+    expect(body.provenance).toEqual(provenanceOf(installed));
+    expect(body.provenance.signature).toBe('unavailable');
+    expect(body.provenance.summary).toMatch(/the signature was not verified/);
+  });
+
+  it("resolves 'latest' to the stable channel and echoes both", async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    for (const asked of ['latest', 'stable']) {
+      const r = await post('/v1/binaries/install', { version: asked });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().requested).toBe(asked);
+      expect(r.json().installed.version).toBe('v1.37.4');
+    }
+    expect(deps.asked).toEqual(['install:v1.37.4', 'install:v1.37.4']);
+  });
+
+  it('refuses anything that is not a release version, before any network call', async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    for (const bad of ['v1.37', '1.37.4', 'v1.37.4-rc.1', '../../etc', 'v1.37.4/../..', 'nightly', '']) {
+      const r = await post('/v1/binaries/install', { version: bad });
+      expect([400]).toContain(r.statusCode);
+    }
+    expect(deps.asked).toEqual([]);
+  });
+
+  it('refuses a body that does not name a version', async () => {
+    await serve({ view, binaries: stubBinaries() });
+    for (const body of [{}, { version: 42 }, { version: '' }, { version: null }, []]) {
+      expect((await post('/v1/binaries/install', body)).statusCode).toBe(400);
+    }
+    // A bare string is not JSON object content at all: Fastify refuses the media type before the
+    // route sees it, which is the same answer the plugin routes give and is still a refusal.
+    expect((await post('/v1/binaries/install', 'v1.37.4')).statusCode).toBe(415);
+  });
+
+  it('answers 502 with the reason when the download or its verification fails', async () => {
+    await serve({ view, binaries: stubBinaries({ install: async () => { throw new Error('digest mismatch: downloaded blob does not match the published sha256'); } }) });
+    const r = await post('/v1/binaries/install', { version: 'v1.37.4' });
+    expect(r.statusCode).toBe(502);
+    expect(r.json()).toMatchObject({ error: 'install-failed', version: 'v1.37.4' });
+    expect(r.json().reason).toMatch(/digest mismatch/);
+  });
+});
+
+describe('POST /v1/binaries/remove', () => {
+  it('removes a version and says so', async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    const r = await post('/v1/binaries/remove', { version: 'v1.36.8' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ removed: true, version: 'v1.36.8' });
+    expect(deps.asked).toEqual(['remove:v1.36.8']);
+  });
+
+  it('reports false for a version that was not installed', async () => {
+    await serve({ view, binaries: stubBinaries({ remove: async () => false }) });
+    expect((await post('/v1/binaries/remove', { version: 'v1.36.8' })).json().removed).toBe(false);
+  });
+
+  it('takes a version and never a path', async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    for (const bad of ['/cache/v1.36.8/kubectl', '../../bin', 'v1.36', 'latest']) {
+      expect((await post('/v1/binaries/remove', { version: bad })).statusCode).toBe(400);
+    }
+    expect(deps.asked).toEqual([]);
+  });
+
+  it('answers 409 rather than 500 when the removal itself is refused', async () => {
+    await serve({ view, binaries: stubBinaries({ remove: async () => { throw new Error('refusing to remove: /cache/v1.36.8 is not a directory'); } }) });
+    const r = await post('/v1/binaries/remove', { version: 'v1.36.8' });
+    expect(r.statusCode).toBe(409);
+    expect(r.json().reason).toMatch(/not a directory/);
   });
 });
