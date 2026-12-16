@@ -107,7 +107,7 @@ spliced **after the dispatched command name**, where nothing can eat it.
 - TypeScript 5.9.3 accepts `module: node20`; `node22` does not exist.
 - BSD `sed -E` and `grep -E` do not support `\s` — use `[[:space:]]`.
 
-### Windows, measured on the first three CI runs (16 December 2026)
+### Windows, measured on the first CI runs (16 December 2026)
 
 Added when CI first ran on `windows-2025`. Everything above was measured on macOS and most of it is
 platform-independent; these are not.
@@ -129,11 +129,14 @@ platform-independent; these are not.
   an over-budget synchronous test reports `Test timed out in 5000ms` only once it has finished —
   the number in the message is the budget, never the cost.
 - **The redaction scan costs 2.5–6.9 s for a 2.26 MB document on CI-class hardware**: ubuntu-24.04
-  2532 ms, macos-15 3822 ms, windows-2025 6861 ms, against ~1010 ms on an M-series laptop. Of a
-  ~790 ms laptop scan, ~513 ms is `yaml`'s own `parseAllDocuments` — the parse this section
-  requires, because the alternative returns partial data including secrets. Windows is 1.8x macOS
-  and 2.7x Linux here; the 4 MiB cap therefore admits roughly 4.5–12 s of synchronous,
-  single-threaded work during which the service answers nothing. See §5 item 8.
+  2532 ms, macos-15 3822 ms then 4612 ms, windows-2025 6861 ms then 6478 ms, against ~1010 ms on an
+  M-series laptop. Note the macOS pair: with the scanner itself untouched it reached **92% of
+  vitest's 5 s default**, so the budget that Windows broke was within a few hundred milliseconds of
+  breaking on a platform already called green. Of a ~790 ms laptop scan, ~513 ms is `yaml`'s own
+  `parseAllDocuments` — the parse this section requires, because the alternative returns partial
+  data including secrets. Windows is 1.8x macOS and 2.7x Linux here; the 4 MiB cap therefore admits
+  roughly 4.5–12 s of synchronous, single-threaded work during which the service answers nothing.
+  See §5 item 8.
 - **The runners vary by 3x.** `checks duplicates in linear time` took 1956 ms and then 5950 ms on
   ubuntu-24.04 on byte-identical code, an hour apart (runs 49748314346 and 49750258869). A
   wall-clock budget in this suite is a ceiling that separates orders of magnitude, not a
@@ -268,7 +271,7 @@ An item closed after the record was written says so, and says what is left.
 7. **`isSecretPath` matches any path segment containing "secret"**, so a namespace named `*secret*`
    destroys every body in its trace. Worth a release note.
 8. **The redaction scan is single-threaded and costs seconds.** §2's local-DoS note, now measured:
-   2.26 MB takes 2532 ms on Linux, 3822 ms on macOS and 6861 ms on Windows, so the 4 MiB cap admits
+   2.26 MB takes ~2.5 s on Linux, 3.8–4.6 s on macOS and 6.5–6.9 s on Windows, so the 4 MiB cap admits
    something like 4.5–12 s per stream during which the event loop runs nothing else. Most of it is
    the YAML parse that ruling 1 requires, so it is not a loop to tighten — it is the price of
    parsing properly, and the remedy, if one is wanted, is a worker rather than a faster scan.
@@ -284,13 +287,63 @@ An item closed after the record was written says so, and says what is left.
 
 ## 6. Verification status, stated plainly
 
-**CI has never run on any platform.** The branch had no remote for its whole life. Only macOS was
-exercised. `proxy.test.ts` carried four unguarded `#!/bin/sh` stand-ins and no platform guard until
-the final wave; the Windows leg has never been green because it has never run.
+**Updated 16 December 2026.** What this section said until then was: *"CI has never run on any
+platform. The branch had no remote for its whole life. Only macOS was exercised. `proxy.test.ts`
+carried four unguarded `#!/bin/sh` stand-ins and no platform guard until the final wave; the
+Windows leg has never been green because it has never run."* All of that was true when it was
+written, and the first sentence of it stopped being true the same day the repository went public.
 
-The generated flag table's byte-diff is a true external oracle **on a machine with kubectl v1.36.1 on
-PATH** — and since CI has never run, that is a developer-laptop property rather than a pipeline
-guarantee. Where the byte-diff skips, the chain collapses to three literal assertions.
+**CI now runs on every push on macos-15, ubuntu-24.04 and windows-2025, and all three are green.**
+First green on all three at `eaf13c9`, run
+[49754240709](https://github.com/basraayman/kubectlman/actions/runs/49754240709). Each leg runs
+`npm ci`, `npm run typecheck` and `npm test`.
+
+### What the first Windows run cost
+
+**17 failures across 5 files, and all 17 were test-side**: sixteen assertions that wrote the result
+of a path API as a POSIX literal — asserting "macOS" where they meant "wherever the user is
+standing" — plus one timeout inherited from vitest rather than chosen.
+
+**Two product bugs came out of reading those failures, neither of which had failed a test of its
+own.** They are the same mistake twice, and both are about what "absolute" means on Windows:
+
+- `isGrantableCommand` (grants.ts) asked `path.win32.isAbsolute`, which accepts a rooted path with
+  no volume. A grant must name one exact binary; a drive-less path names a different one on every
+  drive. Worse, such a path was accepted as absolute and then refused one line later as "not
+  normalised", with a replacement computed by `path.win32.resolve` — which is not `filepath.Clean`
+  and reads the process's own drive — so the app told the user to grant a path on a drive they had
+  never named.
+- `isRelativeFilePath` (command.ts) asked `path.isAbsolute`, with the same consequence one layer
+  down: `-f \configs\app.yaml` from a user standing on `E:` was called absolute, left unresolved,
+  and read by kubectl from the **service's** drive. A different file of the same name is what
+  gate.ts calls "the one outcome nobody can detect", and preventing it is what §5 item 2 is about.
+  Found by going looking for the first bug's twin, not by a failing test — and fixing it then broke
+  twenty-odd gate assertions on Windows, which is how a bug with no test of its own turns out to
+  have had plenty of tests that assumed it.
+
+Both now ask one predicate, `namesOneFile` in paths.ts, so the resolution layer and the grant layer
+cannot drift. See §2's Windows subsection for the measurements.
+
+### What the Windows leg does not cover
+
+`run.test.ts` skips all 56 of its tests on Windows and `proxy.test.ts` skips 23 of 36, so **the
+Windows leg exercises no child process, no proxy and no end-to-end run** — including
+`POST /v1/run > resolves the caller's relative file paths against the cwd it sends`, which is the
+only test of the resolution the second product bug lives in. One assertion in `command.test.ts`
+runs only on a Windows host to cover the drive substitution directly; it is the whole of the
+Windows evidence for that path, and it says so in its skip on every other platform.
+
+**102 of 835 tests are skipped on Windows** (733 pass) against 6 on macOS (829 pass) and
+2 on Linux (833 pass). A green Windows badge therefore means "the pure logic agrees on
+Windows", not "the app runs on Windows" — nobody has yet run the service there. Unskipping
+`run.test.ts` and `proxy.test.ts` on Windows is the single highest-value thing left, and it is not
+a test-fixture job: those files spawn `#!/bin/sh` stand-ins.
+
+### The flag table's oracle
+
+The generated flag table's byte-diff is a true external oracle **on a machine with kubectl v1.36.1
+on PATH**, and no CI leg installs kubectl, so it remains a developer-laptop property rather than a
+pipeline guarantee. Where the byte-diff skips, the chain collapses to three literal assertions.
 
 ## 7. Errors made and corrected, so they are not re-made
 
