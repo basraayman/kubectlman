@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { freeze, GLOBAL_FLAG_ARITY, KUBECTL_VERBS } from '../src/command.js';
-import { approvalToken, checkApproval, classify, type Classification } from '../src/gate.js';
+import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
+import {
+  approvalToken, checkApproval, classify, documentationOutput, type Classification,
+} from '../src/gate.js';
 
 const NO_GRANTS: { plugins: string[] } = { plugins: [] };
 
@@ -993,6 +996,56 @@ describe('touchesSecrets', () => {
     expect(touches(['explain', 'secret', '-o', 'plaintext'])).toEqual({ stdout: false, stderr: false });
   });
 
+  /**
+   * The documentation exemption is the one path in the redaction layer that returns INPUT rather
+   * than a marker (`redactText`'s `documentation` option skips every document reducer), and five
+   * separate leaks in this project came from exactly that shape. It was airtight on v1.36.1 only
+   * because kubectl's own flag validation held it shut: the gate reached `allow` with
+   * `touchesSecrets.stdout === false` for `explain -f ./secret.yaml`, `explain --raw=/api` and
+   * `explain pods -o go-template=…` alike, and the only thing between that and a verbatim stream
+   * was `unknown flag: --raw`.
+   *
+   * `kindAfterVerb` was changed for this reason and says so: the gate does not get to rest its
+   * answer on another program's error text. So the premise is now CHECKED from the argv — an
+   * explain this file cannot account for is withheld, not exempted.
+   */
+  it('withholds an explain stream the documentation premise does not cover', () => {
+    for (const argv of [
+      ['explain', '-f', './secret.yaml'],
+      ['explain', '-f', '/abs/secret.yaml'],
+      ['explain', '--filename=/abs/secret.yaml'],
+      ['explain', '-k', '/abs/overlay'],
+      ['explain', '--raw', '/api'],
+      ['explain', '--raw=/api'],
+      ['explain', '--raw=/api/v1/namespaces/kube-system/secrets'],
+      ['explain', 'pods', '-o', 'go-template={{.metadata.name}}'],
+      ['explain', 'pods', '--template={{.metadata.name}}'],
+      ['explain', 'pods', '-o', 'json'],
+      ['explain', 'pods', '-o', 'jsonpath={.data.password}'],
+      ['explain', 'pods', '--output'],            // a format flag with no value at all
+      ['explain', 'secret', '--', 'anything'],    // nothing past the separator is explain's
+    ]) expect([argv.join(' '), stdout(argv)]).toEqual([argv.join(' '), true]);
+  });
+
+  it('still exempts every spelling whose output really is schema text', () => {
+    for (const argv of [
+      ['explain', 'secret'],
+      ['explain', 'pods.spec.containers'],
+      ['explain', 'secret', '--recursive'],
+      ['explain', 'secret', '-R'],
+      ['explain', '--api-version=v1', 'secret'],
+      ['explain', 'secret', '--api-version', 'v1'],
+      ['explain', 'secret', '-o', 'plaintext'],
+      ['explain', 'secret', '-o=plaintext-openapiv2'],
+      ['explain', 'secret', '-oplaintext'],
+      ['explain', 'secret', '-Ro', 'plaintext'],
+      ['explain', 'secret', '-n', 'prod'],
+      ['explain', 'secret', '--help'],
+    ]) expect([argv.join(' '), stdout(argv)]).toEqual([argv.join(' '), false]);
+    // klog still reaches stderr, and only stderr, exactly as it does for every other verb.
+    expect(touches(['explain', 'secret', '--v=9'])).toEqual({ stdout: false, stderr: true });
+  });
+
   it('marks stderr, and only stderr, when klog verbosity puts wire data on it', () => {
     for (const argv of [
       ['get', 'pods', '--v=6'], ['get', 'pods', '--v', '8'], ['get', 'pods', '-v=9'],
@@ -1016,5 +1069,60 @@ describe('touchesSecrets', () => {
     expect(() => {
       (c.touchesSecrets as { stdout: boolean }).stdout = true;
     }).toThrow(TypeError);
+  });
+});
+
+/**
+ * The premise tied to the table it is a claim about. All four assertions are needed: the first
+ * says kubectl v1.36.1's `explain` really does define none of the flags that would turn its output
+ * into object data, the second says the gate refuses the exemption for those flags even if a later
+ * kubectl grows one, and the third goes red when the table is regenerated with ANY new explain
+ * flag — so the exemption cannot widen by someone quietly adding a flag to the allowlist to make
+ * the suite green again.
+ */
+describe('the documentation premise, pinned to the generated flag table', () => {
+  const explain = KUBECTL_FLAG_TABLE.commands['explain']!;
+  const defined = [...explain.value, ...explain.bool];
+  /** The flags that would make explain print something other than a schema. */
+  const CHANGES_THE_OUTPUT = ['-f', '--filename', '-k', '--kustomize', '--raw', '--template'];
+
+  it('records that v1.36.1 explain defines none of the flags the premise rules out', () => {
+    for (const flag of CHANGES_THE_OUTPUT) {
+      expect([flag, defined]).toEqual([flag, expect.not.arrayContaining([flag])]);
+    }
+    // And the flags it does define, with their arity, which is what the checks below read.
+    expect(explain.value).toEqual(['--api-version', '--output', '-o']);
+    expect(explain.bool).toEqual(['--recursive', '-R']);
+  });
+
+  it('refuses the exemption for one of those flags rather than for kubectl rejecting it', () => {
+    for (const flag of CHANGES_THE_OUTPUT) {
+      for (const argv of [
+        ['explain', 'secret', `${flag}=x`],
+        ['explain', 'secret', flag, 'x'],
+        ['explain', flag, 'x', 'secret'],
+      ]) expect([argv.join(' '), documentationOutput(argv)]).toEqual([argv.join(' '), false]);
+    }
+  });
+
+  it('accounts for every flag the table says explain defines', () => {
+    for (const flag of explain.bool) {
+      expect([flag, documentationOutput(['explain', 'secret', flag])]).toEqual([flag, true]);
+    }
+    for (const flag of explain.value) {
+      // `--output` is the one flag whose VALUE decides, because the table carries names and
+      // arity and cannot say that explain's `-o` takes only `plaintext`. Verified against the
+      // binary: `-o json` is "unrecognized format: json", `-o plaintext` exits 0.
+      const value = flag === '--output' || flag === '-o' ? 'plaintext' : 'v1';
+      expect([flag, documentationOutput(['explain', 'secret', `${flag}=${value}`])])
+        .toEqual([flag, true]);
+    }
+    expect(documentationOutput(['explain', 'secret', '-o', 'json'])).toBe(false);
+  });
+
+  it('is false for every verb that is not a documentation verb', () => {
+    for (const argv of [['get', 'secret'], ['describe', 'secret'], ['diff', '-f', '/x.yaml'], []]) {
+      expect([argv.join(' '), documentationOutput(argv)]).toEqual([argv.join(' '), false]);
+    }
   });
 });

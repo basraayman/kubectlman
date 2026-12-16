@@ -41,9 +41,11 @@ import { execFile, type ChildProcess, type ExecFileOptionsWithStringEncoding } f
 import path from 'node:path';
 import type { Binary, ResolvedPath } from './binaries.js';
 import { childEnv, kubercArgs } from './childenv.js';
-import { freeze, insertFlags, locateCommandName, quoteCommand } from './command.js';
+import { freeze, insertFlags, quoteCommand } from './command.js';
 import { assertStillVerified } from './download.js';
-import { checkApproval, classify, type Classification, type Grants } from './gate.js';
+import {
+  checkApproval, classify, documentationOutput, type Classification, type Grants,
+} from './gate.js';
 import type { Target } from './kubeconfig.js';
 import { helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
 import { redactArgv, redactText, type WithheldReason } from './trace.js';
@@ -408,10 +410,15 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       throw new Error(`could not run ${req.binary.path} (${child.startFailure})`);
     }
 
-    const at = locateCommandName(argv);
     // Stated from the argv, never recognised from the bytes: `kubectl explain` prints the schema
     // of a resource type, so its output is documentation and is not reduced as a document.
-    const documentation = decision.decision === 'allow' && at.kind === 'name' && argv[at.index] === 'explain';
+    //
+    // Asked of the gate rather than answered here. This read the VERB and nothing else, which
+    // made the one path that returns input rather than a marker rest on kubectl refusing
+    // `explain --raw` — see `documentationOutput`, which checks the flags against the generated
+    // table. The `allow` guard stays as well: a confirmed explain has something in it the gate
+    // wanted a human to look at, which is not a stream to pass through unreduced.
+    const documentation = decision.decision === 'allow' && documentationOutput(argv);
     const out = redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation });
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
 

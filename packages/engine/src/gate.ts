@@ -533,13 +533,92 @@ const EXPOSED: SecretExposure = { stdout: true, stderr: true };
 const EXPOSED_PLUGIN: readonly [boolean, boolean] = [true, true];
 
 /**
- * Verbs whose stdout is API schema documentation rather than object data, which no flag of
- * theirs can change: `explain` has no `--raw`, no `-f` and no template output (its `-o` takes
- * `plaintext` or `plaintext-openapiv2`), and its argument is a resource TYPE, never a live
- * object — `kubectl explain secret` prints the Secret schema and not one Secret. So the flag
- * rules below are skipped for it, instead of marking every `explain secret` as Secret output.
+ * Verbs whose stdout is API schema documentation rather than object data: `explain`'s argument is
+ * a resource TYPE, never a live object — `kubectl explain secret` prints the Secret schema and not
+ * one Secret. So the Secret-resource rule below does not apply to it, instead of marking every
+ * `explain secret` as Secret output.
  */
 const DOCUMENTATION_VERBS: ReadonlySet<string> = new Set(['explain']);
+
+/**
+ * The flags a documentation verb may carry while its stdout is still schema text, as an
+ * ALLOWLIST. kubectl's own global flags are added to it below, since none of them changes what a
+ * command prints on stdout (`--v` writes to stderr, and `verboseStderr` already marks that).
+ *
+ * This list is the whole of the fix for the one path in the redaction layer that returns INPUT
+ * rather than a marker. `redactText`'s `documentation` option skips every document reducer, and
+ * five separate leaks in this project came from exactly that shape. On v1.36.1 it was airtight
+ * ONLY because kubectl refuses `-f`, `--filename`, `--raw` and `--template` on `explain` and
+ * accepts no `-o` but `plaintext`/`plaintext-openapiv2` — so the thing holding it shut was
+ * another program's flag validation. `kindAfterVerb` above says, about the resource position,
+ * that the gate does not get to rest its answer on another program's error text; this keeps the
+ * same promise about the output position, by stating the premise as something the argv must
+ * satisfy rather than something `explain` is assumed to guarantee.
+ *
+ * An allowlist rather than a denylist of the four, for the reason `storable()` is one: a flag a
+ * later kubectl adds has to be considered before it is exempted, and until then it fails closed.
+ * `gate.test.ts` pins this against `KUBECTL_FLAG_TABLE.commands.explain` key by key, so
+ * regenerating the table for a kubectl whose `explain` grew a flag turns a test red.
+ */
+const DOCUMENTATION_FLAGS: ReadonlySet<string> = new Set(['--api-version', '--recursive', '-R']);
+
+/**
+ * The only `-o` values `explain` accepts, verified against v1.36.1: `-o json` is answered
+ * "unrecognized format: json", `-o plaintext` exits 0. This cannot be pinned against the flag
+ * table, which carries flag names and arity and has nothing to say about a flag's VALUES — which
+ * is the second reason the assertions alone would not have been enough.
+ */
+const DOCUMENTATION_FORMATS: ReadonlySet<string> = new Set(['plaintext', 'plaintext-openapiv2']);
+
+/** The `-o`/`--output` value at `i`, when that is the flag there, as a documentation format. */
+function documentationFormat(argv: readonly string[], i: number, verb: string): boolean {
+  const value = flagValueAt(argv, i, '--output', 'o', verb);
+  return value !== undefined && DOCUMENTATION_FORMATS.has(value.trim().toLowerCase());
+}
+
+/**
+ * True when this argv's stdout is API schema documentation and nothing in it could be otherwise:
+ * a documentation verb, carrying only flags the list above accounts for.
+ *
+ * Exported because `run.ts` is the caller that sets `redactText`'s `documentation` option, and it
+ * must not re-derive the answer from the verb alone — which is what it did, and which is the gap.
+ * Flag knowledge lives on this side of that call, with the table.
+ *
+ * Fails closed on everything it cannot read: a flag of unknown arity, an unreadable shorthand
+ * cluster, an `--output` with no value, and a `--` separator (nothing past it is explain's, and
+ * `explain secret -- junk` is not a command kubectl runs). Each of those costs one odd spelling
+ * being withheld from the trace while the bytes are still on the user's screen.
+ */
+export function documentationOutput(argv: readonly string[]): boolean {
+  const at = locateCommandName(argv);
+  if (at.kind === 'none') return false;
+  const verb = argv[at.index]!;
+  if (!DOCUMENTATION_VERBS.has(verb)) return false;
+  for (let i = 0; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (word === '--') return false;
+    if (!isFlag(word)) continue;
+    if (word.startsWith('--')) {
+      const name = longFlagName(word);
+      if (name === '--output') {
+        if (!documentationFormat(argv, i, verb)) return false;
+      } else if (!DOCUMENTATION_FLAGS.has(name) && !GLOBAL_VALUE_FLAGS.has(name) && !GLOBAL_BOOL_FLAGS.has(name)) {
+        return false;
+      }
+      continue;
+    }
+    const letters = shorthandLetters(word, verb);
+    if (letters.length === 0) return false;
+    for (const ch of letters) {
+      if (ch === 'o') {
+        if (!documentationFormat(argv, i, verb)) return false;
+      } else if (!DOCUMENTATION_FLAGS.has(`-${ch}`) && !GLOBAL_SHORTHANDS.has(ch)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 /**
  * Output formats the redactor can reduce, because the text is a document with field names in
@@ -638,7 +717,11 @@ function secretExposure(argv: readonly string[]): SecretExposure {
   const attaching = verb === 'run' && (terminalFlag(argv, verb) ?? attachFlag(argv, verb)) !== undefined;
   const stderr = own[1] || attaching || verboseStderr(argv, verb);
   if (own[0]) return { stdout: true, stderr };
-  if (DOCUMENTATION_VERBS.has(verb)) return { stdout: false, stderr };
+  // A documentation verb's stdout is retained only while it really is documentation. An explain
+  // the allowlist cannot account for is WITHHELD rather than exempted: `VERB_OUTPUT.explain` is a
+  // statement about schema text, so once the argv is not a schema read it describes nothing, and
+  // the rules below were written for verbs that print objects.
+  if (DOCUMENTATION_VERBS.has(verb)) return { stdout: !documentationOutput(argv), stderr };
 
   // `cluster-info dump` writes every namespace's state, and a subcommand the gate cannot read
   // is not a plain cluster-info either.

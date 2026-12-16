@@ -560,6 +560,33 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
     expect(r.stdout).toContain('FIELDS:');
   });
 
+  it('does not hand an explain the gate cannot account for to the documentation passthrough', async () => {
+    /*
+     * The documentation option is the one path in the redaction layer that returns INPUT rather
+     * than a marker, so the argv has to earn it. `explain --raw=/api` reached `allow` with
+     * `touchesSecrets.stdout === false`, which set it — and the only thing stopping a SecretList
+     * from coming back byte for byte was kubectl answering `unknown flag: --raw`. A short base64
+     * value is below the opaque-token floor and single-case, so the scrub that still runs on the
+     * documentation path cannot see it: nothing but the document reducers ever could.
+     */
+    const secretList = JSON.stringify({
+      kind: 'SecretList',
+      apiVersion: 'v1',
+      items: [{ kind: 'Secret', apiVersion: 'v1', metadata: { name: 'db' }, data: { password: PW } }],
+    }, null, 2);
+    for (const argv of [
+      ['explain', '--raw=/api'],
+      ['explain', 'pods', '-o', 'go-template={{.}}'],
+      ['explain', '-f', '/abs/secret.yaml'],
+    ]) {
+      const r = await run({ stdout: secretList }, { argv });
+      expect([argv.join(' '), r.stdout.includes(PW)]).toEqual([argv.join(' '), false]);
+      expect([argv.join(' '), r.redaction.stdout.withheld]).toEqual([argv.join(' '), 'secret-context']);
+      // The user's own screen still gets the bytes: this is a retention boundary, not a filter.
+      expect([argv.join(' '), r.display.stdout.includes(PW)]).toEqual([argv.join(' '), true]);
+    }
+  });
+
   it('removes what only the user’s own kubeconfig could have named, with no KUBECONFIG exported', async () => {
     // Every assertion here is on a string that ONLY the kubeconfig can supply, by exact match:
     // `topsecrettoken` matches no error shape, is under the 32-character opaque-token floor and

@@ -141,14 +141,22 @@ exactly those words. `/v1/runs/:id` keeps env and PATH, which are display-only a
 
 ## 5. Gaps carried forward, highest value first
 
-1. **`documentation: true` is the one path in the redaction layer that returns input rather than a
-   marker.** On v1.36.1 it is airtight *only because kubectl's own flag validation holds it shut*:
-   the gate reaches `allow` + `documentation: true` for `explain -f ./secret.yaml`,
-   `explain --raw /api` and `explain -o go-template=…` alike, because the documentation
-   short-circuit runs before the flag rules. **This codebase states at `gate.ts:271` that the gate
-   does not get to rest its answer on another program's error text — and here it does.** Three
-   assertions over `KUBECTL_FLAG_TABLE.commands.explain` close it. Five separate leaks in this
-   project came from exactly this shape. **Fix first.**
+The numbering is kept as written, so that anything citing "§5 item n" still lands where it did.
+An item closed after the record was written says so, and says what is left.
+
+1. ~~**`documentation: true` is the one path in the redaction layer that returns input rather than a
+   marker.**~~ **CLOSED.** It rested on kubectl's own flag validation: the gate reached `allow` +
+   `documentation: true` for `explain -f ./secret.yaml`, `explain --raw /api` and
+   `explain -o go-template=…` alike, because the documentation short-circuit ran before the flag
+   rules. Closed by `documentationOutput` in `gate.ts`, which the exposure short-circuit and
+   `run.ts` both ask: a documentation verb earns the exemption only while every flag in the argv
+   is on an allowlist, and an `explain` the allowlist cannot account for is now **withheld**
+   rather than exempted. The flag assertions the review named are in `gate.test.ts` as well, and
+   both halves are needed — the table carries flag names and arity and has nothing to say about a
+   flag's *values*, so no assertion over it can pin "explain's `-o` takes only `plaintext`", and a
+   version mismatch skips the byte-diff anyway (item 5).
+   *Residual:* the allowlist admits every non-denied kubectl global flag, on the stated grounds
+   that none of them changes what a command writes to **stdout**.
 2. **Relative paths that are not file-flag values** resolve against the *service's* working
    directory: `kubectl cp ./local pod:/remote`, `cluster-info dump --output-directory=./out`, and
    `kubectl kustomize ./overlay` — the last of which is **allowed without confirmation**. `cp`'s
