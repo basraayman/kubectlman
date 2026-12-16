@@ -17,8 +17,8 @@ One long-lived local service, with several front ends onto it.
 ```
                      ┌─ browser UI (served over loopback)
   engine service ────┼─ CLI
-  (Node, loopback)   ├─ MCP endpoint        (not built)
-                     └─ Electron window     (not built)
+  (Node, loopback)   ├─ Electron window
+                     └─ MCP endpoint        (not built)
 ```
 
 The engine owns everything that touches credentials: kubeconfig parsing, kubectl discovery, the
@@ -34,8 +34,8 @@ writer for collections and one process to supervise. The MCP server exists wheth
 is open.
 
 The cost, stated honestly: binding loopback makes authentication mandatory from day one rather than
-optional, and the browser front end has no native menu bar, tray or OS file dialogs. That is part of
-why an Electron shell is also planned, as a second front end rather than a host.
+optional, and the browser front end has no native menu bar, tray or OS file dialogs. That is why
+there is also an Electron shell, as a second front end rather than a host.
 
 ## Milestones
 
@@ -44,13 +44,18 @@ why an Electron shell is also planned, as a second front end rather than a host.
 2. Collections, targets, history as files on disk.
 3. The command bar: structured row driven by `__complete`, raw row authoritative, two-way bound.
 4. Streaming and interactive: `logs -f`, PTY `exec`, `port-forward`.
-5. Schema pipeline and editor, with server dry-run validation and `kubectl diff`.
-6. Path-aware completion against live cluster values.
+5. Schema pipeline and editor, with server dry-run validation and `kubectl diff`. In progress.
+6. Path-aware completion against live cluster values. In progress, with milestone 5.
 7. Enhance: AST-only transforms with a reviewable diff.
 8. Assertions and a runner.
 9. MCP: authenticated endpoint with in-band discovery.
 10. Extensions.
-11. Electron shell and packaging.
+11. **Electron shell and packaging.** Done, out of order, so that there was something to download.
+    Installers for all three platforms, none of them signed. Released as v0.1.0.
+
+Two things shipped that the list does not name, because they were asked for while it was being
+built: downloading and pinning a kubectl per target, and deriving a target's capabilities from what
+the cluster serves and RBAC permits.
 
 The order front-loads the riskiest and most valuable part. Milestone 1 proves that a command can be
 run, gated and recorded truthfully; everything after it is built on that.

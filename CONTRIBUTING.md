@@ -6,7 +6,7 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 
 ```
 npm install
-npm test          # 866 tests, engine, CLI and app
+npm test          # 1092 tests, engine, CLI and app
 npm run typecheck
 npm start         # prints a loopback URL with a launch token
 ```
@@ -40,6 +40,11 @@ Say what is not verified. The README and [docs/status.md](docs/status.md) are wr
 reader what will break before they find out themselves, and a change that quietly drops a caveat is
 a regression. If you fix something `docs/status.md` lists as broken, update that page in the same
 commit.
+
+`docs/status.md` is the verdict and stays short. The mechanics go in
+[docs/engineering-notes.md](docs/engineering-notes.md): what you measured, what surprised you, and
+what would cost the next person a day. See [CLAUDE.md](CLAUDE.md) for which docs must be kept
+current and which must not be touched.
 
 Write for someone who has to use the thing. Concrete beats comprehensive: a command they can run,
 the actual output, the real file path.

@@ -30,10 +30,11 @@ Living docs describe how things are now, and every one of them must be true
 at `main`:
 
 `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/design.md`,
-`docs/security.md`, `docs/status.md`, `docs/packaging.md`
+`docs/security.md`, `docs/status.md`, `docs/packaging.md`,
+`docs/engineering-notes.md`
 
 Historical records describe a moment that has passed. **Do not update them to
-match the present** — that falsifies the record:
+match the present.** That falsifies the record.
 
 `docs/releases/*`, `docs/superpowers/**`
 

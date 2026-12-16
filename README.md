@@ -38,10 +38,11 @@ coredns-589f44dc88-bbksl   1/1     Running   3          33d
 
 ## What works today
 
-This is the first milestone of a longer design. The command bar, the gate, receipts, history, the
-cluster panel and credential-plugin grants all work. Collections are read-only examples.
-Environments, YAML ingest, autocompletion, the MCP endpoint and the testing surface do not exist
-yet.
+The command bar, the gate, receipts, history, the cluster panel and credential-plugin grants all
+work. The verb and resource lists come from the cluster in front of you and what RBAC permits you
+there, so a custom resource shows up without anyone having written it down. You can download a
+kubectl from the app and pin one per target. Collections are read-only examples. Environments,
+YAML ingest, autocompletion, the MCP endpoint and the testing surface do not exist yet.
 
 Three things will bite you, so they go here rather than in a footnote.
 
