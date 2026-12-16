@@ -94,17 +94,82 @@ exec into a pod as you. The override is gone, so the gate will ask you to confir
 
 ## The kubectl binary it runs
 
-**The service cannot download one for you.** The download-and-verify code exists in
-`packages/engine/src/download.ts`, but nothing in the running service calls it. The only kubectl it
-will ever use is one already on your machine.
+**The service can now download one.** `GET /v1/releases` lists what dl.k8s.io publishes for your
+host, `POST /v1/binaries/install` installs one, and the preferences window drives both. This is the
+only outbound network call the service makes, and it happens only when you ask for it.
 
-**Provenance is weaker than the word suggests.** Sigstore signature verification is blocked
-upstream, so a kubectl this app installed is checked against a checksum served from the same origin.
-That catches corruption, not a compromised origin. A kubectl found on your PATH is used as-is and
-the receipt says it was never verified. A kubectl sitting in the app's cache with no install record
-beside it is reported as unverifiable: it will run, but it is never preferred over your PATH.
+**Provenance is weaker than the word suggests, and nothing here changed that.** Sigstore signature
+verification is still blocked upstream, so a kubectl this app installed is checked against a
+checksum served from the same origin as the binary. That catches corruption and truncation; it does
+not catch a compromised origin. Every new surface says so: `GET /v1/releases` carries a
+`verification` block stating it in full, the install reply carries the same `provenance` sentence
+the receipt will, and a test asserts the word "verified" appears nowhere in the release listing and
+that the page never writes a verification claim of its own.
+
+A kubectl found on your PATH is used as-is and the receipt says it was never verified. A kubectl
+sitting in the app's cache with no install record beside it is reported as unverifiable: it will
+run, but it is never preferred over your PATH.
 
 The receipt always says which of these applies. Read it rather than assuming.
+
+**What was measured, on macOS 27.3:** v1.37.4 fetched and installed in 1213 ms, the file and its
+directory at mode 0700, no staging directory left behind, discovered as managed, and it runs.
+**Gatekeeper does not block it**, and the reason is worth recording because it is not the one you
+would guess: the file carries **no `com.apple.quarantine` attribute at all** — quarantine is applied
+by a downloading *application* through LaunchServices, not by the kernel on write, so a binary
+written by Node's `fetch` never gets it. `spctl -a -t exec` does report `rejected`, because
+upstream kubectl is ad-hoc (linker-signed) rather than Developer-ID signed — but Gatekeeper only
+consults that assessment for quarantined files, so it does not gate execution. Untested on Windows
+and Linux.
+
+## Which kubectl each target uses
+
+**Per target, stored in `prefs.json`, and it survives a restart.** A target set to `latest` uses the
+newest kubectl this app has installed, and the one already on your machine until there is one.
+`latest` is a resolution rule, not an install trigger: nothing downloads without a click.
+
+**A version you pin stays pinned.** If it is missing, the run is refused with 503 and a message
+naming the version — it does not quietly fall back to another binary. That is the behaviour the
+owner asked for and the one a skew warning depends on being true.
+
+The receipt carries `selection`, beside `provenance`: *which* kubectl and *why that one*, in one
+sentence. `provenance` is what is known about those bytes; `selection` is why those bytes.
+
+**The skew check warns and never acts.** `POST /v1/targets/:id/skew` learns the server version by
+running `kubectl version -o json` through the ordinary pipeline — gate, capture proxy, managed
+kuberc, redaction — and reports whether the pair is within kubectl's ±1 minor support policy, with
+the version that would fix it. Clicking that fix is a separate, explicit install.
+
+Verified against docker-desktop (server v1.36.1): installed v1.34.13, pinned the target to it, ran
+with it (receipt: "pinned to v1.34.13 for this target"), got "kubectl 1.34 is 2 minor versions
+behind the server 1.36" with `fix: {minor: "1.36"}`, then re-pinned to an uninstalled version and
+watched the run refuse rather than substitute. **Only ever against one local cluster** — no cloud
+context, no vendor-suffixed server version, and no cluster more than two minors away in anger.
+
+## Deprecation and admission warnings
+
+The capture proxy now records the API server's `Warning` headers onto each wire call, which is how
+a request that touched a deprecated API is reported — and also how Pod Security, validating webhooks
+and field validation report back. The field is called `warnings`, not `deprecations`, because the
+app does not pretend to know which kind it is carrying.
+
+**Be clear about what this will show you on a current cluster: usually nothing.** docker-desktop
+v1.36.1 serves 22 API groups and **every one of them is at `v1`**, so there is no deprecated version
+to be warned about; a request to a known-deprecated path answers 404, not a warning. What actually
+populates the field in practice is admission. Measured: a namespace labelled
+`pod-security.kubernetes.io/warn=restricted` produces a real `Warning: 299 - "..."` on a server
+dry-run create, captured whole.
+
+Two things found while building it, both worth knowing:
+
+- Node joins duplicate `Warning` headers with `", "`, and a real PodSecurity message contains `", "`
+  inside its own quoted text — so a parser reading `headers.warning` sees three warnings where the
+  server sent two, two of them cut mid-sentence. The listener reads `rawHeaders`.
+- The redactor's free-text structure scrubber fires on `drop=["ALL"]`, which that same message
+  contains verbatim. **kubectl's own stderr is still truncated there** — that path is unchanged and
+  the scrubber is right for `kubectl logs` — but the captured header is not, because header values
+  skip the document reducers. So for a warning, the wire capture is the better record of the two,
+  and the Receipt's wire calls are where to read it.
 
 ## The flag table
 
@@ -208,6 +273,13 @@ carried is at least one major version less likely than it was.
   exists. The one measurement behind them is macOS-only too: with `RunAsNode` enabled,
   `ELECTRON_RUN_AS_NODE=1 Electron -e 'console.log(process.version)'` printed `v24.23.0`; disabled,
   it ran nothing.
+- **The preferences window has only been driven in a browser, never in the Electron window.**
+  Everything in it was exercised against the real service in Chromium — install, remove, pin, skew,
+  all three themes, both palettes measured from computed styles rather than read off a screenshot —
+  but the desktop shell loads the same page from the same origin and nobody has opened the dialog
+  there. The Preferences menu item in particular is untested: it is deliberately not a privileged
+  channel (it only focuses the web contents, and the page's own keydown handles `⌘,`), so the thing
+  to check is that the chord reaches the page rather than being swallowed by the menu.
 - **There is no automated test of the window.** Electron cannot be driven by the vitest run the
   engine uses, so `packages/app`'s 27 tests cover the discovery policy and the fuse configuration
   and stop at the Electron boundary. Everything on the Electron side of that line was verified by
@@ -217,7 +289,7 @@ carried is at least one major version less likely than it was.
 
 ## Tests
 
-`npm test` runs 866 tests across 18 files covering the engine, the CLI and the desktop app's
+`npm test` runs 987 tests across 20 files covering the engine, the CLI and the desktop app's
 discovery layer, including live runs against a real kubectl and a real cluster where one is present,
 skipping cleanly where not. They are not a substitute for the platform runs above.
 
