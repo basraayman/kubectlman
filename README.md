@@ -41,8 +41,19 @@ coredns-589f44dc88-bbksl   1/1     Running   3          33d
 The command bar, the gate, receipts, history, the cluster panel and credential-plugin grants all
 work. The verb and resource lists come from the cluster in front of you and what RBAC permits you
 there, so a custom resource shows up without anyone having written it down. You can download a
-kubectl from the app and pin one per target. Collections are read-only examples. Environments,
-YAML ingest, autocompletion, the MCP endpoint and the testing surface do not exist yet.
+kubectl from the app and pin one per target.
+
+There is a YAML editor with completion and validation. Schemas come from the cluster's own
+`/openapi/v3`, so what it offers you is what the server in front of you actually accepts, including
+your CRDs, and not what some bundled copy of Kubernetes 1.36 thinks. Validation runs locally with
+no cluster at all; validating against the cluster is a server dry-run you ask for per use, because
+it is a write path with `--dry-run` on it rather than a read.
+
+Validating locally first is worth more than it sounds: a broken Deployment produced four
+diagnostics locally where `kubectl apply --dry-run=server` reported one and stopped.
+
+Collections are read-only examples. Environments, YAML ingest, the MCP endpoint and the testing
+surface do not exist yet.
 
 Three things will bite you, so they go here rather than in a footnote.
 
@@ -76,6 +87,7 @@ What has actually been checked by running it:
 | cloud auth | a stand-in plugin on loopback | real EKS, GKE or AKS: no STS, OIDC or device-code prompt has ever run |
 | installers | built on all three; macOS installed from the published DMG and used | the Windows and Linux installers have never been launched by anyone |
 | signing | nothing is signed | notarization, asar integrity and auto-update all depend on signing |
+| the editor | completion, local validation and cluster dry-run, all run against docker-desktop | any cluster but that one; the editor has never been opened on Windows or Linux |
 
 A kubectl found on your PATH is used as-is and the receipt says it was never verified. One this app
 downloaded is checked against a SHA-256 served from the same origin as the binary, which catches
