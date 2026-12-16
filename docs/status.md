@@ -186,6 +186,59 @@ Two things found while building it, both worth knowing:
   skip the document reducers. So for a warning, the wire capture is the better record of the two,
   and the Receipt's wire calls are where to read it.
 
+## What the cluster says you can do
+
+The command bar's verb list is no longer four words in a file. It is what the cluster in front of
+you serves on the resource you selected, and what RBAC permits you there. The resource suggestions
+are the types the cluster actually serves, so a custom resource appears in both without anyone
+having written it down. `POST /v1/targets/:id/capabilities` is the route; the reasoning and the
+measurements are in
+[the decisions document](superpowers/specs/2026-12-16-capability-discovery-decisions.md).
+
+**Verified against a real cluster, as two different identities.** docker-desktop v1.36.1, once as
+`kubernetes-admin` and once as a ServiceAccount with a narrow Role, using that account's own token
+in a second kubeconfig — not impersonation, which this app cannot do at all because the gate denies
+`--as`. What was watched happen:
+
+- A Role granting `get` on `pods/log` and `create` on `pods/exec` produced `kubectl logs` and
+  `kubectl exec` as available, and `attach` and `port-forward` as denied and not selectable.
+- A `resourceNames` rule produced `get · only only-this-one`, with `wait` denied because a
+  name-scoped rule grants no `watch`, and `create` denied because `create` cannot be name-scoped.
+- The same account in a namespace its Role does not cover had one capability on pods:
+  `kubectl explain`, which needs no API access.
+- A CRD created while the app was open was found in all four spellings kubectl accepts, with its
+  `scale` subresource derived from its own schema; deleting it through the app made it disappear
+  from the catalogue on the next look.
+- `kubectl scale` is offered on Deployments and on that custom resource, and is not offered at all
+  on Pods, ConfigMaps or Nodes.
+
+**What it costs here: four HTTP requests on one proxy session**, about 110 ms end to end on
+loopback, plus one request per group-version for subresources, on demand (1.59 MB and ~130 ms for
+the core group). **That number does not transfer to a remote cluster and is not an estimate of
+one** — see the open question below, which this feature does not answer.
+
+**Not verified: any remote cluster, any pre-1.30 server, and Windows.** The route's tests live in
+the `POST /v1/run` suite, which the Windows leg skips because it spawns child processes; the
+capability model itself is pure, is covered by 69 tests that run on all three platforms including
+CRLF input, and does no path work.
+
+Three things measured while building it that are worth knowing, because each produced a confident
+wrong answer first:
+
+- **`kubectl api-resources` does not carry subresources.** 0 of 67 names carry a slash, in
+  `-o wide` and `-o json` alike. They come from `/openapi/v3/<group-version>` instead, which is
+  inside the one `--raw` prefix the gate already allows; the derivation was checked against the
+  server's authoritative aggregated discovery document across every group-version on the cluster,
+  68 types, zero mismatches.
+- **Reading discovery out of the capture proxy's wire log works exactly once.** kubectl's own
+  discovery client does negotiate the aggregated document over plain loopback HTTP, bodies and
+  all — and on a warm HTTP cache the server answers `304 Not Modified` with an empty body, so the
+  recorded call has nothing in it. Built on that, the feature would have worked on the machine it
+  was written on and silently returned nothing afterwards.
+- **An unreachable aggregated API is silent.** With an APIService whose backing Service does not
+  exist, `api-resources` omitted the group, exited 0 and wrote nothing to stderr. The only signal
+  is that `get --raw /apis` still advertises it, which is why that read is in the pass.
+
 ## The flag table
 
 The gate reads argv the way kubectl does, from a table generated from the binary's own `--help`.
@@ -304,7 +357,7 @@ carried is at least one major version less likely than it was.
 
 ## Tests
 
-`npm test` runs 987 tests across 20 files covering the engine, the CLI and the desktop app's
+`npm test` runs 1085 tests across 21 files covering the engine, the CLI and the desktop app's
 discovery layer, including live runs against a real kubectl and a real cluster where one is present,
 skipping cleanly where not. They are not a substitute for the platform runs above.
 
