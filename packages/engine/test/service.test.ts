@@ -1040,3 +1040,89 @@ describe('isUsableCwd', () => {
     }
   });
 });
+
+/**
+ * LOCAL VALIDATION, WITH NO CLUSTER AT ALL.
+ *
+ * This suite runs on every platform, including the Windows leg that starts no kubectl child, and
+ * that is exactly what it is for: with no `targetId` the route resolves no target, runs nothing
+ * and needs no kubectl, which is what "local validation is the default and must work with no
+ * cluster" means in practice. The cluster-backed half is in `run.test.ts`, with the rest of the
+ * suites that need a kubectl.
+ */
+describe('POST /v1/manifest, with no cluster', () => {
+  const manifest = (payload: unknown) => post('/v1/manifest', payload);
+
+  const POD = [
+    'apiVersion: v1', 'kind: Pod', 'metadata:', '  name: web', 'spec:',
+    '  containers:', '  - name: app', '    image: nginx', '',
+  ].join('\n');
+
+  it('parses, reports no schema, and invents no field errors', async () => {
+    await serve();
+    const r = await manifest({ text: POD });
+    expect(r.statusCode).toBe(200);
+    const b = r.json();
+    expect(b.local).toBe(true);
+    expect(b.documents).toHaveLength(1);
+    expect(b.documents[0]).toMatchObject({ apiVersion: 'v1', kind: 'Pod', status: 'no-cluster' });
+    // The whole point: no schema must degrade to plain YAML editing, not to a page of nonsense.
+    expect(b.diagnostics).toEqual([]);
+  });
+
+  it('still reports a syntax error, which is the thing it can always answer', async () => {
+    await serve();
+    const b = (await manifest({ text: 'a: 1\n b: 2\n' })).json();
+    expect(b.diagnostics.some((d: { severity: string }) => d.severity === 'error')).toBe(true);
+  });
+
+  it('runs no command and resolves no target: it answers with no run deps configured at all', async () => {
+    // `serve()` passes no `run`, so `POST /v1/run` answers 503 here. This one still answers 200.
+    await serve();
+    expect((await post('/v1/run', { text: 'kubectl get pods' })).statusCode).toBe(503);
+    expect((await manifest({ text: POD })).statusCode).toBe(200);
+  });
+
+  it('answers a completion request with a reason rather than an empty list', async () => {
+    await serve();
+    const text = 'apiVersion: v1\nkind: Pod\nspec:\n  ';
+    const b = (await manifest({ text, offset: text.length })).json();
+    expect(b.completion.items).toEqual([]);
+    expect(b.completion.status).toBe('no-cluster');
+    expect(b.completion.reason).toContain('plain YAML');
+  });
+
+  it('refuses a body that is not a manifest-shaped request', async () => {
+    await serve();
+    for (const bad of [{}, { text: 42 }, { text: POD, offset: -1 }, { text: POD, offset: 1.5 },
+      { text: POD, targetId: 7 }, { text: POD, namespaces: 'default' },
+      { text: POD, namespaces: ['Not A Namespace'] }, [1, 2]]) {
+      const r = await manifest(bad);
+      expect([JSON.stringify(bad), r.statusCode]).toEqual([JSON.stringify(bad), 400]);
+    }
+  });
+
+  it('refuses a manifest past the analysis cap with a sentence, not a bare 413', async () => {
+    await serve();
+    const r = await manifest({ text: `# ${'x'.repeat(256 * 1024)}` });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error).toBe('too-large');
+    // The cap has to sit BELOW Fastify's own 1 MiB body limit or it never fires: a 1 MiB manifest
+    // is refused with a 413 and no reason before this route is reached.
+    const huge = await manifest({ text: `# ${'x'.repeat(1024 * 1024)}` });
+    expect(huge.statusCode).toBe(413);
+  });
+
+  it('answers 401 without the bearer, like every other route', async () => {
+    await serve();
+    const r = await app.inject({
+      method: 'POST', url: '/v1/manifest', headers: { host: host() }, payload: { text: POD },
+    });
+    expect(r.statusCode).toBe(401);
+  });
+
+  it('answers 503 when a target is named and nothing can run', async () => {
+    await serve();
+    expect((await manifest({ text: POD, targetId: 'anything' })).statusCode).toBe(503);
+  });
+});

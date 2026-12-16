@@ -48,8 +48,15 @@ import {
 const MAX_DOCUMENTS = 200;
 const MAX_DIAGNOSTICS = 200;
 const MAX_COMPLETIONS = 200;
-/** A manifest larger than this is not analysed. 1 MiB is far past anything a person writes. */
-export const MAX_MANIFEST_BYTES = 1024 * 1024;
+/**
+ * A manifest larger than this is not analysed.
+ *
+ * 256 KiB, which is far past anything a person writes and comfortably below Fastify's own 1 MiB
+ * body limit — measured, because a cap ABOVE that limit is a cap that never fires: a 1 MiB
+ * manifest was rejected with a bare 413 before the route saw it, where what a user needs is a
+ * sentence saying what the limit is. The route's own refusal is the one that should happen.
+ */
+export const MAX_MANIFEST_BYTES = 256 * 1024;
 
 /* ================================================================== the schema a caller supplies */
 

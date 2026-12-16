@@ -7,3 +7,4 @@ dist/
 .DS_Store
 # `npm run package` output: installers, and the unpacked bundles they are made from.
 release/
+.worktrees/

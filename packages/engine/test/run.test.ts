@@ -11,6 +11,7 @@ import { freeze } from '../src/command.js';
 import { redactArgv, redactText } from '../src/trace.js';
 import { approvalToken } from '../src/gate.js';
 import { parseCatalogue } from '../src/capabilities.js';
+import { parseSchemaSet } from '../src/schema.js';
 import type { Target } from '../src/kubeconfig.js';
 import { sha256Hex } from '../src/verify.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
@@ -73,10 +74,18 @@ type Plan = {
   exit?: number;
   /** Hang this long before printing anything; the run must not wait for it. */
   sleepMs?: number;
+  /**
+   * Read standard input to the end and record it, which is what `apply -f -` does. Only a plan
+   * that asks for it reads stdin at all, so every other test keeps the behaviour it had: the
+   * runner closes an unused stdin and a child that never reads one is unaffected.
+   */
+  readStdin?: boolean;
 };
 
 const controlPath = () => path.join(dir, 'plan.json');
 const argvLogPath = () => path.join(dir, 'argv.log');
+/** What the stand-in read on standard input, for the one argv shape that reads any. */
+const stdinLogPath = () => path.join(dir, 'stdin.log');
 
 /**
  * A kubectl stand-in: `proxy` announces a port and hangs (layer A), anything else follows the
@@ -105,6 +114,11 @@ const get = (p) => new Promise((resolve) => {
   http.get(server + p, (res) => { res.resume(); res.on('end', resolve); }).on('error', resolve);
 });
 (async () => {
+  if (plan.readStdin) {
+    const chunks = [];
+    for await (const c of process.stdin) chunks.push(c);
+    fs.appendFileSync(${JSON.stringify(stdinLogPath())}, Buffer.concat(chunks).toString('utf8'));
+  }
   if (plan.sleepMs) await new Promise((r) => setTimeout(r, plan.sleepMs));
   for (const p of plan.calls || []) await get(p);
   const hit = (plan.answers || []).find(([match]) => argv.join(' ').includes(match));
@@ -1485,6 +1499,338 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     const res = await post({ text: 'kubectl get pods', timeoutMs: 600_000 });
     expect(res.statusCode).toBe(200);
     expect(res.json().argv).toContain('--request-timeout=2s');
+  });
+
+  /* ------------------------------------------------- the manifest editor's schema pipeline */
+
+  describe('POST /v1/manifest, against a cluster', () => {
+    /** `/openapi/v3`, as the server writes it: group-versions, bare groups and an OIDC document. */
+    const INDEX = JSON.stringify({
+      paths: {
+        'api/v1': { serverRelativeURL: '/openapi/v3/api/v1?hash=AAAA1111' },
+        apis: { serverRelativeURL: '/openapi/v3/apis?hash=BBBB' },
+        'apis/apps': { serverRelativeURL: '/openapi/v3/apis/apps?hash=CCCC' },
+        'apis/apps/v1': { serverRelativeURL: '/openapi/v3/apis/apps/v1?hash=DDDD2222' },
+      },
+    });
+
+    /** The real shapes: `allOf`-wrapped `$ref`, an array-valued group-version-kind, an enum. */
+    const coreDoc = (configMapData: boolean) => JSON.stringify({
+      components: {
+        schemas: {
+          'io.k8s.api.core.v1.ConfigMap': {
+            type: 'object',
+            properties: {
+              apiVersion: { type: 'string' },
+              kind: { type: 'string' },
+              metadata: { allOf: [{ $ref: '#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta' }] },
+              ...(configMapData && { data: { type: 'object', additionalProperties: { type: 'string' } } }),
+              immutable: { type: 'boolean' },
+            },
+            'x-kubernetes-group-version-kind': [{ group: '', kind: 'ConfigMap', version: 'v1' }],
+          },
+          'io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta': {
+            type: 'object',
+            properties: { name: { type: 'string' }, namespace: { type: 'string' } },
+          },
+        },
+      },
+    });
+
+    const APPS_DOC = JSON.stringify({
+      components: {
+        schemas: {
+          'io.k8s.api.apps.v1.Deployment': {
+            type: 'object',
+            properties: {
+              apiVersion: { type: 'string' },
+              kind: { type: 'string' },
+              spec: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.apps.v1.DeploymentSpec' }] },
+            },
+            'x-kubernetes-group-version-kind': [{ group: 'apps', kind: 'Deployment', version: 'v1' }],
+          },
+          'io.k8s.api.apps.v1.DeploymentSpec': {
+            type: 'object',
+            required: ['selector'],
+            properties: { replicas: { type: 'integer', format: 'int32' } },
+          },
+        },
+      },
+    });
+
+    const answers = (core = coreDoc(true)): [string, string, number?][] => [
+      ['--raw /openapi/v3/apis/apps/v1', APPS_DOC],
+      ['--raw /openapi/v3/api/v1', core],
+      ['--raw /openapi/v3', INDEX],
+    ];
+
+    let schemaBinary!: Binary;
+    const serveSchemas = async (list = answers()): Promise<void> => {
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: schemaBinary, reason: 'r' }) });
+      schemaBinary = await fakeKubectl({ answers: list, stdout: '' });
+    };
+
+    const manifest = (payload: unknown) => app.inject({
+      method: 'POST',
+      url: '/v1/manifest',
+      headers: { host: host(), authorization: `Bearer ${token}` },
+      payload: payload as object,
+    });
+
+    const CONFIGMAP = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  a: "1"\n';
+
+    it('fetches the index and the one group-version the manifest names, and nothing else', async () => {
+      await serveSchemas();
+      const r = await manifest({ text: CONFIGMAP, targetId: target.id });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().documents[0]).toMatchObject({ kind: 'ConfigMap', status: 'cluster' });
+      expect(r.json().local).toBe(false);
+      const raws = (await ranWith())
+        .map((e) => e.argv[e.argv.indexOf('--raw') + 1])
+        .filter((a): a is string => a !== undefined);
+      expect(raws).toEqual(['/openapi/v3', '/openapi/v3/api/v1']);
+      // apps/v1 is in the index and was NOT fetched: 694 KiB nobody asked for.
+      expect(raws).not.toContain('/openapi/v3/apis/apps/v1');
+    });
+
+    it('builds the path itself and never sends the server\'s hash in the request', async () => {
+      await serveSchemas();
+      await manifest({ text: CONFIGMAP, targetId: target.id });
+      // A `?hash=` on the request invites a layer in between to answer 304 with an empty body,
+      // which is measurably what a warm discovery cache does. The hash is a cache KEY here.
+      for (const e of await ranWith()) expect(e.argv.join(' ')).not.toContain('hash=');
+    });
+
+    it('reuses a cached schema set rather than fetching the document again', async () => {
+      await serveSchemas();
+      await manifest({ text: CONFIGMAP, targetId: target.id });
+      const first = (await ranWith()).length;
+      await manifest({ text: CONFIGMAP, targetId: target.id });
+      expect((await ranWith()).length).toBe(first);
+    });
+
+    it('fetches a second group-version only when a document names it', async () => {
+      await serveSchemas();
+      await manifest({ text: CONFIGMAP, targetId: target.id });
+      const r = await manifest({
+        text: `${CONFIGMAP}---\napiVersion: apps/v1\nkind: Deployment\nspec:\n  replicas: 2\n  selector: {}\n`,
+        targetId: target.id,
+      });
+      expect(r.json().documents.map((d: { status: string }) => d.status)).toEqual(['cluster', 'cluster']);
+      const raws = (await ranWith()).map((e) => e.argv[e.argv.indexOf('--raw') + 1]);
+      expect(raws.filter((a) => a === '/openapi/v3/apis/apps/v1')).toHaveLength(1);
+    });
+
+    it('checks a manifest against the cluster\'s own schema and finds what is wrong with it', async () => {
+      await serveSchemas();
+      const r = await manifest({
+        text: 'apiVersion: apps/v1\nkind: Deployment\nspec:\n  replicas: two\n',
+        targetId: target.id,
+      });
+      const said = r.json().diagnostics.map((d: { message: string }) => d.message);
+      expect(said).toContain('spec.replicas is an integer in the apps/v1 schema for Deployment, and this is a string');
+      expect(said).toContain('spec requires selector, which is not set');
+    });
+
+    it('completes a key from the cluster\'s own schema', async () => {
+      await serveSchemas();
+      const text = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  ';
+      const b = (await manifest({ text, offset: text.length, targetId: target.id })).json();
+      expect(b.completion.items.map((i: { label: string }) => i.label)).toEqual(['name', 'namespace']);
+      expect(b.completion.status).toBe('cluster');
+    });
+
+    it('offers the group-versions the index listed for apiVersion', async () => {
+      await serveSchemas();
+      const text = 'apiVersion: v1\nkind: ConfigMap\n';
+      await manifest({ text, targetId: target.id });
+      const b = (await manifest({ text: 'apiVersion: ', offset: 12, targetId: target.id })).json();
+      expect(b.completion.items.map((i: { label: string }) => i.label)).toEqual(['apps/v1', 'v1']);
+    });
+
+    it('offers the namespaces the caller already read, marked live, and never reads them itself', async () => {
+      await serveSchemas();
+      const text = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: ';
+      const before = (await ranWith()).length;
+      const b = (await manifest({
+        text, offset: text.length, targetId: target.id, namespaces: ['default', 'kube-system'],
+      })).json();
+      expect(b.completion.items.map((i: { label: string; source: string }) => [i.label, i.source]))
+        .toEqual([['default', 'live'], ['kube-system', 'live']]);
+      // Two documents at most, and not one `get namespaces`: a completion must not read the
+      // cluster on a keystroke.
+      for (const e of (await ranWith()).slice(before)) expect(e.argv.join(' ')).toContain('--raw');
+    });
+
+    it('says the cluster serves no such group-version rather than asking for one', async () => {
+      await serveSchemas();
+      const r = await manifest({ text: 'apiVersion: nope.io/v1\nkind: Thing\n', targetId: target.id });
+      expect(r.json().documents[0].status).toBe('no-schema');
+      expect(r.json().notes.join(' ')).toContain('no API group-version called nope.io/v1');
+      const raws = (await ranWith()).map((e) => e.argv[e.argv.indexOf('--raw') + 1]);
+      expect(raws).toEqual(['/openapi/v3']);
+    });
+
+    /**
+     * A GROUP-VERSION TYPED BY A HUMAN MUST NOT WALK OUT OF `/openapi/v3/`.
+     *
+     * The gate allows that whole subtree, so `apiVersion: foo/../..` would be allowed by the gate
+     * and resolved by the server somewhere else entirely. Three fences stand in the way and this
+     * asserts the outcome of all three: no request at all.
+     */
+    it('refuses an apiVersion that would escape the allowed prefix', async () => {
+      await serveSchemas();
+      for (const bad of ['foo/../..', '../v1', 'apps/../../api/v1/namespaces/kube-system/secrets',
+        'a//v1', '%2e%2e/v1', 'APPS/v1']) {
+        const before = (await ranWith()).length;
+        const r = await manifest({ text: `apiVersion: ${bad}\nkind: Thing\n`, targetId: target.id });
+        expect([bad, r.statusCode]).toEqual([bad, 200]);
+        // Only the index may have been fetched; nothing carrying the typed text was requested.
+        const asked = (await ranWith()).slice(before)
+          .map((e) => e.argv[e.argv.indexOf('--raw') + 1]);
+        expect([bad, asked.filter((a) => a !== '/openapi/v3')]).toEqual([bad, []]);
+      }
+    });
+
+    /**
+     * THE SAME TRAP THE CAPABILITY WORK HIT, ONE LEVEL UP: the route must parse the bytes kubectl
+     * wrote, not the retained copy.
+     *
+     * Measured on the real `/openapi/v3/api/v1` (1591579 bytes, 251 schemas): the retained copy
+     * loses `data` from ConfigMap and `data` and `stringData` from Secret, and reduces three
+     * group-version-kinds to a bare kind. Nothing crashes. `data:` on a ConfigMap -- the only
+     * field anybody writes on one -- is simply reported as a field the cluster does not have.
+     */
+    it('parses what kubectl wrote, not the copy the redactor reduced', async () => {
+      const whole = coreDoc(true);
+      // The premise, asserted rather than assumed.
+      const reduced = redactText(whole, { literals: [], secretContext: false });
+      expect(reduced.redacted).toContain('data');
+      expect(parseSchemaSet(reduced.text)!.schemas.get('io.k8s.api.core.v1.ConfigMap')!.properties.has('data'))
+        .toBe(false);
+
+      await serveSchemas(answers(whole));
+      const r = await manifest({ text: CONFIGMAP, targetId: target.id });
+      expect(r.json().diagnostics).toEqual([]);
+
+      // And the shape of the failure, so the test says what it is protecting against: reading the
+      // reduced copy reports the one field a ConfigMap is made of as a field that does not exist.
+      await serveSchemas(answers(coreDoc(false)));
+      const without = await manifest({ text: CONFIGMAP, targetId: target.id, refresh: true });
+      expect(without.json().diagnostics.map((d: { message: string }) => d.message))
+        .toEqual(['the v1 schema for ConfigMap describes no field data']);
+    });
+
+    it('answers 404 for a target the kubeconfig does not offer', async () => {
+      await serveSchemas();
+      expect((await manifest({ text: CONFIGMAP, targetId: 'nope' })).statusCode).toBe(404);
+    });
+  });
+
+  /* ------------------------------------------------- cluster validation */
+
+  /**
+   * THE ONE THING HERE THAT TOUCHES A LIVE CLUSTER.
+   *
+   * It is a write-shaped command and the gate treats it as one, which is what makes it opt-in per
+   * use rather than a preference: the route cannot run it without an approval that is an HMAC over
+   * exactly these words, and the 409 that asks for one carries the warning. There is no second
+   * route and no flag that skips it.
+   */
+  describe('POST /v1/targets/:id/manifest/dry-run', () => {
+    const POD = 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n';
+
+    let dryBinary!: Binary;
+    const serveDry = async (): Promise<void> => {
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: dryBinary, reason: 'r' }) });
+      dryBinary = await fakeKubectl({ readStdin: true, stdout: 'pod/web created (server dry run)\n' });
+    };
+
+    const dryRun = (payload: unknown, id: string = target.id) => app.inject({
+      method: 'POST',
+      url: `/v1/targets/${id}/manifest/dry-run`,
+      headers: { host: host(), authorization: `Bearer ${token}` },
+      payload: payload as object,
+    });
+
+    it('asks for a confirmation and says what a dry run actually does', async () => {
+      await serveDry();
+      const r = await dryRun({ text: POD });
+      expect(r.statusCode).toBe(409);
+      const b = r.json();
+      expect(b.error).toBe('confirmation-required');
+      expect(b.argv).toEqual(['apply', '--dry-run=server', '-f', '-']);
+      // Not "potentially unsafe", which says nothing about what to weigh.
+      expect(b.warning.head).toContain('admission webhooks');
+      expect(b.warning.points.join(' ')).toContain('arbitrary code written by whoever installed them');
+      expect(b.warning.points.join(' ')).toContain('audit log');
+      expect(b.warning.head.toLowerCase()).not.toContain('potentially unsafe');
+      // Nothing ran.
+      expect(await ranWith()).toEqual([]);
+    });
+
+    it('runs it once an approval over exactly those words is presented', async () => {
+      await serveDry();
+      const argv = (await dryRun({ text: POD })).json().argv as string[];
+      const r = await dryRun({ text: POD, approval: approvalToken(argv, token) });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().exitCode).toBe(0);
+      expect(r.json().display.stdout).toContain('server dry run');
+      const ran = await ranWith();
+      expect(ran[0]?.argv.filter((a) => !a.startsWith('--kuberc=') && !a.startsWith('--request-timeout=')))
+        .toEqual(['apply', '--dry-run=server', '-f', '-']);
+    });
+
+    it('sends the manifest on standard input, so it never becomes a file', async () => {
+      await serveDry();
+      const argv = (await dryRun({ text: POD })).json().argv as string[];
+      await dryRun({ text: POD, approval: approvalToken(argv, token) });
+      expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe(POD);
+    });
+
+    /**
+     * A manifest is the user's own document and may hold a stringData block. The receipt records
+     * that bytes went in and how many, and nothing of what they were.
+     */
+    it('records the size of what was piped in and never the content', async () => {
+      await serveDry();
+      const secret = 'apiVersion: v1\nkind: Secret\nstringData:\n  password: hunter2\n';
+      const argv = (await dryRun({ text: secret })).json().argv as string[];
+      const r = await dryRun({ text: secret, approval: approvalToken(argv, token) });
+      expect(r.json().stdinBytes).toBe(Buffer.byteLength(secret, 'utf8'));
+      expect(JSON.stringify(r.json())).not.toContain('hunter2');
+    });
+
+    it('refuses an approval computed over a different argv', async () => {
+      await serveDry();
+      const r = await dryRun({ text: POD, approval: approvalToken(['apply', '-f', '-'], token) });
+      expect(r.statusCode).toBe(409);
+      expect(await ranWith()).toEqual([]);
+    });
+
+    it('takes the argv from nowhere but itself', async () => {
+      await serveDry();
+      // Whatever a caller puts in the body, the words are the route's own.
+      const r = await dryRun({ text: POD, argv: ['delete', 'pods', '--all'], command: 'kubectl delete pods --all' });
+      expect(r.json().argv).toEqual(['apply', '--dry-run=server', '-f', '-']);
+    });
+
+    it('refuses a body that is not a manifest', async () => {
+      await serveDry();
+      for (const bad of [{}, { text: '' }, { text: '   ' }, { text: 42 }, { text: POD, approval: 7 }]) {
+        expect([JSON.stringify(bad), (await dryRun(bad)).statusCode]).toEqual([JSON.stringify(bad), 400]);
+      }
+      expect((await dryRun({ text: POD }, 'nope')).statusCode).toBe(404);
+    });
+
+    it('answers 401 without the bearer, like every other route', async () => {
+      await serveDry();
+      const r = await app.inject({
+        method: 'POST', url: `/v1/targets/${target.id}/manifest/dry-run`,
+        headers: { host: host() }, payload: { text: POD },
+      });
+      expect(r.statusCode).toBe(401);
+    });
   });
 });
 
