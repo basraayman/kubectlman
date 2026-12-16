@@ -1742,6 +1742,579 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       await serveSchemas();
       expect((await manifest({ text: CONFIGMAP, targetId: 'nope' })).statusCode).toBe(404);
     });
+
+    /* ----------------------------------------------- hover */
+
+    describe('hover', () => {
+      it('describes the field under a position, in the server\'s own prose', async () => {
+        await serveSchemas();
+        const text = 'apiVersion: v1\nkind: ConfigMap\nimmutable: true\n';
+        const b = (await manifest({ text, hoverOffset: text.indexOf('immutable') + 2, targetId: target.id })).json();
+        expect(b.hover).toMatchObject({ path: 'immutable', type: 'boolean', status: 'cluster' });
+        expect(text.slice(b.hover.start, b.hover.end)).toBe('immutable');
+      });
+
+      it('is asked for separately from completion, and neither forces the other', async () => {
+        await serveSchemas();
+        const text = 'apiVersion: v1\nkind: ConfigMap\nimmutable: true\n';
+        expect((await manifest({ text, targetId: target.id })).json().hover).toBeUndefined();
+        const both = (await manifest({
+          text, offset: text.length, hoverOffset: text.indexOf('immutable') + 2, targetId: target.id,
+        })).json();
+        expect(both.hover.path).toBe('immutable');
+        expect(both.completion).toBeDefined();
+      });
+
+      it('answers null where there is nothing to say, rather than leaving the field out', async () => {
+        await serveSchemas();
+        // `null` and an absent key are different answers, and the page renders them differently.
+        const b = (await manifest({ text: '\n', hoverOffset: 0, targetId: target.id })).json();
+        expect(b.hover).toBe(null);
+      });
+
+      it('refuses a hover position that is not one', async () => {
+        await serveSchemas();
+        for (const bad of [-1, 1.5, 'x', null]) {
+          expect([bad, (await manifest({ text: CONFIGMAP, hoverOffset: bad })).statusCode]).toEqual([bad, 400]);
+        }
+      });
+    });
+
+    /* ----------------------------------------------- the general live tier */
+
+    /**
+     * The live tier the design asked for and the last pass did not build: not namespaces alone but
+     * every field the schema says refers to a cluster object.
+     *
+     * The cost it was called off for was a cluster read per keystroke. What is built instead reads
+     * when MONACO ASKS -- a completion request, not a key press -- and caches per target,
+     * namespace and kind, with the same invalidation capability discovery already has. These tests
+     * are mostly about the reads that do NOT happen.
+     */
+    describe('the live value tier', () => {
+      const ENV_POD = [
+        'apiVersion: v1', 'kind: Pod', 'metadata:', '  name: web', '  namespace: shop',
+        'spec:', '  containers:', '  - name: c', '    env:', '    - name: E', '      valueFrom:',
+        '        configMapKeyRef:', '          name: ',
+      ].join('\n');
+
+      /** The reference chain, spelled as the API server spells it: `allOf`-wrapped refs throughout. */
+      const LIVE_CORE = JSON.stringify({
+        components: {
+          schemas: {
+            'io.k8s.api.core.v1.Pod': {
+              type: 'object',
+              properties: {
+                apiVersion: { type: 'string' },
+                kind: { type: 'string' },
+                metadata: { allOf: [{ $ref: '#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta' }] },
+                spec: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.PodSpec' }] },
+              },
+              'x-kubernetes-group-version-kind': [{ group: '', kind: 'Pod', version: 'v1' }],
+            },
+            'io.k8s.api.core.v1.PodSpec': {
+              type: 'object',
+              properties: {
+                containers: { type: 'array', items: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.Container' }] } },
+                volumes: { type: 'array', items: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.Volume' }] } },
+                hostNetwork: { type: 'boolean' },
+              },
+            },
+            'io.k8s.api.core.v1.Container': {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                env: { type: 'array', items: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.EnvVar' }] } },
+              },
+            },
+            'io.k8s.api.core.v1.EnvVar': {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                valueFrom: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.EnvVarSource' }] },
+              },
+            },
+            'io.k8s.api.core.v1.EnvVarSource': {
+              type: 'object',
+              properties: {
+                configMapKeyRef: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.ConfigMapKeySelector' }] },
+              },
+            },
+            'io.k8s.api.core.v1.ConfigMapKeySelector': {
+              type: 'object',
+              properties: { key: { type: 'string' }, name: { type: 'string' } },
+            },
+            'io.k8s.api.core.v1.Volume': {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                secret: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.SecretVolumeSource' }] },
+              },
+            },
+            'io.k8s.api.core.v1.SecretVolumeSource': {
+              type: 'object',
+              properties: { secretName: { type: 'string' } },
+            },
+            'io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta': {
+              type: 'object',
+              properties: { name: { type: 'string' }, namespace: { type: 'string' } },
+            },
+          },
+        },
+      });
+
+      const LIVE_CATALOGUE = JSON.stringify({
+        kind: 'APIResourceList',
+        resources: [
+          {
+            name: 'configmaps', singularName: 'configmap', namespaced: true, version: 'v1',
+            kind: 'ConfigMap', verbs: ['get', 'list', 'create', 'delete'], shortNames: ['cm'],
+          },
+          {
+            name: 'secrets', singularName: 'secret', namespaced: true, version: 'v1',
+            kind: 'Secret', verbs: ['get', 'list', 'create', 'delete'],
+          },
+          { name: 'pods', singularName: 'pod', namespaced: true, version: 'v1', kind: 'Pod', verbs: ['get', 'list'] },
+        ],
+      });
+      const LIVE_APIS = JSON.stringify({ kind: 'APIGroupList', groups: [{ name: 'apps' }] });
+      const ADMIN = 'Resources   Non-Resource URLs   Resource Names   Verbs\n'
+        + '*.*         []                  []               [*]\n';
+      /** A Role that may read Pods and nothing else: no ConfigMap list, so none are offered. */
+      const SCOPED = 'Resources   Non-Resource URLs   Resource Names   Verbs\n'
+        + 'pods        []                  []               [get list]\n';
+
+      /** Discovery's three reads, the schema documents, and `get configmaps -o name`. */
+      const liveAnswers = (names = 'configmap/a\nconfigmap/b\n'): [string, string, number?][] => [
+        ['api-resources', LIVE_CATALOGUE],
+        ['--raw /apis', LIVE_APIS],
+        ['can-i', ADMIN],
+        ['configmaps', names],
+        ['--raw /openapi/v3/apis/apps/v1', APPS_DOC],
+        ['--raw /openapi/v3/api/v1', LIVE_CORE],
+        ['--raw /openapi/v3', INDEX],
+      ];
+
+      it('lists the ConfigMaps on the cluster where the schema says one goes', async () => {
+        await serveSchemas(liveAnswers());
+        // No `namespace` in the body: the document says `shop` and that is where the reference is.
+        const b = (await manifest({ text: ENV_POD, offset: ENV_POD.length, targetId: target.id })).json();
+        expect(b.completion.items.map((i: { label: string; source: string }) => [i.label, i.source]))
+          .toEqual([['a', 'live'], ['b', 'live']]);
+        expect(b.completion.reason).toContain('ConfigMap');
+        const got = (await ranWith()).map((e) => e.argv.join(' ')).filter((a) => a.includes('configmaps -n'));
+        expect(got).toHaveLength(1);
+        // In the namespace the DOCUMENT names, which is the one the reference is in.
+        expect(got[0]).toContain('-n shop');
+      });
+
+      it('reads once and answers from the cache after that', async () => {
+        await serveSchemas(liveAnswers());
+        await manifest({ text: ENV_POD, offset: ENV_POD.length, targetId: target.id });
+        const first = (await ranWith()).filter((e) => e.argv.join(' ').includes('configmaps -n')).length;
+        await manifest({ text: ENV_POD, offset: ENV_POD.length, targetId: target.id });
+        await manifest({ text: `${ENV_POD}a`, offset: ENV_POD.length + 1, targetId: target.id });
+        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('configmaps -n')).length).toBe(first);
+      });
+
+      /**
+       * The invalidation capability discovery already has, applied to the same answers. A TTL
+       * cannot see a ConfigMap being created; this service can, because the command went through it.
+       */
+      it('asks again after a command the gate did not call a read', async () => {
+        await serveSchemas(liveAnswers());
+        await manifest({ text: ENV_POD, offset: ENV_POD.length, targetId: target.id });
+        const before = (await ranWith()).filter((e) => e.argv.join(' ').includes('configmaps -n')).length;
+        const argv = freeze('kubectl delete configmap a -n shop');
+        await app.inject({
+          method: 'POST', url: '/v1/run',
+          headers: { host: host(), authorization: `Bearer ${token}` },
+          payload: { text: 'kubectl delete configmap a -n shop', vars: {}, targetId: target.id, approval: approvalToken(argv, token) },
+        });
+        await manifest({ text: ENV_POD, offset: ENV_POD.length, targetId: target.id });
+        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('configmaps -n')).length)
+          .toBeGreaterThan(before);
+      });
+
+      /** Completion asks when Monaco asks. A check with no offset is not a completion request. */
+      it('reads nothing when nobody asked for a completion', async () => {
+        await serveSchemas(liveAnswers());
+        await manifest({ text: ENV_POD, targetId: target.id });
+        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('configmaps -n'))).toEqual([]);
+      });
+
+      /** A document that names no namespace resolves in the one the caller is working in. */
+      it('falls back to the namespace the caller gave when the document names none', async () => {
+        await serveSchemas(liveAnswers());
+        const text = ENV_POD.replace('  namespace: shop\n', '');
+        await manifest({ text, offset: text.length, targetId: target.id, namespace: 'other' });
+        const got = (await ranWith()).map((e) => e.argv.join(' ')).filter((a) => a.includes('configmaps -n'));
+        expect(got).toHaveLength(1);
+        expect(got[0]).toContain('-n other');
+      });
+
+      /**
+       * The screen in front of the whole tier. Deriving a reference needs the catalogue, so without
+       * this the FIRST completion anywhere in a document would cost a capability pass to find out
+       * the cursor was on a boolean. The position and the schema answer that on their own.
+       */
+      it('asks the cluster nothing at a position where no object name can go', async () => {
+        await serveSchemas(liveAnswers());
+        const text = 'apiVersion: v1\nkind: Pod\nspec:\n  hostNetwork: ';
+        await manifest({ text, offset: text.length, targetId: target.id });
+        expect((await ranWith()).filter((e) => e.argv[0] === 'api-resources')).toEqual([]);
+      });
+
+      it('reads nothing at a position that refers to nothing', async () => {
+        await serveSchemas(liveAnswers());
+        const text = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ';
+        await manifest({ text, offset: text.length, targetId: target.id });
+        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('-o name'))).toEqual([]);
+      });
+
+      it('tells an empty cluster apart from an unread one', async () => {
+        await serveSchemas(liveAnswers('No resources found in shop namespace.\n'));
+        const b = (await manifest({
+          text: ENV_POD, offset: ENV_POD.length, targetId: target.id,
+        })).json();
+        expect(b.completion.items).toEqual([]);
+        expect(b.completion.reason).toContain('no ConfigMap');
+      });
+
+      /** The gate is the authority, and a refusal is reported rather than routed around. */
+      it('reports a read the gate refused and offers nothing', async () => {
+        const text = [
+          'apiVersion: v1', 'kind: Pod', 'metadata:', '  name: web',
+          'spec:', '  volumes:', '  - name: v', '    secret:', '      secretName: ',
+        ].join('\n');
+        await serveSchemas(liveAnswers());
+        const b = (await manifest({ text, offset: text.length, targetId: target.id })).json();
+        expect(b.completion.items).toEqual([]);
+        expect(b.notes.join(' ')).toContain('Secret');
+        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('get secrets'))).toEqual([]);
+      });
+
+      it('does not offer a type this user may not list', async () => {
+        await serveSchemas([['can-i', SCOPED], ...liveAnswers()]);
+        const b = (await manifest({
+          text: ENV_POD, offset: ENV_POD.length, targetId: target.id,
+        })).json();
+        expect(b.completion.items).toEqual([]);
+        expect(b.notes.join(' ')).toContain('list');
+        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('configmaps -n'))).toEqual([]);
+      });
+
+      it('refuses a namespace that is not one', async () => {
+        await serveSchemas(liveAnswers());
+        expect((await manifest({ text: ENV_POD, offset: 1, targetId: target.id, namespace: '../kube-system' })).statusCode)
+          .toBe(400);
+      });
+    });
+  });
+
+  /* ------------------------------------------------- ingest and enhance */
+
+  /**
+   * INGEST: a collection filled from what the cluster is actually running.
+   *
+   * Two routes, and the split is the point. `inventory` answers from the capability snapshot the
+   * app already holds and reads object NAMES, which is kilobytes; `ingest` reads the objects
+   * themselves, which is megabytes, and only for what somebody picked. Both go through the gate
+   * like every other command, and the inventory does not offer a type the gate would refuse or
+   * RBAC would deny.
+   */
+  describe('POST /v1/targets/:id/inventory and /ingest', () => {
+    const CATALOGUE = JSON.stringify({
+      kind: 'APIResourceList',
+      resources: [
+        {
+          name: 'configmaps', singularName: 'configmap', namespaced: true, version: 'v1',
+          kind: 'ConfigMap', verbs: ['get', 'list', 'create', 'delete'], shortNames: ['cm'],
+        },
+        {
+          name: 'deployments', singularName: 'deployment', namespaced: true, group: 'apps',
+          version: 'v1', kind: 'Deployment', verbs: ['get', 'list', 'create'],
+        },
+        {
+          name: 'secrets', singularName: 'secret', namespaced: true, version: 'v1', kind: 'Secret',
+          verbs: ['get', 'list'],
+        },
+        { name: 'bindings', singularName: 'binding', namespaced: true, version: 'v1', kind: 'Binding', verbs: ['create'] },
+      ],
+    });
+    const APIS = JSON.stringify({ kind: 'APIGroupList', groups: [{ name: 'apps' }] });
+    const ADMIN = 'Resources   Non-Resource URLs   Resource Names   Verbs\n'
+      + '*.*         []                  []               [*]\n';
+
+    /** A Deployment as the cluster hands one back: status, uid, resourceVersion, managedFields. */
+    const LIVE = JSON.stringify({
+      apiVersion: 'v1',
+      kind: 'List',
+      items: [{
+        apiVersion: 'apps/v1',
+        kind: 'Deployment',
+        metadata: {
+          name: 'web',
+          namespace: 'shop',
+          uid: 'df50086d-5f75-40db-9559-76d12c42c820',
+          resourceVersion: '1057287',
+          generation: 1,
+          creationTimestamp: '2026-11-12T12:41:58Z',
+          managedFields: [{ manager: 'kubectl-client-side-apply', operation: 'Update' }],
+          annotations: { 'kubectl.kubernetes.io/last-applied-configuration': '{"apiVersion":"apps/v1"}' },
+        },
+        spec: { replicas: 2, selector: { matchLabels: { app: 'web' } } },
+        status: { replicas: 2, readyReplicas: 2 },
+      }],
+    });
+
+    const ANSWERS: [string, string, number?][] = [
+      ['api-resources', CATALOGUE],
+      ['--raw /apis', APIS],
+      ['can-i', ADMIN],
+      ['-o name', 'configmap/settings\ndeployment.apps/web\n'],
+      ['-o json', LIVE],
+    ];
+
+    let invBinary!: Binary;
+    const serveInv = async (answers = ANSWERS): Promise<void> => {
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: invBinary, reason: 'r' }) });
+      invBinary = await fakeKubectl({ answers, stdout: '' });
+    };
+
+    const post = (path: string, payload: unknown, id: string = target.id) => app.inject({
+      method: 'POST',
+      url: `/v1/targets/${id}/${path}`,
+      headers: { host: host(), authorization: `Bearer ${token}` },
+      payload: payload as object,
+    });
+
+    describe('inventory', () => {
+      it('lists what this cluster serves and this user may read, from the snapshot it already has', async () => {
+        await serveInv();
+        const b = (await post('inventory', {})).json();
+        expect(b.types.map((t: { name: string }) => t.name)).toEqual(['configmaps', 'deployments', 'secrets']);
+        expect(b.types.find((t: { name: string }) => t.name === 'secrets').ingestable).toBe(false);
+        expect(b.types.find((t: { name: string }) => t.name === 'configmaps').ingestable).toBe(true);
+        // `bindings` is create-only: there is no collection to browse.
+        expect(b.types.map((t: { name: string }) => t.name)).not.toContain('bindings');
+        // And nothing was read beyond the discovery pass.
+        expect((await ranWith()).filter((e) => e.argv.includes('-o') && e.argv.includes('name'))).toEqual([]);
+      });
+
+      it('reads object names, not objects, and in one command for every type asked for', async () => {
+        await serveInv();
+        const b = (await post('inventory', { namespace: 'shop', types: ['configmaps', 'deployments'] })).json();
+        expect(b.objects).toEqual([
+          { resource: 'configmap', group: '', name: 'settings', kind: 'ConfigMap', namespace: 'shop' },
+          { resource: 'deployment', group: 'apps', name: 'web', kind: 'Deployment', namespace: 'shop' },
+        ]);
+        const gets = (await ranWith()).map((e) => e.argv.join(' ')).filter((a) => a.includes('-o name'));
+        expect(gets).toHaveLength(1);
+        expect(gets[0]).toContain('configmaps,deployments.apps');
+      });
+
+      it('refuses to list a type the gate will not read, and never asks', async () => {
+        await serveInv();
+        const b = (await post('inventory', { namespace: 'shop', types: ['secrets'] })).json();
+        expect(b.objects).toEqual([]);
+        expect(b.notes.join(' ')).toContain('Secret');
+        expect((await ranWith()).filter((e) => e.argv.includes('secrets'))).toEqual([]);
+      });
+
+      /**
+       * The gate would refuse `get configmaps,secrets` AS ONE COMMAND, and the ConfigMaps would go
+       * down with the Secrets. Filtering first is what keeps the rest of the request working.
+       */
+      it('leaves out a type the gate will not read without losing the others with it', async () => {
+        await serveInv();
+        const b = (await post('inventory', { namespace: 'shop', types: ['configmaps', 'secrets'] })).json();
+        expect(b.objects.map((o: { name: string }) => o.name)).toContain('settings');
+        expect(b.notes.join(' ')).toContain('Secret');
+        const gets = (await ranWith()).map((e) => e.argv.join(' ')).filter((a) => a.includes('-o name'));
+        expect(gets).toHaveLength(1);
+        expect(gets[0]).not.toContain('secrets');
+      });
+
+      it('refuses a type this cluster does not serve', async () => {
+        await serveInv();
+        const b = (await post('inventory', { namespace: 'shop', types: ['virtualmachines'] })).json();
+        expect(b.objects).toEqual([]);
+        expect(b.notes.join(' ')).toContain('virtualmachines');
+      });
+
+      it('refuses a body that is not one', async () => {
+        await serveInv();
+        for (const bad of [{ namespace: '../x' }, { types: 'configmaps' }, { types: [7] }, { types: ['a'.repeat(300)] }]) {
+          expect([JSON.stringify(bad), (await post('inventory', bad)).statusCode])
+            .toEqual([JSON.stringify(bad), 400]);
+        }
+        expect((await post('inventory', {}, 'nope')).statusCode).toBe(404);
+      });
+    });
+
+    describe('ingest', () => {
+      const ref = { resource: 'deployments', name: 'web', namespace: 'shop' };
+
+      it('pulls the object and strips what the cluster added, so it can be applied again', async () => {
+        await serveInv();
+        const b = (await post('ingest', { objects: [ref] })).json();
+        expect(b.items).toHaveLength(1);
+        const text = b.items[0].text as string;
+        expect(text).toContain('kind: Deployment');
+        expect(text).toContain('name: web');
+        expect(text).toContain('replicas: 2');
+        for (const gone of ['uid:', 'resourceVersion', 'managedFields', 'creationTimestamp',
+          'last-applied-configuration', 'status:']) {
+          expect([gone, text.includes(gone)]).toEqual([gone, false]);
+        }
+      });
+
+      it('says which transforms it applied and what each one did', async () => {
+        await serveInv();
+        const b = (await post('ingest', { objects: [ref] })).json();
+        expect(b.items[0].applied).toContain('strip');
+        // Formatting is NOT applied on the way in: the diff a reviewer sees must not be a reindent.
+        expect(b.items[0].applied).not.toContain('format');
+        const strip = b.items[0].groups.find((g: { id: string }) => g.id === 'strip');
+        expect(strip.changes.map((c: { path: string }) => c.path)).toContain('metadata.uid');
+      });
+
+      it('records where every object came from, which is what a collection is', async () => {
+        await serveInv();
+        const b = (await post('ingest', { objects: [ref] })).json();
+        expect(b.source).toMatchObject({ targetId: target.id, context: target.context });
+        expect(typeof b.source.at).toBe('string');
+        expect(b.items[0]).toMatchObject({ apiVersion: 'apps/v1', kind: 'Deployment', name: 'web', namespace: 'shop' });
+      });
+
+      it('reads every object of one namespace in one command', async () => {
+        await serveInv();
+        await post('ingest', {
+          objects: [ref, { resource: 'configmaps', name: 'settings', namespace: 'shop' }],
+        });
+        const gets = (await ranWith()).map((e) => e.argv.join(' '))
+          .filter((a) => a.startsWith('get ') && a.includes('-o json'));
+        expect(gets).toHaveLength(1);
+        expect(gets[0]).toContain('deployments.apps/web');
+        expect(gets[0]).toContain('configmaps/settings');
+      });
+
+      it('will not ingest a Secret, and says why rather than failing quietly', async () => {
+        await serveInv();
+        const b = (await post('ingest', { objects: [{ resource: 'secrets', name: 'db', namespace: 'shop' }] })).json();
+        expect(b.items).toEqual([]);
+        expect(b.notes.join(' ')).toContain('Secret');
+        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('secrets'))).toEqual([]);
+      });
+
+      it('ingests what it may read and leaves out what it may not, rather than refusing the lot', async () => {
+        await serveInv();
+        const b = (await post('ingest', {
+          objects: [
+            { resource: 'deployments', name: 'web', namespace: 'shop' },
+            { resource: 'secrets', name: 'db', namespace: 'shop' },
+          ],
+        })).json();
+        expect(b.items.map((i: { kind: string }) => i.kind)).toEqual(['Deployment']);
+        expect(b.notes.join(' ')).toContain('Secret');
+        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('secrets'))).toEqual([]);
+      });
+
+      it('refuses a reference that is not one, and builds every argument itself', async () => {
+        await serveInv();
+        for (const bad of [
+          {}, { objects: [] }, { objects: 'x' }, { objects: [{ resource: 'configmaps' }] },
+          { objects: [{ resource: 'configmaps', name: '../../etc/passwd' }] },
+          { objects: [{ resource: '--raw', name: 'x' }] },
+          { objects: [{ resource: 'configmaps', name: 'a', namespace: '-n' }] },
+        ]) {
+          expect([JSON.stringify(bad), (await post('ingest', bad)).statusCode])
+            .toEqual([JSON.stringify(bad), 400]);
+        }
+      });
+
+      it('is bounded: a request for more objects than it will fetch is refused', async () => {
+        await serveInv();
+        const many = Array.from({ length: 200 }, (_, i) => ({ resource: 'configmaps', name: `c${String(i)}`, namespace: 'shop' }));
+        const r = await post('ingest', { objects: many });
+        expect(r.statusCode).toBe(400);
+        expect(r.json().reason).toContain('at a time');
+      });
+
+      /**
+       * The same trap as the schema pipeline, one level up and with higher stakes: ingest reads
+       * REAL OBJECTS, and the retained copy of one has been through the document reducers.
+       */
+      it('parses what kubectl wrote, not the copy the redactor reduced', async () => {
+        const CM = JSON.stringify({
+          apiVersion: 'v1',
+          kind: 'List',
+          items: [{
+            apiVersion: 'v1',
+            kind: 'ConfigMap',
+            metadata: { name: 'settings', namespace: 'shop', uid: 'u' },
+            data: { 'ca.crt': '-----BEGIN CERTIFICATE-----\nMIIBkTCB+w==\n-----END CERTIFICATE-----\n' },
+          }],
+        });
+        // The premise: the retained copy of this object loses the certificate to the PEM scrub.
+        expect(redactText(CM, { literals: [], secretContext: false }).redacted).toContain('pem');
+
+        await serveInv([...ANSWERS.slice(0, 4), ['-o json', CM]]);
+        const b = (await post('ingest', { objects: [{ resource: 'configmaps', name: 'settings', namespace: 'shop' }] })).json();
+        expect(b.items[0].text).toContain('BEGIN CERTIFICATE');
+        expect(b.items[0].text).not.toContain('[redacted]');
+      });
+    });
+  });
+
+  /* ------------------------------------------------- enhance */
+
+  describe('POST /v1/manifest/enhance', () => {
+    const LIVE_POD = [
+      'apiVersion: v1', 'kind: ConfigMap', 'metadata:', '  name: settings',
+      '  uid: df50086d-5f75-40db-9559-76d12c42c820', '  resourceVersion: "99"',
+      'data:', '  a: "1"', '',
+    ].join('\n');
+
+    const enhancePost = (payload: unknown) => app.inject({
+      method: 'POST',
+      url: '/v1/manifest/enhance',
+      headers: { host: host(), authorization: `Bearer ${token}` },
+      payload: payload as object,
+    });
+
+    it('reports every group and applies only what was asked for, with no cluster at all', async () => {
+      await serve();
+      const b = (await enhancePost({ text: LIVE_POD })).json();
+      expect(b.groups.map((g: { id: string }) => g.id)).toEqual(['strip', 'empty', 'labels', 'format']);
+      expect(b.text).toBe(LIVE_POD);
+      expect(b.applied).toEqual([]);
+      expect(b.local).toBe(true);
+    });
+
+    it('applies the groups the caller ticked', async () => {
+      await serve();
+      const b = (await enhancePost({ text: LIVE_POD, apply: ['strip', 'labels'] })).json();
+      expect(b.text).not.toContain('resourceVersion');
+      expect(b.text).toContain('app.kubernetes.io/name: settings');
+      expect(b.applied).toEqual(['strip', 'labels']);
+    });
+
+    it('refuses a transform nobody wrote', async () => {
+      await serve();
+      const r = await enhancePost({ text: LIVE_POD, apply: ['rm -rf'] });
+      expect(r.statusCode).toBe(400);
+      expect(r.json().reason).toContain('strip');
+    });
+
+    it('refuses a body that is not one', async () => {
+      await serve();
+      for (const bad of [{}, { text: 7 }, { text: LIVE_POD, apply: 'strip' }, { text: 'a'.repeat(300 * 1024) }]) {
+        expect([JSON.stringify(bad).slice(0, 40), (await enhancePost(bad)).statusCode])
+          .toEqual([JSON.stringify(bad).slice(0, 40), 400]);
+      }
+    });
   });
 
   /* ------------------------------------------------- cluster validation */

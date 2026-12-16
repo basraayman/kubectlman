@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  completeAt, documentsIn, locate, MAX_MANIFEST_BYTES, validate, type Resolve,
+  completeAt, documentsIn, hoverAt, locate, MAX_MANIFEST_BYTES, referenceAt, validate, type Resolve,
 } from '../src/manifest.js';
 import { parseSchemaSet, schemaForKind, type SchemaSet } from '../src/schema.js';
 
@@ -43,10 +43,32 @@ const DOC = {
             type: 'array',
             items: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.Container' }] },
           },
+          imagePullSecrets: {
+            type: 'array',
+            items: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.LocalObjectReference' }] },
+          },
           nodeName: { description: 'NodeName indicates in which node this pod is scheduled.', type: 'string' },
           restartPolicy: { description: 'Restart policy.', type: 'string', enum: ['Always', 'Never', 'OnFailure'] },
+          serviceAccountName: { description: 'ServiceAccountName is the name of the ServiceAccount to use.', type: 'string' },
           terminationGracePeriodSeconds: { type: 'integer', format: 'int64' },
+          volumes: {
+            type: 'array',
+            items: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.Volume' }] },
+          },
         },
+      },
+      'io.k8s.api.core.v1.Volume': {
+        type: 'object',
+        required: ['name'],
+        properties: {
+          name: { type: 'string' },
+          configMap: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.ConfigMapVolumeSource' }] },
+          persistentVolumeClaim: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.PersistentVolumeClaimVolumeSource' }] },
+        },
+      },
+      'io.k8s.api.core.v1.ConfigMapVolumeSource': {
+        type: 'object',
+        properties: { name: { type: 'string' }, optional: { type: 'boolean' } },
       },
       'io.k8s.api.core.v1.Container': {
         type: 'object',
@@ -59,6 +81,21 @@ const DOC = {
             items: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.ContainerPort' }] },
           },
           stdin: { type: 'boolean' },
+          env: { type: 'array', items: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.EnvVar' }] } },
+        },
+      },
+      'io.k8s.api.core.v1.EnvVar': {
+        type: 'object',
+        required: ['name'],
+        properties: {
+          name: { type: 'string' },
+          valueFrom: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.EnvVarSource' }] },
+        },
+      },
+      'io.k8s.api.core.v1.EnvVarSource': {
+        type: 'object',
+        properties: {
+          configMapKeyRef: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.ConfigMapKeySelector' }] },
         },
       },
       'io.k8s.api.core.v1.ContainerPort': {
@@ -106,6 +143,90 @@ const DOC = {
           namespace: { description: 'Namespace defines the space within which each name must be unique.', type: 'string' },
         },
       },
+      /*
+        The four shapes the live tier is derived from, spelled the way the API server spells them.
+        `ConfigMapKeySelector` is the wrapper whose TYPE NAME says what it refers to;
+        `PersistentVolumeClaimVolumeSource.claimName` is the one where the type name says it and the
+        field name does not; `storageClassName` is the reverse; `roleRef` is the one where the
+        DOCUMENT says it, and says something the type name would get wrong.
+      */
+      'io.k8s.api.core.v1.ConfigMapKeySelector': {
+        type: 'object',
+        properties: {
+          key: { description: 'The key to select.', type: 'string' },
+          name: { description: 'Name of the referent.', type: 'string' },
+          optional: { type: 'boolean' },
+        },
+      },
+      'io.k8s.api.core.v1.PersistentVolumeClaimVolumeSource': {
+        type: 'object',
+        properties: { claimName: { description: 'claimName is the name of a PersistentVolumeClaim.', type: 'string' } },
+      },
+      'io.k8s.api.core.v1.LocalObjectReference': {
+        type: 'object',
+        properties: { name: { description: 'Name of the referent.', type: 'string' } },
+      },
+      'io.k8s.api.rbac.v1.RoleRef': {
+        type: 'object',
+        properties: {
+          apiGroup: { type: 'string' },
+          kind: { description: 'Kind is the type of resource being referenced.', type: 'string' },
+          name: { description: 'Name is the name of resource being referenced.', type: 'string' },
+        },
+      },
+      'io.k8s.api.rbac.v1.RoleBinding': {
+        type: 'object',
+        properties: {
+          apiVersion: { type: 'string' },
+          kind: { type: 'string' },
+          roleRef: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.rbac.v1.RoleRef' }] },
+          // Real, and the one type name with TWO kind prefixes: `Service` and `ServiceAccount`.
+          serviceAccount: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.flowcontrol.v1.ServiceAccountSubject' }] },
+        },
+        'x-kubernetes-group-version-kind': [{ group: '', kind: 'RoleBinding', version: 'v1' }],
+      },
+      'io.k8s.api.flowcontrol.v1.ServiceAccountSubject': {
+        type: 'object',
+        required: ['name', 'namespace'],
+        properties: { name: { type: 'string' }, namespace: { type: 'string' } },
+      },
+      /*
+        A custom resource, which is where the two awkward shapes come from. A CRD author may mark a
+        subtree unvalidated, and may write a field as int-or-string -- which the API server renders
+        as `oneOf` with no `type`, exactly as it renders `IntOrString`.
+      */
+      'example.com.v1.Widget': {
+        type: 'object',
+        properties: {
+          apiVersion: { type: 'string' },
+          kind: { type: 'string' },
+          spec: {
+            type: 'object',
+            properties: {
+              secretName: { oneOf: [{ type: 'integer' }, { type: 'string' }] },
+              nodeName: { type: 'string' },
+              free: { 'x-kubernetes-preserve-unknown-fields': true },
+            },
+          },
+        },
+        'x-kubernetes-group-version-kind': [{ group: '', kind: 'Widget', version: 'v1' }],
+      },
+      'io.k8s.api.core.v1.PersistentVolumeClaim': {
+        type: 'object',
+        properties: {
+          apiVersion: { type: 'string' },
+          kind: { type: 'string' },
+          spec: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.PersistentVolumeClaimSpec' }] },
+        },
+        'x-kubernetes-group-version-kind': [{ group: '', kind: 'PersistentVolumeClaim', version: 'v1' }],
+      },
+      'io.k8s.api.core.v1.PersistentVolumeClaimSpec': {
+        type: 'object',
+        properties: {
+          storageClassName: { description: 'storageClassName is the name of the StorageClass.', type: 'string' },
+          volumeName: { type: 'string' },
+        },
+      },
     },
   },
 };
@@ -125,6 +246,15 @@ const resolve: Resolve = (apiVersion, kind) => {
     ? { status: 'unknown-kind', set: SET, reason: `this cluster's v1 schema describes no kind called ${kind}` }
     : { status: 'cluster', set: SET, schemaName: name };
 };
+
+/**
+ * The Kinds a cluster serves, as capability discovery reports them. The live tier is derived
+ * against this and against nothing written down in `manifest.ts`.
+ */
+const KINDS: readonly string[] = [
+  'ClusterRole', 'ConfigMap', 'Namespace', 'Node', 'PersistentVolumeClaim', 'Pod', 'Role',
+  'RoleBinding', 'Secret', 'Service', 'ServiceAccount', 'StorageClass',
+];
 
 /**
  * A cursor marked in the text with `@`, which is removed before anything parses it.
@@ -164,6 +294,16 @@ describe('documentsIn', () => {
     // A nested `kind:` is a field of something else, and reading it would pick the wrong schema.
     expect(documentsIn('spec:\n  kind: Pod\n')[0]!.kind).toBe('');
     expect(documentsIn('kind:\n  - Pod\n')[0]!.kind).toBe('');
+  });
+
+  it('reads the object\'s own namespace, not a pod template\'s', () => {
+    expect(documentsIn('metadata:\n  namespace: shop\n')[0]!.namespace).toBe('shop');
+    // A Deployment's template metadata has a namespace field of its own, and it is not the
+    // Deployment's: a reference in this document resolves in `shop`.
+    const nested = 'metadata:\n  namespace: shop\nspec:\n  template:\n    metadata:\n      namespace: other\n';
+    expect(documentsIn(nested)[0]!.namespace).toBe('shop');
+    expect(documentsIn('spec:\n  template:\n    metadata:\n      namespace: other\n')[0]!.namespace).toBe('');
+    expect(documentsIn('metadata:\n  namespace:\n    - a\n')[0]!.namespace).toBe('');
   });
 });
 
@@ -250,7 +390,8 @@ describe('completeAt', () => {
     const got = completeAt(text, offset, resolve);
     expect(got.status).toBe('cluster');
     expect(got.items.map((i) => i.label))
-      .toEqual(['containers', 'nodeName', 'restartPolicy', 'terminationGracePeriodSeconds']);
+      .toEqual(['containers', 'imagePullSecrets', 'nodeName', 'restartPolicy', 'serviceAccountName',
+        'terminationGracePeriodSeconds', 'volumes']);
     // `apiVersion` is not under `spec`, so it is not offered there.
     expect(got.items.map((i) => i.label)).not.toContain('apiVersion');
   });
@@ -363,11 +504,254 @@ describe('completeAt', () => {
       const got = completeAt(text, offset, resolve, { namespaces: ['default'] });
       expect(got.items.every((i) => i.source === 'cluster')).toBe(true);
     });
+
+    it('offers the objects the caller looked up, marked as live', () => {
+      const { text, offset } = at(
+        'apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: c\n    env:\n'
+        + '    - name: E\n      valueFrom:\n        configMapKeyRef:\n          name: @\n',
+      );
+      const got = completeAt(text, offset, resolve, {
+        kinds: KINDS,
+        objects: new Map([['ConfigMap', ['settings', 'tuning']]]),
+      });
+      expect(got.items.map((i) => [i.label, i.source])).toEqual([['settings', 'live'], ['tuning', 'live']]);
+      expect(got.reason).toContain('ConfigMap');
+    });
+
+    /**
+     * The distinction `LiveValues` exists for. Monaco says "No suggestions" to both, so the engine
+     * has to be the one that knows which it is.
+     */
+    it('tells an empty list apart from one nobody asked for', () => {
+      const { text, offset } = at(
+        'apiVersion: v1\nkind: Pod\nspec:\n  volumes:\n  - name: v\n    persistentVolumeClaim:\n      claimName: @\n',
+      );
+      const asked = completeAt(text, offset, resolve, { kinds: KINDS, objects: new Map([['PersistentVolumeClaim', []]]) });
+      expect(asked.items).toEqual([]);
+      expect(asked.reason).toContain('no PersistentVolumeClaim');
+
+      const unasked = completeAt(text, offset, resolve, { kinds: KINDS });
+      expect(unasked.items).toEqual([]);
+      expect(unasked.reason).toContain('not read');
+      expect(unasked.reason).not.toContain('no PersistentVolumeClaim on');
+    });
+
+    it('still answers from the namespaces the page already holds, with no read of its own', () => {
+      const { text, offset } = at('apiVersion: v1\nkind: Pod\nmetadata:\n  namespace: @\n');
+      const got = completeAt(text, offset, resolve, { kinds: KINDS, namespaces: ['default'] });
+      expect(got.items.map((i) => i.label)).toEqual(['default']);
+    });
+  });
+
+  /**
+   * The general live tier. Which kind a field refers to is DERIVED — from the document, from the
+   * schema's own type names, and from the field name — and never from a list of field names
+   * written down here, the same way subresources came from the schema rather than from a table.
+   */
+  describe('referenceAt: which cluster objects a value position refers to', () => {
+    const ref = (marked: string, live: Parameters<typeof referenceAt>[3] = { kinds: KINDS }) => {
+      const { text, offset } = at(marked);
+      return referenceAt(text, offset, resolve, live);
+    };
+
+    it('reads the kind out of the document when the document says it', () => {
+      expect(ref('apiVersion: v1\nkind: RoleBinding\nroleRef:\n  kind: ClusterRole\n  name: @\n'))
+        .toEqual({ kind: 'ClusterRole', via: 'sibling-kind' });
+    });
+
+    /** `RoleRef` would yield `Role`, and the document said `ClusterRole`. The document wins. */
+    it('prefers the document\'s own kind to what the schema type name would suggest', () => {
+      expect(ref('apiVersion: v1\nkind: RoleBinding\nroleRef:\n  kind: Role\n  name: @\n')?.kind).toBe('Role');
+      expect(ref('apiVersion: v1\nkind: RoleBinding\nroleRef:\n  name: @\n'))
+        .toEqual({ kind: 'Role', via: 'schema-type' });
+    });
+
+    it('reads it off the field name when the field name carries it', () => {
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  serviceAccountName: @\n'))
+        .toEqual({ kind: 'ServiceAccount', via: 'field-name' });
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  nodeName: @\n'))
+        .toEqual({ kind: 'Node', via: 'field-name' });
+    });
+
+    /**
+     * The case that makes field name beat schema type: `storageClassName` sits inside a
+     * `PersistentVolumeClaimSpec`, so reading the type name first would offer PersistentVolumeClaims
+     * where a StorageClass goes.
+     */
+    it('does not let the enclosing type name win over a field name that is more specific', () => {
+      expect(ref('apiVersion: v1\nkind: PersistentVolumeClaim\nspec:\n  storageClassName: @\n'))
+        .toEqual({ kind: 'StorageClass', via: 'field-name' });
+    });
+
+    it('reads it off the schema type name when the field is just called name', () => {
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: c\n    env:\n'
+        + '    - name: E\n      valueFrom:\n        configMapKeyRef:\n          name: @\n'))
+        .toEqual({ kind: 'ConfigMap', via: 'schema-type' });
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  volumes:\n  - name: v\n'
+        + '    persistentVolumeClaim:\n      claimName: @\n'))
+        .toEqual({ kind: 'PersistentVolumeClaim', via: 'schema-type' });
+    });
+
+    it('reads it off the key itself when the key is a kind', () => {
+      expect(ref('apiVersion: v1\nkind: Pod\nmetadata:\n  namespace: @\n'))
+        .toEqual({ kind: 'Namespace', via: 'key-name' });
+    });
+
+    it('offers nothing where nothing says what is referred to', () => {
+      // `LocalObjectReference` names no kind, and `imagePullSecrets` only means Secret by
+      // convention. Offering nothing is the honest answer; guessing Secret is not.
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  imagePullSecrets:\n  - name: @\n')).toBeUndefined();
+      // A container's own name is not a reference to anything.
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: @\n')).toBeUndefined();
+      // The key inside a ConfigMap is a key, not the ConfigMap.
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - name: c\n    env:\n'
+        + '    - name: E\n      valueFrom:\n        configMapKeyRef:\n          key: @\n')).toBeUndefined();
+    });
+
+    it('offers nothing where the schema says the value is not a name', () => {
+      // `targetPort` is an int-or-string and `stdin` is a boolean; neither holds an object name.
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - stdin: @\n')).toBeUndefined();
+      // `configMap` IS a kind spelled as a key, and under a volume it is an OBJECT — a
+      // ConfigMapVolumeSource, whose own `name` is the reference. Offering names at the object
+      // position would put a name where a block goes.
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  volumes:\n  - name: v\n    configMap: @\n')).toBeUndefined();
+      // One level in, at the name, it is a reference again.
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  volumes:\n  - name: v\n    configMap:\n      name: @\n'))
+        .toEqual({ kind: 'ConfigMap', via: 'schema-type' });
+    });
+
+    /**
+     * A custom resource is why deriving beats tabulating, and also where the awkward schema shapes
+     * live. An unvalidated subtree has no type at all and a name in it is still a name; an
+     * int-or-string is a number or a PORT name, which is not an object's.
+     */
+    it('works on a custom resource, and still refuses a field the CRD typed int-or-string', () => {
+      expect(ref('apiVersion: v1\nkind: Widget\nspec:\n  nodeName: @\n'))
+        .toEqual({ kind: 'Node', via: 'field-name' });
+      expect(ref('apiVersion: v1\nkind: Widget\nspec:\n  free:\n    nodeName: @\n'))
+        .toEqual({ kind: 'Node', via: 'field-name' });
+      expect(ref('apiVersion: v1\nkind: Widget\nspec:\n  secretName: @\n')).toBeUndefined();
+    });
+
+    /**
+     * `<Kind>Spec` and `<Kind>Status` carry the kind's name by convention, not because anything in
+     * them refers to one. Without this, a PersistentVolumeClaim's own `spec.volumeName` is answered
+     * with a list of PersistentVolumeClaims — and `volumeName` names a PersistentVolume.
+     */
+    it('does not read a kind\'s own spec type as a reference to that kind', () => {
+      expect(ref('apiVersion: v1\nkind: PersistentVolumeClaim\nspec:\n  volumeName: @\n')).toBeUndefined();
+    });
+
+    /**
+     * `ServiceAccountSubject` begins with two kinds this cluster serves. The longer is the one the
+     * field refers to; the shorter is a different type entirely.
+     */
+    it('takes the longest kind a type name begins with, not the first', () => {
+      expect(ref('apiVersion: v1\nkind: RoleBinding\nserviceAccount:\n  name: @\n'))
+        .toEqual({ kind: 'ServiceAccount', via: 'schema-type' });
+    });
+
+    it('derives nothing at all until the cluster has said what it serves', () => {
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  nodeName: @\n', {})).toBeUndefined();
+      // A kind this cluster does not serve is not offered, however well the name reads.
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  nodeName: @\n', { kinds: ['ConfigMap'] })).toBeUndefined();
+      // Including one the document itself names: a `kind:` in a roleRef is a string somebody
+      // typed, and it is checked against the catalogue before it decides anything.
+      expect(ref('apiVersion: v1\nkind: RoleBinding\nroleRef:\n  kind: NotAThing\n  name: @\n'))
+        .toEqual({ kind: 'Role', via: 'schema-type' });
+    });
+
+    it('offers nothing at a key position, which is not a reference to anything', () => {
+      expect(ref('apiVersion: v1\nkind: Pod\nspec:\n  nodeNa@\n')).toBeUndefined();
+    });
   });
 
   it('filters by the partial word, so the caller does not have to', () => {
     const { text, offset } = at('apiVersion: v1\nkind: Pod\nspec:\n  rest@\n');
     expect(completeAt(text, offset, resolve).items.map((i) => i.label)).toEqual(['restartPolicy']);
+  });
+});
+
+/* ------------------------------------------------------------------ hover */
+
+/**
+ * The third caller of the one position-to-schema mapping, and the one that costs nothing: the
+ * schema is already fetched for completion and validation, and hover is what makes the server's
+ * own prose reachable without leaving the editor.
+ */
+describe('hoverAt', () => {
+  const hover = (marked: string) => {
+    const { text, offset } = at(marked);
+    return hoverAt(text, offset, resolve);
+  };
+
+  it('describes the key the cursor is inside, not the one it has finished typing', () => {
+    // The cursor is in the MIDDLE of `restartPolicy`. A position-to-word rule that only looked
+    // backwards would ask the schema about `rest`.
+    const got = hover('apiVersion: v1\nkind: Pod\nspec:\n  rest@artPolicy: Always\n');
+    expect(got).toMatchObject({ path: 'spec.restartPolicy', type: 'string', documentation: 'Restart policy.' });
+    expect(got!.enum).toEqual(['Always', 'Never', 'OnFailure']);
+  });
+
+  it('describes the field a value belongs to', () => {
+    expect(hover('apiVersion: v1\nkind: Pod\nspec:\n  nodeName: web@-1\n'))
+      .toMatchObject({ path: 'spec.nodeName', documentation: 'NodeName indicates in which node this pod is scheduled.' });
+  });
+
+  it('says a field is required when the schema requires it', () => {
+    expect(hover('apiVersion: v1\nkind: Pod\nspec:\n  contain@ers: []\n'))
+      .toMatchObject({ path: 'spec.containers', type: 'array', required: true });
+  });
+
+  it('underlines exactly the word it is about', () => {
+    const { text, offset } = at('apiVersion: v1\nkind: Pod\nspec:\n  nod@eName: a\n');
+    const got = hoverAt(text, offset, resolve)!;
+    expect(text.slice(got.start, got.end)).toBe('nodeName');
+  });
+
+  it('describes the field the wrapper carries, not the type it refers to', () => {
+    // The wrapper says what `metadata` is FOR; ObjectMeta says what ObjectMeta is. The first is
+    // the useful sentence, and `fieldsOf` already settled which one that is.
+    expect(hover('apiVersion: v1\nkind: Pod\nmeta@data:\n  name: a\n')?.documentation)
+      .toBe('Standard object\'s metadata.');
+  });
+
+  it('follows a reference through a sequence item', () => {
+    expect(hover('apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - ima@ge: nginx\n'))
+      .toMatchObject({ path: 'spec.containers[0].image', documentation: 'Container image name.' });
+  });
+
+  it('names the int-or-string types by both, because that is what the server said', () => {
+    expect(hover('apiVersion: v1\nkind: Service\nspec:\n  ports:\n  - targetP@ort: 8080\n')?.type)
+      .toBe('integer or string');
+  });
+
+  /** With no schema there is nothing to say, and saying nothing beats saying something invented. */
+  it('answers nothing where no schema was read, with the resolver\'s own reason', () => {
+    const { text, offset } = at('apiVersion: apps/v1\nkind: Deployment\nspec:\n  repl@icas: 1\n');
+    const got = hoverAt(text, offset, resolve);
+    expect(got).toMatchObject({ status: 'no-schema', documentation: '', type: '' });
+    expect(got!.reason).toContain('no schema for apps/v1');
+  });
+
+  it('answers nothing for a field the schema does not describe', () => {
+    const got = hover('apiVersion: v1\nkind: Pod\nspec:\n  invent@ed: 1\n');
+    expect(got!.type).toBe('');
+    expect(got!.reason).toContain('spec.invented');
+  });
+
+  it('answers nothing inside a comment or a block scalar', () => {
+    expect(hover('apiVersion: v1\nkind: Pod\n# restart@Policy\n')).toBeUndefined();
+    expect(hover('apiVersion: v1\nkind: ConfigMap\ndata:\n  x: |\n    restart@Policy: Always\n')).toBeUndefined();
+  });
+
+  it('answers nothing where there is no word under the cursor', () => {
+    expect(hover('apiVersion: v1\nkind: Pod\n@\n')).toBeUndefined();
+  });
+
+  it('is bounded by the same cap as everything else here', () => {
+    const big = `apiVersion: v1\nkind: Pod\n# ${'x'.repeat(MAX_MANIFEST_BYTES)}\nspec:\n  nodeName: a\n`;
+    expect(hoverAt(big, big.indexOf('nodeName'), resolve)).toBeUndefined();
   });
 });
 

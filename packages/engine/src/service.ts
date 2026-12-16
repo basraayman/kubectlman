@@ -22,11 +22,16 @@ import {
 } from './run.js';
 import { checkSkew, type BinarySelection } from './skew.js';
 import {
-  capabilitiesFor, findType, missingGroups, openApiPathFor, parseAdvertisedGroups, parseCatalogue,
-  parsePermissions, parseSubresources, type Catalogue, type Permissions, type ResourceType,
+  capabilitiesFor, findType, inventoryTypes, missingGroups, openApiPathFor, parseAdvertisedGroups,
+  parseCatalogue, parseObjectNames, parsePermissions, parseSubresources, typeForKind,
+  type Catalogue, type InventoryType, type Permissions, type ResourceType,
 } from './capabilities.js';
+import { stringify as stringifyYaml } from 'yaml';
+import { enhance, TRANSFORMS, type TransformId } from './enhance.js';
 import {
-  completeAt, documentsIn, MAX_MANIFEST_BYTES, validate, type LiveValues, type Resolve,
+  completeAt, documentsIn, hoverAt, MAX_MANIFEST_BYTES, namesAnObject, referenceAt, validate,
+  type LiveValues,
+  type Resolve,
 } from './manifest.js';
 import {
   groupVersionOf, parseOpenApiIndex, parseSchemaSet, schemaForKind, type SchemaDocumentRef,
@@ -209,6 +214,31 @@ const MAX_SCHEMA_FETCHES = 4;
 const MAX_LIVE_VALUES = 500;
 
 /**
+ * How many objects one ingest will fetch.
+ *
+ * Bounded by the editor at the far end rather than by politeness: each object comes back as its
+ * own manifest, the page sends a manifest to `POST /v1/manifest` to be checked, and that route
+ * refuses anything over `MAX_MANIFEST_BYTES`. Measured on docker-desktop: a Pod is 13 KiB of YAML
+ * and a Node 5 KiB, so fifty is a few hundred kilobytes of answer and no single item anywhere near
+ * the cap. It is also the number past which picking objects one at a time stops being a choice.
+ */
+const MAX_INGEST_OBJECTS = 50;
+
+/** How many object names one inventory read will model, and how many types it will ask about. */
+const MAX_INVENTORY_TYPES = 20;
+
+/**
+ * How long a list of object names is good for.
+ *
+ * Shorter than `CAPABILITIES_TTL_MS`, and for a reason that is not caution: a cluster's catalogue
+ * changes when somebody installs a CRD, and the objects in a namespace change when anything
+ * happens at all. The invalidation that matters is still the one `invalidateCapabilities` does —
+ * any command the gate did not call a read drops this with everything else — and this TTL is only
+ * for changes made from somewhere that is not this app.
+ */
+const LIVE_VALUES_TTL_MS = 30_000;
+
+/**
  * What a server dry-run actually does, in the words the design settled on.
  *
  * "Potentially unsafe" is not one of them, deliberately: it does not say what to weigh. Every
@@ -258,6 +288,160 @@ function readLiveValues(namespaces: unknown): { value: LiveValues } | { error: s
     out.push(n);
   }
   return { value: { namespaces: out } };
+}
+
+/**
+ * The resolver `manifest.ts` and `enhance.ts` are both given, in one place.
+ *
+ * Every branch is a different TRUE statement about why there is no schema, and they are kept apart
+ * because a user acts on each differently: "no cluster was asked", "this cluster does not serve
+ * that group-version", and "it serves the group-version and no such kind in it". One function
+ * because two routes resolve the same question and a second copy would be a second answer.
+ */
+function resolverOver(sets: ReadonlyMap<string, SchemaSet>, asked: boolean): Resolve {
+  return (apiVersion, kind) => {
+    const set = sets.get(apiVersion);
+    if (set === undefined) {
+      return asked
+        ? { status: 'no-schema', reason: `this cluster's schema for ${apiVersion} was not read` }
+        : { status: 'no-cluster', reason: 'no cluster was asked, so this is plain YAML editing' };
+    }
+    const name = schemaForKind(set, apiVersion, kind);
+    return name === undefined
+      ? { status: 'unknown-kind', set, reason: `this cluster serves no kind called ${kind} in ${apiVersion}` }
+      : { status: 'cluster', set, schemaName: name };
+  };
+}
+
+/**
+ * Which transforms a caller asked for.
+ *
+ * An unknown id is a 400 that NAMES the ones that exist, rather than being dropped: a page that
+ * sent `format` after a rename would otherwise get a cheerful answer with the formatting silently
+ * not applied, which is the shape of bug that takes an afternoon to find.
+ */
+function readTransforms(apply: unknown): { value: TransformId[] } | { error: string } {
+  if (apply === undefined) return { value: [] };
+  if (!Array.isArray(apply)) return { error: `apply must be an array of ${TRANSFORMS.join(', ')}` };
+  const out: TransformId[] = [];
+  for (const id of apply) {
+    if (typeof id !== 'string' || !(TRANSFORMS as readonly string[]).includes(id)) {
+      return { error: `apply may only name ${TRANSFORMS.join(', ')}` };
+    }
+    out.push(id as TransformId);
+  }
+  return { value: out };
+}
+
+/* ------------------------------------------------------------------ ingest */
+
+/** One object the inventory found, as the page lists it. */
+type ObjectEntry = {
+  resource: string;
+  group: string;
+  name: string;
+  /** From the CATALOGUE, so an item says what a manifest would call it. Empty when unresolved. */
+  kind: string;
+  /** Empty for a cluster-scoped type, which is how the rest of this module spells "none". */
+  namespace: string;
+};
+
+/** One object, fetched and turned back into the form a manifest is written in. */
+type PulledObject = { apiVersion: string; kind: string; name: string; namespace: string; text: string };
+
+/** A name Kubernetes accepts, which is what an argv built from one has to be checked against. */
+const OBJECT_NAME = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
+/** A type the way a user or a page spells one: `configmaps`, `deployments.apps`, `cm`. */
+const TYPE_SPELLING = /^[A-Za-z][A-Za-z0-9.-]{0,252}$/;
+
+/** Type names a caller asked the inventory about. Resolved against the catalogue, never used raw. */
+function readTypeList(types: unknown): { value: string[] } | { error: string } {
+  if (types === undefined) return { value: [] };
+  if (!Array.isArray(types)) return { error: 'types must be an array of resource type names' };
+  if (types.length > MAX_INVENTORY_TYPES) {
+    return { error: `types is capped at ${String(MAX_INVENTORY_TYPES)} entries` };
+  }
+  const out: string[] = [];
+  for (const t of types) {
+    if (typeof t !== 'string' || !TYPE_SPELLING.test(t)) {
+      return { error: 'every type must be a resource type name kubectl would accept' };
+    }
+    out.push(t);
+  }
+  return { value: out };
+}
+
+/**
+ * The objects a caller asked to ingest.
+ *
+ * Every field becomes part of an argv, so every field is checked against what Kubernetes itself
+ * accepts before it goes anywhere — and the resource is then resolved through the cluster's own
+ * catalogue, so the word in the argv is the catalogue's and not the caller's. A name that is not a
+ * name is a 400 rather than a quietly dropped entry: a page that asked for five objects and got
+ * four would have nothing to tell the user.
+ */
+function readObjectRefs(
+  objects: unknown, fallbackNamespace: string,
+): { value: { resource: string; name: string; namespace: string }[] } | { error: string } {
+  if (!Array.isArray(objects) || objects.length === 0) {
+    return { error: 'objects must be a non-empty array of {resource, name, namespace}' };
+  }
+  if (objects.length > MAX_INGEST_OBJECTS) {
+    return { error: `${String(MAX_INGEST_OBJECTS)} objects at a time; this asked for ${String(objects.length)}` };
+  }
+  const out: { resource: string; name: string; namespace: string }[] = [];
+  for (const o of objects) {
+    if (!isRecord(o)) return { error: 'every object must be a JSON object' };
+    const { resource, name, namespace } = o;
+    if (typeof resource !== 'string' || !TYPE_SPELLING.test(resource)) {
+      return { error: 'every object needs a resource type name kubectl would accept' };
+    }
+    if (typeof name !== 'string' || !OBJECT_NAME.test(name)) {
+      return { error: 'every object needs a name that is a DNS subdomain, as Kubernetes requires' };
+    }
+    if (namespace !== undefined && (typeof namespace !== 'string' || !NAMESPACE.test(namespace))) {
+      return { error: 'a namespace must be a DNS label' };
+    }
+    out.push({ resource, name, namespace: namespace ?? fallbackNamespace });
+  }
+  return { value: out };
+}
+
+/**
+ * The objects in what `kubectl get … -o json` printed, each as YAML.
+ *
+ * A `List` is unwrapped and a single object is taken as itself, because kubectl prints one of each
+ * depending on how many references it was given. `undefined` when the output was not objects this
+ * can read, which is the only answer that means unknown.
+ *
+ * The YAML is emitted with `lineWidth: 0` for the same reason `enhance` does: folding rewraps a
+ * ConfigMap's contents, and a manifest whose embedded nginx config has been rewrapped at 80
+ * columns is a different file.
+ */
+function objectsIn(stdout: string): PulledObject[] | undefined {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(doc)) return undefined;
+  const list = Array.isArray(doc.items) && typeof doc.kind === 'string' && doc.kind.endsWith('List')
+    ? doc.items
+    : [doc];
+  const out: PulledObject[] = [];
+  for (const object of list.slice(0, MAX_INGEST_OBJECTS)) {
+    if (!isRecord(object)) continue;
+    const metadata = isRecord(object.metadata) ? object.metadata : {};
+    out.push({
+      apiVersion: typeof object.apiVersion === 'string' ? object.apiVersion : '',
+      kind: typeof object.kind === 'string' ? object.kind : '',
+      name: typeof metadata.name === 'string' ? metadata.name : '',
+      namespace: typeof metadata.namespace === 'string' ? metadata.namespace : '',
+      text: stringifyYaml(object, { indent: 2, indentSeq: false, lineWidth: 0 }),
+    });
+  }
+  return out;
 }
 
 /** `discoverBinaries`' output, the PATH it was found on, and the one a run would use. */
@@ -935,6 +1119,19 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   const MAX_SCHEMA_SETS = 24;
 
   /**
+   * Object names per (target, namespace, type), for the live tier of completion.
+   *
+   * This is the answer to the cost the live tier was called off for. A completion that lists
+   * cluster objects was going to be "a cluster read per keystroke"; it is one read per
+   * (target, namespace, type) per 30 seconds, and the reads happen when Monaco asks for
+   * completions rather than when a key goes down. Keyed with the same `targetId\u0000…` prefix as
+   * every other cache here, so `invalidateCapabilities` drops it along with the rest.
+   */
+  const liveValueCache = new Map<string, { names: string[]; binary: string; fetchedAt: number }>();
+  /** How many of those lists are held at once, oldest out first. */
+  const MAX_LIVE_LISTS = 64;
+
+  /**
    * Drop every cached answer for one target.
    *
    * The third of the three freshness mechanisms, and the only one that can react to the cluster
@@ -950,12 +1147,37 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     // The schema caches go with them. A CRD applied while the app is open changes a schema
     // document exactly as surely as it changes the catalogue, and the index is what names the
     // hash the schema set is keyed by -- so dropping the index is what lets a new hash be seen.
-    for (const cache of [capabilityCache, subresourceCache, schemaIndexCache, schemaSetCache]) {
+    for (const cache of [capabilityCache, subresourceCache, schemaIndexCache, schemaSetCache, liveValueCache]) {
       for (const key of cache.keys()) {
         if (key.startsWith(`${targetId}\u0000`)) cache.delete(key);
       }
     }
   };
+
+  /**
+   * Whether a cached answer is still this target's answer.
+   *
+   * Two conditions, and the second is the one that is easy to forget: a different kubectl can
+   * report a different catalogue, so a per-target version change is a cache miss and not a stale
+   * hit. In one place because four caches here ask the same question.
+   */
+  const isFresh = (
+    held: { binary: string; fetchedAt: number } | undefined,
+    binary: Binary,
+    ttl: number = CAPABILITIES_TTL_MS,
+  ): boolean => held !== undefined && held.binary === binary.path && Date.now() - held.fetchedAt < ttl;
+
+  /** The capability snapshot for a target and namespace, from the cache when it is still good. */
+  async function snapshotFor(
+    deps: RunDeps, target: Target, binary: Binary, namespace: string, refresh: boolean,
+  ): Promise<CapabilitySnapshot> {
+    const key = capabilityKey(target.id, namespace);
+    const held = capabilityCache.get(key);
+    if (!refresh && isFresh(held, binary) && held !== undefined) return held;
+    const snapshot = await discover(deps, target, binary, namespace);
+    capabilityCache.set(key, snapshot);
+    return snapshot;
+  }
 
   /**
    * Run one read for a discovery pass, through the ordinary pipeline and on a session the caller
@@ -1033,7 +1255,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         notes.push('`kubectl api-resources -o json` answered, but not with a resource list this app could read');
       }
       const advertised = groups.stdout === undefined ? undefined : parseAdvertisedGroups(groups.stdout);
-      const permissions: Permissions = can.stdout === undefined
+            const permissions: Permissions = can.stdout === undefined
         ? { kind: 'unknown', reason: can.problem ?? 'the permission list was not read', unparsed: 0 }
         : parsePermissions(can.stdout);
 
@@ -1215,10 +1437,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     // A cached answer is only this target's answer while the SAME kubectl would produce it: a
     // different binary can report a different catalogue, so a per-target version change is a
     // cache miss rather than a stale hit.
-    const fresh = held !== undefined
-      && held.binary === selection.binary.path
-      && Date.now() - held.fetchedAt < CAPABILITIES_TTL_MS;
-    const cached = fresh && body.refresh !== true;
+    const cached = isFresh(held, selection.binary) && body.refresh !== true;
     const snapshot = cached && held !== undefined ? held : await discover(deps, target, selection.binary, namespace);
     capabilityCache.set(key, snapshot);
 
@@ -1361,6 +1580,54 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
   }
 
+  /* ------------------------------------------------------------------ live values */
+
+  /**
+   * The names of one type's objects, from the cluster, cached.
+   *
+   * `-o name` and not `-o json`: a list of names is kilobytes where the objects are megabytes, and
+   * a completion list needs names. The argv is built here word by word and the type comes from
+   * the cluster's own catalogue, never from the caller's text.
+   *
+   * `undefined` means it was not read, which the completion tier reports as "not read" rather than
+   * as "there are none" — the distinction `LiveValues` exists for.
+   */
+  async function liveNamesFor(
+    deps: RunDeps, target: Target, binary: Binary, entry: InventoryType, namespace: string,
+    notes: string[],
+  ): Promise<string[] | undefined> {
+    const type = entry.type;
+    if (!entry.ingestable) { notes.push(entry.reason); return undefined; }
+    const scope = type.namespaced ? namespace : '';
+    const key = `${target.id}\u0000live\u0000${scope}\u0000${qualified(type)}`;
+    const held = liveValueCache.get(key);
+    if (isFresh(held, binary, LIVE_VALUES_TTL_MS) && held !== undefined) return held.names;
+    const argv = ['get', qualified(type), ...(type.namespaced ? ['-n', namespace] : []), '-o', 'name'];
+    const session = await openReusableSession(deps, target, binary);
+    let got: { stdout?: string; problem?: string };
+    try {
+      got = await discoveryRead(deps, session.base, session.session, argv, `kubectl ${argv.join(' ')}`);
+    } finally {
+      await session.session.stop();
+    }
+    if (got.problem !== undefined) { notes.push(got.problem); return undefined; }
+    if (got.stdout === undefined) return undefined;
+    // The child's own bytes. A list of names has nothing in it the reducers would touch, but
+    // reading the retained copy here would be the same mistake as reading it for a schema, and
+    // the rule is the rule rather than a judgement made per stream.
+    const names = parseObjectNames(got.stdout).map((o) => o.name).sort();
+    if (liveValueCache.size >= MAX_LIVE_LISTS) {
+      const oldest = liveValueCache.keys().next();
+      if (oldest.done !== true) liveValueCache.delete(oldest.value);
+    }
+    liveValueCache.set(key, { names, binary: binary.path, fetchedAt: Date.now() });
+    return names;
+  }
+
+  /** `deployments.apps`, or `configmaps` for the core group: the spelling kubectl takes. */
+  const qualified = (type: ResourceType): string =>
+    type.group === '' ? type.name : `${type.name}.${type.group}`;
+
   /**
    * Check a manifest, and say what may go at a position in it.
    *
@@ -1382,7 +1649,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   app.post('/v1/manifest', async (req, reply) => {
     const raw: unknown = req.body;
     if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
-    const { text, targetId, offset, namespaces, refresh } = raw;
+    const { text, targetId, offset, hoverOffset, namespaces, namespace, refresh } = raw;
     if (typeof text !== 'string') return reply.code(400).send({ error: 'bad-request', reason: 'text must be a string' });
     if (text.length > MAX_MANIFEST_BYTES) {
       return reply.code(400).send({
@@ -1390,14 +1657,164 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         reason: `a manifest is analysed up to ${String(MAX_MANIFEST_BYTES)} bytes; this one is ${String(text.length)}`,
       });
     }
-    if (offset !== undefined && (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0)) {
-      return reply.code(400).send({ error: 'bad-request', reason: 'offset must be a whole number of characters' });
+    // Two positions, asked for separately. Monaco asks for a completion and a hover at different
+    // moments and sometimes at different places, and one field would have made each force the other.
+    for (const [name, value] of [['offset', offset], ['hoverOffset', hoverOffset]] as const) {
+      if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value < 0)) {
+        return reply.code(400).send({ error: 'bad-request', reason: `${name} must be a whole number of characters` });
+      }
     }
     if (targetId !== undefined && typeof targetId !== 'string') {
       return reply.code(400).send({ error: 'bad-request', reason: 'targetId must be a string' });
     }
+    if (namespace !== undefined && (typeof namespace !== 'string' || !NAMESPACE.test(namespace))) {
+      return reply.code(400).send({
+        error: 'bad-namespace',
+        reason: 'namespace must be a DNS label: lowercase letters, digits and dashes, 1-63 characters',
+      });
+    }
     const live = readLiveValues(namespaces);
     if ('error' in live) return reply.code(400).send({ error: 'bad-request', reason: live.error });
+
+    const notes: string[] = [];
+    let sets = new Map<string, SchemaSet>();
+    /** Takes the offset as an ARGUMENT: a value tier with no cursor is not expressible. */
+    let resolveLive: ((at: number) => Promise<void>) | undefined;
+    if (targetId !== undefined) {
+      const deps = opts.run;
+      if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+      const target = (await deps.targets()).find((t) => t.id === targetId);
+      if (target === undefined) {
+        return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+      }
+      const selection = await deps.binaryFor(target);
+      if (selection.binary === undefined) {
+        return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
+      }
+      const binary = selection.binary;
+      // Only the group-versions THIS text names, deduplicated. One request per group-version.
+      const wanted = [...new Set(documentsIn(text).map((d) => d.apiVersion).filter((v) => v !== ''))];
+      sets = await schemasFor(deps, target, binary, wanted, notes, refresh === true);
+      const index = schemaIndexCache.get(`${targetId}\u0000index`)?.index;
+      if (index !== undefined) live.value.apiVersions = [...index.values()].map(apiVersionOf).sort();
+      /*
+        The live tier, deferred until the resolver exists and only run when a completion was
+        actually asked for.
+
+        ON A COMPLETION REQUEST, NOT ON A KEYSTROKE. Monaco asks for completions when it asks —
+        on a trigger character or an explicit invoke — and this route is what the page calls then.
+        A `POST /v1/manifest` with no `offset` is a validation pass on a debounced keystroke, and
+        it reads nothing: that is the difference between the tier the design asked for and the
+        cluster read per keystroke it was called off as.
+      */
+      resolveLive = async (at: number): Promise<void> => {
+        /*
+          NOTHING IS ASKED OF THE CLUSTER UNTIL THE SCHEMA SAYS IT MIGHT MATTER. `namesAnObject`
+          needs no cluster facts — it is the position and the schema, both already here — so a
+          cursor on a boolean, a key, or a comment costs no request of any kind. Without this
+          screen, every completion request would have cost a capability pass to find out that the
+          position referred to nothing.
+        */
+        if (!namesAnObject(text, at, resolve)) return;
+        /*
+          THE DOCUMENT'S OWN NAMESPACE FIRST. A reference resolves in the namespace the object
+          holding it lives in, and the page cannot work that out: it has no parser. Then the one
+          the caller is working in, then the target's.
+        */
+        const here = documentsIn(text).find((d) => at >= d.start && at <= d.end);
+        const scope = here !== undefined && here.namespace !== '' && NAMESPACE.test(here.namespace)
+          ? here.namespace
+          : typeof namespace === 'string' ? namespace : target.namespace;
+        /*
+          A warm snapshot first, and the page has usually already made one: it asks for
+          capabilities when a target is selected. `metadata.namespace` is then answered from the
+          namespaces the page passed in and never costs a read at all, which is what the tier this
+          one grew out of did and had to keep doing.
+        */
+        const held = capabilityCache.get(capabilityKey(target.id, scope));
+        if (isFresh(held, binary) && held !== undefined && refresh !== true) {
+          live.value.kinds = held.catalogue.types.map((t) => t.kind);
+        }
+        const early = referenceAt(text, at, resolve, live.value);
+        if (early?.kind === 'Namespace' && live.value.namespaces !== undefined) return;
+        const snapshot = live.value.kinds === undefined || refresh === true
+          ? await snapshotFor(deps, target, binary, scope, refresh === true)
+          : held!;
+        live.value.kinds = snapshot.catalogue.types.map((t) => t.kind);
+        for (const n of snapshot.notes) if (!notes.includes(n)) notes.push(n);
+        const reference = referenceAt(text, at, resolve, live.value);
+        if (reference === undefined) return;
+        if (reference.kind === 'Namespace' && live.value.namespaces !== undefined) return;
+        const type = typeForKind(snapshot.catalogue, reference.kind);
+        if (type === undefined) return;
+        // The same filter the inventory uses, so a completion can never offer a type the browser
+        // would not, and neither can offer one RBAC denies or the gate will not read.
+        const entry = inventoryTypes(snapshot.catalogue, snapshot.permissions)
+          .find((t) => t.type.name === type.name && t.type.group === type.group);
+        if (entry === undefined) {
+          notes.push(`RBAC does not permit you to list ${type.name} here, so none are offered`);
+          return;
+        }
+        const names = await liveNamesFor(deps, target, binary, entry, scope, notes);
+        if (names === undefined) return;
+        live.value.objects = new Map([[reference.kind, names]]);
+      };
+    }
+
+    const resolve = resolverOver(sets, targetId !== undefined);
+
+    if (typeof offset === 'number' && resolveLive !== undefined) await resolveLive(offset);
+
+    const checked = validate(text, resolve);
+    return reply.code(200).send({
+      ...checked,
+      ...(typeof offset === 'number' && { completion: completeAt(text, offset, resolve, live.value) }),
+      /*
+        `null` rather than an omitted key when there is nothing to say at a hover position: an
+        absent field reads as "hover was not asked for", and the page renders the two differently.
+      */
+      ...(typeof hoverOffset === 'number' && { hover: hoverAt(text, hoverOffset, resolve) ?? null }),
+      /** Whether a cluster was consulted at all. A page must not show local-only as cluster-backed. */
+      local: targetId === undefined,
+      notes,
+    });
+  });
+
+  /**
+   * Rewrite a manifest, grouped by what each transform did and why.
+   *
+   * **Pure apart from the schema.** Nothing is fetched and nothing is run except the schema
+   * documents one of the four transforms needs: `empty` removes a value that says nothing only
+   * where this cluster's schema says the field is not required, so with no `targetId` it reports
+   * that it did nothing and why. The other three work with no cluster at all.
+   *
+   * The caller sends the text and ticks the groups; the answer carries every group, with what it
+   * changed and how many lines it moves, and the whole file as it would be with the ticked ones
+   * applied. The page diffs that against the buffer it already holds. Nothing is stored.
+   *
+   *   200 the groups and the rewritten text
+   *   400 the body is not a manifest-shaped request, or names a transform that does not exist
+   *   404 no target with that id
+   *   503 runs are not configured, or there is no kubectl to ask with
+   */
+  app.post('/v1/manifest/enhance', async (req, reply) => {
+    const raw: unknown = req.body;
+    if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    const { text, targetId, apply, refresh } = raw;
+    if (typeof text !== 'string' || text.trim() === '') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'text must be a non-empty string' });
+    }
+    if (text.length > MAX_MANIFEST_BYTES) {
+      return reply.code(400).send({
+        error: 'too-large',
+        reason: `a manifest is enhanced up to ${String(MAX_MANIFEST_BYTES)} bytes; this one is ${String(text.length)}`,
+      });
+    }
+    if (targetId !== undefined && typeof targetId !== 'string') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'targetId must be a string' });
+    }
+    const chosen = readTransforms(apply);
+    if ('error' in chosen) return reply.code(400).send({ error: 'bad-request', reason: chosen.error });
 
     const notes: string[] = [];
     let sets = new Map<string, SchemaSet>();
@@ -1412,39 +1829,261 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       if (selection.binary === undefined) {
         return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
       }
-      // Only the group-versions THIS text names, deduplicated. One request per group-version.
       const wanted = [...new Set(documentsIn(text).map((d) => d.apiVersion).filter((v) => v !== ''))];
       sets = await schemasFor(deps, target, selection.binary, wanted, notes, refresh === true);
-      const index = schemaIndexCache.get(`${targetId}\u0000index`)?.index;
-      if (index !== undefined) live.value.apiVersions = [...index.values()].map(apiVersionOf).sort();
+    }
+    const answer = enhance(text, { apply: chosen.value, resolve: resolverOver(sets, targetId !== undefined) });
+    return reply.code(200).send({ ...answer, notes: [...notes, ...answer.notes], local: targetId === undefined });
+  });
+
+  /* ------------------------------------------------------------------ ingest */
+
+  /**
+   * What this cluster is running that you may actually read.
+   *
+   * **The collection, filled from the cluster.** With no `types` it answers from the capability
+   * snapshot the app already holds and reads nothing new: the types this cluster serves, filtered
+   * to the ones RBAC lets this user list and marked with whether the gate will read them. With
+   * `types` it reads object NAMES — `-o name`, kilobytes — for exactly those, in one command.
+   *
+   * The objects themselves are megabytes and are not read here. That split is the whole design:
+   * browsing is a list of names, and `POST /v1/targets/:id/ingest` fetches what somebody picked.
+   *
+   *   200 the types, and the object names when `types` was given
+   *   400 the namespace or the type list is not one
+   *   404 no target with that id
+   *   503 runs are not configured, or there is no kubectl to ask with
+   */
+  app.post('/v1/targets/:id/inventory', async (req, reply) => {
+    const deps = opts.run;
+    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+    const raw: unknown = req.body;
+    if (raw !== undefined && raw !== null && !isRecord(raw)) {
+      return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    }
+    const body = isRecord(raw) ? raw : {};
+    const id = (req.params as { id: string }).id;
+    const target = (await deps.targets()).find((t) => t.id === id);
+    if (target === undefined) {
+      return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+    }
+    const namespace = body.namespace === undefined ? target.namespace : body.namespace;
+    if (typeof namespace !== 'string' || !NAMESPACE.test(namespace)) {
+      return reply.code(400).send({
+        error: 'bad-namespace',
+        reason: 'namespace must be a DNS label: lowercase letters, digits and dashes, 1-63 characters',
+      });
+    }
+    const asked = readTypeList(body.types);
+    if ('error' in asked) return reply.code(400).send({ error: 'bad-request', reason: asked.error });
+    const selection = await deps.binaryFor(target);
+    if (selection.binary === undefined) {
+      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
+    }
+    const binary = selection.binary;
+    const snapshot = await snapshotFor(deps, target, binary, namespace, body.refresh === true);
+    const browsable = inventoryTypes(snapshot.catalogue, snapshot.permissions);
+    const notes = [...snapshot.notes];
+
+    /*
+      Every type the caller asked about, resolved through the cluster's OWN catalogue and then
+      through the same filter the browser shows. A spelling that resolves to nothing, or to a type
+      the filter excluded, becomes a note and never an argument: the words in the argv below are
+      the catalogue's, not the caller's.
+    */
+    const chosen: InventoryType[] = [];
+    for (const wanted of asked.value) {
+      const type = findType(snapshot.catalogue, wanted);
+      const entry = type === undefined
+        ? undefined
+        : browsable.find((b) => b.type.name === type.name && b.type.group === type.group);
+      if (entry === undefined) {
+        notes.push(`${wanted} is not a type this cluster serves and lets you list`);
+        continue;
+      }
+      if (!entry.ingestable) { notes.push(entry.reason); continue; }
+      chosen.push(entry);
     }
 
-    /**
-     * The resolver `manifest.ts` is given. Every branch of it is a different TRUE statement about
-     * why there is no schema, and they are kept apart because a user acts on each differently:
-     * "no cluster was asked", "this cluster does not serve that group-version", and "it serves the
-     * group-version and no such kind in it".
-     */
-    const resolve: Resolve = (apiVersion, kind) => {
-      const set = sets.get(apiVersion);
-      if (set === undefined) {
-        return targetId === undefined
-          ? { status: 'no-cluster', reason: 'no cluster was asked, so this is plain YAML editing' }
-          : { status: 'no-schema', reason: `this cluster's schema for ${apiVersion} was not read` };
+    const objects: (ObjectEntry)[] = [];
+    if (chosen.length > 0) {
+      // ONE command for every type asked about. `kubectl get a,b,c -o name` is one request per
+      // type at the server and one process here, where a command apiece is one process apiece.
+      const namespaced = chosen.some((c) => c.type.namespaced);
+      const argv = [
+        'get', chosen.map((c) => qualified(c.type)).join(','),
+        ...(namespaced ? ['-n', namespace] : []), '-o', 'name',
+      ];
+      const session = await openReusableSession(deps, target, binary);
+      let got: { stdout?: string; problem?: string };
+      try {
+        got = await discoveryRead(deps, session.base, session.session, argv, `kubectl ${argv.join(' ')}`);
+      } finally {
+        await session.session.stop();
       }
-      const name = schemaForKind(set, apiVersion, kind);
-      return name === undefined
-        ? { status: 'unknown-kind', set, reason: `this cluster serves no kind called ${kind} in ${apiVersion}` }
-        : { status: 'cluster', set, schemaName: name };
-    };
+      if (got.problem !== undefined) notes.push(got.problem);
+      for (const o of parseObjectNames(got.stdout ?? '')) {
+        const type = findType(snapshot.catalogue, o.group === '' ? o.resource : `${o.resource}.${o.group}`);
+        objects.push({
+          resource: o.resource,
+          group: o.group,
+          name: o.name,
+          // The Kind comes from the catalogue, so an item carries what a manifest would say it is.
+          kind: type?.kind ?? '',
+          namespace: type?.namespaced === false ? '' : namespace,
+        });
+      }
+    }
 
-    const checked = validate(text, resolve);
     return reply.code(200).send({
-      ...checked,
-      ...(typeof offset === 'number' && { completion: completeAt(text, offset, resolve, live.value) }),
-      /** Whether a cluster was consulted at all. A page must not show local-only as cluster-backed. */
-      local: targetId === undefined,
+      targetId: id,
+      namespace,
+      types: browsable.map((t) => ({
+        name: t.type.name,
+        group: t.type.group,
+        kind: t.type.kind,
+        namespaced: t.type.namespaced,
+        permission: t.permission,
+        ingestable: t.ingestable,
+        reason: t.reason,
+      })),
+      objects,
       notes,
+      fetchedAt: new Date(snapshot.fetchedAt).toISOString(),
+    });
+  });
+
+  /**
+   * Pull objects out of the cluster as manifests you could apply again.
+   *
+   * **Stripping is part of ingest, not an afterthought.** An object from a live cluster carries
+   * `status`, `metadata.uid`, `resourceVersion`, `creationTimestamp`, `managedFields` and an
+   * `ownerReferences` list naming an owner by uid. A manifest carries none of them, and
+   * `kubectl get -o yaml` does not take them out: the `strip` transform does, on the AST, and
+   * reports every field it took so the page can show what happened.
+   *
+   * **Formatting is NOT applied on the way in.** The design is explicit about why: a diff whose
+   * real change is buried in a reindent is one that gets waved through. The groups come back with
+   * the item, and formatting is there to tick.
+   *
+   * Every read goes through the gate like every other command, which is why Secrets are refused
+   * here: `kubectl get` on them needs a confirmation an ingest read does not carry.
+   *
+   *   200 the collection
+   *   400 the object list is not one
+   *   404 no target with that id
+   *   503 runs are not configured, or there is no kubectl to ask with
+   */
+  app.post('/v1/targets/:id/ingest', async (req, reply) => {
+    const deps = opts.run;
+    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+    const raw: unknown = req.body;
+    if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    const id = (req.params as { id: string }).id;
+    const target = (await deps.targets()).find((t) => t.id === id);
+    if (target === undefined) {
+      return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+    }
+    const wanted = readObjectRefs(raw.objects, target.namespace);
+    if ('error' in wanted) return reply.code(400).send({ error: 'bad-request', reason: wanted.error });
+    const chosen = readTransforms(raw.apply ?? ['strip', 'empty']);
+    if ('error' in chosen) return reply.code(400).send({ error: 'bad-request', reason: chosen.error });
+    const selection = await deps.binaryFor(target);
+    if (selection.binary === undefined) {
+      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
+    }
+    const binary = selection.binary;
+    const snapshot = await snapshotFor(deps, target, binary, target.namespace, false);
+    const browsable = inventoryTypes(snapshot.catalogue, snapshot.permissions);
+    const notes: string[] = [];
+
+    /* Resolved through the catalogue, grouped by namespace, and refused where the filter says so. */
+    const byNamespace = new Map<string, { type: ResourceType; name: string }[]>();
+    for (const ref of wanted.value) {
+      const type = findType(snapshot.catalogue, ref.resource);
+      const entry = type === undefined
+        ? undefined
+        : browsable.find((b) => b.type.name === type.name && b.type.group === type.group);
+      if (type === undefined || entry === undefined) {
+        notes.push(`${ref.resource} is not a type this cluster serves and lets you read`);
+        continue;
+      }
+      if (!entry.ingestable) { if (!notes.includes(entry.reason)) notes.push(entry.reason); continue; }
+      const scope = type.namespaced ? ref.namespace : '';
+      const list = byNamespace.get(scope) ?? [];
+      byNamespace.set(scope, list);
+      list.push({ type, name: ref.name });
+    }
+
+    const pulled: PulledObject[] = [];
+    for (const [scope, refs] of byNamespace) {
+      // One command per namespace. `kubectl get a/x b/y -o json` answers with a List, which is one
+      // process and one proxy session for however many objects were picked in that namespace.
+      //
+      // `-o json` and not `-o yaml` because a List has to be split into its items, and JSON parses
+      // one way. Each item is re-emitted as YAML below, which is the form a manifest is written in.
+      const argv = [
+        'get', ...refs.map((r) => `${qualified(r.type)}/${r.name}`),
+        ...(scope === '' ? [] : ['-n', scope]), '-o', 'json',
+      ];
+      const session = await openReusableSession(deps, target, binary);
+      let got: { stdout?: string; problem?: string };
+      try {
+        got = await discoveryRead(deps, session.base, session.session, argv, `kubectl ${argv.join(' ')}`);
+      } finally {
+        await session.session.stop();
+      }
+      if (got.problem !== undefined) { notes.push(got.problem); continue; }
+      // `display.stdout` -- the bytes kubectl wrote. The retained copy of a real object has been
+      // through the document reducers: measured on docker-desktop, a ConfigMap holding a
+      // certificate comes back with the certificate replaced by `[redacted]` and the document
+      // STILL PARSING. Ingesting that would write out a manifest that looks complete and is not.
+      const objects = objectsIn(got.stdout ?? '');
+      if (objects === undefined) {
+        notes.push(`\`kubectl ${argv.join(' ')}\` answered, but not with objects this app could read`);
+        continue;
+      }
+      pulled.push(...objects);
+    }
+
+    /*
+      The schemas for what was actually pulled, so `strip` can find the ObjectMeta inside a pod
+      template and `empty` can tell a required empty from a pointless one. Lazily, through the one
+      schema path, and only for the group-versions these objects name -- which are the same
+      documents the editor will want the moment somebody opens one of them.
+    */
+    const sets = await schemasFor(
+      deps, target, binary,
+      [...new Set(pulled.map((o) => o.apiVersion).filter((v) => v !== ''))], notes, false,
+    );
+    const resolve = resolverOver(sets, true);
+    const items = pulled.map((object) => {
+      const answer = enhance(object.text, { apply: chosen.value, resolve });
+      return {
+        id: `${object.apiVersion}/${object.kind}/${object.namespace}/${object.name}`,
+        apiVersion: object.apiVersion,
+        kind: object.kind,
+        name: object.name,
+        namespace: object.namespace,
+        text: answer.text,
+        groups: answer.groups,
+        applied: answer.applied,
+        reformatted: answer.reformatted,
+        notes: answer.notes,
+      };
+    });
+
+    return reply.code(200).send({
+      name: `${target.context} · ${new Date().toISOString().slice(0, 10)}`,
+      source: {
+        targetId: id,
+        context: target.context,
+        server: target.server,
+        namespace: target.namespace,
+        at: new Date().toISOString(),
+      },
+      items,
+      notes: [...snapshot.notes, ...notes],
     });
   });
 

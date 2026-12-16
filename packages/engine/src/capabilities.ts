@@ -734,3 +734,113 @@ export function findType(catalogue: Catalogue, wanted: string): ResourceType | u
     ?? catalogue.types.find((t) => t.shortNames.some((s) => s.toLowerCase() === bare))
     ?? catalogue.types.find((t) => t.kind.toLowerCase() === bare);
 }
+
+/**
+ * The type that serves a Kind, as a manifest spells one.
+ *
+ * Exact, because Kinds are UpperCamelCase everywhere the API writes one and `kind:` in a manifest
+ * is one of those places. A case-insensitive match here would turn `kind: configmap` — which the
+ * API server rejects — into a lookup that quietly succeeded.
+ *
+ * The core group wins a tie: `Event` is served in the core group and in `events.k8s.io`, and
+ * kubectl's own default for `kubectl get events` is the core one.
+ */
+export function typeForKind(catalogue: Catalogue, kind: string): ResourceType | undefined {
+  const hits = catalogue.types.filter((t) => t.kind === kind);
+  return hits.find((t) => t.group === '') ?? hits[0];
+}
+
+/* ================================================================== the inventory */
+
+/** One browsable type: what it is, whether this user may list it, and whether ingest may read it. */
+export type InventoryType = {
+  type: ResourceType;
+  permission: Permission;
+  /** Whether an ingest read of this type would get through the gate without an approval. */
+  ingestable: boolean;
+  /** Why it is not ingestable, or how sure the permission is. This app's own words. */
+  reason: string;
+};
+
+/**
+ * Types this cluster serves that this user may list, for browsing what is actually running.
+ *
+ * Three filters, each from something already known and none of them a second opinion about
+ * anything:
+ *
+ * 1. **The server must declare `list`.** `bindings` and the review types are create-only; there is
+ *    no collection to browse and offering one would produce a kubectl error about a resource type.
+ *    `assess` is what applies this — it answers `undefined` for a verb the server never declared —
+ *    rather than a second `verbs.includes('list')` here, which was written first and which no test
+ *    could distinguish from this one, because there is nothing to distinguish.
+ * 2. **RBAC must permit `list`.** `unknown` is NOT excluded — an unreadable permission list is not
+ *    a no any more than it is a yes, so the type is offered with the reason attached. A
+ *    `resourceNames` rule does not grant `list` at all, which `capabilitiesFor` already settled.
+ * 3. **The gate must be willing to read it.** `kubectl get` on Secrets needs a confirmation and an
+ *    ingest read carries no approval, so Secrets are listed and marked unreadable WITH that
+ *    reason. Hiding them would read as "this cluster has none", which is a different and false
+ *    statement. This filter reports the gate's ruling; it does not make one.
+ */
+export function inventoryTypes(catalogue: Catalogue, perms: Permissions): InventoryType[] {
+  const out: InventoryType[] = [];
+  for (const type of catalogue.types) {
+    const got = assess([{ apiVerb: 'list', subresource: '' }], type, perms, undefined);
+    if (got === undefined || got.permission === 'denied') continue;
+    // Spelled as the gate spells it, and checked the way the gate checks: `secret`, `secrets`, or
+    // anything under `secret.`/`secrets.`. Kept in step by a test that classifies the real argv.
+    const secretish = /^secrets?(\.|$)/.test(type.name);
+    out.push({
+      type,
+      permission: got.permission,
+      ingestable: !secretish,
+      reason: secretish
+        ? 'kubectl get on Secrets returns credentials, so the gate asks for a confirmation that an'
+          + ' ingest read does not carry: fetch it from the command bar, where you can confirm it'
+        : got.permission === 'unknown'
+          ? `whether you may list this could not be determined: ${perms.reason}`
+          : got.permission === 'unrestricted'
+            ? 'RBAC does not restrict listing here'
+            : 'RBAC permits listing here',
+    });
+  }
+  return out;
+}
+
+/** An object reference as `kubectl get -o name` prints one. */
+export type ObjectName = {
+  /** The singular resource kubectl printed: `configmap`, `deployment`. */
+  resource: string;
+  /** `apps` from `deployment.apps/x`; EMPTY for the core group, as everywhere else here. */
+  group: string;
+  name: string;
+};
+
+/** A name Kubernetes will accept: a DNS subdomain, which is what `metadata.name` is checked as. */
+const OBJECT_NAME = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
+/** The resource part kubectl prints, which is lowercase and may carry a group after a dot. */
+const RESOURCE_NAME = /^([a-z][a-z0-9-]*)(?:\.([a-z0-9][-a-z0-9.]*))?$/;
+
+/**
+ * What `kubectl get <types> -o name` printed, one object per line.
+ *
+ * `-o name` and not `-o json`: a list of names is kilobytes where the objects are megabytes, and
+ * browsing is a list. The objects themselves are fetched when somebody picks one.
+ *
+ * A line that is not a reference is DROPPED rather than guessed at. kubectl prints "No resources
+ * found in default namespace." on stdout for an empty list, and a name this app would put in a
+ * `kubectl get` argument has to be a name Kubernetes would have accepted in the first place.
+ */
+export function parseObjectNames(stdout: string): ObjectName[] {
+  const out: ObjectName[] = [];
+  for (const line of stdout.split('\n').slice(0, MAX_ENTRIES)) {
+    const text = line.trim();
+    if (text === '') continue;
+    const slash = text.indexOf('/');
+    if (slash <= 0 || slash === text.length - 1) continue;
+    const resource = RESOURCE_NAME.exec(text.slice(0, slash));
+    const name = text.slice(slash + 1);
+    if (resource === null || !OBJECT_NAME.test(name)) continue;
+    out.push({ resource: resource[1]!, group: resource[2] ?? '', name });
+  }
+  return out;
+}

@@ -88,12 +88,58 @@ export type Resolve = (apiVersion: string, kind: string) => SchemaAnswer;
  * between "these are the namespaces" and "we have not asked". Passing them in keeps that decision
  * where the asking happens: an absent field means nobody asked, and an empty array means the
  * cluster has none — which are different answers and must not render identically.
+ *
+ * **Every field here is optional and absent means "nobody asked".** That is the whole contract,
+ * and it is why a user can tell an empty suggestion list from a failed one.
  */
 export type LiveValues = {
   /** Group-versions the cluster's own `/openapi/v3` index listed. */
   apiVersions?: readonly string[];
   /** Namespaces, from the read the page already makes. */
   namespaces?: readonly string[];
+  /**
+   * The Kinds this cluster serves, from capability discovery.
+   *
+   * What `referenceAt` derives against: `storageClassName` only means a StorageClass on a cluster
+   * that serves StorageClasses, and on one that does not, offering them would be inventing a type.
+   */
+  kinds?: readonly string[];
+  /**
+   * Object names the caller looked up, keyed by Kind.
+   *
+   * A key mapped to an empty array is "this cluster has none"; a key that is not there at all is
+   * "nobody asked". A Map rather than a record so that a Kind can never collide with a prototype
+   * property, and because the caller builds it from a cluster read rather than from a request body.
+   */
+  objects?: ReadonlyMap<string, readonly string[]>;
+};
+
+/**
+ * A cluster object a value position refers to, and how that was worked out.
+ *
+ * **Derived, never tabulated.** The design's live tier was first built for `metadata.namespace`
+ * alone, with a general tier called off as "a cluster read per keystroke". The read is the cost
+ * worth avoiding, not the tier: the cost is solved by caching and by resolving when Monaco asks
+ * rather than when a key is pressed, and WHICH kind a field refers to is a fact the schema and the
+ * document already carry. A hand-written list of field names would be wrong about every custom
+ * resource, which is the same reason subresources came from the schema rather than from a table.
+ */
+export type LiveReference = {
+  /** The Kind, as the cluster spells it. */
+  kind: string;
+  /**
+   * Which of the four derivations answered:
+   *
+   * - `sibling-kind`  the document itself says: `roleRef: {kind: ClusterRole, name: …}`
+   * - `field-name`    the field name carries it: `storageClassName`, `serviceAccountName`
+   * - `schema-type`   the enclosing schema type name carries it: `ConfigMapKeySelector.name`
+   * - `key-name`      the key IS a kind: `namespace`
+   *
+   * In that order, and the order matters: `storageClassName` sits inside a
+   * `PersistentVolumeClaimSpec`, so reading the type name before the field name would offer
+   * PersistentVolumeClaims where a StorageClass goes.
+   */
+  via: 'sibling-kind' | 'field-name' | 'schema-type' | 'key-name';
 };
 
 /* ================================================================== documents */
@@ -106,6 +152,8 @@ export type ManifestDocument = {
   /** `v1`, `apps/v1`, or `''` when the document does not say. Never guessed. */
   apiVersion: string;
   kind: string;
+  /** `metadata.namespace`, or `''`. The namespace a reference in this document resolves in. */
+  namespace: string;
   errors: Diagnostic[];
 };
 
@@ -158,11 +206,32 @@ export function documentsIn(text: string): ManifestDocument[] {
     end: doc.range?.[2] ?? text.length,
     apiVersion: topScalar(doc, 'apiVersion'),
     kind: topScalar(doc, 'kind'),
+    namespace: metaNamespace(doc),
     errors: [
       ...doc.errors.map((e) => fromYaml(text, e, 'error')),
       ...doc.warnings.map((e) => fromYaml(text, e, 'warning')),
     ],
   }));
+}
+
+/**
+ * `metadata.namespace`, for a caller resolving a reference this document makes.
+ *
+ * Read the same way `topScalar` reads a top-level key and for the same reason: a `namespace:` key
+ * anywhere else belongs to something else, and the one under a pod template's metadata is not the
+ * object's own.
+ */
+function metaNamespace(doc: Document.Parsed): string {
+  const contents = doc.contents;
+  if (!isMap(contents)) return '';
+  for (const pair of contents.items) {
+    if (!isScalar(pair.key) || pair.key.value !== 'metadata' || !isMap(pair.value)) continue;
+    for (const inner of pair.value.items) {
+      if (!isScalar(inner.key) || inner.key.value !== 'namespace') continue;
+      return isScalar(inner.value) && typeof inner.value.value === 'string' ? inner.value.value : '';
+    }
+  }
+  return '';
 }
 
 /* ================================================================== position */
@@ -474,13 +543,20 @@ export function completeAt(
     return empty('cluster', `the ${apiVersion} schema for ${kind} describes nothing at ${pathText(where.path)}`);
   }
 
-  const items = where.where === 'key'
-    ? keyCompletions(answer.set, node, where.siblings)
-    : valueCompletions(answer.set, node, where.path, live);
+  if (where.where === 'key') {
+    return {
+      items: filter(keyCompletions(answer.set, node, where.siblings), where.word),
+      status: 'cluster',
+      reason: `from this cluster's ${apiVersion} schema for ${kind}`,
+      wordStart: where.wordStart,
+      word: where.word,
+    };
+  }
+  const values = valueCompletions(answer.set, node, live, referenceAt(text, offset, resolve, live));
   return {
-    items: filter(items, where.word),
+    items: filter(values.items, where.word),
     status: 'cluster',
-    reason: `from this cluster's ${apiVersion} schema for ${kind}`,
+    reason: values.reason ?? `from this cluster's ${apiVersion} schema for ${kind}`,
     wordStart: where.wordStart,
     word: where.word,
   };
@@ -546,32 +622,275 @@ function keyCompletions(set: SchemaSet, node: SchemaNode, siblings: readonly str
 }
 
 function valueCompletions(
-  set: SchemaSet, node: SchemaNode, path: readonly (string | number)[], live: LiveValues,
-): Completion[] {
+  set: SchemaSet, node: SchemaNode, live: LiveValues, reference: LiveReference | undefined,
+): { items: Completion[]; reason?: string } {
   const target = deref(set, node);
   const values = node.enum.length > 0 ? node.enum : (target?.enum ?? []);
   if (values.length > 0) {
-    return values.map((v) => ({
-      label: v, kind: 'value' as const, detail: 'one of the values the server accepts',
-      documentation: '', insert: v, required: false, source: 'cluster' as const,
-    }));
+    // An enum is what the server will ACCEPT, which beats what happens to exist right now.
+    return {
+      items: values.map((v) => ({
+        label: v, kind: 'value' as const, detail: 'one of the values the server accepts',
+        documentation: '', insert: v, required: false, source: 'cluster' as const,
+      })),
+    };
   }
-  // The live tier, for the one field whose live values this app already holds. A general live
-  // tier is a cluster read on a keystroke and is deliberately not built here; see `LiveValues`.
-  if (path.length === 2 && path[0] === 'metadata' && path[1] === 'namespace' && live.namespaces !== undefined) {
-    return live.namespaces.map((n) => ({
-      label: n, kind: 'value' as const, detail: 'a namespace on this cluster',
-      documentation: '', insert: n, required: false, source: 'live' as const,
-    }));
+  if (reference === undefined) return { items: [] };
+  const live_ = (names: readonly string[], detail: string): Completion[] => names.map((n) => ({
+    label: n, kind: 'value' as const, detail, documentation: '', insert: n,
+    required: false, source: 'live' as const,
+  }));
+  // Namespaces come from the page, which has already read them for its own selector: asking the
+  // cluster again for a list it is holding would be a read nobody needed.
+  if (reference.kind === 'Namespace' && live.namespaces !== undefined) {
+    return {
+      items: live_(live.namespaces, 'a namespace on this cluster'),
+      reason: 'namespaces on this cluster',
+    };
   }
-  return [];
+  const names = live.objects?.get(reference.kind);
+  if (names === undefined) {
+    return { items: [], reason: `the ${reference.kind}s on this cluster were not read` };
+  }
+  return {
+    items: live_(names, `a ${reference.kind} on this cluster`),
+    reason: names.length === 0
+      ? `there is no ${reference.kind} to offer here`
+      : `${reference.kind}s on this cluster`,
+  };
 }
+
+/* ================================================================== the live reference */
+
+/** A kind name as Kubernetes writes one: UpperCamelCase, which is what makes a prefix findable. */
+const KIND_NAME = /^[A-Z][A-Za-z0-9]*$/;
+
+/**
+ * Which cluster objects the value at `offset` refers to, or `undefined` when nothing says.
+ *
+ * `undefined` is the common and correct answer: `imagePullSecrets[].name` is a
+ * `LocalObjectReference`, which names no kind anywhere, and only means Secret by convention.
+ * Guessing from convention is what a hand-written table would do.
+ *
+ * Nothing is derived until `live.kinds` says what this cluster serves, so a kind this cluster has
+ * never heard of cannot be offered however well its name reads.
+ */
+export function referenceAt(
+  text: string, offset: number, resolve: Resolve, live: LiveValues,
+): LiveReference | undefined {
+  const kinds = new Set(live.kinds ?? []);
+  // A caller that handed over namespaces has said this cluster serves Namespaces, which is the one
+  // kind the page can answer for without the catalogue — and the tier this one grew out of.
+  if (live.namespaces !== undefined) kinds.add('Namespace');
+  if (kinds.size === 0) return undefined;
+  const site = nameSite(text, offset, resolve);
+  if (site === undefined) return undefined;
+  const { where, key, set, schemaName, ownKind } = site;
+
+  const parent = where.path.slice(0, -1);
+  if (key === 'name') {
+    const stated = siblingKind(text, where.docIndex, parent);
+    if (stated !== undefined && kinds.has(stated)) return { kind: stated, via: 'sibling-kind' };
+  }
+  // The field name, before the type name: see `LiveReference.via`.
+  if (key.length > 4 && key.endsWith('Name')) {
+    const from = capitalise(key.slice(0, -4));
+    if (kinds.has(from)) return { kind: from, via: 'field-name' };
+  }
+  if (key === 'name' || key.endsWith('Name')) {
+    const from = kindInTypeName(set, schemaName, parent, kinds, ownKind);
+    if (from !== undefined) return { kind: from, via: 'schema-type' };
+  }
+  const asKind = capitalise(key);
+  if (kinds.has(asKind)) return { kind: asKind, via: 'key-name' };
+  return undefined;
+}
+
+/**
+ * Whether this position could name a cluster object at all — **answerable with no cluster facts**.
+ *
+ * This is the screen that keeps the live tier from making a caller ask the cluster what it serves
+ * just to find out that the cursor is on a boolean. `referenceAt` needs the catalogue and cannot
+ * run before it; this needs only the schema, which is already fetched, and it is the same code
+ * path, so the two cannot drift apart about what a name position is.
+ */
+export function namesAnObject(text: string, offset: number, resolve: Resolve): boolean {
+  return nameSite(text, offset, resolve) !== undefined;
+}
+
+/** The part of a reference derivation that needs no cluster facts: a value position holding a name. */
+function nameSite(
+  text: string, offset: number, resolve: Resolve,
+): { where: Location; key: string; set: SchemaSet; schemaName: string; ownKind: string } | undefined {
+  if (text.length > MAX_MANIFEST_BYTES) return undefined;
+  const where = locate(text, offset);
+  if (where.where !== 'value') return undefined;
+  const key = where.path[where.path.length - 1];
+  if (typeof key !== 'string') return undefined;
+
+  const doc = documentsIn(text)[where.docIndex];
+  if (doc === undefined || doc.apiVersion === '' || doc.kind === '') return undefined;
+  const answer = resolve(doc.apiVersion, doc.kind);
+  if (answer.status !== 'cluster') return undefined;
+
+  // An object name is a string. `stdin: ` and `targetPort: ` are a boolean and an int-or-string,
+  // and a list of ServiceAccounts under either would be nonsense wherever it came from.
+  const here = nodeAt(answer.set, answer.schemaName, where.path);
+  if (here === undefined || !admitsName(answer.set, here)) return undefined;
+  return { where, key, set: answer.set, schemaName: answer.schemaName, ownKind: doc.kind };
+}
+
+/** Whether a node could hold an object name: a string, or something the server left untyped. */
+function admitsName(set: SchemaSet, node: SchemaNode): boolean {
+  const target = deref(set, node);
+  const declared = node.type !== '' ? node.type : (target?.type ?? '');
+  if (declared !== '') return declared === 'string';
+  const one = node.oneOf.length > 0 ? node.oneOf : (target?.oneOf ?? []);
+  // `oneOf: [integer, string]` is `IntOrString`, which is a port or a port NAME, not an object's.
+  return one.length === 0;
+}
+
+/**
+ * The `kind:` the document itself states beside this position.
+ *
+ * This is the only derivation that reads a value out of the buffer, and it is checked against the
+ * kinds the cluster serves before it is used for anything — so what comes back is a cluster fact
+ * that the document selected, not a string the document supplied.
+ */
+function siblingKind(text: string, docIndex: number, parent: readonly (string | number)[]): string | undefined {
+  const docs = parseAllDocuments(text).slice(0, MAX_DOCUMENTS);
+  const doc = docs[docIndex];
+  if (doc === undefined) return undefined;
+  const at: unknown = parent.length === 0 ? doc.contents : doc.getIn(parent as (string | number)[], true);
+  if (!isMap(at)) return undefined;
+  const value: unknown = at.get('kind', true);
+  if (!isScalar(value) || typeof value.value !== 'string') return undefined;
+  return KIND_NAME.test(value.value) ? value.value : undefined;
+}
+
+/**
+ * The Kind named by the schema type at `parent`: `ConfigMapKeySelector` -> `ConfigMap`.
+ *
+ * The LONGEST prefix that is a kind this cluster serves, so `PersistentVolumeClaimVolumeSource`
+ * resolves to `PersistentVolumeClaim` rather than stopping at something shorter. `Subject`,
+ * `LocalObjectReference` and `ObjectReference` have no such prefix and answer nothing, which is
+ * right: none of them says what it refers to.
+ *
+ * **A type whose kind prefix is the document's OWN kind is not a reference to anything**, and that
+ * one line is what keeps this from being wrong on half the API. `PersistentVolumeClaimSpec` and
+ * `ServiceSpec` carry the kind's name by the `<Kind>Spec` convention, not because a field in them
+ * refers to one — so inside a PersistentVolumeClaim, `spec.volumeName` would have been answered
+ * with a list of PersistentVolumeClaims, and inside a Service, `spec.externalName` with a list of
+ * Services. Both answer nothing now, which is what they should: a PersistentVolume is not a kind
+ * this can derive from the field, and an external name is a DNS name rather than an object at all.
+ */
+function kindInTypeName(
+  set: SchemaSet, schemaName: string, parent: readonly (string | number)[],
+  kinds: ReadonlySet<string>, ownKind: string,
+): string | undefined {
+  const node = parent.length === 0 ? set.schemas.get(schemaName) : nodeAt(set, schemaName, parent);
+  if (node === undefined) return undefined;
+  const ref = node.ref ?? deref(set, node)?.ref;
+  if (ref === undefined) return undefined;
+  const type = ref.slice(ref.lastIndexOf('.') + 1);
+  for (let end = type.length; end > 0; end -= 1) {
+    const candidate = type.slice(0, end);
+    if (!kinds.has(candidate)) continue;
+    return candidate === ownKind ? undefined : candidate;
+  }
+  return undefined;
+}
+
+const capitalise = (s: string): string => (s === '' ? '' : s[0]!.toUpperCase() + s.slice(1));
 
 function filter(items: Completion[], word: string): Completion[] {
   const w = word.toLowerCase();
   const hit = w === '' ? items : items.filter((i) => i.label.toLowerCase().startsWith(w));
   return hit.slice(0, MAX_COMPLETIONS);
 }
+
+/* ================================================================== hover */
+
+/** What a position means, for the third caller of the one position-to-schema mapping. */
+export type Hover = {
+  /** The dotted path, as a diagnostic spells one. */
+  path: string;
+  /** The server's own prose. TEXT: a caller that renders markup has to escape it first. */
+  documentation: string;
+  /** `string`, `object`, `integer or string`… or `''` when nothing could say. */
+  type: string;
+  required: boolean;
+  /** The values the server will accept, when it says. From the schema, so safe to show. */
+  enum: readonly string[];
+  /** The span this is about, so an editor can underline exactly the word. */
+  start: number;
+  end: number;
+  status: SchemaStatus;
+  /** Why there is nothing to say, when there is nothing. */
+  reason: string;
+};
+
+/** A word as a YAML key or an unquoted scalar is spelled. The same shape `locate` matches. */
+const WORD_CHAR = /[A-Za-z0-9_.\-/]/;
+
+/**
+ * What the position at `offset` means, or `undefined` when it means nothing this can describe.
+ *
+ * Hover was "a provider registration away" and that was true: `nodeAt` is the mapping and this
+ * only has to find the word and ask it. The one thing it must do that completion does not is read
+ * the word FORWARDS as well as back — a cursor hovering the middle of `restartPolicy` would
+ * otherwise ask the schema about `rest`, and get a confident nothing.
+ */
+export function hoverAt(text: string, offset: number, resolve: Resolve): Hover | undefined {
+  if (text.length > MAX_MANIFEST_BYTES) return undefined;
+  const at = Math.max(0, Math.min(offset, text.length));
+  let end = at;
+  while (end < text.length && WORD_CHAR.test(text[end] ?? '')) end += 1;
+  const where = locate(text, end);
+  if (where.where === 'none') return undefined;
+  // `locate` has read the word backwards from `end`, so the two together are the whole word.
+  const start = where.wordStart;
+  if (end <= start) return undefined;
+
+  // A value position's path already ends with the key being valued; a key position's does not.
+  const path = where.where === 'key' ? [...where.path, where.word] : [...where.path];
+  const head = (status: SchemaStatus, reason: string): Hover =>
+    ({ path: pathText(path), documentation: '', type: '', required: false, enum: NO_VALUES, start, end, status, reason });
+
+  const docs = documentsIn(text);
+  const doc = docs[where.docIndex];
+  const apiVersion = doc?.apiVersion ?? '';
+  const kind = doc?.kind ?? '';
+  if (apiVersion === '' || kind === '') {
+    return head('no-kind', 'this document does not say what kind it is yet');
+  }
+  const answer = resolve(apiVersion, kind);
+  if (answer.status !== 'cluster') return head(answer.status, answer.reason);
+
+  const node = nodeAt(answer.set, answer.schemaName, path);
+  if (node === undefined) {
+    return head('cluster', `the ${apiVersion} schema for ${kind} describes nothing at ${pathText(path)}`);
+  }
+  const target = deref(answer.set, node);
+  const parent = path.length === 0 ? undefined : nodeAt(answer.set, answer.schemaName, path.slice(0, -1));
+  const owner = parent === undefined ? undefined : deref(answer.set, parent);
+  const last = path[path.length - 1];
+  return {
+    path: pathText(path),
+    // The WRAPPER's prose is the field's; the referenced type's describes the type, which is a
+    // different sentence. `fieldsOf` settled which one a reader wants and this agrees with it.
+    documentation: node.description !== '' ? node.description : (target?.description ?? ''),
+    type: typeName(node, target),
+    required: typeof last === 'string' && owner !== undefined && owner.required.includes(last),
+    enum: node.enum.length > 0 ? node.enum : (target?.enum ?? NO_VALUES),
+    start,
+    end,
+    status: 'cluster',
+    reason: `from this cluster's ${apiVersion} schema for ${kind}`,
+  };
+}
+
+const NO_VALUES: readonly string[] = Object.freeze([]);
 
 /* ================================================================== validation */
 

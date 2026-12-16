@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  capabilitiesFor, findType, KUBECTL_VERBS, missingGroups, openApiPathFor, parseAdvertisedGroups,
-  parseCatalogue, parsePermissions, parseSubresources, splitResource, type Capability,
-  type Catalogue, type Permissions, type ResourceType,
+  capabilitiesFor, findType, inventoryTypes, KUBECTL_VERBS, missingGroups, openApiPathFor,
+  parseAdvertisedGroups, parseCatalogue, parseObjectNames, parsePermissions, parseSubresources,
+  splitResource, typeForKind, type Capability, type Catalogue, type Permissions, type ResourceType,
 } from '../src/capabilities.js';
 import { redactText } from '../src/trace.js';
 
@@ -826,6 +826,124 @@ describe('findType', () => {
     expect(findType(catalogue(), 'virtualmachines')).toBeUndefined();
     expect(findType(catalogue(), '')).toBeUndefined();
     expect(findType(catalogue(), '   ')).toBeUndefined();
+  });
+});
+
+describe('typeForKind', () => {
+  it('finds the type that serves a Kind, as a manifest spells it', () => {
+    expect(typeForKind(catalogue(), 'ConfigMap')?.name).toBe('configmaps');
+    expect(typeForKind(catalogue(), 'Deployment')?.group).toBe('apps');
+  });
+
+  /** Kinds are UpperCamelCase everywhere the API writes one, and a manifest's `kind:` is one. */
+  it('matches a Kind exactly, because that is how the API spells one', () => {
+    expect(typeForKind(catalogue(), 'configmap')).toBeUndefined();
+    expect(typeForKind(catalogue(), 'Widget')).toBeUndefined();
+  });
+
+  /**
+   * `Event` is served in the core group and in `events.k8s.io`, and kubectl's own default for a
+   * bare `kubectl get events` is the core one. Picking the same is one fewer surprise.
+   */
+  it('prefers the core group when two groups serve the same Kind', () => {
+    const two = parseCatalogue(JSON.stringify({
+      resources: [
+        { name: 'events', kind: 'Event', group: 'events.k8s.io', version: 'v1', verbs: ['get', 'list'] },
+        { name: 'events', kind: 'Event', version: 'v1', verbs: ['get', 'list'] },
+      ],
+    }))!;
+    expect(typeForKind(two, 'Event')?.group).toBe('');
+  });
+});
+
+/**
+ * The inventory: what this cluster runs that this user may actually read.
+ *
+ * Built from the capability snapshot the app already holds, rather than from a second round of
+ * asking — and the filter is not a courtesy. Offering a type the user cannot list produces a 403
+ * for them to interpret; offering one the server does not serve produces a kubectl error about a
+ * resource type. Both are this app's own doing, and both are avoidable from what is already known.
+ */
+describe('inventoryTypes', () => {
+  const perms = (text: string): Permissions => parsePermissions(text);
+
+  it('offers everything an unrestricted user may list', () => {
+    const got = inventoryTypes(catalogue(), perms(ADMIN_CAN_I));
+    expect(got.map((t) => t.type.name)).toContain('pods');
+    expect(got.map((t) => t.type.name)).toContain('deployments');
+    expect(got.filter((t) => t.type.name !== 'secrets').every((t) => t.ingestable)).toBe(true);
+  });
+
+  it('leaves out a type the server does not let anyone list', () => {
+    // `bindings` is create-only. There is no list to make, so there is nothing to browse.
+    expect(inventoryTypes(catalogue(), perms(ADMIN_CAN_I)).map((t) => t.type.name)).not.toContain('bindings');
+  });
+
+  it('leaves out a type RBAC does not let THIS user list', () => {
+    const got = inventoryTypes(catalogue(), perms(SCOPED_CAN_I));
+    const names = got.map((t) => t.type.name);
+    expect(names).toContain('pods');
+    expect(names).toContain('configmaps');
+    expect(names).toContain('deployments');
+    expect(names).toContain('nodes');
+    // `componentstatuses` is served and listable, and this Role says nothing about it.
+    expect(names).not.toContain('componentstatuses');
+  });
+
+  /**
+   * The one the `resourceNames` rule decides. This Role grants `get` on one Secret by name, which
+   * RBAC does not turn into a `list` — so a browser that offered Secrets here would be offering a
+   * 403. The capability work already established this; the inventory inherits it.
+   */
+  it('leaves out a type granted only on named objects', () => {
+    expect(inventoryTypes(catalogue(), perms(SCOPED_CAN_I)).map((t) => t.type.name)).not.toContain('secrets');
+  });
+
+  /**
+   * Secrets are listed where RBAC allows it, and marked unreadable with the gate's own reason:
+   * `kubectl get` on Secrets needs a confirmation, and an ingest read carries no approval. Showing
+   * the type with the reason is better than hiding it, which would read as "this cluster has none".
+   */
+  it('shows Secrets, and says the gate will not read them here', () => {
+    const got = inventoryTypes(catalogue(), perms(ADMIN_CAN_I)).find((t) => t.type.name === 'secrets');
+    expect(got).toBeDefined();
+    expect(got!.ingestable).toBe(false);
+    expect(got!.reason).toContain('Secret');
+  });
+
+  it('says nothing at all when the permission list could not be read', () => {
+    // An unreadable answer is not a yes, and it is not a no either: the types are offered with
+    // the reason, because refusing to show them would be a definite answer taken from nothing.
+    const got = inventoryTypes(catalogue(), { kind: 'unknown', reason: 'the list was not read', unparsed: 0 });
+    expect(got.map((t) => t.type.name)).toContain('pods');
+    expect(got.find((t) => t.type.name === 'pods')!.permission).toBe('unknown');
+  });
+});
+
+describe('parseObjectNames', () => {
+  it('reads what `kubectl get -o name` prints, group-qualified or not', () => {
+    const out = parseObjectNames('configmap/coredns\ndeployment.apps/coredns\nservice/kube-dns\n');
+    expect(out).toEqual([
+      { resource: 'configmap', group: '', name: 'coredns' },
+      { resource: 'deployment', group: 'apps', name: 'coredns' },
+      { resource: 'service', group: '', name: 'kube-dns' },
+    ]);
+  });
+
+  it('drops a line that is not one, rather than inventing a name from it', () => {
+    expect(parseObjectNames('No resources found in default namespace.\n')).toEqual([]);
+    expect(parseObjectNames('configmap/\n/name\nconfigmap/a/b\n')).toEqual([]);
+  });
+
+  it('accepts the names Kubernetes actually allows and refuses the ones it does not', () => {
+    expect(parseObjectNames('configmap/kube-root-ca.crt\n')[0]!.name).toBe('kube-root-ca.crt');
+    expect(parseObjectNames('configmap/Has-Capitals\n')).toEqual([]);
+    expect(parseObjectNames('configmap/../../etc/passwd\n')).toEqual([]);
+  });
+
+  it('is bounded, because the server decides how many lines it sends', () => {
+    const many = Array.from({ length: 20_000 }, (_, i) => `configmap/c${String(i)}`).join('\n');
+    expect(parseObjectNames(many).length).toBeLessThan(20_000);
   });
 });
 
