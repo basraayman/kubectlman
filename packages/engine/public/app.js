@@ -1062,6 +1062,17 @@
     const r = await api('POST', '/v1/manifest', manifestBody(model.getValue(), offset));
     if (r.status !== 200 || !r.body || !r.body.completion) return { suggestions: [] };
     const c = r.body.completion;
+    /*
+      An empty list that means "there are none here" and an empty list that means "nobody asked
+      the cluster" are different answers, and Monaco renders both as "No suggestions". So the
+      engine's own reason goes in the banner, where there is room to say which one this is. The
+      status is only ever `cluster` when the list came from a schema this cluster served.
+    */
+    if (c.items.length === 0 && c.status !== 'cluster') {
+      banner($('schemaNote'), '', 'no suggestions here', c.reason);
+    } else if (c.status === 'cluster') {
+      banner($('schemaNote'), '', c.reason, '');
+    }
     const start = model.getPositionAt(c.wordStart);
     const kinds = window.monaco.languages.CompletionItemKind;
     return {

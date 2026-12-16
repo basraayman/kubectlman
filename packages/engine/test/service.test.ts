@@ -1302,6 +1302,17 @@ describe('the manifest editor, against the real page source', () => {
     expect(js).toContain("if (kind === 'dry-run') dryRun(approval);");
   });
 
+  /*
+    The design is explicit about this one: "An empty list that means 'we did not look' and an empty
+    list that means 'there are none' are different answers and must not render identically."
+    Monaco renders both as "No suggestions", so the engine's reason has to land somewhere else.
+  */
+  it('says why a completion list is empty rather than letting Monaco say nothing', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("if (c.items.length === 0 && c.status !== 'cluster')");
+    expect(js).toContain("banner($('schemaNote'), '', 'no suggestions here', c.reason)");
+  });
+
   it('sends the manifest with no target when there is none, so the tab works with no cluster', async () => {
     const js = await read('app.js');
     expect(js).toContain("...(state.targetId !== null ? { targetId: state.targetId } : {})");
