@@ -343,6 +343,18 @@ describe('parseSubresources', () => {
       expect(parseSubresources(bad)).toBeUndefined();
     }
   });
+
+  /**
+   * A truncated map would be READ as a definite answer -- "this type has no scale subresource" --
+   * taken from an incomplete reading, and a definite answer from incomplete evidence is how a
+   * capability gets wrongly ruled out. Unknown is what it is, so unknown is what it says.
+   */
+  it('refuses an enormous document rather than answering from a truncated reading of it', () => {
+    const many = Object.fromEntries(
+      Array.from({ length: 10_001 }, (_, i) => [`/apis/x.io/v1/r${String(i)}/{name}`, {}]),
+    );
+    expect(parseSubresources(JSON.stringify({ paths: many }))).toBeUndefined();
+  });
 });
 
 /* ================================================================== permissions */
@@ -788,6 +800,25 @@ describe('findType', () => {
 
   it('finds a type written with its group, as kubectl accepts it', () => {
     expect(findType(catalogue(), 'deployments.apps')?.name).toBe('deployments');
+  });
+
+  /**
+   * The group is what the qualification is FOR. `events` exists in the core group and in
+   * `events.k8s.io`, and `events.events.k8s.io` means the second one; dropping the group first
+   * would answer with whichever happened to come earlier in the catalogue.
+   */
+  it('uses the group to tell two types of the same name apart', () => {
+    const two = parseCatalogue(JSON.stringify({
+      resources: [
+        { name: 'events', kind: 'Event', version: 'v1', verbs: ['get', 'list'] },
+        { name: 'events', kind: 'Event', group: 'events.k8s.io', version: 'v1', verbs: ['get', 'list'] },
+      ],
+    }))!;
+    expect(findType(two, 'events')?.group).toBe('');
+    expect(findType(two, 'events.events.k8s.io')?.group).toBe('events.k8s.io');
+    // And a dotted spelling that names no group this cluster serves still finds the bare type,
+    // because `pods.v1.` is a spelling kubectl accepts and `v1.` is not a group.
+    expect(findType(two, 'events.v1.')?.group).toBe('');
   });
 
   it('returns nothing for a type this cluster does not serve', () => {

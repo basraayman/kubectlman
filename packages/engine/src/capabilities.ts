@@ -270,13 +270,17 @@ export function parseSubresources(stdout: string): Map<string, string[]> | undef
     return undefined;
   }
   if (!isObj(doc) || !isObj(doc.paths)) return undefined;
+  const paths = Object.keys(doc.paths);
+  // A truncated map would be read as "this type has no such subresource", which is a definite
+  // answer taken from an incomplete reading. `undefined` says unknown, and unknown is what it is.
+  if (paths.length > MAX_ENTRIES) return undefined;
   const found = new Map<string, Set<string>>();
   const add = (resource: string): Set<string> => {
     const set = found.get(resource) ?? new Set<string>();
     found.set(resource, set);
     return set;
   };
-  for (const p of Object.keys(doc.paths).slice(0, MAX_ENTRIES)) {
+  for (const p of paths) {
     const item = ITEM_PATH.exec(p);
     if (item !== null) { add(item[1]!); continue; }
     const sub = SUBRESOURCE_PATH.exec(p);
@@ -708,14 +712,24 @@ export function capabilitiesFor(
   return out;
 }
 
-/** Find one type by the name, short name or singular a user typed. Case-insensitive. */
+/**
+ * Find one type by the name, short name, singular or Kind a user typed. Case-insensitive.
+ *
+ * `deployments.apps` is tried as a GROUP-QUALIFIED name before the group is dropped, because
+ * dropping it first makes the qualification pointless where it matters most: `events` exists in
+ * the core group and in `events.k8s.io`, and `events.events.k8s.io` means the second one. Falling
+ * straight to the bare name would have answered with whichever came first in the catalogue.
+ */
 export function findType(catalogue: Catalogue, wanted: string): ResourceType | undefined {
   const want = wanted.trim().toLowerCase();
   if (want === '') return undefined;
-  // `pods.v1.` and `deployments.apps` are both spellings kubectl accepts; the group suffix is
-  // dropped to the type name, which is the part every spelling shares.
-  const bare = want.split('.')[0]!;
+  const dot = want.indexOf('.');
+  const bare = dot === -1 ? want : want.slice(0, dot);
+  const group = dot === -1 ? undefined : want.slice(dot + 1);
   return catalogue.types.find((t) => t.name === want)
+    ?? (group === undefined
+      ? undefined
+      : catalogue.types.find((t) => t.name === bare && t.group.toLowerCase() === group))
     ?? catalogue.types.find((t) => t.name === bare || t.singular === bare)
     ?? catalogue.types.find((t) => t.shortNames.some((s) => s.toLowerCase() === bare))
     ?? catalogue.types.find((t) => t.kind.toLowerCase() === bare);

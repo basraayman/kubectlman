@@ -323,7 +323,9 @@
     if (r.status !== 200) {
       // A reason, never a blank. 503 is the ordinary "no kubectl yet" case and says so.
       const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
-      state.caps[key] = null;
+      // NOT cached. A failure is a moment, not an answer: 503 "no kubectl" stops being true the
+      // moment one is installed, and a cached null would keep the bar empty until the page was
+      // reloaded. The next look asks again.
       setCaps('what you can do here could not be worked out', why, 'warn');
       return null;
     }

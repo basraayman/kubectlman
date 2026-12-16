@@ -971,6 +971,19 @@ describe('the preferences window, against the real page source', () => {
   });
 
   /**
+   * A failure is a moment, not an answer. 503 "no kubectl" stops being true the second one is
+   * installed, and the install button is in the same window; a cached null would leave the bar
+   * empty until the page was reloaded. Only a 200 goes in the page's cache.
+   */
+  it('caches a capability answer but never a capability failure', async () => {
+    const js = await read('app.js');
+    const fn = js.slice(js.indexOf('async function askCapabilities'));
+    const body = fn.slice(0, fn.indexOf('\n  }\n'));
+    expect(body).toContain('state.caps[key] = r.body;');
+    expect(body.match(/state\.caps\[key\] =/g)).toHaveLength(1);
+  });
+
+  /**
    * The honesty requirement, as a test on the shipped bytes: the window renders the engine's own
    * verification sentence and never asserts one of its own.
    */
