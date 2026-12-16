@@ -84,23 +84,52 @@ describe('parseCompletions', () => {
 });
 
 describe('generateFlagTable', () => {
+  /** A kubectl with two listed commands, one subcommand, and the hidden command of your choosing. */
+  const fake = (hidden: Readonly<Record<string, string>> = {}): HelpRunner => async (args) => {
+    const key = args.join(' ');
+    if (key === 'version --client -o json') return '{"clientVersion":{"gitVersion":"v9.9.9"}}';
+    if (key === 'options') return 'The following options can be passed to any command:\n\n    --token=\'\':\n\tBearer token.\n';
+    if (key === '__complete ') return 'auth\tInspect authorization\nget\tDisplay resources\n:4\n';
+    if (key === 'auth --help') return 'Available Commands:\n  can-i         Check whether an action is allowed\n\nUsage:\n';
+    if (key === 'auth can-i --help') return 'Options:\n    -A, --all-namespaces=false:\n\tacross namespaces\n';
+    if (key === 'get --help') return GET_HELP;
+    if (key in hidden) return hidden[key];
+    // What a real runner returns for a command kubectl does not have: non-zero, nothing on stdout.
+    if (key.endsWith(' --help')) return undefined;
+    throw new Error(`unexpected help call: ${key}`);
+  };
+
   it('walks commands and subcommands and keys them by path', async () => {
-    const run: HelpRunner = async (args) => {
-      const key = args.join(' ');
-      if (key === 'version --client -o json') return '{"clientVersion":{"gitVersion":"v9.9.9"}}';
-      if (key === 'options') return 'The following options can be passed to any command:\n\n    --token=\'\':\n\tBearer token.\n';
-      if (key === '__complete ') return 'auth\tInspect authorization\nget\tDisplay resources\n:4\n';
-      if (key === 'auth --help') return 'Available Commands:\n  can-i         Check whether an action is allowed\n\nUsage:\n';
-      if (key === 'auth can-i --help') return 'Options:\n    -A, --all-namespaces=false:\n\tacross namespaces\n';
-      if (key === 'get --help') return GET_HELP;
-      throw new Error(`unexpected help call: ${key}`);
-    };
-    const table = await generateFlagTable(run);
+    const table = await generateFlagTable(fake());
     expect(table.version).toBe('v9.9.9');
     expect(table.global).toEqual({ value: ['--token'], bool: [] });
     expect(commandsOf(table)).toEqual(['auth', 'auth can-i', 'get']);
     expect(rootCommandsOf(table)).toEqual(['auth', 'get']);
     expect(table.commands['auth can-i']).toEqual({ value: [], bool: ['--all-namespaces', '-A'] });
+  });
+
+  it('records a hidden command that EXITS ZERO while printing nothing to stdout', async () => {
+    // `kubectl alpha --help` is exactly this: it exits zero and writes its one line to stderr. By
+    // stdout alone it is indistinguishable from a command kubectl does not have, which is why the
+    // runner reports the two differently and this test holds the distinction rather than the
+    // generated file, where it would read as one more line.
+    const table = await generateFlagTable(fake({ 'alpha --help': '' }));
+    expect(rootCommandsOf(table)).toEqual(['alpha', 'auth', 'get']);
+    expect(table.commands['alpha']).toEqual({ value: [], bool: [] });
+  });
+
+  it('follows a hidden command into its subcommands, for a release where it has some', async () => {
+    const table = await generateFlagTable(fake({
+      'alpha --help': 'Available Commands:\n  events        Experimental\n\nUsage:\n',
+      'alpha events --help': 'Options:\n    --for=\'\':\n\tfilter\n',
+    }));
+    expect(commandsOf(table)).toEqual(['alpha', 'alpha events', 'auth', 'auth can-i', 'get']);
+    expect(table.commands['alpha events']).toEqual({ value: ['--for'], bool: [] });
+  });
+
+  it('drops a hidden candidate this kubectl does not have, so a wrong guess costs nothing', async () => {
+    const table = await generateFlagTable(fake());   // nothing answers `alpha --help`
+    expect(rootCommandsOf(table)).not.toContain('alpha');
   });
 
   it('refuses a binary that will not say what version it is', async () => {
@@ -124,7 +153,26 @@ const kubectlPath = await (async (): Promise<string | undefined> => {
   return undefined;
 })();
 
+/**
+ * The same runner `scripts/generate-flag-table.ts` builds, and it has to be: a runner that answers
+ * `''` where the script answers `undefined` would add every hidden CANDIDATE whether the binary
+ * has it or not, and the diff below would then pass while verifying nothing about the probe.
+ */
+const realRunner: HelpRunner = async (args) => {
+  const { stdout } = await execFileP(kubectlPath!, [...args], { maxBuffer: 1 << 24, windowsHide: true })
+    .catch((e: { stdout?: string }) => ({ stdout: e.stdout === undefined || e.stdout === '' ? undefined : e.stdout }));
+  return stdout;
+};
+
 describe.skipIf(kubectlPath === undefined)('the committed table, against the binary', () => {
+  it('reports a command kubectl does not have as absent, and a hidden one as present', async () => {
+    // The two answers the whole hidden-command probe rests on, taken from the binary itself.
+    expect(await realRunner(['definitely-not-a-kubectl-command', '--help'])).toBeUndefined();
+    // `kubectl alpha` exists on v1.36.1, exits zero, and prints its one line to STDERR.
+    expect(await realRunner(['alpha', '--help'])).toBe('');
+    expect(await realRunner(['get', '--help'])).toContain('--all-namespaces');
+  }, 30_000);
+
   /**
    * This is the test the whole redesign is for. The hand-written tables it replaces had no
    * oracle: a wrong entry was discoverable only by running into its consequence, which is how
@@ -136,12 +184,7 @@ describe.skipIf(kubectlPath === undefined)('the committed table, against the bin
    * one version and a newer kubectl is a reason to generate a new file rather than to go red.
    */
   it('matches a regenerated table, byte for byte', async (ctx) => {
-    const run: HelpRunner = async (args) => {
-      const { stdout } = await execFileP(kubectlPath!, [...args], { maxBuffer: 1 << 24, windowsHide: true })
-        .catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? '' }));
-      return stdout;
-    };
-    const generated = await generateFlagTable(run);
+    const generated = await generateFlagTable(realRunner);
     if (generated.version !== KUBECTL_FLAG_TABLE.version) {
       ctx.skip(`kubectl on PATH is ${generated.version}; the committed table is for ${KUBECTL_FLAG_TABLE.version}`);
       return;

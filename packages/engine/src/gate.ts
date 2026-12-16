@@ -63,8 +63,14 @@ const reject = (reason: string): Decision => ({ decision: 'reject', reason });
  * permitting them would let the app dismantle its own protection — a confirmation dialog is the
  * wrong instrument for "this disables your safety control". `edit` is here for the reason the
  * interactive forms of `exec` and friends are refused: it is the same hang on the same pipe.
+ *
+ * `alpha` is here because nobody can say what is in it. It is a staging area whose contents
+ * change between kubectl releases — empty on v1.36.1, and a command kubectl lists NOWHERE, so the
+ * generator confirms it by probe. Rejecting is the one answer that stays true across versions: a
+ * confirmation would have to describe a command this app has never seen.
  */
 const REJECTED_VERBS: ReadonlyMap<string, string> = new Map([
+  ['alpha', 'kubectl alpha stages unreleased commands and holds something different in every release, so this app classifies none of them'],
   ['config', 'kubectl config rewrites the kubeconfig this app depends on'],
   ['kuberc', 'kubectl kuberc rewrites the credential-plugin policy this app depends on'],
   ['proxy', 'the app runs its own proxy chain; a caller-launched proxy would open a second, unauthenticated loopback listener'],
@@ -470,6 +476,8 @@ function strandedPositional(argv: readonly string[], nameIndex: number): boolean
  * nothing in it, which is the cost that is not worth paying for a guess.
  */
 const VERB_OUTPUT: Readonly<Record<string, readonly [stdout: boolean, stderr: boolean]>> = {
+  // Unknown surface, so exposed on both streams, exactly as the other refused verbs are treated.
+  'alpha': [true, true],
   'annotate': [false, false],
   'api-resources': [false, false],
   'api-versions': [false, false],

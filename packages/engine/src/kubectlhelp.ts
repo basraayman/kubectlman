@@ -24,7 +24,9 @@
  * ## What is generated, and what still is not
  *
  * `kubectl __complete ""` is cobra's own view of the root command set and is the only listing that
- * includes `help` and `options` (`kubectl --help` omits both). It makes no cluster call.
+ * includes `help` and `options` (`kubectl --help` omits both: 43 commands against 45). It makes no
+ * cluster call. Commands cobra HIDES appear in neither, so those are named as candidates and
+ * confirmed against the binary one at a time; see HIDDEN_CANDIDATES.
  * Subcommands come from each command's `Available Commands:` block, which also makes no call —
  * `__complete get ""` would try to list live resources, so it is deliberately not used below the
  * root.
@@ -56,8 +58,17 @@ export type FlagTable = {
   readonly commands: Readonly<Record<string, CommandFlags>>;
 };
 
-/** Runs `kubectl <args>` and returns its stdout. Supplied by a script or a test, never by src. */
-export type HelpRunner = (args: readonly string[]) => Promise<string>;
+/**
+ * Runs `kubectl <args>` and returns its stdout, or `undefined` when kubectl HAS NO SUCH COMMAND —
+ * a non-zero exit with nothing on stdout. Supplied by a script or a test, never by src.
+ *
+ * Empty output and no command have to be told apart for exactly one reason, and it is not a
+ * nicety: `kubectl alpha --help` exits ZERO and prints to stderr, so by stdout alone it is
+ * indistinguishable from `kubectl notacommand --help`, which exits one. `alpha` is a real command
+ * on v1.36.1 that appears in no listing kubectl offers, and a generator that could not see the
+ * difference would leave it out.
+ */
+export type HelpRunner = (args: readonly string[]) => Promise<string | undefined>;
 
 /**
  * A flag line in a `--help` options block, e.g.
@@ -137,28 +148,58 @@ export function rootCommandsOf(table: FlagTable): string[] {
 const MAX_DEPTH = 4;
 
 /**
+ * Commands kubectl may have but lists nowhere, tried against the binary and kept only if it has
+ * them. See the loop in `generateFlagTable` for why a written-down candidate list is sound here
+ * when a written-down command list is not.
+ */
+const HIDDEN_CANDIDATES: readonly string[] = ['alpha'];
+
+/**
  * Walk the binary: root command list, then each command's flags and subcommands, recursively.
  *
  * One `--help` per command. On v1.36.1 that is around a hundred child processes, which is why
  * this is a generator run by hand and by one test rather than anything the service does.
  */
 export async function generateFlagTable(run: HelpRunner): Promise<FlagTable> {
-  const versionJson = await run(['version', '--client', '-o', 'json']);
+  const versionJson = (await run(['version', '--client', '-o', 'json'])) ?? '';
   const version = (JSON.parse(versionJson) as { clientVersion?: { gitVersion?: unknown } })
     .clientVersion?.gitVersion;
   if (typeof version !== 'string' || version === '') throw new Error('kubectl did not report a client version');
 
-  const global = parseFlags(await run(['options']));
+  const global = parseFlags((await run(['options'])) ?? '');
   const commands: Record<string, CommandFlags> = {};
 
   const visit = async (path: readonly string[]): Promise<void> => {
-    const help = await run([...path, '--help']);
+    const help = (await run([...path, '--help'])) ?? '';
     commands[path.join(' ')] = parseFlags(help);
     if (path.length >= MAX_DEPTH) return;
     for (const child of parseSubcommands(help)) await visit([...path, child]);
   };
 
-  for (const name of parseCompletions(await run(['__complete', '']))) {
+  const roots = new Set(parseCompletions((await run(['__complete', ''])) ?? ''));
+  /*
+   * Hidden commands, each one CONFIRMED against the binary before it is recorded. cobra hides a
+   * command from completion as well as from `--help`, so a hidden built-in appears in no listing
+   * at all and nothing can enumerate it — `kubectl alpha` is a real command on v1.36.1 that
+   * neither surface mentions. Left out of the table it reads as a krew plugin, which is wrong in
+   * both directions: a plugin GRANT covers it, and the reason a user is shown names a binary
+   * (`kubectl-alpha`) that is not what would run.
+   *
+   * So the candidate NAMES are written down and the BINARY decides membership: `<name> --help`
+   * exits zero for a command kubectl has and non-zero for one it does not. A candidate this
+   * kubectl lacks is simply dropped, so a wrong guess here costs nothing, and a version that adds
+   * or removes one shows up as a diff in the generated file rather than as silence.
+   *
+   * Names that could never reach a classifier are deliberately absent: `__complete` and
+   * `__completeNoDesc` exist, and the gate refuses any verb starting with `_` by shape, before any
+   * table is consulted.
+   */
+  for (const candidate of HIDDEN_CANDIDATES) {
+    if (roots.has(candidate)) continue;
+    if ((await run([candidate, '--help'])) !== undefined) roots.add(candidate);
+  }
+
+  for (const name of [...roots].sort()) {
     // `help` takes a command name as its argument, and `kubectl help <command> --help` prints
     // that command's help rather than help's own, which would record the wrong flags under it.
     // Its own flags are read from the one spelling that cannot be misread.

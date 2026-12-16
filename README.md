@@ -176,7 +176,8 @@ about, never waved through.
   has a flag it cannot place, is asked about because what it touches cannot be known.
 - **Refused (403):** `config`, `kuberc`, `plugin` and `proxy` (they would take apart the app's own
   protections or open a second listener), `edit` and interactive `-i`/`-t` forms (no terminal),
-  and flags that would redirect the connection or the identity (`--kubeconfig`, `--server`,
+  `alpha` (a staging area holding something different in every kubectl release), a relative file
+  path, and flags that would redirect the connection or the identity (`--kubeconfig`, `--server`,
   `--token` and similar). The app supplies the target and credentials.
 
 An approval is an HMAC over the exact frozen argv, keyed by the launch token. It cannot move to a
@@ -197,7 +198,9 @@ command, not globally — `-f` is `--filename` on `apply` and `--follow` on `log
 `--patch` on `patch` and `--previous` on `logs` — so a flat list of flag names cannot say what a
 word means. `packages/engine/src/generated/kubectl-<version>.ts` holds `(command, flag) -> arity`
 for every command and subcommand, generated from the binary's own `--help`, and the command list
-the gate classifies comes from the same place. Regenerate it with
+the gate classifies comes from the same place — from `kubectl __complete ""`, which is the only
+listing that includes `help` and `options` (`kubectl --help` gives 43 commands where completion
+gives 45), plus a probe for the commands cobra hides from every listing, of which `alpha` is one. Regenerate it with
 `npm run flags:generate -w @kubectlman/engine`; `kubectlhelp.test.ts` regenerates and diffs it
 against whatever kubectl is on `PATH`, failing on a drift within one version and skipping on a
 different one. A flag the named command does not define has no arity, and the gate asks rather

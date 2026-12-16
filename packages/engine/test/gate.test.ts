@@ -104,6 +104,8 @@ describe('verb coverage', () => {
     // Reject: never runs in this milestone.
     config: 'reject', kuberc: 'reject', plugin: 'reject', proxy: 'reject', kubectl: 'reject',
     edit: 'reject',
+    // A hidden command: in no listing kubectl offers, and a staging area whose contents change.
+    alpha: 'reject',
     // Read: no confirmation.
     'api-resources': 'allow', 'api-versions': 'allow', 'cluster-info': 'allow', completion: 'allow',
     describe: 'allow', diff: 'allow', events: 'allow', explain: 'allow', get: 'allow',
@@ -166,13 +168,27 @@ describe('unknown verbs and plugin grants', () => {
       // (`kuberc`'s own refusal mentions credential plugins, so the check is on that sentence.)
       expect([verb, why(granted)]).not.toEqual([verb, expect.stringMatching(/would run the plugin binary/)]);
     }
-    // Named here as well as swept above, because the sweep's own coverage is KUBECTL_VERBS: these
-    // two are the commands that went missing from it, and this line fails if they go missing again
-    // however the list comes to be written.
-    for (const verb of ['help', 'options']) {
+    /*
+     * Named as well as swept, because the sweep's own coverage is KUBECTL_VERBS: these three are
+     * the commands that WERE missing from it, each for a different reason, and this fails if any
+     * of them goes missing again however the list comes to be written.
+     *
+     *   help, options  listed by `kubectl __complete ""` and by nothing else; `kubectl --help`
+     *                  gives 43 commands where completion gives 45.
+     *   alpha          listed by NEITHER. cobra hides it, so no listing can find it and the
+     *                  generator confirms it by probing the binary for it by name.
+     *
+     * All three were read as krew plugins while they were missing, which is wrong in both
+     * directions: a plugin grant covered them, and the reason a user was shown named a binary
+     * (`kubectl-alpha`) that is not what kubectl would run.
+     */
+    for (const verb of ['help', 'options', 'alpha']) {
       expect([verb, KUBECTL_VERBS.has(verb)]).toEqual([verb, true]);
-      expect([verb, classify([verb, 'get'], { plugins: [verb] }).decision]).toEqual([verb, 'allow']);
+      const granted = classify([verb, 'get'], { plugins: [verb] });
+      expect([verb, why(granted)]).not.toEqual([verb, expect.stringMatching(/plugin binary/)]);
     }
+    expect(decisionOf(['alpha'], { plugins: ['alpha'] })).toBe('reject');
+    expect(decisionOf(['alpha', 'anything'], { plugins: ['alpha'] })).toBe('reject');
   });
 
   it('does not let a grant rescue a denied flag', () =>
@@ -774,6 +790,7 @@ describe('touchesSecrets', () => {
    * than inherit one.
    */
   const VERB_EXPOSURE: Record<string, [boolean, boolean]> = {
+    'alpha': [true, true],
     'annotate': [false, false], 'api-resources': [false, false], 'api-versions': [false, false],
     'apply': [false, false], 'attach': [true, true], 'auth': [false, false],
     'autoscale': [false, false], 'certificate': [false, false], 'cluster-info': [false, false],

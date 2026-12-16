@@ -15,6 +15,7 @@ export const KUBECTL_FLAG_TABLE: FlagTable = {
   version: "v1.36.1",
   global: { value: ["--as","--as-group","--as-uid","--as-user-extra","--cache-dir","--certificate-authority","--client-certificate","--client-key","--cluster","--context","--kubeconfig","--kuberc","--log-flush-frequency","--namespace","--password","--profile","--profile-output","--request-timeout","--server","--tls-server-name","--token","--user","--username","--v","--vmodule","-n","-s","-v"], bool: ["--disable-compression","--insecure-skip-tls-verify","--match-server-version","--warnings-as-errors"] },
   commands: {
+    "alpha": { value: [], bool: [] },
     "annotate": { value: ["--dry-run","--field-manager","--field-selector","--filename","--kustomize","--output","--resource-version","--selector","--template","-f","-k","-l","-o"], bool: ["--all","--all-namespaces","--allow-missing-template-keys","--list","--local","--overwrite","--recursive","--show-managed-fields","-A","-R"] },
     "api-resources": { value: ["--api-group","--categories","--output","--sort-by","--verbs","-o"], bool: ["--cached","--namespaced","--no-headers","--show-managed-fields"] },
     "api-versions": { value: [], bool: [] },

@@ -20,9 +20,11 @@ const execFileP = promisify(execFile);
 const binary = process.env.KUBECTL ?? 'kubectl';
 
 const table = await generateFlagTable(async (args) => {
-  // `__complete` and a few help paths exit non-zero while still printing what is wanted.
+  // A non-zero exit with nothing on stdout means kubectl has no such command, which the generator
+  // has to tell apart from a command that printed nothing. Some help paths exit non-zero while
+  // still printing what is wanted, so the output wins whenever there is any.
   const { stdout } = await execFileP(binary, [...args], { maxBuffer: 1 << 24, windowsHide: true })
-    .catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? '' }));
+    .catch((e: { stdout?: string }) => ({ stdout: e.stdout === undefined || e.stdout === '' ? undefined : e.stdout }));
   return stdout;
 });
 
