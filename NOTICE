@@ -9,3 +9,9 @@ commercial product or a derivative work.
 
 If you use this in something you ship, credit is required here and welcome
 anywhere else.
+
+This product bundles the Microsoft Monaco Editor, which is available under the
+MIT licence. Two files are built out of it at package time and ship inside the
+application at `packages/engine/dist/public/vendor/monaco/`, alongside a copy of
+that licence. See `packages/engine/scripts/vendor-monaco.mjs` for what is taken
+and what is left out.

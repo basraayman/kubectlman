@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
 import type { Binary } from '../src/binaries.js';
 import { freeze } from '../src/command.js';
@@ -258,7 +260,29 @@ describe('POST /v1/command', () => {
   });
 });
 
+/**
+ * Monaco's two files, made if they are not there.
+ *
+ * `npm run build` makes them and CI runs `npm test` BEFORE it, so on every CI leg they are absent
+ * when these tests start. Guarding on their absence would make the tests pass by doing nothing,
+ * which is worse than not having them -- so the script is run instead, which is also the only
+ * place the Windows leg exercises it.
+ */
+const vendorDir = fileURLToPath(new URL('../public/vendor/monaco/', import.meta.url));
+const vendorScript = fileURLToPath(new URL('../scripts/vendor-monaco.mjs', import.meta.url));
+let vendored: Promise<void> | undefined;
+const ensureVendored = async (): Promise<void> => {
+  vendored ??= (async () => {
+    const made = await fs.access(path.join(vendorDir, 'monaco.js')).then(() => true, () => false);
+    if (made) return;
+    await promisify(execFile)(process.execPath, [vendorScript]);
+  })();
+  return vendored;
+};
+
 describe('the served page', () => {
+  beforeAll(ensureVendored);
+
   it('serves no byte of the workbench without the bearer token', async () => {
     await serve();
     for (const url of ['/', '/app.css', '/app.js']) {
@@ -334,6 +358,85 @@ describe('the served page', () => {
     // Command output is inserted as text. Nothing in the page assigns markup.
     expect(js.body).not.toContain('.innerHTML');
     expect(js.body).not.toContain('insertAdjacentHTML(');
+  });
+
+  /*
+    Monaco. It is served the same way as the rest of the page and for the same reason: the page
+    fetches it with the bearer and inserts it inline, because a browser cannot put a header on a
+    `<script src>`. These tests exist because that is the ONLY thing keeping 3.9 MB of
+    third-party JS from being the one unauthenticated path into this service.
+  */
+  it('serves no byte of Monaco without the bearer either', async () => {
+    await serve();
+    for (const url of ['/vendor/monaco/monaco.js', '/vendor/monaco/monaco.css']) {
+      const res = await app.inject({ method: 'GET', url, headers: { host: host() } });
+      expect([url, res.statusCode, res.json()]).toEqual([url, 401, { error: 'unauthorized' }]);
+    }
+  });
+
+  it('serves the vendored Monaco to a request that carries the bearer', async () => {
+    await serve();
+    const js = await get('/vendor/monaco/monaco.js');
+    expect(js.statusCode).toBe(200);
+    expect(js.headers['content-type']).toContain('javascript');
+    // The loader, and the bootstrap that resolves the editor out of memory instead of fetching.
+    expect(js.body).toContain('self.__monacoReady');
+    expect(js.body).toContain('define("vs/editor.api-');
+    const css = await get('/vendor/monaco/monaco.css');
+    expect(css.statusCode).toBe(200);
+    expect(css.headers['content-type']).toContain('text/css');
+  });
+
+  /*
+    The policy, stated as two facts rather than a substring match, because both are decisions.
+    `font-src data:` is deliberate and narrow: Monaco's stylesheet inlines the codicon font, and
+    without it the browser refuses the font by falling back to `default-src 'none'`. The ABSENCE
+    of `worker-src` is the other half -- Monaco runs here with no web workers at all, and a page
+    that quietly grew one would be fetching a script this service never authenticated.
+  */
+  it('allows an inline font and still no worker', async () => {
+    await serve();
+    const csp = (await get('/')).headers['content-security-policy'] as string;
+    expect(csp).toContain('font-src data:');
+    expect(csp).not.toContain('worker-src');
+    expect(csp).not.toContain('child-src');
+    // And nothing was widened on the way: the two that keep output from reaching another origin.
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("connect-src 'self'");
+  });
+
+  /*
+    A URL never becomes a path. Every served file is a literal in one map, so there is no
+    traversal to defend against rather than a defence to get right -- the same reasoning as
+    `schemasFor`'s three fences, applied where it is cheaper.
+  */
+  it('reads no path out of a request URL', async () => {
+    await serve();
+    for (const url of [
+      '/vendor/monaco/../../../src/service.ts',
+      '/vendor/monaco/%2e%2e/%2e%2e/%2e%2e/src/service.ts',
+      '/vendor/monaco/monaco.js/',
+      // Shipped beside the other two so the licence travels with the copy, and deliberately NOT
+      // in the allowlist: the archive is where it has to be, not the page.
+      '/vendor/monaco/LICENSE',
+      '/vendor/monaco/',
+      '/vendor/',
+    ]) {
+      const res = await get(url);
+      expect([url, res.statusCode]).toEqual([url, 404]);
+    }
+    /*
+      MEASURED, and the reason this test does not simply assert 404 for every twisted spelling:
+      the router normalises `%2e%2e` before matching, so `/vendor/monaco/%2e%2e/%2e%2e/app.js`
+      becomes `/app.js` and is served. That is not a traversal -- normalisation can only ever land
+      on a route this service registered, which is to say on another entry in the same allowlist,
+      and the file it reads is still the literal spelled in that entry. It is pinned here because
+      a reader who found it in a log would otherwise have to work that out from scratch.
+    */
+    const sideways = await get('/vendor/monaco/%2e%2e/%2e%2e/app.js');
+    expect(sideways.statusCode).toBe(200);
+    expect(sideways.headers['content-type']).toContain('javascript');
+    expect(sideways.body).toBe((await get('/app.js')).body);
   });
 });
 
@@ -870,8 +973,10 @@ describe('the preferences window, against the real page source', () => {
     const src = extractPlain(await read('app.js'), 'applyTheme');
     const set: string[] = [];
     const doc = { documentElement: { setAttribute: (_k: string, v: string) => { set.push(v); } } };
-    const fn = new Function('document', 'media', `${src}; return applyTheme;`)(
-      doc, { matches: systemIsLight },
+    // `ed` is the editor module's state. The rule under test is the light/dark resolution, so
+    // the stub says there is no editor and the Monaco re-theme that follows is not exercised here.
+    const fn = new Function('document', 'media', 'ed', `${src}; return applyTheme;`)(
+      doc, { matches: systemIsLight }, { editor: null },
     ) as (a: string) => void;
     return { fn, set };
   };
@@ -1038,5 +1143,208 @@ describe('isUsableCwd', () => {
         expect(isUsableCwd(cwd, platform)).toBe(false);
       }
     }
+  });
+});
+
+/**
+ * LOCAL VALIDATION, WITH NO CLUSTER AT ALL.
+ *
+ * This suite runs on every platform, including the Windows leg that starts no kubectl child, and
+ * that is exactly what it is for: with no `targetId` the route resolves no target, runs nothing
+ * and needs no kubectl, which is what "local validation is the default and must work with no
+ * cluster" means in practice. The cluster-backed half is in `run.test.ts`, with the rest of the
+ * suites that need a kubectl.
+ */
+describe('POST /v1/manifest, with no cluster', () => {
+  const manifest = (payload: unknown) => post('/v1/manifest', payload);
+
+  const POD = [
+    'apiVersion: v1', 'kind: Pod', 'metadata:', '  name: web', 'spec:',
+    '  containers:', '  - name: app', '    image: nginx', '',
+  ].join('\n');
+
+  it('parses, reports no schema, and invents no field errors', async () => {
+    await serve();
+    const r = await manifest({ text: POD });
+    expect(r.statusCode).toBe(200);
+    const b = r.json();
+    expect(b.local).toBe(true);
+    expect(b.documents).toHaveLength(1);
+    expect(b.documents[0]).toMatchObject({ apiVersion: 'v1', kind: 'Pod', status: 'no-cluster' });
+    // The whole point: no schema must degrade to plain YAML editing, not to a page of nonsense.
+    expect(b.diagnostics).toEqual([]);
+  });
+
+  it('still reports a syntax error, which is the thing it can always answer', async () => {
+    await serve();
+    const b = (await manifest({ text: 'a: 1\n b: 2\n' })).json();
+    expect(b.diagnostics.some((d: { severity: string }) => d.severity === 'error')).toBe(true);
+  });
+
+  it('runs no command and resolves no target: it answers with no run deps configured at all', async () => {
+    // `serve()` passes no `run`, so `POST /v1/run` answers 503 here. This one still answers 200.
+    await serve();
+    expect((await post('/v1/run', { text: 'kubectl get pods' })).statusCode).toBe(503);
+    expect((await manifest({ text: POD })).statusCode).toBe(200);
+  });
+
+  it('answers a completion request with a reason rather than an empty list', async () => {
+    await serve();
+    const text = 'apiVersion: v1\nkind: Pod\nspec:\n  ';
+    const b = (await manifest({ text, offset: text.length })).json();
+    expect(b.completion.items).toEqual([]);
+    expect(b.completion.status).toBe('no-cluster');
+    expect(b.completion.reason).toContain('plain YAML');
+  });
+
+  it('refuses a body that is not a manifest-shaped request', async () => {
+    await serve();
+    for (const bad of [{}, { text: 42 }, { text: POD, offset: -1 }, { text: POD, offset: 1.5 },
+      { text: POD, targetId: 7 }, { text: POD, namespaces: 'default' },
+      { text: POD, namespaces: ['Not A Namespace'] }, [1, 2]]) {
+      const r = await manifest(bad);
+      expect([JSON.stringify(bad), r.statusCode]).toEqual([JSON.stringify(bad), 400]);
+    }
+  });
+
+  it('refuses a manifest past the analysis cap with a sentence, not a bare 413', async () => {
+    await serve();
+    const r = await manifest({ text: `# ${'x'.repeat(256 * 1024)}` });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error).toBe('too-large');
+    // The cap has to sit BELOW Fastify's own 1 MiB body limit or it never fires: a 1 MiB manifest
+    // is refused with a 413 and no reason before this route is reached.
+    const huge = await manifest({ text: `# ${'x'.repeat(1024 * 1024)}` });
+    expect(huge.statusCode).toBe(413);
+  });
+
+  it('answers 401 without the bearer, like every other route', async () => {
+    await serve();
+    const r = await app.inject({
+      method: 'POST', url: '/v1/manifest', headers: { host: host() }, payload: { text: POD },
+    });
+    expect(r.statusCode).toBe(401);
+  });
+
+  it('answers 503 when a target is named and nothing can run', async () => {
+    await serve();
+    expect((await manifest({ text: POD, targetId: 'anything' })).statusCode).toBe(503);
+  });
+});
+
+/**
+ * The editor tab, against the real page bytes and the real vendor script.
+ *
+ * Same reasoning as the preferences window above: this is page code with no build step, so what
+ * is checked is the file that ships. The rules here are the ones that would be expensive to
+ * discover later -- a `<script src>` that bypasses the bearer, a worker that bypasses the CSP, a
+ * parser that drifts from the engine's, or a confirmation that can be skipped.
+ */
+describe('the manifest editor, against the real page source', () => {
+  const pageDir = fileURLToPath(new URL('../public/', import.meta.url));
+  const read = (name: string) => fs.readFile(path.join(pageDir, name), 'utf8');
+
+  it('loads Monaco with the bearer and never as a script src', async () => {
+    const js = await read('app.js');
+    // The two vendored files are fetched, which `api`/`fetch` does with the Authorization header.
+    expect(js).toContain("grab('/vendor/monaco/monaco.css')");
+    expect(js).toContain("grab('/vendor/monaco/monaco.js')");
+    // And inserted as text. A `src` on either would arrive at the engine with no bearer at all.
+    expect(js).toContain('script.textContent = js');
+    expect(js).toContain('style.textContent = css');
+    expect(js).not.toMatch(/\.src\s*=\s*['"]\/vendor/);
+  });
+
+  /*
+    THE PAGE HOLDS NO PARSER. The command bar keeps this rule and so does the editor: every
+    suggestion, diagnostic and schema status is what POST /v1/manifest said. A second opinion
+    about YAML in the page is a second opinion that can disagree with the one the engine will act
+    on, which is the whole failure this avoids.
+  */
+  it('asks the engine for every suggestion and every diagnostic', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("api('POST', '/v1/manifest'");
+    // No YAML in the page, by any spelling. (`JSON.parse` is not on this list: the page reads the
+    // engine's own JSON answers, which is the opposite of forming a second opinion about them.)
+    for (const sign of ['parseYaml', 'parseDocument', 'parseAllDocuments', 'yaml.parse', 'YAML.']) {
+      expect([sign, js.includes(sign)]).toEqual([sign, false]);
+    }
+    // And the diagnostics it draws are the engine's, start to end: the page turns offsets into
+    // positions and copies the message, and computes neither.
+    expect(js).toContain('model.getPositionAt(d.start)');
+    expect(js).toContain('message: d.message');
+  });
+
+  it('turns off the Monaco features that would want a worker or offer the buffer back', async () => {
+    const js = await read('app.js');
+    // Word-based suggestions would offer words out of the document being edited -- in a manifest,
+    // a value from somebody's stringData block, as a completion.
+    expect(js).toContain("wordBasedSuggestions: 'off'");
+    expect(js).toContain('links: false');
+  });
+
+  /*
+    The dry-run confirmation. The engine refuses first and sends the warning WITH the refusal, so
+    there is no path through the page that reaches the cluster without it having been rendered.
+  */
+  it('renders the engine’s warning in the confirmation and keeps no answer', async () => {
+    const [js, html] = await Promise.all([read('app.js'), read('index.html')]);
+    expect(html).toContain('id="confirmWarning"');
+    expect(js).toContain('body.warning');
+    // Text, never markup: a warning is engine-authored, but so is command output, and the page
+    // does not keep two rules about that.
+    expect(js).toContain("el('li', 'whead', caution.head)");
+    // Nothing remembers the answer. `pendingKind` routes the approval back; there is no stored
+    // preference, no "do not ask again", and the approval is per argv and per launch.
+    for (const sink of ['dryRunApproved', 'alwaysDryRun', 'skipConfirm']) {
+      expect([sink, js.includes(sink)]).toEqual([sink, false]);
+    }
+    expect(js).toContain("if (kind === 'dry-run') dryRun(approval);");
+  });
+
+  /*
+    The design is explicit about this one: "An empty list that means 'we did not look' and an empty
+    list that means 'there are none' are different answers and must not render identically."
+    Monaco renders both as "No suggestions", so the engine's reason has to land somewhere else.
+  */
+  it('says why a completion list is empty rather than letting Monaco say nothing', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("if (c.items.length === 0 && c.status !== 'cluster')");
+    expect(js).toContain("banner($('completionNote'), '', 'no suggestions here', c.reason)");
+    expect(await read('index.html')).toContain('id="completionNote"');
+  });
+
+  it('sends the manifest with no target when there is none, so the tab works with no cluster', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("...(state.targetId !== null ? { targetId: state.targetId } : {})");
+  });
+});
+
+/**
+ * The vendor script, run for real. It reads two content-hashed module names out of monaco-editor
+ * rather than holding copies of them, which is the part that silently rots on a version bump.
+ */
+describe('vendor-monaco.mjs', () => {
+  beforeAll(ensureVendored);
+
+  it('produces one self-contained file that defines the editor and fetches nothing', async () => {
+    const js = await fs.readFile(path.join(vendorDir, 'monaco.js'), 'utf8');
+    // The loader, the editor and the YAML tokeniser, all defined by name in the one file, so the
+    // loader resolves them from its registry instead of going to the network for them.
+    expect(js).toMatch(/define\("vs\/editor\.api-[A-Za-z0-9_-]+"/);
+    expect(js).toMatch(/define\("vs\/yaml-[A-Za-z0-9_-]+"/);
+    expect(js).toContain('define("vs/basic-languages/monaco.contribution"');
+    expect(js).toContain('define("vs/nls.messages-loader"');
+    // No workers, stated in the file itself rather than left to the CSP to refuse.
+    expect(js).toContain('self.MonacoEnvironment');
+    expect(js).toContain('no web workers');
+    // Source maps are not shipped, so the comments pointing at them would be dead links.
+    expect(js).not.toContain('sourceMappingURL');
+  });
+
+  it('carries monaco-editor’s licence beside the copy', async () => {
+    const licence = await fs.readFile(path.join(vendorDir, 'LICENSE'), 'utf8');
+    expect(licence).toContain('MIT');
+    expect(licence).toContain('Microsoft');
   });
 });

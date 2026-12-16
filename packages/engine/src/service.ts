@@ -26,6 +26,13 @@ import {
   parsePermissions, parseSubresources, type Catalogue, type Permissions, type ResourceType,
 } from './capabilities.js';
 import {
+  completeAt, documentsIn, MAX_MANIFEST_BYTES, validate, type LiveValues, type Resolve,
+} from './manifest.js';
+import {
+  groupVersionOf, parseOpenApiIndex, parseSchemaSet, schemaForKind, type SchemaDocumentRef,
+  type SchemaSet,
+} from './schema.js';
+import {
   appendRun, clearRuns, DEFAULT_LIST, listRuns, MAX_KEEP, MAX_LIST, readRun,
 } from './store.js';
 
@@ -181,6 +188,78 @@ type CapabilitySnapshot = {
  */
 type SubresourceEntry = { subresources: Map<string, string[]>; binary: string; fetchedAt: number };
 
+/* ------------------------------------------------------------------ the manifest editor */
+
+/** The index of schema documents. Inside the one `--raw` prefix the gate already allows. */
+const OPENAPI_INDEX = '/openapi/v3';
+
+/** How long `kubectl apply --dry-run=server` gets. A webhook can be slow; a hung one must not be. */
+const DRY_RUN_TIMEOUT_MS = 30_000;
+
+/**
+ * How many group-version schema documents one request will fetch.
+ *
+ * Each is megabyte-class (1554 KiB for `api/v1`), and a multi-document file naming forty distinct
+ * apiVersions is a request this app will not turn into forty megabytes of fetching. Four is past
+ * anything a hand-written manifest set needs.
+ */
+const MAX_SCHEMA_FETCHES = 4;
+
+/** How many namespaces a caller may offer for the live completion tier. */
+const MAX_LIVE_VALUES = 500;
+
+/**
+ * What a server dry-run actually does, in the words the design settled on.
+ *
+ * "Potentially unsafe" is not one of them, deliberately: it does not say what to weigh. Every
+ * sentence here is a specific thing that happens, so that someone reading it in a confirmation
+ * dialog can decide. It is served WITH the 409 that asks for the confirmation, so there is no
+ * route that performs a dry run without having said this first, and no preference that remembers
+ * the answer.
+ */
+export const DRY_RUN_WARNING: Readonly<{ head: string; points: readonly string[] }> = Object.freeze({
+  head: 'A server dry-run is not a read. It sends this manifest to the cluster and runs its'
+    + ' admission webhooks, which can have side effects of their own.',
+  points: Object.freeze([
+    'The whole manifest goes to the API server, including anything sensitive in it.',
+    'It runs admission webhooks, which are arbitrary code written by whoever installed them. A'
+      + ' webhook that logs, counts, calls another service or changes external state does all of'
+      + ' that on a dry run: "dry" constrains what the API server persists, not what a webhook does.',
+    'It needs create or update permission on this resource, so it can fail for reasons that say'
+      + ' nothing about your manifest.',
+    'It appears in the cluster\'s audit log, attributed to you.',
+  ]),
+});
+
+/** `api/v1` -> `v1`, `apis/apps/v1` -> `apps/v1`: the apiVersion a manifest would write. */
+const apiVersionOf = (ref: SchemaDocumentRef): string =>
+  ref.group === '' ? ref.version : `${ref.group}/${ref.version}`;
+
+/**
+ * Namespaces a caller offers for the live tier of completion.
+ *
+ * Taken from the caller rather than read here, because a completion that reads the cluster on a
+ * keystroke needs a debounce and a cache that belong where the asking happens — and the caller is
+ * the holder of the launch token, which already read them through this same service. They are
+ * still validated as namespaces: they reach a suggestion list, and a list is rendered.
+ *
+ * An ABSENT field and an empty array are different answers — "nobody looked" and "there are none"
+ * — and `manifest.ts` keeps them apart, so this does not collapse one into the other.
+ */
+function readLiveValues(namespaces: unknown): { value: LiveValues } | { error: string } {
+  if (namespaces === undefined) return { value: {} };
+  if (!Array.isArray(namespaces)) return { error: 'namespaces must be an array of strings' };
+  if (namespaces.length > MAX_LIVE_VALUES) {
+    return { error: `namespaces is capped at ${String(MAX_LIVE_VALUES)} entries` };
+  }
+  const out: string[] = [];
+  for (const n of namespaces) {
+    if (typeof n !== 'string' || !NAMESPACE.test(n)) return { error: 'every namespace must be a DNS label' };
+    out.push(n);
+  }
+  return { value: { namespaces: out } };
+}
+
 /** `discoverBinaries`' output, the PATH it was found on, and the one a run would use. */
 export type BinariesReport = {
   binaries: Binary[];
@@ -321,6 +400,19 @@ const PAGE: ReadonlyMap<string, { file: string; type: string }> = new Map([
   ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
   ['/app.css', { file: 'app.css', type: 'text/css; charset=utf-8' }],
   ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
+  /*
+   * Monaco, concatenated out of `node_modules` by `packages/engine/scripts/vendor-monaco.mjs` and
+   * served like the rest of the page: behind the bearer, as two literal entries in this allowlist,
+   * with no URL ever becoming part of a path. It is two files rather than the 200 `min/vs` holds
+   * because Monaco's AMD loader would fetch those with `<script src>`, which cannot carry a bearer
+   * and would be answered 401 -- see that script's header.
+   *
+   * ABSENT in a tree where the vendor step has not run, which is a state the page is told about
+   * rather than one it discovers as a blank pane: `GET /vendor/monaco/monaco.js` then answers 503
+   * with a reason naming the command to run.
+   */
+  ['/vendor/monaco/monaco.css', { file: 'vendor/monaco/monaco.css', type: 'text/css; charset=utf-8' }],
+  ['/vendor/monaco/monaco.js', { file: 'vendor/monaco/monaco.js', type: 'text/javascript; charset=utf-8' }],
 ]);
 
 const publicDir = resolvePublicDir(import.meta.url);
@@ -332,12 +424,19 @@ const pageFile = (name: string): string => fs.readFileSync(path.join(publicDir, 
  * `<script src>`; so `'unsafe-inline'` is not avoidable here. What the policy still buys is the
  * part that matters for a workbench that renders command output: with `default-src 'none'` and
  * `connect-src 'self'`, nothing the page displays can fetch, frame or beacon to another origin.
+ *
+ * `font-src data:` is for Monaco's codicon font, which its stylesheet inlines as a `data:` URL.
+ * Without it the font falls through to `default-src 'none'` and is refused -- measured, in those
+ * words: "'font-src' was not explicitly set, so 'default-src' is used as a fallback. The action
+ * has been blocked." A `data:` font is bytes out of a file this app already serves over this same
+ * connection; it reaches no origin, which is the property the rest of this policy exists to keep.
+ * There is still NO `worker-src`, deliberately: see `packages/engine/scripts/vendor-monaco.mjs`.
  */
 const PAGE_HEADERS: Readonly<Record<string, string>> = {
   'content-security-policy':
     "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; " +
-    "style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; " +
-    "frame-ancestors 'none'",
+    "style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; " +
+    "form-action 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
 };
@@ -495,8 +594,19 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
   // The page. Behind the same hook as everything else: see the comment in it.
   for (const [url, { file, type }] of PAGE) {
-    app.get(url, async (_req, reply) =>
-      reply.headers(PAGE_HEADERS).type(type).send(pageFile(file)));
+    app.get(url, async (_req, reply) => {
+      try {
+        return reply.headers(PAGE_HEADERS).type(type).send(pageFile(file));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        // Only the vendored files can be missing from a working tree, and a 503 with the command
+        // to run is a better answer than a blank editor pane that nobody can explain.
+        return reply.code(503).send({
+          error: 'not-vendored',
+          reason: `${file} is not in this build; run \`npm run build\` to produce it`,
+        });
+      }
+    });
   }
 
   /**
@@ -804,6 +914,27 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   const subresourceCache = new Map<string, SubresourceEntry>();
 
   /**
+   * The `/openapi/v3` index for one target: which group-versions it serves, and the hash each
+   * document carries. Its own TTL, because the index is what REVEALS a new hash — a schema set
+   * keyed by hash can never go stale, but the index that names the hash can.
+   */
+  const schemaIndexCache = new Map<string, { index: Map<string, SchemaDocumentRef>; binary: string; fetchedAt: number }>();
+  /**
+   * One group-version's parsed schemas, keyed by target, group-version AND the server's own hash.
+   *
+   * No TTL and none needed: the hash changes when the schema changes, including when a CRD is
+   * installed or upgraded while the app is open, so a changed schema is a different key rather
+   * than a stale entry. Invalidation is Kubernetes' problem, which is the point of using its key.
+   */
+  const schemaSetCache = new Map<string, SchemaSet>();
+  /**
+   * How many parsed schema sets are held at once. `api/v1` is 251 schemas from a 1.5 MB document,
+   * and a session that wandered across a CRD-heavy cluster would otherwise accumulate every
+   * group-version it had ever looked at. Oldest out first.
+   */
+  const MAX_SCHEMA_SETS = 24;
+
+  /**
    * Drop every cached answer for one target.
    *
    * The third of the three freshness mechanisms, and the only one that can react to the cluster
@@ -816,7 +947,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    * HTTP requests. Invalidation can only ever DROP an answer, so nothing here can widen anything.
    */
   const invalidateCapabilities = (targetId: string): void => {
-    for (const cache of [capabilityCache, subresourceCache]) {
+    // The schema caches go with them. A CRD applied while the app is open changes a schema
+    // document exactly as surely as it changes the catalogue, and the index is what names the
+    // hash the schema set is keyed by -- so dropping the index is what lets a new hash be seen.
+    for (const cache of [capabilityCache, subresourceCache, schemaIndexCache, schemaSetCache]) {
       for (const key of cache.keys()) {
         if (key.startsWith(`${targetId}\u0000`)) cache.delete(key);
       }
@@ -969,6 +1103,56 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (held !== undefined && held.binary === binary.path && Date.now() - held.fetchedAt < CAPABILITIES_TTL_MS) {
       return held.subresources;
     }
+    const got = await rawDocument(deps, target, binary, raw, notes);
+    if (got === undefined) return undefined;
+    const parsed = parseSubresources(got);
+    if (parsed === undefined) {
+      notes.push(`\`kubectl get --raw ${raw}\` answered, but not with a schema this app could read`);
+      return undefined;
+    }
+    subresourceCache.set(key, { subresources: parsed, binary: binary.path, fetchedAt: Date.now() });
+    return parsed;
+  }
+
+  /**
+   * One `--raw` document from the cluster, as the CHILD WROTE IT.
+   *
+   * The one fetch path for `/openapi/v3` and everything under it, shared by capability discovery's
+   * subresource lookup and by the manifest editor's schema pipeline. They read the SAME documents
+   * for different purposes, and a second fetcher would be a second answer to "what does this
+   * cluster serve", with the quiet one wrong. The path always comes from `openApiPathFor`.
+   *
+   * `undefined` with a note on anything that did not work, so one unreadable document degrades one
+   * dimension rather than failing the caller.
+   */
+  async function rawDocument(
+    deps: RunDeps, target: Target, binary: Binary, raw: string, notes: string[],
+    reuse?: { base: SessionRequest; session: ProxySession },
+  ): Promise<string | undefined> {
+    const base = reuse?.base ?? {
+      target,
+      binary,
+      resolved: await deps.resolvedPath(),
+      kubercPath: await deps.kubercPath(target),
+      kubeconfigPaths: await deps.kubeconfigPaths(),
+      ...(deps.env !== undefined && { env: deps.env() }),
+    };
+    const session = reuse?.session ?? await openSession(base);
+    try {
+      const got = await discoveryRead(deps, base, session, ['get', '--raw', raw], `kubectl get --raw ${raw}`);
+      if (got.problem !== undefined) { notes.push(got.problem); return undefined; }
+      return got.stdout;
+    } finally {
+      // The caller stops what the caller started. A session handed in is left alone, which is
+      // what lets one schema pass pay for one `kubectl proxy` instead of one per document.
+      if (reuse === undefined) await session.stop();
+    }
+  }
+
+  /** A proxy session for a sequence of reads, with the request they share. */
+  async function openReusableSession(
+    deps: RunDeps, target: Target, binary: Binary,
+  ): Promise<{ base: SessionRequest; session: ProxySession }> {
     const base: SessionRequest = {
       target,
       binary,
@@ -977,20 +1161,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       kubeconfigPaths: await deps.kubeconfigPaths(),
       ...(deps.env !== undefined && { env: deps.env() }),
     };
-    const session = await openSession(base);
-    try {
-      const got = await discoveryRead(deps, base, session, ['get', '--raw', raw], `kubectl get --raw ${raw}`);
-      if (got.problem !== undefined) { notes.push(got.problem); return undefined; }
-      const parsed = got.stdout === undefined ? undefined : parseSubresources(got.stdout);
-      if (parsed === undefined) {
-        notes.push(`\`kubectl get --raw ${raw}\` answered, but not with a schema this app could read`);
-        return undefined;
-      }
-      subresourceCache.set(key, { subresources: parsed, binary: binary.path, fetchedAt: Date.now() });
-      return parsed;
-    } finally {
-      await session.stop();
-    }
+    return { base, session: await openSession(base) };
   }
 
   /**
@@ -1089,6 +1260,272 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           : capabilitiesFor(type, snapshot.permissions, grants, subresources),
       }),
     });
+  });
+
+  /* ------------------------------------------------------------------ the manifest editor */
+
+  /**
+   * The schemas for the kinds one manifest names, fetched one group-version at a time.
+   *
+   * Lazily and never eagerly: `/openapi/v3` has 47 documents on a stock docker-desktop and
+   * `api/v1` alone is 1554 KiB, so fetching them all would cost tens of megabytes per cluster for
+   * a manifest that names one kind. What is fetched is what the document in front of the user
+   * actually says it is.
+   */
+  async function schemasFor(
+    deps: RunDeps, target: Target, binary: Binary, apiVersions: readonly string[], notes: string[],
+    refresh: boolean,
+  ): Promise<Map<string, SchemaSet>> {
+    const out = new Map<string, SchemaSet>();
+    if (apiVersions.length === 0) return out;
+    /**
+     * ONE proxy session for the whole pass, opened LAZILY and only if something is actually
+     * fetched. `kubectl proxy` costs a process startup and, on a context with a credential
+     * plugin, one helper invocation; a session per document would pay that for the index and
+     * again for every group-version. A warm pass fetches nothing and opens none at all, which is
+     * why this is a `??=` and not a line at the top.
+     */
+    let shared: { base: SessionRequest; session: ProxySession } | undefined;
+    const fetchRaw = async (raw: string): Promise<string | undefined> => {
+      shared ??= await openReusableSession(deps, target, binary);
+      return rawDocument(deps, target, binary, raw, notes, shared);
+    };
+    try {
+      await collectSchemas(target, binary, apiVersions, notes, refresh, fetchRaw, out);
+      return out;
+    } finally {
+      // Opened here, stopped here. Without this a `kubectl proxy` outlives every schema pass.
+      await shared?.session.stop();
+    }
+  }
+
+  /** The body of `schemasFor`, with the fetching behind one function so the session is shared. */
+  async function collectSchemas(
+    target: Target, binary: Binary, apiVersions: readonly string[], notes: string[],
+    refresh: boolean, fetchRaw: (raw: string) => Promise<string | undefined>,
+    out: Map<string, SchemaSet>,
+  ): Promise<void> {
+    const indexKey = `${target.id}\u0000index`;
+    const held = schemaIndexCache.get(indexKey);
+    const fresh = held !== undefined
+      && held.binary === binary.path
+      && Date.now() - held.fetchedAt < CAPABILITIES_TTL_MS;
+    let index = fresh && !refresh ? held?.index : undefined;
+    if (index === undefined) {
+      const body = await fetchRaw(OPENAPI_INDEX);
+      index = body === undefined ? undefined : parseOpenApiIndex(body);
+      if (index === undefined) {
+        if (body !== undefined) {
+          notes.push(`\`kubectl get --raw ${OPENAPI_INDEX}\` answered, but not with a schema index this app could read`);
+        }
+        return;
+      }
+      schemaIndexCache.set(indexKey, { index, binary: binary.path, fetchedAt: Date.now() });
+    }
+
+    for (const apiVersion of apiVersions.slice(0, MAX_SCHEMA_FETCHES)) {
+      const gv = groupVersionOf(apiVersion);
+      if (gv === undefined) {
+        // It came out of a document somebody is typing, so this is a refusal and not an error.
+        notes.push(`\`${apiVersion}\` is not a shape this app will request a schema for`);
+        continue;
+      }
+      // THE THIRD FENCE, after `groupVersionOf` and `openApiPathFor`: only a group-version this
+      // cluster's own index listed is fetched at all. A typed apiVersion that is not in it is a
+      // kind this cluster does not serve, which is an answer rather than a request to make.
+      const entry = index.get(gv.key);
+      if (entry === undefined) {
+        notes.push(`This cluster serves no API group-version called ${apiVersion}`);
+        continue;
+      }
+      const cacheKey = `${target.id}\u0000${gv.key}\u0000${entry.hash}`;
+      const cached = refresh ? undefined : schemaSetCache.get(cacheKey);
+      if (cached !== undefined) { out.set(apiVersion, cached); continue; }
+      // NOT with the server's `hash=` on the URL. The hash is this app's cache key; putting it in
+      // the request would invite a layer between here and the API server to answer `304 Not
+      // Modified` with an empty body, which is measurably what happens to a warm discovery cache
+      // and which would arrive here as "the cluster has no schemas".
+      const body = await fetchRaw(entry.path);
+      if (body === undefined) continue;
+      const set = parseSchemaSet(body);
+      if (set === undefined) {
+        notes.push(`\`kubectl get --raw ${entry.path}\` answered, but not with a schema document this app could read`);
+        continue;
+      }
+      if (schemaSetCache.size >= MAX_SCHEMA_SETS) {
+        const oldest = schemaSetCache.keys().next();
+        if (oldest.done !== true) schemaSetCache.delete(oldest.value);
+      }
+      schemaSetCache.set(cacheKey, set);
+      out.set(apiVersion, set);
+    }
+  }
+
+  /**
+   * Check a manifest, and say what may go at a position in it.
+   *
+   * **Local first, and local with no cluster at all.** With no `targetId` nothing is fetched,
+   * nothing is run and no kubectl is needed: the YAML is parsed, its syntax errors are reported,
+   * and every document's schema status says `no-cluster` — which is NOT a page full of "unknown
+   * field". A schema that was not read must degrade to plain YAML editing, not to confident
+   * nonsense about a document nobody checked.
+   *
+   * The manifest text is not stored. It is not written to a file, it does not reach a receipt,
+   * and no diagnostic quotes a value out of it — see `manifest.ts`. The offsets in the answer
+   * point at the text the CALLER already holds.
+   *
+   *   200 the analysis. `documents[].status` says what each document was checked against.
+   *   400 the body is not a manifest-shaped request
+   *   404 no target with that id
+   *   503 runs are not configured, or there is no kubectl to ask with
+   */
+  app.post('/v1/manifest', async (req, reply) => {
+    const raw: unknown = req.body;
+    if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    const { text, targetId, offset, namespaces, refresh } = raw;
+    if (typeof text !== 'string') return reply.code(400).send({ error: 'bad-request', reason: 'text must be a string' });
+    if (text.length > MAX_MANIFEST_BYTES) {
+      return reply.code(400).send({
+        error: 'too-large',
+        reason: `a manifest is analysed up to ${String(MAX_MANIFEST_BYTES)} bytes; this one is ${String(text.length)}`,
+      });
+    }
+    if (offset !== undefined && (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0)) {
+      return reply.code(400).send({ error: 'bad-request', reason: 'offset must be a whole number of characters' });
+    }
+    if (targetId !== undefined && typeof targetId !== 'string') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'targetId must be a string' });
+    }
+    const live = readLiveValues(namespaces);
+    if ('error' in live) return reply.code(400).send({ error: 'bad-request', reason: live.error });
+
+    const notes: string[] = [];
+    let sets = new Map<string, SchemaSet>();
+    if (targetId !== undefined) {
+      const deps = opts.run;
+      if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+      const target = (await deps.targets()).find((t) => t.id === targetId);
+      if (target === undefined) {
+        return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+      }
+      const selection = await deps.binaryFor(target);
+      if (selection.binary === undefined) {
+        return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
+      }
+      // Only the group-versions THIS text names, deduplicated. One request per group-version.
+      const wanted = [...new Set(documentsIn(text).map((d) => d.apiVersion).filter((v) => v !== ''))];
+      sets = await schemasFor(deps, target, selection.binary, wanted, notes, refresh === true);
+      const index = schemaIndexCache.get(`${targetId}\u0000index`)?.index;
+      if (index !== undefined) live.value.apiVersions = [...index.values()].map(apiVersionOf).sort();
+    }
+
+    /**
+     * The resolver `manifest.ts` is given. Every branch of it is a different TRUE statement about
+     * why there is no schema, and they are kept apart because a user acts on each differently:
+     * "no cluster was asked", "this cluster does not serve that group-version", and "it serves the
+     * group-version and no such kind in it".
+     */
+    const resolve: Resolve = (apiVersion, kind) => {
+      const set = sets.get(apiVersion);
+      if (set === undefined) {
+        return targetId === undefined
+          ? { status: 'no-cluster', reason: 'no cluster was asked, so this is plain YAML editing' }
+          : { status: 'no-schema', reason: `this cluster's schema for ${apiVersion} was not read` };
+      }
+      const name = schemaForKind(set, apiVersion, kind);
+      return name === undefined
+        ? { status: 'unknown-kind', set, reason: `this cluster serves no kind called ${kind} in ${apiVersion}` }
+        : { status: 'cluster', set, schemaName: name };
+    };
+
+    const checked = validate(text, resolve);
+    return reply.code(200).send({
+      ...checked,
+      ...(typeof offset === 'number' && { completion: completeAt(text, offset, resolve, live.value) }),
+      /** Whether a cluster was consulted at all. A page must not show local-only as cluster-backed. */
+      local: targetId === undefined,
+      notes,
+    });
+  });
+
+  /**
+   * Validate a manifest against the live cluster, which is the one thing here that touches one.
+   *
+   * **This is not a read, and the reply says so in the words the design settled on rather than
+   * calling it "potentially unsafe", which tells nobody what to weigh.** The argv is built HERE and
+   * never taken from the caller, and it goes through `runCommand` like every other command — so the
+   * gate classifies `apply` as needing a confirmation, answers 409, and the caller has to compute
+   * an approval over exactly these words before anything runs. That is what makes it opt-in PER
+   * USE: there is no preference anybody can set once, and the gate asks again every time.
+   *
+   * The manifest travels on the child's standard input, so it is never written to disk and never
+   * stored: the receipt records how many bytes went in and nothing of what they were.
+   *
+   *   200 the dry run happened; its receipt says what the cluster said
+   *   409 a human must confirm, with the gate's reason and the warning below
+   *   403 refused
+   */
+  app.post('/v1/targets/:id/manifest/dry-run', async (req, reply) => {
+    const deps = opts.run;
+    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+    const raw: unknown = req.body;
+    if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    const { text, approval } = raw;
+    if (typeof text !== 'string' || text.trim() === '') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'text must be a non-empty string' });
+    }
+    if (text.length > MAX_MANIFEST_BYTES) {
+      return reply.code(400).send({ error: 'too-large', reason: `a manifest is sent up to ${String(MAX_MANIFEST_BYTES)} bytes` });
+    }
+    if (approval !== undefined && typeof approval !== 'string') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'approval must be a string' });
+    }
+    const id = (req.params as { id: string }).id;
+    const target = (await deps.targets()).find((t) => t.id === id);
+    if (target === undefined) return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+    const selection = await deps.binaryFor(target);
+    if (selection.binary === undefined) {
+      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
+    }
+
+    // Built here, word by word. Not assembled from anything the caller sent, and `-f -` is why
+    // the manifest never becomes a file on this machine.
+    const argv = ['apply', '--dry-run=server', '-f', '-'];
+    let receipt: Receipt;
+    try {
+      receipt = await (deps.run ?? runCommand)({
+        argv,
+        target,
+        binary: selection.binary,
+        selection,
+        resolved: await deps.resolvedPath(),
+        kubercPath: await deps.kubercPath(target),
+        kubeconfigPaths: await deps.kubeconfigPaths(),
+        secret: token,
+        ...(typeof approval === 'string' && { approval }),
+        grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
+        timeoutMs: Math.min(DRY_RUN_TIMEOUT_MS, deps.timeoutMs),
+        command: 'kubectl apply --dry-run=server -f -',
+        stdin: text,
+        ...(deps.env !== undefined && { env: deps.env() }),
+      });
+    } catch (e) {
+      if (e instanceof RefusedError) {
+        return e.kind === 'confirmation-required'
+          // The warning goes WITH the 409, which is the moment a person is asked. It is not a
+          // field anybody can turn off, and there is no second route that skips it.
+          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], warning: DRY_RUN_WARNING })
+          : reply.code(403).send({ error: e.kind, reason: e.reason });
+      }
+      throw e;
+    }
+    if (opts.historyDir !== undefined) {
+      const keep = opts.prefs === undefined ? undefined : (await opts.prefs.read()).keep;
+      await appendRun(opts.historyDir, receipt, new Date(), keep).catch((e: unknown) => {
+        app.log.warn({ err: e }, 'run history could not be written');
+      });
+    }
+    return reply.code(200).send(receipt);
   });
 
   /**

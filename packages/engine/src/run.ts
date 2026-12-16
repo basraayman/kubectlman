@@ -25,6 +25,11 @@
  *   `display`             the child's own bytes and the verbatim command line. Show this. Never
  *                         store it, never hand it to a model; `storable()` is what drops it.
  *
+ * Standard input is a third form and the simplest: it is never in the receipt at all. The one
+ * argv shape that reads it is `-f -`, whose input is a document the user is editing, and the
+ * receipt records `stdinBytes` -- the fact and the size -- so a run can be read later without the
+ * trace holding a copy of somebody's manifest. See `RunRequest.stdin`.
+ *
  * The command line is on that list because `--from-literal=password=hunter2` is a secret the user
  * typed, and the argv is remembered for every run. It is redacted HERE, as the receipt is built,
  * rather than inside `storable()`: a boundary one caller can bypass is not a boundary, and this
@@ -136,6 +141,11 @@ export type Receipt = {
   timedOut: boolean;
   /** The child outgrew the output buffer and was stopped; what is here is the beginning of it. */
   truncated: boolean;
+  /**
+   * How many bytes were written to the child's standard input, when any were. The FACT and the
+   * size; never the content, which is the user's own document. See `RunRequest.stdin`.
+   */
+  stdinBytes?: number;
   durationMs: number;
   /** Redacted. Safe to store and to send onward. See "Show versus store" above. */
   stdout: string;
@@ -176,6 +186,8 @@ export function storable(r: Receipt): Omit<Receipt, 'display'> {
     signal: r.signal,
     timedOut: r.timedOut,
     truncated: r.truncated,
+    // The count, which is a fact about the run. The bytes are not here and never were.
+    ...(r.stdinBytes !== undefined && { stdinBytes: r.stdinBytes }),
     durationMs: r.durationMs,
     stdout: r.stdout,
     stderr: r.stderr,
@@ -225,6 +237,20 @@ export type RunRequest = {
   env?: NodeJS.ProcessEnv;
   /** A proxy session to reuse. One started here is stopped here; one passed in is left alone. */
   session?: ProxySession;
+  /**
+   * Bytes to write to the child's standard input, for the one argv shape that reads it: `-f -`.
+   *
+   * **Never stored, and not in the receipt.** It is a document the user is editing — a manifest
+   * that may hold a `stringData` block — so what the receipt records is `stdinBytes`, the fact
+   * and the size, and nothing of the content. That is the same ruling `display` is on, reached
+   * the other way round: `display` exists because the user's screen may show what a trace may
+   * not, and this exists because the user's buffer is theirs and a trace has no business
+   * remembering it.
+   *
+   * This is DATA, not a command. The gate classifies the argv exactly as it would without it, and
+   * `apply --dry-run=server` is a confirm either way.
+   */
+  stdin?: string;
 };
 
 /** Why a command did not run. `kind` is machine-readable because the HTTP status depends on it. */
@@ -340,7 +366,9 @@ type ChildResult = {
  * cannot have: its kubeconfig is the generated credential-free one, so it runs no credential
  * plugin. Layer A, which does, is the proxy session's own child.
  */
-function spawnChild(file: string, argv: string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ChildResult> {
+function spawnChild(
+  file: string, argv: string[], env: NodeJS.ProcessEnv, timeoutMs: number, stdin?: string,
+): Promise<ChildResult> {
   return new Promise((resolve) => {
     let killedByDeadline = false;
     const options: ExecFileOptionsWithStringEncoding = {
@@ -376,6 +404,17 @@ function spawnChild(file: string, argv: string[], env: NodeJS.ProcessEnv, timeou
     // An ENOENT or EACCES on the binary arrives here as well as in the callback; the callback
     // settles the promise, so this only keeps the event from going unhandled.
     child.on('error', () => {});
+    if (stdin !== undefined) {
+      // EPIPE is the NORMAL case, not an exception: kubectl that rejects the argv exits before
+      // reading a byte, and an unhandled 'error' on a pipe takes the process down. The callback
+      // above settles the promise either way, so there is nothing to do but not crash.
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(stdin);
+    } else {
+      // Closed rather than left open: a kubectl that decides to read stdin with nothing to give
+      // it would otherwise wait for its own deadline.
+      child.stdin?.end();
+    }
   });
 }
 
@@ -461,7 +500,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
     const executed = insertFlags(argv, [requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)]);
     const env = childEnv(req.resolved, req.kubercPath, session.kubeconfigPath, parentEnv);
     const started = performance.now();
-    const child = await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS);
+    const child = await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS, req.stdin);
     const durationMs = Math.round(performance.now() - started);
     if (child.startFailure !== undefined) {
       // A receipt would claim a run that never happened, with an exit code of null and no output.
@@ -498,6 +537,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       signal: child.signal,
       timedOut: child.timedOut,
       truncated: child.truncated,
+      ...(req.stdin !== undefined && { stdinBytes: Buffer.byteLength(req.stdin, 'utf8') }),
       durationMs,
       stdout: out.text,
       stderr: err.text,
