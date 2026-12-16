@@ -1,5 +1,6 @@
 {
   "name": "kubectlman",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -12,14 +13,24 @@
     "app": "npm run build && npm start --workspace @kubectlman/app",
     "app:fuses": "npm run build --workspace @kubectlman/app && npm run fuses --workspace @kubectlman/app --",
     "build": "npm run build --workspaces --if-present",
+    "package": "npm run build && electron-builder --config electron-builder.config.cjs",
+    "package:inspect": "node scripts/check-artifact.mjs",
     "serve": "npm run serve --workspace @kubectlman/engine",
     "smoke": "node scripts/smoke-built-service.mjs",
     "start": "npm start --workspace @kubectlman/engine",
     "test": "vitest run",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
+  "//": "`dependencies` here is not the workspace root needing fastify. This package.json is the one that goes INTO the asar - electron-builder.config.cjs explains why the archive root has to be the repository root - so for packaging it is the app's own manifest, and electron-builder collects the runtime module tree from it and from nothing else. The config asserts these match packages/engine/package.json exactly and fails the build if they drift.",
+  "dependencies": {
+    "fastify": "^5.2.0",
+    "yaml": "^2.9.1"
+  },
   "devDependencies": {
+    "@electron/asar": "^3.4.1",
+    "@electron/fuses": "^2.1.3",
     "@types/node": "^22.10.0",
+    "electron-builder": "26.18.0",
     "typescript": "~5.9.0",
     "vitest": "^3.2.0"
   }

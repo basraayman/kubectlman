@@ -5,3 +5,5 @@ dist/
 # Dev-local override for the data dir; real run history lives under dataDir().
 .kubectlman/
 .DS_Store
+# `npm run package` output: installers, and the unpacked bundles they are made from.
+release/
