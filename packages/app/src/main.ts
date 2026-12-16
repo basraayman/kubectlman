@@ -67,7 +67,7 @@ const engineEntry = fileURLToPath(new URL('../../engine/dist/main.js', import.me
  */
 let started: UtilityProcess | null = null;
 let launch: Launch | null = null;
-let window: BrowserWindow | null = null;
+let mainWindow: BrowserWindow | null = null;
 
 /* ------------------------------------------------------------------------------ the splash */
 
@@ -153,6 +153,11 @@ function lockDown(contents: Electron.WebContents): void {
  * not start — one discovery path, not two.
  */
 function startService(died: AbortController): UtilityProcess {
+  // A window reopened from the dock boots again. Anything this process started and has not been
+  // able to reach is stopped first, so `started` never loses the only reference to a live child.
+  stopService();
+  stderrTail = '';
+  exitCode = undefined;
   const child = utilityProcess.fork(engineEntry, [], {
     serviceName: 'kubectlman engine',
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -210,7 +215,7 @@ function createWindow(): BrowserWindow {
     },
   });
   win.once('ready-to-show', () => win.show());
-  win.on('closed', () => { window = null; });
+  win.on('closed', () => { mainWindow = null; });
   return win;
 }
 
@@ -278,23 +283,23 @@ if (!app.requestSingleInstanceLock()) {
   app.enableSandbox();
 
   app.on('second-instance', () => {
-    if (window === null) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+    if (mainWindow === null) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
   });
 
   app.on('web-contents-created', (_e, contents) => lockDown(contents));
 
   app.whenReady().then(() => {
     installMenu();
-    window = createWindow();
-    openWorkbench(window);
+    mainWindow = createWindow();
+    openWorkbench(mainWindow);
 
     // macOS: clicking the dock icon with no window open opens one again, against the same service.
     app.on('activate', () => {
-      if (window !== null) return;
-      window = createWindow();
-      openWorkbench(window);
+      if (mainWindow !== null) return;
+      mainWindow = createWindow();
+      openWorkbench(mainWindow);
     });
   }, (err: unknown) => {
     process.stderr.write(`kubectlman: electron failed to start: ${String(err)}\n`);

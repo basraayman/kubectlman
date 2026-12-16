@@ -43,9 +43,9 @@ Three things will bite you, so they go here rather than in a footnote:
    **It has never been run against a real EKS, GKE or AKS cluster** — only against a stand-in
    plugin and a local API server — so the first thing to fail will be something nobody has seen.
 2. **A green CI badge does not mean the app runs on your platform.** CI runs on macOS, Ubuntu and
-   Windows and all three are green, but the Windows leg skips every test that spawns a child
-   process, so it proves the logic agrees on Windows rather than that the service runs there.
-   Nobody has started the engine or opened the window on Windows or Linux.
+   Windows and all three are green, and the built service now starts and serves its page on all
+   three. But the Windows leg skips every test that spawns a child process, so **nothing has ever
+   run a kubectl command on Windows**, and the desktop window has only ever been opened on macOS.
 3. **`kubectl exec` does not reach the cluster**, even non-interactively. Use your terminal.
 
 [docs/status.md](docs/status.md) has the full list, including what "verified" means for the kubectl

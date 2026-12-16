@@ -8,16 +8,21 @@ about, read the whole page.
 **CI runs on every push on macos-15, ubuntu-24.04 and windows-2025, and all three are green.** Each
 leg runs `npm ci`, `npm run typecheck`, `npm test`, `npm run build` and `npm run smoke`.
 
-**A green Windows badge means "the pure logic agrees on Windows", not "the app runs on Windows."**
-`run.test.ts` skips all of its tests there and `proxy.test.ts` skips 23 of 36, so the Windows leg
-exercises no child process, no proxy and no end-to-end run. Unskipping those two files is the
-single highest-value thing left, and it is not a fixture job — they spawn `#!/bin/sh` stand-ins.
+**What changed with `npm run smoke`:** until now nobody had started the service on Windows or
+Linux at all. The smoke step does — it starts `node dist/main.js` as a child on every leg and
+checks it listens, writes its launch files, refuses `GET /` without a bearer and serves the page
+with one. **The service has therefore now been started on all three platforms**, which is a
+smaller claim than it sounds and a larger one than existed before.
+
+**What that still does not cover.** `run.test.ts` skips all of its tests on Windows and
+`proxy.test.ts` skips 23 of 36, so the Windows leg exercises **no kubectl child, no capture proxy
+and no end-to-end run**. The service boots there; nothing has ever run a command there. Unskipping
+those two files is the single highest-value thing left, and it is not a fixture job — they spawn
+`#!/bin/sh` stand-ins.
 
 **Only macOS has been exercised by hand**, with Node 22, kubectl v1.36.1 and a local docker-desktop
-cluster. Nobody has started the engine or opened the desktop window on Windows or Linux. The code
-chooses paths, data directories and file modes per platform, and `npm run smoke` now starts the
-built service on all three in CI — but a service that answers `/healthz` is not a window that
-opens, and no CI leg opens one.
+cluster, and **the desktop window has only ever been opened on macOS**. No CI leg opens one; a
+service that answers `/healthz` is not a window that opens.
 
 Two Windows product bugs were found last session by reading the first Windows test failures rather
 than from a failing test of their own; both were about what "absolute" means on Windows, and both
@@ -151,7 +156,9 @@ carried is at least one major version less likely than it was.
 **`npm run app` opens a real window.** Verified on macOS 27.3 with Electron 45.7.0:
 
 - The window opens at 1280x820, titled kubectlman, showing a dark "Starting the service…" splash
-  within 120 ms rather than a white rectangle.
+  within 120 ms rather than a white rectangle. When the engine cannot start at all (its `dist/`
+  moved away) the window says so in 397 ms, with the child's own error, rather than sitting on the
+  splash for the 45-second start timeout.
 - With no service running, it started one as a `utilityProcess` and the window loaded the workbench
   with the real docker-desktop target and the real kubectl line. Pressing Send ran
   `kubectl get pods -n kube-system` and the pod list came back, exit 0 in 45 ms, with the receipt
