@@ -143,3 +143,9 @@ Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Security repo
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+Free for any use, commercial included. What the license asks in return is
+attribution: section 4(d) requires that [NOTICE](NOTICE) is reproduced in anything you
+redistribute, so the credit travels with the code into a product or a fork. You also keep the
+copyright headers and state what you changed. There is no copyleft, no field-of-use restriction and
+no fee.
