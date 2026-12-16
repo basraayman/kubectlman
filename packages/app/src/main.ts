@@ -253,11 +253,36 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
-/** Copy, paste, select-all, reload, zoom and the macOS app menu: what a Mac user reaches for. */
+/**
+ * Copy, paste, select-all, reload, zoom and the macOS app menu: what a Mac user reaches for.
+ *
+ * Preferences is **not** a native window and this item does not open one. The page owns that
+ * dialog, because this window has no preload by design -- there is no bridge for a native menu to
+ * call into the page, and adding one to open a settings panel would be the first hole in the
+ * "it is given nothing the browser is not" property. The item is a keystroke hint, placed where a
+ * Mac user looks for it, and the accelerator it names is handled by the page's own keydown.
+ *
+ * `registerAccelerator: false` is what makes that work: Electron then draws `⌘,` beside the item
+ * without capturing the chord, so the keystroke reaches the page. Without it the menu would
+ * swallow it and the item would do nothing.
+ */
 function installMenu(): void {
+  const preferences = {
+    label: 'Preferences…',
+    accelerator: 'CmdOrCtrl+,',
+    registerAccelerator: false,
+    click: () => mainWindow?.webContents.focus(),
+  };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
-    { role: 'fileMenu' },
+    ...(process.platform === 'darwin'
+      ? [{ label: app.getName(), submenu: [{ role: 'about' as const }, { type: 'separator' as const },
+        preferences, { type: 'separator' as const }, { role: 'services' as const },
+        { type: 'separator' as const }, { role: 'hide' as const }, { role: 'hideOthers' as const },
+        { role: 'unhide' as const }, { type: 'separator' as const }, { role: 'quit' as const }] }]
+      : []),
+    ...(process.platform === 'darwin'
+      ? [{ role: 'fileMenu' as const }]
+      : [{ label: 'File', submenu: [preferences, { type: 'separator' as const }, { role: 'quit' as const }] }]),
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' },

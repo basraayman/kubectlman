@@ -18,7 +18,9 @@ import { resolvePublicDir } from './paths.js';
 import { parsePrefs, type Prefs } from './prefs.js';
 import { provenanceOf, RefusedError, runCommand, type Receipt } from './run.js';
 import { checkSkew, type BinarySelection } from './skew.js';
-import { appendRun, DEFAULT_LIST, listRuns, readRun } from './store.js';
+import {
+  appendRun, clearRuns, DEFAULT_LIST, listRuns, MAX_KEEP, MAX_LIST, readRun,
+} from './store.js';
 
 /**
  * What `POST /v1/run` needs in order to run anything. Supplied by whoever starts the service, so
@@ -93,6 +95,12 @@ export interface PluginDeps {
 export interface PrefsDeps {
   read(): Promise<Prefs> | Prefs;
   write(prefs: Prefs): Promise<void> | void;
+  /**
+   * Where this app keeps things, for the preferences window to show. Home paths, which is why it
+   * is served only to the local page behind the bearer -- the same terms a receipt's `env` and
+   * `path` are already on.
+   */
+  locations(): { dataDir: string; historyDir: string; binariesDir: string };
 }
 
 /** How long `POST /v1/targets/:id/skew` gives `kubectl version`. */
@@ -840,7 +848,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
     if (opts.historyDir !== undefined) {
       // The run has happened; failing to remember it must not hide its result.
-      await appendRun(opts.historyDir, receipt).catch((e: unknown) => {
+      // The user's own `keep`, read now rather than at startup, so lowering it in the preferences
+      // window prunes on the next run. A service with no prefs configured keeps the store default.
+      const keep = opts.prefs === undefined ? undefined : (await opts.prefs.read()).keep;
+      await appendRun(opts.historyDir, receipt, new Date(), keep).catch((e: unknown) => {
         app.log.warn({ err: e }, 'run history could not be written');
       });
     }
@@ -853,6 +864,33 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const raw = Number((req.query as { limit?: string }).limit);
     const limit = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_LIST;
     return reply.code(200).send({ runs: await listRuns(opts.historyDir, limit) });
+  });
+
+  /**
+   * Where data lives and how much of it there is: the read-only half of the preferences window's
+   * storage pane. Separate from `GET /v1/prefs` so that what is STORED and what is DERIVED are
+   * not mixed into one document a `PUT` would then have to reject half of.
+   */
+  app.get('/v1/storage', async (_req, reply) => {
+    const prefs = opts.prefs;
+    if (prefs === undefined) return reply.code(503).send({ error: 'prefs-not-configured' });
+    const { keep } = await prefs.read();
+    return reply.code(200).send({
+      ...prefs.locations(),
+      keep,
+      maxKeep: MAX_KEEP,
+      runs: opts.historyDir === undefined ? null : (await listRuns(opts.historyDir, MAX_LIST)).length,
+      historyConfigured: opts.historyDir !== undefined,
+    });
+  });
+
+  /**
+   * Delete every stored run. Explicit, and a POST: this is the "clear history" control in the
+   * preferences window, and it is not something a prefetch or a stray GET may do.
+   */
+  app.post('/v1/runs/clear', async (_req, reply) => {
+    if (opts.historyDir === undefined) return reply.code(503).send({ error: 'history-not-configured' });
+    return reply.code(200).send({ cleared: await clearRuns(opts.historyDir) });
   });
 
   /** One stored run. It carries the receipt's env and PATH (home paths): local UI only. */

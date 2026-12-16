@@ -16,6 +16,7 @@
 <header class="top">
   <div class="brand">kubectlman<span class="sub">workbench</span></div>
   <div class="binary mono" id="binaryLine">…</div>
+  <button class="icon" id="openPrefs" title="Preferences (⌘, / Ctrl+,)" aria-label="Preferences">⚙</button>
 </header>
 
 <main class="shell">
@@ -114,6 +115,71 @@
     <button id="confirmCancel" class="ghost">Cancel</button>
     <button id="confirmRun" class="danger">Run it</button>
   </div>
+</dialog>
+
+<!--
+  Preferences. A dialog in the PAGE rather than a second native window: the desktop shell is a
+  front end onto the same service and deliberately has no preload, so there is no bridge for a
+  native window to tell this page to open a panel. One implementation serves both front ends and
+  that property is kept. The Electron menu's Preferences item points here.
+-->
+<dialog id="prefsDialog" class="prefs">
+  <div class="prefs-head">
+    <h2>Preferences</h2>
+    <span class="prefs-status" id="prefsStatus"></span>
+    <button class="ghost" id="prefsClose">Close</button>
+  </div>
+
+  <nav class="prefs-tabs">
+    <button class="ptab on" data-ptab="kubectl">kubectl</button>
+    <button class="ptab" data-ptab="appearance">Appearance</button>
+    <button class="ptab" data-ptab="storage">Storage &amp; history</button>
+  </nav>
+
+  <section class="prefs-pane" id="ppane-kubectl">
+    <h3>Which kubectl each target runs with</h3>
+    <p class="hint">A target set to <em>latest</em> uses the newest kubectl this app has
+       installed, and the one already on your machine until there is one. A version you pin stays
+       pinned: if it is missing, the run is refused rather than quietly using another.</p>
+    <div id="prefTargets"></div>
+
+    <h3>Installed by this app</h3>
+    <div id="prefInstalled"></div>
+
+    <h3>Available to install</h3>
+    <p class="prefs-note" id="prefVerification"></p>
+    <div id="prefReleases"></div>
+  </section>
+
+  <section class="prefs-pane" id="ppane-appearance" hidden>
+    <h3>Theme</h3>
+    <div class="radios" id="prefTheme">
+      <label><input type="radio" name="appearance" value="light"><span>Light</span></label>
+      <label><input type="radio" name="appearance" value="dark"><span>Dark</span></label>
+      <label><input type="radio" name="appearance" value="system"><span>Follow the system</span></label>
+    </div>
+    <p class="hint">Follow the system tracks your OS setting and changes with it, without a reload.</p>
+  </section>
+
+  <section class="prefs-pane" id="ppane-storage" hidden>
+    <h3>Where your data lives</h3>
+    <div id="prefPaths"></div>
+    <h3>Run history</h3>
+    <div class="prow">
+      <span class="grow">Runs kept on this machine
+        <span class="sub">Older runs are deleted on the next run, not at a restart.</span></span>
+      <input type="number" id="prefKeep" min="1" step="1">
+      <button class="mini" id="prefKeepSave">Save</button>
+    </div>
+    <div class="prow">
+      <span class="grow">Clear run history
+        <span class="sub" id="prefRunCount"></span></span>
+      <button class="mini rm" id="prefClear">Clear</button>
+    </div>
+    <p class="hint">History holds command output and the resolved environment, so it lives in your
+       OS data directory at mode 0700 with its own <code>.gitignore</code> — never in a collection
+       or a repository.</p>
+  </section>
 </dialog>
 
 <datalist id="kinds">

@@ -18,7 +18,33 @@
   --warn: #e3b341;
   --bad: #ef5d5d;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Text on an accent or selected background. A variable, because #fff is right on the orange
+     accent in both themes but wrong on a light theme's selected row. */
+  --sel-text: #fff;
   color-scheme: dark;
+}
+
+/*
+  The light palette. ONE block, not two: `data-theme` on <html> always holds a concrete `light` or
+  `dark`, because app.js resolves the stored `system` preference through `matchMedia` and follows
+  it when the OS flips. Driving `system` from a `@media (prefers-color-scheme)` block instead
+  would mean writing this palette twice and keeping the copies in step.
+*/
+:root[data-theme="light"] {
+  --bg0: #ffffff;
+  --bg1: #f4f5f7;
+  --bg2: #eceef1;
+  --bg3: #dfe2e7;
+  --line: #d2d6dc;
+  --text: #1f2328;
+  --dim: #5a616b;
+  --faint: #7b828c;
+  --accent: #d9480f;
+  --ok: #1a7f4b;
+  --warn: #8a5a00;
+  --bad: #c0392b;
+  --sel-text: #ffffff;
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -96,11 +122,11 @@ body {
   text-overflow: ellipsis;
 }
 .node:hover { background: var(--bg2); }
-.node.on { background: var(--bg3); color: #fff; }
+.node.on { background: var(--bg3); color: var(--sel-text); }
 .node .tw { color: var(--faint); width: .8em; flex: none; }
 .node .kind { color: var(--faint); font-size: 10px; margin-left: auto; padding-left: .4rem; }
 .node.child { padding-left: 1.3rem; color: var(--dim); }
-.node.child.on { color: #fff; }
+.node.child.on { color: var(--sel-text); }
 .node.leaf { padding-left: 1.3rem; }
 .server { padding: 0 .3rem .25rem 1.3rem; color: var(--faint); font-size: 10px;
           font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -153,7 +179,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .cmd:focus { outline: none; border-color: var(--accent); }
 .env { flex: 0 1 15rem; }
 .send {
-  flex: none; background: var(--accent); color: #fff; border: none; border-radius: 5px;
+  flex: none; background: var(--accent); color: var(--sel-text); border: none; border-radius: 5px;
   padding: .4rem 1.1rem; font: inherit; font-weight: 600; cursor: pointer;
 }
 .send:hover { filter: brightness(1.08); }
@@ -237,13 +263,14 @@ dialog {
   padding: 1rem 1.1rem 0.9rem; max-width: 36rem; box-shadow: 0 18px 60px rgba(0,0,0,.55);
 }
 dialog::backdrop { background: rgba(0,0,0,.6); }
+:root[data-theme="light"] dialog::backdrop { background: rgba(0,0,0,.28); }
 dialog h2 { margin: 0 0 .4rem; font-size: 14px; color: var(--warn); }
 dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .9rem; }
 .ghost { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 5px;
          padding: .35rem .9rem; font: inherit; cursor: pointer; }
 .ghost:hover { color: var(--text); }
-.danger { background: var(--bad); border: none; color: #fff; border-radius: 5px;
+.danger { background: var(--bad); border: none; color: var(--sel-text); border-radius: 5px;
           padding: .35rem 1rem; font: inherit; font-weight: 600; cursor: pointer; }
 .danger:hover { filter: brightness(1.08); }
 
@@ -254,10 +281,53 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .railtab:hover { color: var(--text); }
 .railtab.on { color: var(--text); border-bottom-color: var(--accent); }
 .tree[hidden] { display: none; }
-.hist-ok { color: #6fcf97; font-size: 9px; }
-.hist-bad { color: #eb5757; font-size: 9px; }
+.hist-ok { color: var(--ok); font-size: 9px; }
+.hist-bad { color: var(--bad); font-size: 9px; }
 .hist-cmd { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
 .unstored { margin: .3rem 0 0 .2rem; padding: .35rem .5rem; border-left: 3px solid var(--bad);
            background: var(--bg2); color: var(--bad); font-size: 12px; }
 .unstored[hidden] { display: none; }
 input.unstored-field { outline: 1px solid var(--bad); }
+
+/* ------------------------------------------------------------------ preferences */
+
+.prefs { max-width: 46rem; width: calc(100vw - 4rem); }
+.prefs-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.prefs-head h2 { margin: 0; }
+.prefs-tabs { display: flex; gap: .15rem; margin: .7rem 0 0; border-bottom: 1px solid var(--line); }
+.ptab { background: none; border: none; color: var(--dim); font: inherit; cursor: pointer;
+        padding: .3rem .6rem; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.ptab.on { color: var(--text); border-bottom-color: var(--accent); }
+.prefs-pane { padding: .8rem 0 .2rem; max-height: 60vh; overflow: auto; }
+.prefs-pane h3 { margin: .9rem 0 .2rem; font-size: 11px; text-transform: uppercase;
+                 letter-spacing: .08em; color: var(--faint); }
+.prefs-pane h3:first-child { margin-top: 0; }
+
+.prow { display: flex; align-items: center; gap: .6rem; padding: .35rem 0;
+        border-bottom: 1px solid var(--line); }
+.prow:last-child { border-bottom: none; }
+.prow .grow { flex: 1; min-width: 0; }
+.prow .grow .sub { display: block; color: var(--faint); font-size: 11px;
+                   overflow: hidden; text-overflow: ellipsis; }
+.prow select, .prow input[type="number"] {
+  background: var(--bg0); color: var(--text); border: 1px solid var(--line);
+  border-radius: 4px; padding: .22rem .35rem; font: inherit; max-width: 18rem; }
+.prow .mini { background: var(--bg2); color: var(--text); border: 1px solid var(--line);
+              border-radius: 4px; padding: .22rem .55rem; font: inherit; cursor: pointer; }
+.prow .mini:hover:not(:disabled) { background: var(--bg3); }
+.prow .mini:disabled { opacity: .5; cursor: default; }
+.prow .mini.go { background: var(--accent); border-color: var(--accent); color: var(--sel-text); }
+.prow .mini.rm { color: var(--bad); }
+
+.radios { display: flex; gap: 1.2rem; padding: .3rem 0; }
+.radios label { display: flex; align-items: center; gap: .35rem; cursor: pointer; }
+
+.verdict { margin: .2rem 0 .5rem; padding: .4rem .55rem; border-left: 2px solid var(--line);
+           background: var(--bg2); color: var(--dim); white-space: pre-wrap; }
+.verdict.bad { border-left-color: var(--warn); color: var(--text); }
+.verdict.good { border-left-color: var(--ok); }
+
+.prefs-note { color: var(--faint); font-size: 11px; margin: .4rem 0 0; }
+.prefs-note b { color: var(--warn); font-weight: 600; }
+.prefs-status { color: var(--dim); font-size: 11px; min-height: 1.2em; }
+.prefs-status.bad { color: var(--bad); }

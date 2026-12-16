@@ -104,6 +104,7 @@ async function main(): Promise<void> {
   const prefs: PrefsDeps = {
     read: () => readPrefs(dir),
     write: (p) => writePrefs(dir, p),
+    locations: () => ({ dataDir: dir, historyDir: historyDir(), binariesDir: cacheDir }),
   };
 
   /**

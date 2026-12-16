@@ -739,7 +739,12 @@ describe('POST /v1/binaries/remove', () => {
 describe('the preferences routes', () => {
   const store = (initial = defaultPrefs()) => {
     let held = initial;
-    return { read: () => held, write: (p: Prefs) => { held = p; }, get held() { return held; } };
+    return {
+      read: () => held,
+      write: (p: Prefs) => { held = p; },
+      locations: () => ({ dataDir: '/data', historyDir: '/data/runs', binariesDir: '/data/binaries' }),
+      get held() { return held; },
+    };
   };
 
   it('answer 503 when the service was started without them', async () => {
@@ -802,5 +807,129 @@ describe('the preferences routes', () => {
     await serve({ view, prefs: s });
     await put('/v1/prefs', { ...s.held, kubectl: { prod: { kind: 'latest' } } });
     expect(Object.keys(s.held.kubectl)).toEqual(['prod']);
+  });
+});
+
+describe('GET /v1/storage', () => {
+  const store = () => ({
+    read: () => ({ ...defaultPrefs(), keep: 25 }),
+    write: () => undefined,
+    locations: () => ({ dataDir: '/data', historyDir: '/data/runs', binariesDir: '/data/binaries' }),
+  });
+
+  it('answers 503 without preferences', async () => {
+    await serve({ view });
+    expect((await get('/v1/storage')).statusCode).toBe(503);
+  });
+
+  it('reports where data lives and how much is kept', async () => {
+    await serve({ view, prefs: store() });
+    const b = (await get('/v1/storage')).json();
+    expect(b).toMatchObject({
+      dataDir: '/data', historyDir: '/data/runs', binariesDir: '/data/binaries',
+      keep: 25, maxKeep: MAX_KEEP,
+    });
+  });
+
+  it('says history is not configured rather than reporting zero runs', async () => {
+    await serve({ view, prefs: store() });
+    const b = (await get('/v1/storage')).json();
+    expect(b.historyConfigured).toBe(false);
+    expect(b.runs).toBeNull();
+  });
+
+  it('answers 401 without the bearer', async () => {
+    await serve({ view, prefs: store() });
+    expect((await app.inject({ method: 'GET', url: '/v1/storage', headers: { host: host() } })).statusCode).toBe(401);
+  });
+});
+
+/**
+ * The preferences window is page code with no build step, so it is tested the way the approval
+ * encoding is: the real bytes are read off disk and the function under test is rebuilt from them.
+ * Nothing here runs a runtime the product does not.
+ */
+describe('the preferences window, against the real page source', () => {
+  const pageDir = fileURLToPath(new URL('../public/', import.meta.url));
+  const read = (name: string) => fs.readFile(path.join(pageDir, name), 'utf8');
+
+  /** Pull a plain (non-async) function out of the IIFE by source text. */
+  function extractPlain(source: string, name: string): string {
+    const start = source.indexOf(`function ${name}(`);
+    expect([name, start]).not.toEqual([name, -1]);
+    let depth = 0;
+    for (let i = source.indexOf('{', start); i < source.length; i++) {
+      if (source[i] === '{') depth++;
+      else if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
+    }
+    throw new Error(`${name} is not brace-balanced`);
+  }
+
+  /** `applyTheme` with a stub document and matchMedia, so the resolution rule can be asserted. */
+  const themeApplier = async (systemIsLight: boolean) => {
+    const src = extractPlain(await read('app.js'), 'applyTheme');
+    const set: string[] = [];
+    const doc = { documentElement: { setAttribute: (_k: string, v: string) => { set.push(v); } } };
+    const fn = new Function('document', 'media', `${src}; return applyTheme;`)(
+      doc, { matches: systemIsLight },
+    ) as (a: string) => void;
+    return { fn, set };
+  };
+
+  it('resolves the stored appearance to a concrete light or dark', async () => {
+    for (const [systemIsLight, expected] of [[true, 'light'], [false, 'dark']] as const) {
+      const { fn, set } = await themeApplier(systemIsLight);
+      fn('light'); fn('dark'); fn('system');
+      expect(set).toEqual(['light', 'dark', expected]);
+    }
+  });
+
+  /**
+   * The light palette exists once. If `system` were driven by a `prefers-color-scheme` block
+   * instead, the palette would be written twice and the copies would drift.
+   */
+  it('defines the light palette exactly once, keyed on the resolved attribute', async () => {
+    // Comments stripped first: the one above the palette explains why the at-rule is not used,
+    // and that explanation must not be the thing that fails the test.
+    const css = (await read('app.css')).replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css.match(/:root\[data-theme="light"\]\s*\{/g)).toHaveLength(1);
+    expect(css).not.toContain('prefers-color-scheme');
+  });
+
+  it('leaves no hardcoded colour where a theme has to change one', async () => {
+    const css = await read('app.css');
+    // Everything outside the two palette blocks and the dialog backdrops must go through a
+    // variable; a literal would be right in one theme and wrong in the other.
+    const body = css.replace(/:root(\[data-theme="light"\])?\s*\{[^}]*\}/g, '')
+      .replace(/.*::backdrop[^}]*\}/g, '');
+    expect(body.match(/#[0-9a-fA-F]{3,8}\b/g)).toBeNull();
+  });
+
+  it('wires every control the preferences code reaches for', async () => {
+    const html = await read('index.html');
+    const js = await read('app.js');
+    const ids = [...js.matchAll(/\$\('([A-Za-z-]+)'\)/g)].map((m) => m[1]!);
+    const prefIds = ids.filter((id) => id.startsWith('pref') || id === 'openPrefs');
+    expect(prefIds.length).toBeGreaterThan(8);
+    for (const id of new Set(prefIds)) expect(html).toContain(`id="${id}"`);
+    for (const pane of ['kubectl', 'appearance', 'storage']) {
+      expect(html).toContain(`id="ppane-${pane}"`);
+      expect(html).toContain(`data-ptab="${pane}"`);
+    }
+  });
+
+  /**
+   * The honesty requirement, as a test on the shipped bytes: the window renders the engine's own
+   * verification sentence and never asserts one of its own.
+   */
+  it('never claims a download was verified', async () => {
+    const html = await read('index.html');
+    const js = await read('app.js');
+    // The engine's words are rendered; the page states nothing about verification itself.
+    expect(js).toContain('r.body.provenance.summary');
+    expect(js).toContain('releases.verification ? releases.verification.summary');
+    for (const source of [html, js]) {
+      expect(source).not.toMatch(/\bsignature verified\b|\bverified publisher\b|\bverified download\b/i);
+    }
   });
 });

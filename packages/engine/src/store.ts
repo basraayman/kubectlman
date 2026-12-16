@@ -52,7 +52,17 @@ async function ensureDir(dir: string): Promise<void> {
   }
 }
 
-export async function appendRun(dir: string, r: Receipt, now: Date = new Date()): Promise<string> {
+/**
+ * @param keep how many runs to retain, from the user's preferences. Applied on every write rather
+ *   than at startup, so lowering it in the preferences window takes effect on the next run instead
+ *   of at the next restart. Clamped into `[1, MAX_KEEP]`, so no stored value can disable pruning.
+ */
+export async function appendRun(
+  dir: string,
+  r: Receipt,
+  now: Date = new Date(),
+  keep: number = MAX_KEEP,
+): Promise<string> {
   await ensureDir(dir);
   const id = `${String(now.getTime()).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
   const stored: StoredRun = { id, at: now.toISOString(), ...storable(r) };
@@ -64,7 +74,7 @@ export async function appendRun(dir: string, r: Receipt, now: Date = new Date())
   // while a sidecar with no run would be a ghost.
   await writeAtomic(path.join(dir, `${id}.summary`), JSON.stringify(summary));
   await writeAtomic(path.join(dir, `${id}.json`), JSON.stringify(stored));
-  await prune(dir);
+  await prune(dir, keep);
   return id;
 }
 
@@ -83,15 +93,18 @@ async function writeAtomic(file: string, data: string): Promise<void> {
 /** A temp file older than this belongs to a write that died with the process. */
 const STALE_TMP_MS = 60_000;
 
-async function prune(dir: string): Promise<void> {
+async function prune(dir: string, keep: number = MAX_KEEP): Promise<void> {
+  // Clamped here, at the point of use: a stored 0, a negative, a fraction or a NaN must not be
+  // able to delete everything or to switch pruning off.
+  const n = Number.isFinite(keep) ? Math.min(Math.max(Math.trunc(keep), 1), MAX_KEEP) : MAX_KEEP;
   const names = await fs.readdir(dir);
   const ids = names.filter((f) => f.endsWith('.json') && ID.test(f.slice(0, -5))).map((f) => f.slice(0, -5)).sort();
-  for (const id of ids.slice(0, Math.max(0, ids.length - MAX_KEEP))) {
+  for (const id of ids.slice(0, Math.max(0, ids.length - n))) {
     await fs.rm(path.join(dir, `${id}.json`), { force: true });
     await fs.rm(path.join(dir, `${id}.summary`), { force: true });
   }
   // Sidecars whose run is gone (a crash between the two deletes, or a hand-removed file).
-  const have = new Set(ids.slice(Math.max(0, ids.length - MAX_KEEP)));
+  const have = new Set(ids.slice(Math.max(0, ids.length - n)));
   for (const f of names) {
     if (f.endsWith('.summary') && ID.test(f.slice(0, -8)) && !have.has(f.slice(0, -8))) {
       await fs.rm(path.join(dir, f), { force: true });
@@ -158,4 +171,29 @@ export async function listRuns(dir: string, limit: number): Promise<RunSummary[]
 export async function readRun(dir: string, id: string): Promise<StoredRun> {
   if (!ID.test(id)) throw new Error('not a run id');
   return JSON.parse(await fs.readFile(path.join(dir, `${id}.json`), 'utf8')) as StoredRun;
+}
+
+/**
+ * Delete every stored run. Returns how many were removed.
+ *
+ * Only files this module's own `ID` pattern matches are touched, and the directory itself and its
+ * `.gitignore` are left in place: "clear history" must not become "remove a directory a path in
+ * preferences happens to point at". The id pattern is the whole guard, and it cannot name a path.
+ */
+export async function clearRuns(dir: string): Promise<number> {
+  let names: string[];
+  try {
+    names = await fs.readdir(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    throw e;
+  }
+  let removed = 0;
+  for (const f of names) {
+    const id = f.endsWith('.json') ? f.slice(0, -5) : f.endsWith('.summary') ? f.slice(0, -8) : undefined;
+    if (id === undefined || !ID.test(id)) continue;
+    await fs.rm(path.join(dir, f), { force: true });
+    if (f.endsWith('.json')) removed++;
+  }
+  return removed;
 }
