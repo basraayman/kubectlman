@@ -17,6 +17,7 @@
 import path from 'node:path';
 import { KUBECTL_FLAG_TABLE } from './generated/kubectl-v1.36.1.js';
 import { rootCommandsOf, type CommandFlags } from './kubectlhelp.js';
+import { namesOneFile } from './paths.js';
 
 export type Flag = { name: string; value?: string; enabled: boolean };
 export type Structured = {
@@ -846,11 +847,20 @@ const REMOTE_PATH = /^(https?|ftp):\/\//i;
  * True when a file-flag value names a path that this machine would resolve against a working
  * directory. `-` is stdin, a URL is fetched, and an absolute path means the same thing wherever
  * it is read from; everything else depends on where the reader happens to be standing.
+ *
+ * "Absolute" is `namesOneFile`, not `path.isAbsolute`: on Windows the latter accepts a rooted path
+ * with no drive, which Windows then reads against the process's CURRENT DRIVE. Left alone,
+ * `-f \configs\app.yaml` from a user standing on `E:` was handed to kubectl verbatim and read
+ * from the SERVICE's drive instead — a different file of the same name, which gate.ts calls "the
+ * one outcome nobody can detect" and which is the reason this function exists.
  */
-export function isRelativeFilePath(value: string): boolean {
+export function isRelativeFilePath(
+  value: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   if (value === '' || value === '-') return false;
   if (REMOTE_PATH.test(value)) return false;
-  return !path.isAbsolute(value);
+  return !namesOneFile(value, platform);
 }
 
 /* ------------------------------------------- local paths that no file flag names */

@@ -689,13 +689,52 @@ describe('local file paths in an argv', () => {
       expect([value, isRelativeFilePath(value)]).toEqual([value, true]);
     }
     for (const value of [
-      '/abs/x.yaml',                      // already absolute
+      path.resolve('/abs/x.yaml'),        // already absolute, spelled for the host platform
       '-',                                // stdin
       '',                                 // no path at all; the gate has its own answer for this
       'https://example.test/x.yaml',      // kubectl fetches these
       'http://example.test/x.yaml',
       'HTTPS://example.test/x.yaml',
     ]) expect([value, isRelativeFilePath(value)]).toEqual([value, false]);
+  });
+
+  it('calls a drive-less Windows path relative, because the current drive names the file', () => {
+    /*
+     * PRODUCT BUG on Windows, same root cause as `isGrantableCommand`'s: `path.isAbsolute` accepts
+     * a rooted path with no volume, and Windows then reads it against the process's CURRENT DRIVE.
+     * A user standing on `E:` who writes `-f \configs\app.yaml` meant `E:\configs\app.yaml`;
+     * left unresolved it reached kubectl verbatim and was read from the SERVICE's drive, which is
+     * a different file of the same name — "the one outcome nobody can detect" (gate.ts), and the
+     * reason the CLI sends its working directory at all.
+     *
+     * Judged by platform rather than by the host, so this holds wherever the suite runs.
+     */
+    for (const v of ['/configs/app.yaml', '\\configs\\app.yaml', '/c/configs/app.yaml']) {
+      expect([v, path.win32.isAbsolute(v)]).toEqual([v, true]);        // what node says
+      expect([v, isRelativeFilePath(v, 'win32')]).toEqual([v, true]);  // what Windows does
+    }
+    // A volume pins the file, so these are not relative and are left exactly as written.
+    for (const v of ['C:\\configs\\app.yaml', 'c:/configs/app.yaml', '\\\\server\\share\\app.yaml']) {
+      expect([v, isRelativeFilePath(v, 'win32')]).toEqual([v, false]);
+    }
+    // POSIX is untouched: there is one root, and it names one file.
+    expect(isRelativeFilePath('/configs/app.yaml', 'linux')).toBe(false);
+    expect(isRelativeFilePath('/configs/app.yaml', 'darwin')).toBe(false);
+  });
+
+  it('resolves a drive-less Windows path against the caller, not the service', (ctx) => {
+    // The consequence of the rule above, end to end through `resolveLocalPaths`. `resolve` is the
+    // HOST's, so only a Windows host can show a drive being substituted; the rule itself is pinned
+    // on every platform by the test above, which is where a regression would be caught off
+    // Windows. This is the extra assurance the Windows leg can give and no other leg can.
+    if (process.platform !== 'win32') {
+      ctx.skip('substituting a drive letter is something only a Windows host can do');
+      return;
+    }
+    expect(resolveLocalPaths(['apply', '-f', '\\configs\\app.yaml'], 'E:\\proj')[2])
+      .toBe('E:\\configs\\app.yaml');
+    expect(resolveLocalPaths(['apply', '-f', 'C:\\configs\\app.yaml'], 'E:\\proj')[2])
+      .toBe('C:\\configs\\app.yaml');  // a volume already names one file; left alone
   });
 
   it('resolves a relative path in place, keeping the spelling the user wrote', () => {

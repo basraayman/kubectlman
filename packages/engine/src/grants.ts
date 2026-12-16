@@ -55,6 +55,7 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
+import { namesOneFile } from './paths.js';
 
 /** One granted credential plugin. `grantedAt` is informational; nothing branches on it. */
 export type PluginGrant = { command: string; grantedAt: string };
@@ -74,27 +75,19 @@ export const pluginGrantsPath = (dir: string): string => path.join(dir, 'credent
 /** A grant list is small by construction; a large file at this path is not one. */
 const MAX_BYTES = 256 * 1024;
 
-/**
- * Whether a path names a VOLUME, which on Windows is what "absolute" has to mean here and what
- * `path.win32.isAbsolute` does not mean.
+/*
+ * "Absolute" here is `namesOneFile` (paths.ts) and not `path.win32.isAbsolute`, which accepts a
+ * rooted path with no volume. Go's `filepath.IsAbs` -- the one kubectl uses -- refuses one, and Go
+ * is right about why: `\usr\local\bin\aws` is resolved against the process's CURRENT DRIVE, so
+ * it names a different binary on every drive. That is the same hazard a bare name carries, with
+ * the current drive in PATH's place, and refusing bare names is the whole reason a grant must be
+ * absolute.
  *
- * Node calls `\usr\local\bin\aws` absolute. Go's `filepath.IsAbs` calls it relative, because it
- * has no volume name, and Go is the one kubectl uses. Go is also right about the hazard: a rooted
- * path with no drive is resolved against the process's CURRENT DRIVE, so which binary
- * `\usr\local\bin\aws` names depends on where the service happens to be standing -- the same
- * reason a bare name cannot be granted, with the current drive in PATH's place. A drive letter
- * followed by a separator, or a UNC share, is the only spelling that names one exact file.
- *
- * The practical case is a POSIX path reaching the Windows build: `/usr/local/bin/aws` is rooted,
- * drive-less, and was accepted as absolute and then refused as "not normalised", with a suggested
- * replacement carrying whatever drive the service was started from. It is not absolute at all.
+ * The case that found it is a POSIX path reaching the Windows build: `/usr/local/bin/aws` was
+ * accepted as absolute and then refused one line later as "not normalised", with a replacement
+ * suggested by `path.win32.resolve` -- which is not `filepath.Clean`; it reads the process's own
+ * directory and drive -- so the suggestion carried whatever drive the service was started from.
  */
-const namesAVolume = (command: string): boolean =>
-  /^[A-Za-z]:[\\/]/.test(command) || /^[\\/][\\/][^\\/]/.test(command);
-
-/** "Absolute" as the grant needs it: naming one file, wherever the reader is standing. */
-const isAbsoluteGrantPath = (command: string, platform: NodeJS.Platform): boolean =>
-  platform === 'win32' ? namesAVolume(command) : path.posix.isAbsolute(command);
 
 /**
  * Whether a command may be written into the allowlist: absolute, and byte-for-byte what the
@@ -107,7 +100,7 @@ export function isGrantableCommand(
 ): boolean {
   if (command === '' || /[\0\n\r]/.test(command)) return false;
   const p = platform === 'win32' ? path.win32 : path.posix;
-  if (!isAbsoluteGrantPath(command, platform)) return false;
+  if (!namesOneFile(command, platform)) return false;
   // `resolve` of a path that already names a volume is `Clean` and nothing more: it collapses
   // `.`, `..`, doubled and trailing separators, and on Windows rewrites `/` to `\` exactly as
   // Go's filepath.Clean does. It is only `Clean` because of the check above -- `resolve` of a
@@ -247,7 +240,7 @@ export async function grantPlugin(
     throw new Error(
       command === ''
         ? 'a credential plugin grant needs a command'
-        : !isAbsoluteGrantPath(command, platform)
+        : !namesOneFile(command, platform)
           ? platform === 'win32' && path.win32.isAbsolute(command)
             ? `"${command}" is not an absolute path on Windows: it names no drive, so which binary it is depends on the drive this process is on. Grant the path with its drive letter`
             : `"${command}" is not an absolute path; a grant names one exact binary, because PATH would otherwise decide which binary runs`
