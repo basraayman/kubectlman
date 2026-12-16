@@ -58,7 +58,12 @@ cloud cluster as untested, because it is.
 Clusters that authenticate with a client certificate or a static token in the kubeconfig need no
 grant at all. docker-desktop, kind and minikube are in that group.
 
-Two related findings worth knowing:
+Three related findings worth knowing:
+
+- Revoking a grant leaves the `kuberc-<hash>` file that allowlist was written to sitting in the
+  data directory. It is inert — the path a run uses is derived from the current grants every time,
+  and the gate refuses `--kuberc` for every caller, so nothing can reach it — but it is a file
+  describing a permission you have withdrawn, and nothing deletes it yet.
 
 - An **interactive** helper (`interactiveMode: Always`) is run with no terminal, so a helper that
   needs to prompt fails rather than asking. The report and the consent text both say so.
