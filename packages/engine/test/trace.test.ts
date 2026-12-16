@@ -191,6 +191,30 @@ describe('credential helper path (ruling 4)', () => {
       expect(r.text).not.toMatch(/u-9|acct-9/);
     }
   });
+
+  // The two refusals kubectl v1.36.1 actually produces when the credential-plugin policy stops a
+  // helper, copied from the binary's own output. With grants shipped these are the most common
+  // credential-plugin errors the app will ever show, and neither was covered: `credentialHelperPaths`
+  // deliberately does not make a literal of a bare `aws` (it would shred ordinary output), on the
+  // stated grounds that "the error-shape rules cover it" -- and for these two shapes they did not.
+  it('replaces the helper named by a credential-plugin POLICY refusal, bare name included', () => {
+    const deny = 'Unable to connect to the server: getting credentials: plugin "acct-9-login" not allowed: policy set to "DenyAll"';
+    const miss = 'Unable to connect to the server: getting credentials: plugin path "acct-9-login" is not permitted by the credential plugin allowlist';
+    for (const e of [deny, miss]) {
+      const r = rt(e);
+      expect(r.text).not.toContain('acct-9-login');
+      expect(r.redacted).toContain('credential-helper');
+      // The REASON has to survive: it is the whole diagnostic value of the message, and it is
+      // what tells a user to run `kubectlman plugins` rather than to suspect a broken install.
+      expect(r.text).toMatch(/DenyAll|not permitted by the credential plugin allowlist/);
+    }
+  });
+
+  it('replaces an absolute helper path in a policy refusal too', () => {
+    const r = rt('getting credentials: plugin "/opt/u-9/helper" not allowed: policy set to "DenyAll"');
+    expect(r.text).not.toMatch(/u-9/);
+    expect(r.text).toContain('DenyAll');
+  });
 });
 
 describe('fix round 1', () => {

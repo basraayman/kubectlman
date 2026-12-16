@@ -284,6 +284,24 @@ const HELPER_SHAPES: readonly RegExp[] = [
   /(exec: )("[^"]*")(: executable file not found)/g,
   /(exec: )([^\s"]+)(: (?:not found|no such file))/g,
   /(exec plugin:? )(\S+)( returned| failed| not found)/g,
+  /*
+   * The two refusals kubectl v1.36.1 produces when the credential-plugin policy stops a helper,
+   * copied from the binary's own output:
+   *
+   *   getting credentials: plugin "aws" not allowed: policy set to "DenyAll"
+   *   getting credentials: plugin path "aws" is not permitted by the credential plugin allowlist
+   *
+   * With plugin grants shipped these are the most common credential-plugin errors this app will
+   * ever produce, and neither was covered. `credentialHelperPaths` deliberately makes no literal
+   * of a bare `aws` — as an exact string it would shred ordinary output — on the stated grounds
+   * that the error-shape rules cover it. For these two shapes that claim was false, and a
+   * kubeconfig saying `command: aws` is the normal EKS case rather than an unusual one.
+   *
+   * The command is echoed as the kubeconfig writes it, not as kubectl resolved it (measured: a
+   * bare command yields a bare name here), so the quoted form is what has to be matched. The
+   * reason is deliberately left intact: it is the whole diagnostic value of the message.
+   */
+  /(plugin (?:path )?)("[^"]*"|\S+)( not allowed: policy set to| is not permitted by the credential plugin allowlist)/g,
 ];
 
 /* ---------------------------------------------------------------- text */
