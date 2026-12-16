@@ -5,7 +5,7 @@ what they are, what your operating system will do when you open one, and which o
 been launched by anybody.
 
 Downloads: **[the latest release](https://github.com/basraayman/kubectlman/releases/latest)**.
-Read the next section first — on macOS and Windows, the first thing you see may not be the app.
+Read the next section first. On macOS and Windows, the first thing you see may not be the app.
 
 ## Why your OS will warn you
 
@@ -24,8 +24,8 @@ macOS will not vouch for this app, and depending on your version it does one of 
 - It refuses to open it, usually with **"kubectlman is damaged and can't be opened. You should
   move it to the Trash."** The app is not damaged. That sentence is what Gatekeeper says about any
   app it cannot check, and the download being intact makes no difference to it.
-- Or it opens the app from a hidden read-only copy of itself in a temporary directory — macOS
-  calls this App Translocation — and tells you nothing. The app works; it just is not running from
+- Or it opens the app from a hidden read-only copy of itself in a temporary directory (macOS
+  calls this App Translocation) and tells you nothing. The app works; it just is not running from
   where you put it, and that changes every time you launch it.
 
 **One command avoids both.** After dragging kubectlman to Applications, run:
@@ -36,7 +36,7 @@ xattr -dr com.apple.quarantine /Applications/kubectlman.app
 
 That removes the "downloaded from the internet" mark, which is the only thing Gatekeeper is
 reacting to. Then open the app normally. You can also try **System Settings → Privacy & Security**,
-where an *Open Anyway* button sometimes appears under a recent refusal — but it does not appear for
+where an *Open Anyway* button sometimes appears under a recent refusal, but it does not appear for
 every refusal, and the command above always works.
 
 Both were measured, on macOS 27.3 with Gatekeeper assessments enabled, against a `.dmg` carrying
@@ -50,7 +50,7 @@ one.
 
 SmartScreen shows **"Windows protected your PC"** with one button, *Don't run*. The one you want is
 behind the small **More info** link above it, which reveals **Run anyway**. The publisher will be
-listed as unknown, because there is no publisher — nothing signed this.
+listed as unknown, because there is no publisher. Nothing signed this.
 
 The installer is per-user. It needs no administrator rights and raises no UAC prompt.
 
@@ -92,7 +92,7 @@ both architectures from one machine. Two files and a line telling you which is y
 cheaper trade. Pick wrong and the app will refuse to open rather than misbehave.
 
 `SHA256SUMS.txt` is attached to each release. It is served from the same origin as the artifacts,
-so it catches a corrupted download and not a compromised origin — the same thing
+so it catches a corrupted download and not a compromised origin, the same thing
 [docs/status.md](status.md) says about a kubectl checked against a checksum from its own release
 page. Verify with `shasum -a 256 -c SHA256SUMS.txt` or `sha256sum -c SHA256SUMS.txt`.
 
@@ -106,7 +106,7 @@ This matters more than usual for a first release, so it is stated plainly rather
 **macOS: installed and run.** The arm64 `.dmg` was given the quarantine flag a browser download
 carries, mounted, dragged to `/Applications`, and opened from there. The window opened at 1280x820,
 found the local docker-desktop cluster, resolved `kubectl v1.36.1` at `/Users/…/.docker/bin/kubectl`
-with *PATH from login-shell*, and ran `kubectl get pods -n kube-system` and `kubectl get nodes` —
+with *PATH from login-shell*, and ran `kubectl get pods -n kube-system` and `kubectl get nodes`:
 exit 0, with the receipt showing the spliced argv, the target, the binary's provenance and the
 Kubernetes API calls the command made. The same copy was then run from a directory with no
 repository anywhere near it, and no process of the app had a single file open under the source
@@ -115,7 +115,7 @@ your shell's PATH, so without that the app would have found no kubectl at all on
 anyone whose kubectl is not in `/usr/bin`.
 
 **Windows and Linux: built, checked, and never launched.** No window has ever been opened on either
-platform — not in this release, not in CI, not by hand. What *is* checked, on every build, by
+platform: not in this release, not in CI, not by hand. What *is* checked, on every build, by
 `scripts/check-artifact.mjs` failing the job:
 
 - both `dist` trees are in the archive, as the siblings the app's engine lookup requires;
@@ -127,7 +127,7 @@ platform — not in this release, not in CI, not by hand. What *is* checked, on 
 - the fuses on the packed binary are the ones that were meant to be set.
 
 That is a statement about the contents of a file. It is not a statement that the app runs. Treat
-the Windows and Linux builds as untested, because they are — and see
+the Windows and Linux builds as untested, because they are, and see
 [docs/status.md](status.md), which also records that the Windows test leg runs no kubectl child at
 all, so nothing has ever executed a command there either.
 
@@ -136,8 +136,8 @@ all, so nothing has ever executed a command there either.
 [Electron fuses](https://www.electronjs.org/docs/latest/tutorial/fuses) are bytes in the binary,
 not settings the app reads, so they can only be applied to something already built. Packaging is
 the first time that exists for Windows and Linux. `scripts/afterpack.cjs` applies
-`packages/app/src/fuses.ts` — the same module `npm run app:fuses` applies to a development binary,
-so the two cannot disagree — plus two that only make sense once there is an archive:
+`packages/app/src/fuses.ts`, the same module `npm run app:fuses` applies to a development binary,
+so the two cannot disagree, plus two that only make sense once there is an archive:
 
 | fuse | packaged build | why |
 |---|---|---|
@@ -145,8 +145,8 @@ so the two cannot disagree — plus two that only make sense once there is an ar
 | `EnableNodeOptionsEnvironmentVariable` | DISABLE | `NODE_OPTIONS=--require ./x.js` is the same borrowing |
 | `EnableNodeCliInspectArguments` | DISABLE | `--inspect` attaches a debugger to the process holding the launch token |
 | `GrantFileProtocolExtraPrivileges` | DISABLE | nothing here loads over `file://`: the splash is a `data:` URL and the UI is HTTP |
-| `OnlyLoadAppFromAsar` | **ENABLE** | new here — there is now an archive to insist on |
-| `EnableEmbeddedAsarIntegrityValidation` | **ENABLE** on macOS and Windows | new here — and see below |
+| `OnlyLoadAppFromAsar` | **ENABLE** | new here; there is now an archive to insist on |
+| `EnableEmbeddedAsarIntegrityValidation` | **ENABLE** on macOS and Windows | new here, and see below |
 
 Nothing is in `asarUnpack`, deliberately: an unpacked file sits outside the archive and is not
 covered by the integrity check, so keeping the engine inside is what makes that fuse mean anything.
@@ -163,8 +163,8 @@ know they took.
 ## What is not in the installers
 
 **The CLI.** `kubectlman run`, `kubectlman plugins grant` and the rest still need a clone and
-`npm run build`. A Node program inside an asar cannot be run by the `node` on your PATH — asar is
-an Electron filesystem shim — so shipping it means a second copy outside the archive and a PATH
+`npm run build`. A Node program inside an asar cannot be run by the `node` on your PATH (asar is
+an Electron filesystem shim), so shipping it means a second copy outside the archive and a PATH
 entry to go with it. Neither exists yet. The README documents the CLI; the installers do not
 contain it.
 
@@ -173,7 +173,7 @@ that exists and nothing calls it. See [docs/status.md](status.md).
 
 ## Where your data goes, and uninstalling
 
-The installers do not decide this — the engine does, and it is the same directory whether you run
+The installers do not decide this. The engine does, and it is the same directory whether you run
 a build or a clone:
 
 | platform | location |
@@ -187,7 +187,7 @@ uninstaller removes it**, on any platform, on purpose: it is your cluster's data
 manager should not be the thing that decides to delete it. Remove the directory yourself when you
 want it gone.
 
-Electron's own cache goes somewhere else — `kubectlman-app`, not `kubectlman` — so that a browser
+Electron's own cache goes somewhere else, `kubectlman-app` rather than `kubectlman`, so that a browser
 cache never lands in a directory holding a credential grant. That is a one-line decision in
 `packages/app/src/main.ts` and it is load-bearing.
 
