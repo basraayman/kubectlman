@@ -405,6 +405,37 @@ describe('validate: locally, with no cluster and no permissions', () => {
       .toEqual(['error spec: spec requires containers, which is not set']);
   });
 
+  /*
+    A missing field has no position of its own, so something else has to carry the marker. The
+    block it is missing FROM is the obvious candidate and the wrong one: a Deployment's `spec`
+    runs for a dozen lines, and underlining all of them says "somewhere in here" when the editor
+    could say "here". The key that names the block is one word and is what a person clicks.
+  */
+  it('points a missing-field marker at the key that names the block, not the whole block', () => {
+    const text = 'apiVersion: v1\nkind: Pod\nspec:\n  nodeName: a\n';
+    const got = validate(text, resolve).diagnostics;
+    expect(got).toHaveLength(1);
+    expect(text.slice(got[0]!.start, got[0]!.end)).toBe('spec');
+  });
+
+  it('points a missing-field marker at the item when a sequence item is short of a field', () => {
+    const text = 'apiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - image: nginx\n';
+    const got = validate(text, resolve).diagnostics;
+    expect(got.map((d) => d.path)).toEqual(['spec.containers[0]']);
+    // No owning key for an item in a sequence, so the item's own span is what is left.
+    expect(text.slice(got[0]!.start, got[0]!.end)).toBe('image: nginx');
+  });
+
+  /*
+    A node's YAML range runs to the start of whatever follows it, so a block's last line takes the
+    newline with it. A marker that spills onto the next line underlines a line with nothing wrong.
+  */
+  it('keeps a marker off the line below it', () => {
+    const text = 'apiVersion: v1\nkind: Pod\nspec:\n  containers: []\n  nodeName: 12\n';
+    const got = validate(text, resolve).diagnostics;
+    expect(text.slice(got[0]!.start, got[0]!.end)).toBe('12');
+  });
+
   it('reports a value outside an enum, and lists the ones the server will take', () => {
     expect(messages('apiVersion: v1\nkind: Pod\nspec:\n  containers: []\n  restartPolicy: Sometimes\n'))
       .toEqual(['error spec.restartPolicy: spec.restartPolicy must be one of Always, Never, OnFailure']);

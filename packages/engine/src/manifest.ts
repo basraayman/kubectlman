@@ -622,10 +622,21 @@ function typeAdmits(expected: SchemaNode, target: SchemaNode | undefined, actual
   return false;
 }
 
-/** A node's range, clamped. A scalar's value range is the span a marker should cover. */
+/**
+ * A node's range, clamped, with trailing whitespace dropped.
+ *
+ * A YAML node's value range runs to the start of whatever comes next, so a block's last line
+ * carries its own newline and a map's range carries the blank lines after it. A marker built from
+ * that underlines a line with nothing wrong on it, which is why the end is walked back here
+ * rather than at each of the seven call sites.
+ */
 function rangeOf(text: string, node: unknown): [number, number] {
   const range = (node as { range?: [number, number, number] } | undefined)?.range;
-  return range === undefined ? [0, 0] : clampRange(text, range[0], range[1]);
+  if (range === undefined) return [0, 0];
+  const [start, end] = clampRange(text, range[0], range[1]);
+  let last = end;
+  while (last > start && /\s/.test(text[last - 1] ?? '')) last -= 1;
+  return [start, last];
 }
 
 /**
@@ -692,7 +703,10 @@ export function validate(text: string, resolve: Resolve, live: LiveValues = {}):
     });
     const root = answer.set.schemas.get(answer.schemaName);
     if (root === undefined) continue;
-    check(text, doc.contents, [], root, answer.set, `${apiVersion} schema for ${kind}`, add, 0);
+    check(
+      { text, set: answer.set, label: `${apiVersion} schema for ${kind}`, add },
+      doc.contents, [], root, 0,
+    );
   }
   return { documents, diagnostics, truncated };
 }
@@ -702,23 +716,36 @@ const span = (text: string, from: number, to: number): { start: number; end: num
   return { start, end };
 };
 
+/** What stays the same for the whole walk, so the recursive call carries only what changes. */
+interface Walk {
+  text: string;
+  set: SchemaSet;
+  /** How a message names the schema: `the v1 schema for Pod describes no field ...`. */
+  label: string;
+  add: (d: Diagnostic) => void;
+}
+
 /**
  * Walk one node against one schema node.
  *
  * `expected` is the FIELD's node, which may be a wrapper around a `$ref`; `target` is what it
  * refers to. Both matter: the wrapper carries the enum and the description, the target carries
  * the properties and the required list.
+ *
+ * `at` is where a diagnostic about the node ITSELF should point, which is not always the node: a
+ * field that is MISSING has no position of its own, and the key that names the block it is
+ * missing from is both shorter and more use than the block. It is undefined for a document's root
+ * and for an item in a sequence, neither of which has a key, and then the node's own span is it.
  */
 function check(
-  text: string,
+  w: Walk,
   node: Node | null,
   path: (string | number)[],
   expected: SchemaNode,
-  set: SchemaSet,
-  label: string,
-  add: (d: Diagnostic) => void,
   depth: number,
+  at?: [number, number],
 ): void {
+  const { text, set, label, add } = w;
   if (node === null || depth > 64) return;
   if (expected.preserveUnknown) return;
   const target = deref(set, expected);
@@ -759,7 +786,7 @@ function check(
     const items = target.items;
     if (items === undefined) return;
     node.items.forEach((item, i) => {
-      check(text, item as Node | null, [...path, i], items, set, label, add, depth + 1);
+      check(w, item as Node | null, [...path, i], items, depth + 1);
     });
     return;
   }
@@ -781,7 +808,7 @@ function check(
   for (const want of target.required) {
     if (present.has(want)) continue;
     add({
-      severity: 'error', ...span(text, ...rangeOf(text, node)), path: pathText(path),
+      severity: 'error', ...span(text, ...(at ?? rangeOf(text, node))), path: pathText(path),
       message: `${pathText(path) === '' ? 'this document' : pathText(path)} requires ${want}, which is not set`,
     });
   }
@@ -799,7 +826,8 @@ function check(
       });
       continue;
     }
-    check(text, pair.value as Node | null, [...path, name], child, set, label, add, depth + 1);
+    check(w, pair.value as Node | null, [...path, name], child, depth + 1,
+      rangeOf(text, pair.key));
   }
 }
 
