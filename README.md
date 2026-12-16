@@ -67,8 +67,20 @@ desktop window has only ever been opened on macOS.
 
 **`kubectl exec` does not reach the cluster**, even non-interactively. Use your terminal.
 
-[docs/status.md](docs/status.md) has the full list, including what "verified" means for the kubectl
-binary it runs.
+What has actually been checked by running it:
+
+| | verified | not verified |
+|---|---|---|
+| platforms | macOS by hand; CI green on all three | no kubectl command has ever run on Windows; no window has opened on Windows or Linux |
+| clusters | docker-desktop v1.36.1 | any remote cluster; any server older than 1.30 |
+| cloud auth | a stand-in plugin on loopback | real EKS, GKE or AKS: no STS, OIDC or device-code prompt has ever run |
+| installers | built on all three; macOS installed from the published DMG and used | the Windows and Linux installers have never been launched by anyone |
+| signing | nothing is signed | notarization, asar integrity and auto-update all depend on signing |
+
+A kubectl found on your PATH is used as-is and the receipt says it was never verified. One this app
+downloaded is checked against a SHA-256 served from the same origin as the binary, which catches
+corruption but not a compromised origin. Signature verification is not performed. The receipt always
+says which applies.
 
 ## Install
 
@@ -91,7 +103,7 @@ xattr -dr com.apple.quarantine /Applications/kubectlman.app
 On Windows, SmartScreen shows "Windows protected your PC" and hides the Run anyway button behind
 the **More info** link. There is no publisher to show, because nothing signed it.
 
-[docs/packaging.md](docs/packaging.md) has the per-platform detail, which artifact is yours, the
+[CONTRIBUTING.md](CONTRIBUTING.md) has the per-platform detail, which artifact is yours, the
 checksums, and which of these has ever actually been launched.
 
 ### Or run from a clone
@@ -168,7 +180,7 @@ run against docker-desktop carries `DenyAll` even while `aws` is granted for an 
 
 Secret output never reaches history. The receipt records that it was withheld and why.
 
-[docs/security.md](docs/security.md) describes the gate, the proxy chain, and what each layer does
+[SECURITY.md](SECURITY.md) describes the gate, the proxy chain, and what each layer does
 and does not protect.
 
 ## Where things are stored
@@ -198,41 +210,17 @@ No Postman code, assets or trademarks are used, and nothing here talks to Postma
 **Postman is a trademark of Postman, Inc. This project is not affiliated with, endorsed by, or
 sponsored by Postman, Inc.** Kubernetes and kubectl are trademarks of The Linux Foundation.
 
-## Development
+## Working on it
 
 ```sh
-npm test          # engine, CLI and app
-npm run typecheck
-npm run build     # emits packages/*/dist, which is what ships
-npm run smoke     # starts the BUILT service and checks it serves its own page
-npm start         # the engine from its TypeScript sources, for editing it
-npm run package   # build the installers locally
+npm install
+npm test
+npm start         # prints a loopback URL with a launch token
 ```
 
-`npm start` and `npm run serve` take different paths. `npm start` runs `src/main.ts` behind
-`--experimental-transform-types` and a resolve hook, so editing the engine and restarting is the
-whole cycle. `npm run serve` runs `dist/main.js` on plain Node with no flags, which is what the
-desktop app launches and what every package contains. `npm run smoke` is the only check on that
-second path, because the tests import the TypeScript and would pass either way.
-
-`npm run app` runs the development Electron binary out of `node_modules`, which has none of the
-fuses a packaged build gets. Flip them once per `npm install`:
-
-```sh
-npm run app:fuses
-npm run app:fuses -- --check     # read them back, change nothing
-npm run package:inspect          # what ended up in a build, and its fuses
-```
-
-- `packages/engine`: the service, the gate, the proxy chain, and the UI it serves.
-- `packages/cli`: the CLI.
-- `packages/app`: the Electron window, service discovery, the navigation lockdown and the fuses.
-- [docs/design.md](docs/design.md): the full design, including the milestones not yet built.
-- [docs/status.md](docs/status.md): what has and has not been verified.
-- [docs/security.md](docs/security.md): the threat model and the gate.
-
-Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Security reports go through
-[SECURITY.md](SECURITY.md), not the issue tracker.
+Building it, the traps, the package layout and the conventions for a change are in
+[CONTRIBUTING.md](CONTRIBUTING.md). Security reports go through [SECURITY.md](SECURITY.md), not the
+issue tracker.
 
 ## License
 

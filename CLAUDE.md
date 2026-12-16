@@ -1,43 +1,56 @@
 # Working on kubectlman
 
-## Docs are part of the change, not a follow-up
+## The doc set is five files. Do not add a sixth.
 
-Change behaviour, update the docs that describe it, in the same commit. A doc
-that describes last week's behaviour is worse than no doc, because someone
-will trust it.
+```
+README.md         what the software is, how to install it, how to use it, what is broken
+SECURITY.md       how to report a vulnerability, and the model it rests on
+LICENSE  NOTICE   legal
+CONTRIBUTING.md   how to build and test it, and the traps that cost days
+CLAUDE.md         this file
+```
 
-**Remove what no longer applies.** Do not annotate it as outdated, do not
-leave it with a note saying it changed. Delete it. The git history keeps the
-old version if anyone needs it.
+`docs/` holds images and nothing else.
 
-**Keep it short and concrete.** Fewer words, exact numbers, real commands. If
-a sentence would survive unchanged in another project's README, it is filler
-here. Write for someone who wants to use the thing, not for someone
-evaluating whether it sounds impressive.
+There is no `docs/design.md`, no status page, no engineering notes, no plans directory, no specs
+directory, no decision records. There were, and they went stale faster than anyone updated them,
+which is worse than having nothing: a reader trusts a stale document. If you are about to create a
+file to hold something you worked out, you are creating the next stale document. Put it where it
+belongs instead:
 
-**Never claim something works unless you ran it.** This has gone wrong here
-before: a doc said signature verification happened, and it did not. If you
-have not watched it work, say what you actually did and what you did not. "I
-have not run this against a real EKS cluster" belongs in the docs when it is
-true.
+| what you have | where it goes |
+|---|---|
+| behaviour a user would notice | README.md |
+| a security property or boundary | SECURITY.md |
+| something the next builder needs to know | CONTRIBUTING.md |
+| why you made this change, what you measured, what surprised you | the commit message |
+| a design for work not started yet | the conversation, or an issue |
 
-**Run the no-ai-slop skill over any doc you touch before committing it.** The
-README and everything in `docs/` is public and is read by humans.
+The commit message is the default answer. It stays attached to the diff that taught you the thing
+and cannot drift, because the diff does not move.
 
-### Which docs must be current, and which must not change
+## Who each file is for
 
-Living docs describe how things are now, and every one of them must be true
-at `main`:
+**README.md and SECURITY.md are for people using the software.** They do not care how the engine is
+laid out, which milestone something belongs to, or what the test suite does. They care what it does,
+what it will not do, what breaks, and where their data goes.
 
-`README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/design.md`,
-`docs/security.md`, `docs/status.md`, `docs/packaging.md`,
-`docs/engineering-notes.md`
+**CONTRIBUTING.md and this file are for building it.** Architecture, traps, commands, conventions.
 
-Historical records describe a moment that has passed. **Do not update them to
-match the present.** That falsifies the record.
+Writing build detail into the README is the most common way this goes wrong.
 
-`docs/releases/*`, `docs/superpowers/**`
+## When you change behaviour
 
-A release note saying "866 tests pass" is correct forever, even though the
-suite is larger now. Fix a living doc that says 866; leave the release note
-alone.
+**Update the docs in the same commit.** A doc describing last week's behaviour is worse than no doc.
+
+**Remove what no longer applies.** Do not annotate it as outdated or leave a note saying it changed.
+Delete it. Git history keeps the old version.
+
+**Never claim something works unless you ran it.** This has gone wrong here before: a doc said
+signature verification happened, and it did not. If you have not watched it work, say what you
+actually did and what you did not.
+
+**Keep it short and concrete.** Exact numbers, real commands, real paths. If a sentence would
+survive unchanged in another project's README, it is filler.
+
+**Run the no-ai-slop skill over anything you touch in these five files** before committing.

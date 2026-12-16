@@ -18,7 +18,25 @@ acknowledgement, and a fix or an explanation of why something is working as desi
 
 kubectlman runs kubectl on your machine with your credentials. A program already running as your
 user can read your kubeconfig and run kubectl directly, so that is not a vulnerability in this
-project. [docs/security.md](docs/security.md) states the boundary precisely.
+project. The boundary is what this software adds: a loopback port, a stored grant, a recorded
+receipt, and a decision about whether a command runs.
+
+The design that boundary rests on:
+
+- **Credentials stay where kubectl keeps them.** Nothing here stores one, copies one into a
+  response, or writes one to disk. The engine owns everything that touches them; the browser and
+  the Electron renderer are clients that receive targets, receipts and redacted output.
+- **The loopback service is authenticated.** A 256-bit bearer token per launch in a `0600` file,
+  `Host` and `Origin` both validated, bound to `127.0.0.1` only.
+- **The gate fails closed.** argv is interpolated, classified, frozen and then executed as that
+  exact array, never re-resolved after approval. Flags that would redirect the connection or the
+  identity are denied outright for every caller, `--server`, `--kubeconfig`, `--token`, `--as` and
+  `--insecure-skip-tls-verify` among them. A flag the named command does not define has no arity,
+  and the gate asks rather than guesses.
+- **Output is redacted at capture**, not at display: Secret `data` and `stringData`,
+  `.dockerconfigjson`, `Impersonate-*` and `Cookie` headers.
+- **The renderer has no Node access.** No `require`, no `process`, no injected global, navigation
+  off the origin blocked, and every web permission denied except `crypto.subtle`.
 
 In scope:
 
@@ -33,12 +51,14 @@ In scope:
 
 Already known and documented, so not worth a report:
 
-- Layer A of the capture proxy has no authentication of its own. See
-  [docs/security.md](docs/security.md#the-capture-proxy).
+- Layer A of the capture proxy has no authentication of its own. It listens on loopback for the
+  lifetime of one run and forwards to a `kubectl proxy` that does hold the session secret.
 - Anyone who can read the `0600` token file can compute a valid approval.
 - Sigstore verification of downloaded kubectl binaries is unavailable upstream; installs are
-  checksum-verified only. See [docs/status.md](docs/status.md).
+  checksum-verified only, against a checksum served from the same origin as the binary.
+- `kubectl exec` and `attach` do not reach the cluster at all: the capture proxy refuses those
+  subresources.
 
 ## Supported versions
 
-Only `main`. There are no releases yet.
+Only `main` and the newest release. v0.1.0 is a pre-release and nothing in it is signed.

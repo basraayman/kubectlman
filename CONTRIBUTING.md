@@ -1,5 +1,33 @@
 # Contributing
 
+This file is for people building kubectlman. If you only want to use it, the
+[README](README.md) is the whole story and you do not need anything here.
+
+## How it is put together
+
+One long-lived local service, with several front ends onto it.
+
+```
+                     ┌─ browser UI (served over loopback)
+  engine service ────┼─ CLI
+  (Node, loopback)   ├─ Electron window
+                     └─ MCP endpoint        (not built)
+```
+
+The engine owns everything that touches credentials: kubeconfig parsing, kubectl discovery, the
+gate, the proxy chain, redaction, and run history. Front ends are clients. They receive targets,
+receipts and redacted output, never credentials. The engine is testable without a webview, which is
+most of why it is a separate package.
+
+- `packages/engine`: the service, the gate, the proxy chain, and the UI it serves.
+- `packages/cli`: the CLI.
+- `packages/app`: the Electron window, service discovery, the navigation lockdown and the fuses.
+
+Built so far: running a gated command and recording it truthfully, collections as read-only
+examples, the cluster panel, credential-plugin grants, per-target kubectl selection, and capability
+discovery. Not built: environments, collections as files, streaming and interactive, the manifest
+editor, assertions, the MCP endpoint, extensions.
+
 ## Running it
 
 Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
@@ -8,7 +36,25 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 npm install
 npm test          # 1092 tests, engine, CLI and app
 npm run typecheck
-npm start         # prints a loopback URL with a launch token
+npm run build     # emits packages/*/dist, which is what ships
+npm run smoke     # starts the BUILT service and checks it serves its own page
+npm start         # the engine from its TypeScript sources, for editing it
+npm run package   # build the installers locally
+```
+
+`npm start` and `npm run serve` take different paths. `npm start` runs `src/main.ts` behind
+`--experimental-transform-types` and a resolve hook, so editing the engine and restarting is the
+whole cycle. `npm run serve` runs `dist/main.js` on plain Node with no flags, which is what the
+desktop app launches and what every package contains. `npm run smoke` is the only check on that
+second path, because the tests import the TypeScript and would pass either way.
+
+`npm run app` runs the development Electron binary out of `node_modules`, which has none of the
+fuses a packaged build gets. Flip them once per `npm install`:
+
+```sh
+npm run app:fuses
+npm run app:fuses -- --check     # read them back, change nothing
+npm run package:inspect          # what ended up in a build, and its fuses
 ```
 
 Tests that need a real kubectl or a real cluster skip cleanly when there is none, so a bare checkout
@@ -36,21 +82,50 @@ check that redaction runs on it.
 
 ## Docs
 
-Say what is not verified. The README and [docs/status.md](docs/status.md) are written to tell a
-reader what will break before they find out themselves, and a change that quietly drops a caveat is
-a regression. If you fix something `docs/status.md` lists as broken, update that page in the same
-commit.
+Say what is not verified. The README's table is written to tell a reader what will break before
+they find out themselves, and a change that quietly drops a caveat is a regression. If you fix
+something it lists as broken, update it in the same commit.
 
-`docs/status.md` is the verdict and stays short. The mechanics go in
-[docs/engineering-notes.md](docs/engineering-notes.md): what you measured, what surprised you, and
-what would cost the next person a day. See [CLAUDE.md](CLAUDE.md) for which docs must be kept
-current and which must not be touched.
+**Do not add a documentation file.** The whole doc set is five files and it stays that way. See
+[CLAUDE.md](CLAUDE.md). Things worth knowing go in the commit message, where they stay attached to
+the change that taught you them.
 
 Write for someone who has to use the thing. Concrete beats comprehensive: a command they can run,
 the actual output, the real file path.
+
+## Four traps that have already cost days here
+
+Each of these produced a confident wrong answer first. They are in this file rather than a document
+of their own because the next person to hit them will be reading this one.
+
+**Windows does not mean by "absolute" what you think.** `path.win32.isAbsolute('\\project')` is
+true, and `path.win32.resolve('\\project', 'deploy.yaml')` returns a path that still has no drive
+letter, so kubectl reads it against its own current drive. Three separate bugs of this shape shipped
+here. Use `namesOneFile` and `isUsableCwd` in `paths.ts` rather than writing a fourth variant, and
+give every predicate of this kind an explicit `platform` parameter so both branches run from one
+machine. The obvious test passes on macOS and Linux whichever predicate you use, and the Windows CI
+leg skips the suite that would catch it.
+
+**Command output exists in two forms and one of them is reduced.** Redaction's document reducers run
+on everything except documentation verbs, so reading the retained receipt copy where you wanted the
+display copy silently drops data. Swapping them in one discovery read turned a 67-type resource list
+into 65 types, and all 86 route tests still passed. The two that vanished were `secrets` and
+`tokenreviews`.
+
+**A warm HTTP cache answers `304` with an empty body.** The capture proxy's wire log looks like the
+authoritative record of what kubectl fetched and is a trap for exactly this reason: anything built on
+reading discovery out of it works on the machine it was written on and returns nothing afterwards.
+
+**Node joins duplicate `Warning` headers with `", "`,** and a real PodSecurity message contains
+`", "` inside its own quoted text, so a parser reading `headers.warning` sees three warnings where
+the server sent two, two of them cut mid-sentence. Read `rawHeaders`.
 
 ## Commits
 
 Describe the change in the subject, in the imperative. Explain why in the body when the diff does
 not make it obvious. The repository's history is meant to be readable later by someone who was not
 here.
+
+**The commit message is where design reasoning goes.** Not a new file in a docs directory. A commit
+message stays attached to the change that taught you the thing and cannot drift out of date,
+because it describes a diff that does not move.
