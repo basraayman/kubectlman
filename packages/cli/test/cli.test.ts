@@ -6,6 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../../engine/src/auth.js';
 import { approvalToken, checkApproval } from '../../engine/src/gate.js';
+import { grantPlugin, pluginReport, readPluginGrants, revokePlugin } from '../../engine/src/grants.js';
 import { dataDir as engineDataDir } from '../../engine/src/paths.js';
 import { RefusedError, type Receipt } from '../../engine/src/run.js';
 import { createService } from '../../engine/src/service.js';
@@ -225,5 +226,156 @@ describe('pieces', () => {
       const env = { XDG_DATA_HOME: '/x', LOCALAPPDATA: 'C:\\L' };
       expect(dataDir(env, platform, '/h')).toBe(engineDataDir(env, platform, '/h'));
     }
+  });
+});
+
+/* ------------------------------------------------------------------------- credential plugins */
+
+/** A real service with the real plugin routes over a real grant store on disk. */
+async function servePlugins(opts: { needs?: { context: string; command: string; interactive: boolean }[] } = {}) {
+  const needs = opts.needs ?? [{ context: 'eks-prod', command: 'aws', interactive: false }];
+  const tokenPath = path.join(tmp, 'token');
+  const token = await issueToken(tokenPath);
+  const store = path.join(tmp, 'store');
+  await fs.mkdir(store, { recursive: true });
+  const onPath = (p: string) => p === '/opt/homebrew/bin/aws';
+  app = createService({
+    tokenPath,
+    bindHost: '127.0.0.1',
+    plugins: {
+      report: async () => {
+        const { granted, dropped } = await readPluginGrants(store, 'darwin');
+        return { ...pluginReport(needs, granted, ['/opt/homebrew/bin'], 'darwin', onPath), dropped };
+      },
+      grant: (c) => grantPlugin(store, c, 'darwin'),
+      revoke: (c) => revokePlugin(store, c),
+    },
+  });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  await fs.writeFile(path.join(tmp, 'port'), String((app.server.address() as { port: number }).port));
+  return { token, store };
+}
+
+describe('plugins', () => {
+  it('lists what is needed, what it resolves to, and that nothing is granted', async () => {
+    await servePlugins();
+    expect(await main(['plugins'], io())).toBe(0);
+    expect(out).toContain('aws');
+    expect(out).toContain('/opt/homebrew/bin/aws');
+    expect(out).toMatch(/not granted/);
+    expect(out).toContain('eks-prod');
+  });
+
+  it('says a fresh install grants nothing, rather than printing an empty list', async () => {
+    await servePlugins();
+    await main(['plugins'], io());
+    expect(out).toMatch(/DenyAll|no credential plugin/i);
+  });
+
+  it('refuses to grant without a terminal unless --yes is given, and grants nothing', async () => {
+    const { store } = await servePlugins();
+    const code = await main(['plugins', 'grant', 'aws'], io({ interactive: false }));
+    expect(code).toBe(EXIT.declined);
+    expect(errOut).toMatch(/no terminal/);
+    expect((await readPluginGrants(store, 'darwin')).granted).toEqual([]);
+  });
+
+  it('grants with --yes from a script, after printing what it means', async () => {
+    const { store } = await servePlugins();
+    expect(await main(['plugins', 'grant', 'aws', '--yes'], io({ interactive: false }))).toBe(0);
+    expect(errOut).toContain('as you');
+    expect(errOut).toContain('/opt/homebrew/bin/aws');
+    expect((await readPluginGrants(store, 'darwin')).granted).toEqual(['/opt/homebrew/bin/aws']);
+  });
+
+  it('asks on a terminal, prints the consent text first, and grants only on "yes"', async () => {
+    const { store } = await servePlugins();
+    const asked: string[] = [];
+    /** What the user had already been shown at the moment the question was put to them. */
+    let shownWhenAsked = '';
+    const code = await main(['plugins', 'grant', 'aws'], io({
+      interactive: true,
+      ask: async (q) => { asked.push(q); shownWhenAsked = errOut; return 'yes'; },
+    }));
+    expect(code).toBe(0);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(/grant it\?/);
+    // Consent to something unread is not consent: the whole text must already be on screen when
+    // the question is asked, not printed afterwards.
+    expect(shownWhenAsked).toContain('runs /opt/homebrew/bin/aws');
+    expect(shownWhenAsked).toContain('as you');
+    expect(shownWhenAsked).toContain('kubectlman plugins revoke /opt/homebrew/bin/aws');
+    expect((await readPluginGrants(store, 'darwin')).granted).toEqual(['/opt/homebrew/bin/aws']);
+  });
+
+  it('grants nothing on any answer but "yes"', async () => {
+    for (const answer of ['', 'y', 'Y', 'no', 'sure', 'YES please']) {
+      const { store } = await servePlugins();
+      const code = await main(['plugins', 'grant', 'aws'], io({ interactive: true, ask: async () => answer }));
+      expect(code).toBe(EXIT.declined);
+      expect((await readPluginGrants(store, 'darwin')).granted).toEqual([]);
+      await app?.close(); app = undefined;
+    }
+  });
+
+  it('treats a closed terminal as a no', async () => {
+    const { store } = await servePlugins();
+    const code = await main(['plugins', 'grant', 'aws'], io({
+      interactive: true, ask: async () => { throw new Error('closed'); },
+    }));
+    expect(code).toBe(EXIT.declined);
+    expect((await readPluginGrants(store, 'darwin')).granted).toEqual([]);
+  });
+
+  it('revokes without asking: removing a permission needs no confirmation', async () => {
+    const { store } = await servePlugins();
+    await grantPlugin(store, '/opt/homebrew/bin/aws', 'darwin');
+    expect(await main(['plugins', 'revoke', '/opt/homebrew/bin/aws'], io())).toBe(0);
+    expect((await readPluginGrants(store, 'darwin')).granted).toEqual([]);
+    expect(out + errOut).toMatch(/revoked/i);
+  });
+
+  it('says plainly when there was nothing to revoke', async () => {
+    await servePlugins();
+    expect(await main(['plugins', 'revoke', '/opt/homebrew/bin/aws'], io())).toBe(0);
+    expect(errOut).toMatch(/was not granted|nothing to revoke/i);
+  });
+
+  it('refuses to grant a binary no context needs', async () => {
+    const { store } = await servePlugins();
+    const code = await main(['plugins', 'grant', '/bin/sh', '--yes'], io());
+    expect(code).toBe(EXIT.usage);
+    expect(errOut).toMatch(/no context/);
+    expect((await readPluginGrants(store, 'darwin')).granted).toEqual([]);
+  });
+
+  it('reports a needed command that resolves nowhere, and will not grant it', async () => {
+    const { store } = await servePlugins({ needs: [{ context: 'c', command: 'kubelogin', interactive: false }] });
+    await main(['plugins'], io());
+    expect(out).toContain('(nothing on this PATH)');
+    // EXIT.usage specifically, and a message naming the problem: the service refuses this too
+    // (409 unresolvable-plugin), and asserting only "not 0" passed on the service's guard alone,
+    // whether or not the CLI had one. This pins the CLI's own refusal and its explanation.
+    expect(await main(['plugins', 'grant', 'kubelogin', '--yes'], io())).toBe(EXIT.usage);
+    expect(errOut).toMatch(/not\s+on the PATH this service resolved/);
+    expect(errOut).toContain('Nothing was granted');
+    expect((await readPluginGrants(store, 'darwin')).granted).toEqual([]);
+  });
+
+  it('shows the granted state after granting', async () => {
+    await servePlugins();
+    await main(['plugins', 'grant', 'aws', '--yes'], io());
+    out = '';
+    await main(['plugins'], io());
+    expect(out).toMatch(/granted/);
+    expect(out).not.toMatch(/not granted/);
+  });
+
+  it('rejects a bad plugins subcommand rather than guessing', async () => {
+    await servePlugins();
+    expect(await main(['plugins', 'frobnicate', 'aws'], io())).toBe(EXIT.usage);
+    expect(await main(['plugins', 'grant'], io())).toBe(EXIT.usage);
+    expect(await main(['plugins', 'revoke'], io())).toBe(EXIT.usage);
+    expect(await main(['plugins', 'grant', 'a', 'b'], io())).toBe(EXIT.usage);
   });
 });

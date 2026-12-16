@@ -95,6 +95,12 @@ const USAGE = `usage: kubectlman <command>
   run [options] -- <command>      run one kubectl command and print its receipt
   runs [--limit N]                recent runs, newest first
   show <id>                       one stored run
+  plugins                         credential plugins your kubeconfig needs, and which are granted
+  plugins grant <command>          let that binary run with your cluster credentials
+  plugins revoke <command>         stop it running
+
+plugins grant options:
+  --yes           grant without being asked (required when there is no terminal)
 
 run options:
   --target <id>   which target to run against (required when there is more than one)
@@ -133,12 +139,21 @@ export async function main(args: string[], io: Io): Promise<number> {
     return values.help ? 0 : EXIT.usage;
   }
   const usage = (m: string) => { err(`kubectlman: ${m}`); return EXIT.usage; };
-  if (!['targets', 'run', 'runs', 'show'].includes(cmd)) return usage(`unknown command '${cmd}'`);
+  if (!['targets', 'run', 'runs', 'show', 'plugins'].includes(cmd)) return usage(`unknown command '${cmd}'`);
   if (cmd === 'run') {
     if (sep === -1 || after.length === 0) return usage("run needs a command after '--', e.g. kubectlman run -- kubectl get pods");
     if (rest.length > 0) return usage(`unexpected '${rest[0]}' before '--'`);
   } else if (sep !== -1) return usage(`'--' only belongs to run`);
   if (cmd === 'show' && rest.length !== 1) return usage('show needs one run id');
+  if (cmd === 'plugins') {
+    const [sub, ...args] = rest;
+    if (sub !== undefined && !['grant', 'revoke'].includes(sub)) {
+      return usage(`unknown plugins subcommand '${sub}' (try: plugins, plugins grant <command>, plugins revoke <command>)`);
+    }
+    if (sub !== undefined && args.length !== 1) {
+      return usage(`plugins ${sub} needs exactly one command, as \`kubectlman plugins\` shows it`);
+    }
+  }
   if ((cmd === 'targets' || cmd === 'runs') && rest.length > 0) return usage(`unexpected '${rest[0]}'`);
   let timeoutMs: number | undefined;
   if (values.timeout !== undefined) {
@@ -213,6 +228,8 @@ export async function main(args: string[], io: Io): Promise<number> {
       return 0;
     }
 
+    if (cmd === 'plugins') return await plugins(rest, { call, err, values, io });
+
     // run
     const text = commandText(after);
     const send = (approval?: string) => call('POST', '/v1/run', {
@@ -259,6 +276,130 @@ export async function main(args: string[], io: Io): Promise<number> {
     err(`kubectlman: cannot reach the service at ${base}: ${e.message}\n  Is it running? Start it with \`npm start\`.`);
     return EXIT.unreachable;
   }
+}
+
+/* --------------------------------------------------------------------------- credential plugins */
+
+type PluginDeps = {
+  call(method: string, url: string, body?: unknown): Promise<Reply>;
+  err(s: string): void;
+  values: { yes?: boolean | undefined };
+  io: Io;
+};
+
+/**
+ * `kubectlman plugins`, and the two commands that change a grant.
+ *
+ * The consent text is NOT written here. It comes from the service, so that the page and the CLI
+ * cannot drift apart about what granting does, and so that the sentences stay next to the
+ * measurements that justify them. This function decides only *whether to ask*.
+ *
+ * Granting is the one thing in this program that hands a third-party binary the user's cluster
+ * credentials, so it follows the same rule as a confirmed command: with a terminal, a person types
+ * `yes`; without one, nothing happens unless `--yes` was passed deliberately. A script cannot
+ * grant a plugin by forgetting to look.
+ *
+ * Revoking asks nothing. Taking a permission away is the safe direction, and a confirmation step
+ * on it would only make people slower to use it.
+ */
+async function plugins(rest: string[], d: PluginDeps): Promise<number> {
+  const [sub, command] = rest;
+
+  if (sub === 'revoke') {
+    const r = await d.call('POST', '/v1/plugins/revoke', { command });
+    if (r.status !== 200) return unexpectedReply(r, d.err);
+    d.err(r.body.revoked === true
+      ? `revoked: ${command} will not run again unless you grant it.`
+      : `${command} was not granted, so there was nothing to revoke.`);
+    return 0;
+  }
+
+  const list = await d.call('GET', '/v1/plugins');
+  if (list.status !== 200) return unexpectedReply(list, d.err);
+  const found: PluginLine[] = list.body.plugins ?? [];
+
+  if (sub === undefined) {
+    d.io.stdout.write(
+      `policy   ${list.body.policy ?? 'DenyAll'}  (no credential plugin runs unless it is listed below as granted)\n`,
+    );
+    if (found.length === 0) {
+      d.io.stdout.write('\nNo context in your kubeconfig authenticates with a credential plugin.\n');
+    }
+    for (const p of found) {
+      const state = p.granted ? 'granted' : p.resolved === undefined ? 'not granted (and not on this machine)' : 'not granted';
+      d.io.stdout.write(`\n${p.command}\n`);
+      d.io.stdout.write(`  resolves to  ${p.resolved ?? '(nothing on this PATH)'}\n`);
+      d.io.stdout.write(`  state        ${state}\n`);
+      d.io.stdout.write(`  contexts     ${p.contexts.join(', ')}\n`);
+      if (!p.granted) {
+        for (const line of p.consent ?? []) d.io.stdout.write(`  ${line}\n`);
+        if (p.resolved !== undefined) {
+          d.io.stdout.write(`  grant it with: kubectlman plugins grant ${p.command}\n`);
+        }
+      }
+    }
+    for (const g of list.body.unusedGrants ?? []) {
+      d.io.stdout.write(`\n${g}\n  state        granted, but no context in your kubeconfig needs it\n`);
+    }
+    for (const dr of list.body.dropped ?? []) {
+      d.err(`warning: the granted command ${JSON.stringify(dr.command)} is being ignored:`
+        + ' it is not an absolute, normalised path, and kubectl refuses a kuberc that contains one.');
+    }
+    return 0;
+  }
+
+  // grant
+  const match = found.find((p) => p.command === command || p.resolved === command);
+  if (match === undefined) {
+    d.err(`kubectlman: no context in your kubeconfig needs a credential plugin called ${JSON.stringify(command)}.`
+      + ' Run `kubectlman plugins` to see what it does need. Nothing was granted.');
+    return EXIT.usage;
+  }
+  if (match.resolved === undefined) {
+    d.err(`kubectlman: ${JSON.stringify(command)} is needed by ${match.contexts.join(', ')}, but it is not`
+      + ' on the PATH this service resolved, so there is no file to grant. Install it, or put it on your PATH,'
+      + ' and run `kubectlman plugins` again. Nothing was granted.');
+    return EXIT.usage;
+  }
+  if (match.granted) {
+    d.err(`${match.resolved} is already granted.`);
+    return 0;
+  }
+
+  // The text comes before the question. Consent to something unread is not consent.
+  d.err(`kubectlman: granting a credential plugin for ${match.contexts.join(', ')}.`);
+  for (const line of match.consent ?? []) d.err(`  ${line}`);
+  if (d.values.yes === true) {
+    d.err('  --yes given: granting the plugin above.');
+  } else if (!d.io.interactive) {
+    d.err('kubectlman: refusing to grant: there is no terminal to ask on. Nothing was granted.\n'
+      + '  Run it from a terminal, or pass --yes to grant exactly the plugin described above.');
+    return EXIT.declined;
+  } else {
+    // Ctrl-C, Ctrl-D or a closed terminal reject the question: that is a "no", not a crash.
+    const answer = (await d.io.ask('  grant it? type "yes" to confirm: ').catch(() => '')).trim().toLowerCase();
+    if (answer !== 'yes') { d.err('kubectlman: declined. Nothing was granted.'); return EXIT.declined; }
+  }
+
+  // Sent as the report showed it: the service derives the absolute path itself, from the same
+  // kubeconfig and the same PATH, so the path written into the allowlist never comes from here.
+  const r = await d.call('POST', '/v1/plugins/grant', { command: match.command });
+  if (r.status !== 200) return unexpectedReply(r, d.err);
+  d.err(`granted: ${r.body.granted}`);
+  return 0;
+}
+
+type PluginLine = {
+  command: string;
+  resolved?: string;
+  granted: boolean;
+  contexts: string[];
+  consent?: string[];
+};
+
+function unexpectedReply(r: Reply, err: (s: string) => void): number {
+  err(`kubectlman: the service answered ${r.status}: ${r.body?.error ?? 'unknown'}${r.body?.reason ? ` \u2014 ${r.body.reason}` : ''}`);
+  return r.status === 401 ? EXIT.unreachable : EXIT.unexpected;
 }
 
 /* ----------------------------------------------------------------------------------- the receipt */
