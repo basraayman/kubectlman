@@ -5,8 +5,15 @@ changed; this says *why*, what was measured to decide it, and what was deliberat
 Written when milestone 1 merged, from a 2,445-line execution ledger that was scratch and is not
 committed.
 
-**The diff.** `bcf4480..668b9fe` — 53 commits, merged as `668b9fe`. 714 tests across 16 files.
-`git log --no-merges bcf4480..668b9fe` lists the work; `git show 668b9fe` carries the summary.
+**History note.** On 16 December 2026 this repository's history was rewritten before it went public:
+the commit author and committer were changed on all 71 commits, and three stale `Co-authored-by`
+trailers from the original prototype were removed. Every SHA changed. The content did not: the
+rewritten tree is byte-identical to the one before. SHAs quoted in this document were repointed in
+the same pass. If you find an older SHA quoted anywhere outside this repository, it refers to a
+commit that no longer exists by that name.
+
+**The diff.** `d9bd43a..e4f6ea6` — 53 commits, merged as `e4f6ea6`. 714 tests across 16 files.
+`git log --no-merges d9bd43a..e4f6ea6` lists the work; `git show e4f6ea6` carries the summary.
 
 - Design (the authority): [`specs/2026-12-15-kubectlman-design.md`](specs/2026-12-15-kubectlman-design.md)
 - Adversarial review of that design: [`specs/2026-12-15-design-review-findings.md`](specs/2026-12-15-design-review-findings.md)
@@ -121,7 +128,7 @@ costs corrupted or withheld output rather than a retained credential.*
 with a `.gitignore` of `*`. The 409 confirmation body keeps the verbatim argv, because the HMAC covers
 exactly those words. `/v1/runs/:id` keeps env and PATH, which are display-only and never stored.
 
-**The Go/Wails implementation was deleted**, recoverable at `173514a`.
+**The Go/Wails implementation was deleted**, recoverable at `803f2be`.
 
 ## 4. What was deliberately not done
 
