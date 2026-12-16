@@ -196,6 +196,15 @@ export type SchemaNode = {
   additionalProperties?: SchemaNode;
   /** The values the server will accept, when it says. */
   enum: readonly string[];
+  /**
+   * The types a `oneOf` node accepts, when it carries no `type` of its own.
+   *
+   * Not a flourish: `IntOrString` and `Quantity` are written exactly this way — `oneOf:
+   * [{type: integer}, {type: string}]` with no `type` — and they are two of the most common leaf
+   * types in a manifest (`targetPort`, every `resources.limits` value). Reading them as "no type
+   * stated" would be harmless; reading them as a string would flag `targetPort: 8080` as wrong.
+   */
+  oneOf: readonly string[];
   /** A schema name this node stands for: `io.k8s.api.core.v1.PodSpec`. */
   ref?: string;
   format: string;
@@ -240,7 +249,10 @@ function refOf(raw: Record<string, unknown>): string | undefined {
  */
 function node(raw: unknown, depth: number): SchemaNode {
   if (!isObj(raw) || depth > 64) {
-    return { type: '', description: '', properties: EMPTY_PROPS, required: NO_STRINGS, enum: NO_STRINGS, format: '', preserveUnknown: false };
+    return {
+      type: '', description: '', properties: EMPTY_PROPS, required: NO_STRINGS, enum: NO_STRINGS,
+      oneOf: NO_STRINGS, format: '', preserveUnknown: false,
+    };
   }
   const properties = new Map<string, SchemaNode>();
   if (isObj(raw.properties)) {
@@ -260,6 +272,9 @@ function node(raw: unknown, depth: number): SchemaNode {
     // Enum values reach a completion list, so non-strings are DROPPED rather than coerced: a
     // number rendered as a suggestion would be inserted as text and would then be a string.
     enum: Array.isArray(raw.enum) ? raw.enum.filter((x): x is string => typeof x === 'string') : NO_STRINGS,
+    oneOf: Array.isArray(raw.oneOf)
+      ? [...new Set(raw.oneOf.filter(isObj).map((o) => str(o.type)).filter((t) => t !== ''))]
+      : NO_STRINGS,
     ...(ref !== undefined && { ref }),
     format: str(raw.format),
     preserveUnknown: raw['x-kubernetes-preserve-unknown-fields'] === true,
@@ -311,6 +326,20 @@ const kindKey = (apiVersion: string, kind: string): string => `${apiVersion}\u00
 /** The schema name for what a manifest's `apiVersion` and `kind` say it is. */
 export function schemaForKind(set: SchemaSet, apiVersion: string, kind: string): string | undefined {
   return set.byKind.get(kindKey(apiVersion, kind));
+}
+
+/**
+ * The kinds this group-version serves, sorted.
+ *
+ * What a cursor in the `kind:` field needs, and it needs it precisely when the kind is not yet one
+ * the cluster serves — which is why the set is carried even by an `unknown-kind` answer.
+ */
+export function kindsIn(set: SchemaSet, apiVersion: string): string[] {
+  const prefix = `${apiVersion}\u0000`;
+  return [...set.byKind.keys()]
+    .filter((k) => k.startsWith(prefix))
+    .map((k) => k.slice(prefix.length))
+    .sort();
 }
 
 /* ================================================================== navigation */
