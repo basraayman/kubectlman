@@ -39,10 +39,28 @@ describe('isGrantableCommand', () => {
 
   it('judges Windows paths by Windows rules', () => {
     expect(isGrantableCommand('C:\\Tools\\kubelogin.exe', 'win32')).toBe(true);
+    // What a real Windows kubeconfig names, spaces and `.exe` and all.
+    expect(isGrantableCommand('C:\\Program Files\\Amazon\\AWSCLIV2\\aws.exe', 'win32')).toBe(true);
+    expect(isGrantableCommand('\\\\fileserver\\tools\\aws.exe', 'win32')).toBe(true); // UNC: a volume too
     // Go's filepath.Clean rewrites `/` to `\` on Windows, so kubectl would call this
     // non-normalised and refuse the kuberc.
     expect(isGrantableCommand('C:/Tools/kubelogin.exe', 'win32')).toBe(false);
+    expect(isGrantableCommand('C:\\Tools\\.\\kubelogin.exe', 'win32')).toBe(false);
+    expect(isGrantableCommand('C:\\Tools\\kubelogin.exe\\', 'win32')).toBe(false);
     expect(isGrantableCommand('kubelogin.exe', 'win32')).toBe(false);
+  });
+
+  it('refuses a Windows path that names no drive, however absolute node calls it', () => {
+    // Node and Go disagree, and Go is the one kubectl uses: `path.win32.isAbsolute` accepts a
+    // rooted path with no volume, `filepath.IsAbs` does not. The disagreement matters because a
+    // drive-less path is resolved against the process's CURRENT DRIVE, so it names a different
+    // file on every drive -- which is the same reason a bare name cannot be granted.
+    for (const c of ['\\usr\\local\\bin\\aws', '/usr/local/bin/aws', '\\Tools\\aws.exe']) {
+      expect([c, path.win32.isAbsolute(c)]).toEqual([c, true]);    // what node says
+      expect([c, isGrantableCommand(c, 'win32')]).toEqual([c, false]); // what kubectl needs
+    }
+    // Drive-relative WITH a drive is refused by both, and stays refused.
+    expect(isGrantableCommand('C:aws.exe', 'win32')).toBe(false);
   });
 });
 
@@ -84,16 +102,40 @@ describe('resolvePluginCommand', () => {
       .toEqual({ command: '/usr/bin/aws' });
   });
 
-  it('does not follow symlinks: kubectl compares the lookup result, not the target', async () => {
+  it('does not follow links: kubectl compares the lookup result, not the target', async () => {
     // Measured: an allowlist entry naming a symlink's TARGET does not match a kubeconfig naming
     // the symlink. So neither side may be dereferenced here.
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'km-link-'));
+    //
+    // The indirection is a linked DIRECTORY on the PATH rather than a linked file, because that
+    // is the one every platform can make: a file symlink on Windows needs
+    // SeCreateSymbolicLinkPrivilege, while `fs.symlink(…, 'junction')` is a junction there and an
+    // ordinary directory symlink on POSIX, with no privilege either way. The property is the
+    // same and the test runs everywhere rather than being skipped on one platform.
+    //
+    // This also runs with the HOST's platform, not a hard-coded 'darwin': the earlier spelling
+    // handed `path.posix` a real Windows temp directory, which posix calls relative, so the PATH
+    // entry was skipped and the assertion never reached the behaviour it names.
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'km-link-'));
     try {
-      await fs.writeFile(path.join(dir, 'real'), '#!/bin/sh\n', { mode: 0o755 });
-      await fs.symlink(path.join(dir, 'real'), path.join(dir, 'aws'));
-      expect(resolvePluginCommand('aws', [dir], 'darwin')).toEqual({ command: path.join(dir, 'aws') });
+      const real = path.join(tmp, 'real');
+      const link = path.join(tmp, 'link');
+      await fs.mkdir(real);
+      // `.exe` on Windows because that is what a Windows kubeconfig names; the lookup here is
+      // literal, so the extension is part of the command either way.
+      const exe = process.platform === 'win32' ? 'aws.exe' : 'aws';
+      await fs.writeFile(path.join(real, exe), '#!/bin/sh\n', { mode: 0o755 });
+      await fs.symlink(real, link, 'junction');
+      // Looked up under the link, it is the link's own path -- a realpath anywhere in here would
+      // answer `real/aws` instead, and on Windows would also expand the 8.3 short name in tmpdir.
+      expect(resolvePluginCommand(exe, [link], process.platform))
+        .toEqual({ command: path.join(link, exe) });
+      // And under the target, the target's: the two are genuinely different paths, which is the
+      // whole reason a grant for one does not cover the other.
+      expect(resolvePluginCommand(exe, [real], process.platform))
+        .toEqual({ command: path.join(real, exe) });
+      expect(path.join(link, exe)).not.toBe(path.join(real, exe));
     } finally {
-      await fs.rm(dir, { recursive: true, force: true });
+      await fs.rm(tmp, { recursive: true, force: true });
     }
   });
 
@@ -111,6 +153,21 @@ describe('resolvePluginCommand', () => {
 });
 
 describe('the grant store', () => {
+  /*
+   * These fixtures are built from the host's own root rather than written as POSIX literals,
+   * because the store judges a command by `process.platform` unless told otherwise. On Windows
+   * `/usr/local/bin/aws` is correctly UNGRANTABLE — it names no drive, so which file it is
+   * depends on the drive the service is on — and every test below would have been asserting that
+   * refusal instead of the store's behaviour.
+   */
+  const ROOT = process.platform === 'win32' ? 'C:\\' : '/';
+  const abs = (...parts: string[]): string => path.join(ROOT, ...parts);
+  const AWS = abs('usr', 'local', 'bin', 'aws');
+  const KUBELOGIN = abs('usr', 'local', 'bin', 'kubelogin');
+  const BREW_AWS = abs('opt', 'homebrew', 'bin', 'aws');
+  /** Absolute, and refused: the platform's own normaliser changes it, so kubectl would too. */
+  const UNCLEAN = abs('usr', 'bin') + path.sep + '.' + path.sep + 'aws';
+
   let dir: string;
   beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'km-grants-')); });
   afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
@@ -120,38 +177,57 @@ describe('the grant store', () => {
   });
 
   it('records a grant and reads it back', async () => {
-    await grantPlugin(dir, '/usr/local/bin/aws');
-    expect((await readPluginGrants(dir)).granted).toEqual(['/usr/local/bin/aws']);
+    await grantPlugin(dir, AWS);
+    expect((await readPluginGrants(dir)).granted).toEqual([AWS]);
   });
 
   it('writes the file 0600, beside the token and the port', async () => {
-    await grantPlugin(dir, '/usr/local/bin/aws');
+    await grantPlugin(dir, AWS);
     const file = pluginGrantsPath(dir);
     expect(path.dirname(file)).toBe(dir);
-    if (process.platform !== 'win32') {
+    if (process.platform === 'win32') {
+      // chmod cannot enforce 0600 on Windows — the same ruling the token file carries (see
+      // `dataDir` in paths.ts). The protection there is the per-user ACL on %LOCALAPPDATA%, and
+      // this file is in the same directory, which is what is asserted above. What CAN be checked
+      // is that a mode was asked for and the write still happened.
+      expect((await fs.stat(file)).isFile()).toBe(true);
+    } else {
       expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
     }
   });
 
   it('is idempotent: granting twice leaves one entry', async () => {
-    await grantPlugin(dir, '/usr/local/bin/aws');
-    await grantPlugin(dir, '/usr/local/bin/aws');
-    expect((await readPluginGrants(dir)).granted).toEqual(['/usr/local/bin/aws']);
+    await grantPlugin(dir, AWS);
+    await grantPlugin(dir, AWS);
+    expect((await readPluginGrants(dir)).granted).toEqual([AWS]);
   });
 
   it('revokes, and says whether there was anything to revoke', async () => {
-    await grantPlugin(dir, '/usr/local/bin/aws');
-    await grantPlugin(dir, '/usr/local/bin/kubelogin');
-    expect(await revokePlugin(dir, '/usr/local/bin/aws')).toBe(true);
-    expect((await readPluginGrants(dir)).granted).toEqual(['/usr/local/bin/kubelogin']);
-    expect(await revokePlugin(dir, '/usr/local/bin/aws')).toBe(false);
+    await grantPlugin(dir, AWS);
+    await grantPlugin(dir, KUBELOGIN);
+    expect(await revokePlugin(dir, AWS)).toBe(true);
+    expect((await readPluginGrants(dir)).granted).toEqual([KUBELOGIN]);
+    expect(await revokePlugin(dir, AWS)).toBe(false);
   });
 
   it('refuses to grant a command kubectl would reject, so one grant cannot break every run', async () => {
     await expect(grantPlugin(dir, 'aws')).rejects.toThrow(/absolute/i);
-    await expect(grantPlugin(dir, '/usr/bin/./aws')).rejects.toThrow(/normalis/i);
+    await expect(grantPlugin(dir, UNCLEAN)).rejects.toThrow(/normalis/i);
     await expect(grantPlugin(dir, '')).rejects.toThrow();
     expect(await readPluginGrants(dir)).toEqual({ granted: [], dropped: [] });
+  });
+
+  it('grants a real Windows helper, and refuses one that names no drive', async () => {
+    // Both judged by win32 rules on every platform, so the Windows behaviour is pinned wherever
+    // this suite runs rather than only on the Windows leg.
+    const win = 'C:\\Program Files\\Amazon\\AWSCLIV2\\aws.exe';
+    await grantPlugin(dir, win, 'win32');
+    expect((await readPluginGrants(dir, 'win32')).granted).toEqual([win]);
+    // A POSIX path on Windows is not "not normalised", it is not absolute: suggesting the same
+    // path with whatever drive this process is on would name a file nobody chose.
+    await expect(grantPlugin(dir, '/usr/local/bin/aws', 'win32')).rejects.toThrow(/absolute/i);
+    await expect(grantPlugin(dir, '/usr/local/bin/aws', 'win32')).rejects.toThrow(/no drive/i);
+    expect((await readPluginGrants(dir, 'win32')).granted).toEqual([win]);
   });
 
   it('drops an ungrantable entry a hand-edited file carries, naming it rather than failing', async () => {
@@ -161,14 +237,14 @@ describe('the grant store', () => {
     await fs.writeFile(pluginGrantsPath(dir), JSON.stringify({
       schema: 1,
       granted: [
-        { command: '/usr/bin/./aws', grantedAt: 'x' },
-        { command: '/usr/local/bin/kubelogin', grantedAt: 'x' },
+        { command: UNCLEAN, grantedAt: 'x' },
+        { command: KUBELOGIN, grantedAt: 'x' },
         { command: 'aws', grantedAt: 'x' },
       ],
     }));
     const r = await readPluginGrants(dir);
-    expect(r.granted).toEqual(['/usr/local/bin/kubelogin']);
-    expect(r.dropped.map((d) => d.command)).toEqual(['/usr/bin/./aws', 'aws']);
+    expect(r.granted).toEqual([KUBELOGIN]);
+    expect(r.dropped.map((d) => d.command)).toEqual([UNCLEAN, 'aws']);
   });
 
   it('treats an unreadable or foreign file as granting nothing, never as granting everything', async () => {
@@ -181,16 +257,15 @@ describe('the grant store', () => {
   it('ignores junk entries inside an otherwise good file', async () => {
     await fs.writeFile(pluginGrantsPath(dir), JSON.stringify({
       schema: 1,
-      granted: [null, 42, { command: 7 }, {}, { command: '/usr/local/bin/aws', grantedAt: 'x' }],
+      granted: [null, 42, { command: 7 }, {}, { command: AWS, grantedAt: 'x' }],
     }));
-    expect((await readPluginGrants(dir)).granted).toEqual(['/usr/local/bin/aws']);
+    expect((await readPluginGrants(dir)).granted).toEqual([AWS]);
   });
 
   it('keeps the list sorted and duplicate-free, so the kuberc it produces is stable', async () => {
-    await grantPlugin(dir, '/usr/local/bin/kubelogin');
-    await grantPlugin(dir, '/opt/homebrew/bin/aws');
-    expect((await readPluginGrants(dir)).granted)
-      .toEqual(['/opt/homebrew/bin/aws', '/usr/local/bin/kubelogin']);
+    await grantPlugin(dir, KUBELOGIN);
+    await grantPlugin(dir, BREW_AWS);
+    expect((await readPluginGrants(dir)).granted).toEqual([BREW_AWS, KUBELOGIN]);
   });
 });
 

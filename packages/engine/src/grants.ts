@@ -24,7 +24,10 @@
  *  1. **A grant is an absolute path.** Granting a bare name would hand the decision to PATH, which
  *     can change between granting and running; the grant would then name a binary nobody chose.
  *     So `isGrantableCommand` requires an absolute path, and discovery resolves bare names itself
- *     so the user is shown the exact file before granting it.
+ *     so the user is shown the exact file before granting it. On Windows "absolute" means **names
+ *     a volume** -- a drive letter or a UNC share -- and not merely what `path.win32.isAbsolute`
+ *     accepts: see `namesAVolume`. A rooted path with no drive hands the same decision to the
+ *     current drive.
  *  2. **Resolution must use the PATH the child will get.** It is `resolved.path`, the same list
  *     `discoverBinaries` walks -- which is why npm's injected `node_modules/.bin` entries are
  *     dropped there and not in `childEnv`.
@@ -72,6 +75,28 @@ export const pluginGrantsPath = (dir: string): string => path.join(dir, 'credent
 const MAX_BYTES = 256 * 1024;
 
 /**
+ * Whether a path names a VOLUME, which on Windows is what "absolute" has to mean here and what
+ * `path.win32.isAbsolute` does not mean.
+ *
+ * Node calls `\usr\local\bin\aws` absolute. Go's `filepath.IsAbs` calls it relative, because it
+ * has no volume name, and Go is the one kubectl uses. Go is also right about the hazard: a rooted
+ * path with no drive is resolved against the process's CURRENT DRIVE, so which binary
+ * `\usr\local\bin\aws` names depends on where the service happens to be standing -- the same
+ * reason a bare name cannot be granted, with the current drive in PATH's place. A drive letter
+ * followed by a separator, or a UNC share, is the only spelling that names one exact file.
+ *
+ * The practical case is a POSIX path reaching the Windows build: `/usr/local/bin/aws` is rooted,
+ * drive-less, and was accepted as absolute and then refused as "not normalised", with a suggested
+ * replacement carrying whatever drive the service was started from. It is not absolute at all.
+ */
+const namesAVolume = (command: string): boolean =>
+  /^[A-Za-z]:[\\/]/.test(command) || /^[\\/][\\/][^\\/]/.test(command);
+
+/** "Absolute" as the grant needs it: naming one file, wherever the reader is standing. */
+const isAbsoluteGrantPath = (command: string, platform: NodeJS.Platform): boolean =>
+  platform === 'win32' ? namesAVolume(command) : path.posix.isAbsolute(command);
+
+/**
  * Whether a command may be written into the allowlist: absolute, and byte-for-byte what the
  * platform's path normaliser produces. Both halves are load-bearing — see the header. A bare name
  * is refused on purpose: PATH, not the grant, would decide what runs.
@@ -82,9 +107,11 @@ export function isGrantableCommand(
 ): boolean {
   if (command === '' || /[\0\n\r]/.test(command)) return false;
   const p = platform === 'win32' ? path.win32 : path.posix;
-  if (!p.isAbsolute(command)) return false;
-  // `resolve` of an already-absolute path is `Clean`: it collapses `.`, `..`, doubled and
-  // trailing separators, and on Windows rewrites `/` to `\` exactly as Go's filepath.Clean does.
+  if (!isAbsoluteGrantPath(command, platform)) return false;
+  // `resolve` of a path that already names a volume is `Clean` and nothing more: it collapses
+  // `.`, `..`, doubled and trailing separators, and on Windows rewrites `/` to `\` exactly as
+  // Go's filepath.Clean does. It is only `Clean` because of the check above -- `resolve` of a
+  // drive-less path reads the process's current directory and drive, which `Clean` never does.
   return p.resolve(command) === command;
 }
 
@@ -220,8 +247,10 @@ export async function grantPlugin(
     throw new Error(
       command === ''
         ? 'a credential plugin grant needs a command'
-        : !p.isAbsolute(command)
-          ? `"${command}" is not an absolute path; a grant names one exact binary, because PATH would otherwise decide which binary runs`
+        : !isAbsoluteGrantPath(command, platform)
+          ? platform === 'win32' && path.win32.isAbsolute(command)
+            ? `"${command}" is not an absolute path on Windows: it names no drive, so which binary it is depends on the drive this process is on. Grant the path with its drive letter`
+            : `"${command}" is not an absolute path; a grant names one exact binary, because PATH would otherwise decide which binary runs`
           : `"${command}" is not normalised; kubectl refuses a kuberc containing it and would then fail every command. Grant "${p.resolve(command)}" instead`,
     );
   }
