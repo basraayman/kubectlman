@@ -1096,7 +1096,32 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    */
   async function rawDocument(
     deps: RunDeps, target: Target, binary: Binary, raw: string, notes: string[],
+    reuse?: { base: SessionRequest; session: ProxySession },
   ): Promise<string | undefined> {
+    const base = reuse?.base ?? {
+      target,
+      binary,
+      resolved: await deps.resolvedPath(),
+      kubercPath: await deps.kubercPath(target),
+      kubeconfigPaths: await deps.kubeconfigPaths(),
+      ...(deps.env !== undefined && { env: deps.env() }),
+    };
+    const session = reuse?.session ?? await openSession(base);
+    try {
+      const got = await discoveryRead(deps, base, session, ['get', '--raw', raw], `kubectl get --raw ${raw}`);
+      if (got.problem !== undefined) { notes.push(got.problem); return undefined; }
+      return got.stdout;
+    } finally {
+      // The caller stops what the caller started. A session handed in is left alone, which is
+      // what lets one schema pass pay for one `kubectl proxy` instead of one per document.
+      if (reuse === undefined) await session.stop();
+    }
+  }
+
+  /** A proxy session for a sequence of reads, with the request they share. */
+  async function openReusableSession(
+    deps: RunDeps, target: Target, binary: Binary,
+  ): Promise<{ base: SessionRequest; session: ProxySession }> {
     const base: SessionRequest = {
       target,
       binary,
@@ -1105,14 +1130,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       kubeconfigPaths: await deps.kubeconfigPaths(),
       ...(deps.env !== undefined && { env: deps.env() }),
     };
-    const session = await openSession(base);
-    try {
-      const got = await discoveryRead(deps, base, session, ['get', '--raw', raw], `kubectl get --raw ${raw}`);
-      if (got.problem !== undefined) { notes.push(got.problem); return undefined; }
-      return got.stdout;
-    } finally {
-      await session.stop();
-    }
+    return { base, session: await openSession(base) };
   }
 
   /**
@@ -1229,7 +1247,33 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   ): Promise<Map<string, SchemaSet>> {
     const out = new Map<string, SchemaSet>();
     if (apiVersions.length === 0) return out;
+    /**
+     * ONE proxy session for the whole pass, opened LAZILY and only if something is actually
+     * fetched. `kubectl proxy` costs a process startup and, on a context with a credential
+     * plugin, one helper invocation; a session per document would pay that for the index and
+     * again for every group-version. A warm pass fetches nothing and opens none at all, which is
+     * why this is a `??=` and not a line at the top.
+     */
+    let shared: { base: SessionRequest; session: ProxySession } | undefined;
+    const fetchRaw = async (raw: string): Promise<string | undefined> => {
+      shared ??= await openReusableSession(deps, target, binary);
+      return rawDocument(deps, target, binary, raw, notes, shared);
+    };
+    try {
+      await collectSchemas(target, binary, apiVersions, notes, refresh, fetchRaw, out);
+      return out;
+    } finally {
+      // Opened here, stopped here. Without this a `kubectl proxy` outlives every schema pass.
+      await shared?.session.stop();
+    }
+  }
 
+  /** The body of `schemasFor`, with the fetching behind one function so the session is shared. */
+  async function collectSchemas(
+    target: Target, binary: Binary, apiVersions: readonly string[], notes: string[],
+    refresh: boolean, fetchRaw: (raw: string) => Promise<string | undefined>,
+    out: Map<string, SchemaSet>,
+  ): Promise<void> {
     const indexKey = `${target.id}\u0000index`;
     const held = schemaIndexCache.get(indexKey);
     const fresh = held !== undefined
@@ -1237,13 +1281,13 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       && Date.now() - held.fetchedAt < CAPABILITIES_TTL_MS;
     let index = fresh && !refresh ? held?.index : undefined;
     if (index === undefined) {
-      const body = await rawDocument(deps, target, binary, OPENAPI_INDEX, notes);
+      const body = await fetchRaw(OPENAPI_INDEX);
       index = body === undefined ? undefined : parseOpenApiIndex(body);
       if (index === undefined) {
         if (body !== undefined) {
           notes.push(`\`kubectl get --raw ${OPENAPI_INDEX}\` answered, but not with a schema index this app could read`);
         }
-        return out;
+        return;
       }
       schemaIndexCache.set(indexKey, { index, binary: binary.path, fetchedAt: Date.now() });
     }
@@ -1270,7 +1314,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       // the request would invite a layer between here and the API server to answer `304 Not
       // Modified` with an empty body, which is measurably what happens to a warm discovery cache
       // and which would arrive here as "the cluster has no schemas".
-      const body = await rawDocument(deps, target, binary, entry.path, notes);
+      const body = await fetchRaw(entry.path);
       if (body === undefined) continue;
       const set = parseSchemaSet(body);
       if (set === undefined) {
@@ -1284,7 +1328,6 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       schemaSetCache.set(cacheKey, set);
       out.set(apiVersion, set);
     }
-    return out;
   }
 
   /**

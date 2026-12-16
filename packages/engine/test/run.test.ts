@@ -1601,6 +1601,23 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       for (const e of await ranWith()) expect(e.argv.join(' ')).not.toContain('hash=');
     });
 
+    /**
+     * One `kubectl proxy` for the whole pass, not one per document. A session costs a process
+     * startup and, on a context with a credential plugin, one helper invocation -- which is the
+     * difference between a feature people use and one they turn off. The proxy child does not
+     * log its argv, so the evidence is that every read in the pass was pointed at the same port.
+     */
+    it('runs the index fetch and the schema fetch on one proxy session', async () => {
+      await serveSchemas();
+      await manifest({
+        text: `${CONFIGMAP}---\napiVersion: apps/v1\nkind: Deployment\nspec:\n  selector: {}\n`,
+        targetId: target.id,
+      });
+      const ran = await ranWith();
+      expect(ran.length).toBe(3); // the index, api/v1, apis/apps/v1
+      expect(new Set(ran.map((e) => /server:\s*(\S+)/.exec(e.kubeconfig)?.[1])).size).toBe(1);
+    });
+
     it('reuses a cached schema set rather than fetching the document again', async () => {
       await serveSchemas();
       await manifest({ text: CONFIGMAP, targetId: target.id });
