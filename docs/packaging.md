@@ -115,8 +115,19 @@ your shell's PATH, so without that the app would have found no kubectl at all on
 anyone whose kubectl is not in `/usr/bin`.
 
 **Windows and Linux: built, checked, and never launched.** No window has ever been opened on either
-platform: not in this release, not in CI, not by hand. What *is* checked, on every build, by
-`scripts/check-artifact.mjs` failing the job:
+platform: not in this release, not in CI, not by hand.
+
+That sentence was written before it was true, which is worth recording rather than quietly fixing.
+When it first appeared here the Windows and Linux legs had not produced anything: the first release
+run failed on a missing deb maintainer and the second on a fuse assertion of ours that was wrong.
+Run 49776876208 is the one that built all three. The Windows portable zip and the deb's payload
+were then downloaded to a Mac, unpacked, and read file by file, and their fuse wires read back out;
+the rpm carries the same tree. The AppImage was confirmed to be a well-formed type 2 AppImage and
+its squashfs was not unpacked, there being no `unsquashfs` to hand; it is built from the same
+directory the deb and rpm are. The NSIS installer was not opened either, for the same kind of
+reason, and it packs the directory the portable zip is a zip of.
+
+What *is* checked, on every build, by `scripts/check-artifact.mjs` failing the job:
 
 - both `dist` trees are in the archive, as the siblings the app's engine lookup requires;
 - the engine's page is at `dist/public/`, and the source tree's `public/` is not in the archive at

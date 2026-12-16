@@ -149,12 +149,27 @@ workflow builds all three platforms on a tag. Signing and notarization are still
 signing needs FIPS-140-2-L2 hardware keys. What that costs a user is in
 [packaging.md](packaging.md).
 
-**Only the macOS build has ever been built or launched.** The arm64 and x64 DMGs were produced on
-this machine, the arm64 app was installed to `/Applications` and opened, and it ran
-`kubectl get pods -n kube-system -o wide` against docker-desktop, exit 0 in 44 ms, with the receipt
-showing the spliced argv, the provenance and three wire calls. The Windows and Linux artifacts have
-never been built, by anyone, anywhere: the workflow that would build them has not run. No release
-has been published yet.
+**All three platforms build. Only the macOS build has ever been launched.** Workflow run
+49776876208 produced every artifact on its own platform and the contents check passed on each leg:
+two DMGs and two zips on macOS, an installer and a portable zip on Windows, and an AppImage, a deb
+and an rpm on Linux. All three archives hold the same 963 entries.
+
+The macOS one was installed and used. The arm64 `.dmg` was given the quarantine flag a browser
+download carries, mounted, dragged to `/Applications`, and opened the way a user opens it. The
+window came up at 1280x820, found docker-desktop, resolved `kubectl v1.36.1` at
+`~/.docker/bin/kubectl` with **PATH from login-shell**, and ran `kubectl get nodes` at exit 0 in
+46 ms with three wire calls and a full receipt. A second copy, launched from a directory with no
+repository anywhere near it, served its own page and held no file open under the source tree.
+
+That login-shell detail is the one worth keeping: a GUI launch inherits launchd's PATH, not your
+shell's, so without that fallback the app would have found no kubectl at all for anyone whose
+kubectl is not in `/usr/bin`. It is now known to work under a real LaunchServices launch on macOS,
+and is untested on the other two.
+
+**The Windows and Linux artifacts have never been launched**, here or anywhere. They were built,
+downloaded, unpacked and read: the deb's payload and the Windows portable zip were both opened on
+this machine and checked file by file, and their fuse wires read back. That is a statement about
+the contents of a file.
 
 What exists now is a build. `npm run build` emits `packages/engine/dist/`, and `node dist/main.js`
 runs the service on plain Node with no flags — the experimental-flags path (`npm start`) is the
