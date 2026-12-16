@@ -175,6 +175,17 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .sync.warn { color: var(--warn); }
 .sync.bad { color: var(--bad); }
 
+/* What the cluster says is possible here. One line, two halves: what this resource is and how
+   RBAC stands, then why the selected verb is or is not available. */
+.caps { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem;
+        margin: 0 0 .35rem .2rem; font-size: 11px; color: var(--dim); }
+.caps.warn .capwhat { color: var(--warn); }
+.caps .capwhat { font-weight: 600; }
+.caps .capwhy { color: var(--dim); }
+/* A verb RBAC refuses is shown and not selectable: hiding it would leave "why can't I delete
+   this" unanswered, and offering it would send the user into a 403. */
+#fVerb option:disabled { color: var(--dim); }
+
 .cmd { flex: 1 1 auto; font-size: 13px; padding: .4rem .5rem; }
 .cmd:focus { outline: none; border-color: var(--accent); }
 .env { flex: 0 1 15rem; }

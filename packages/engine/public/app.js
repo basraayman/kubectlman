@@ -64,10 +64,21 @@
     receipt: null,
     stream: 'retained',
     sending: false,
+    /**
+     * The last capability answer, per `targetId\u0000namespace\u0000kind`. The ENGINE caches the
+     * cluster reads; this only keeps the page from re-asking on every keystroke in the kind field.
+     */
+    caps: {},
+    /** The capabilities of the kind currently in the bar, or null when none are known. */
+    verbs: null,
   };
 
-  /** The four verbs the engine's structured view actually models; everything else is literal. */
-  const VERBS = ['get', 'describe', 'delete', 'top'];
+  /**
+   * What the verb dropdown offers before any cluster has answered, and what it falls back to when
+   * discovery could not be done at all. NOT the normal case: with a reachable cluster the list is
+   * whatever `POST /v1/targets/:id/capabilities` says exists on the selected resource.
+   */
+  const FALLBACK_VERBS = ['get', 'describe', 'delete'];
   const OUTPUTS = [['', 'output: default'], ['wide', '-o wide'], ['json', '-o json'],
                    ['yaml', '-o yaml'], ['name', '-o name']];
 
@@ -104,7 +115,7 @@
   const literal = $('literal'), sync = $('sync'), syncText = $('syncText');
   const fieldsRow = $('fieldsRow'), extraFlags = $('extraFlags');
 
-  for (const v of VERBS) fVerb.append(new Option(v, v));
+  for (const v of FALLBACK_VERBS) fVerb.append(new Option(v, v));
   for (const [v, label] of OUTPUTS) fOutput.append(new Option(label, v));
 
   const FIELDS = [fVerb, fKind, fName, fNamespace, fOutput];
@@ -159,7 +170,7 @@
       state.flags = s.flags || [];
       if (fields) {
         binding = true;
-        fVerb.value = VERBS.includes(s.verb) ? s.verb : VERBS[0];
+        setVerbOptions(s.verb);
         fKind.value = s.kind || '';
         fName.value = s.name || '';
         fNamespace.value = s.namespace || '';
@@ -250,6 +261,11 @@
   for (const f of FIELDS) f.addEventListener('change', fromFields);
   for (const f of [fKind, fName, fNamespace]) f.addEventListener('input', fromFieldsSoon);
   literal.addEventListener('input', fromLiteral);
+  // The resource and the namespace both change the answer -- `auth can-i --list` is per namespace.
+  // Debounced in `refreshCapabilities`, and the engine caches the cluster reads behind it.
+  for (const f of [fKind, fNamespace]) f.addEventListener('input', refreshCapabilities);
+  for (const f of [fKind, fNamespace]) f.addEventListener('change', refreshCapabilities);
+  fVerb.addEventListener('change', () => describeSelectedVerb(state.caps[capsKey(fKind.value.trim())] || null));
   literal.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) { e.preventDefault(); send(); }
   });
@@ -262,6 +278,168 @@
     fromLiteral();
     checkUnstored();
     literal.focus();
+  }
+
+  /* ------------------------------------------------------------------ what the cluster offers
+
+     Working backward: the verbs in the dropdown are the ones this cluster serves on the selected
+     resource and this user is permitted to use, rather than a list kept in this file. Three rules
+     this section keeps, each one of the design's anti-goals turned into code:
+
+       1. Nothing is offered that cannot be run. A verb RBAC refuses is DISABLED and says why --
+          not hidden, because "why can't I delete this" is the question the feature exists to
+          answer, and not selectable either.
+       2. A destructive verb never renders like a read. The marker beside it is the GATE'S own
+          verdict, carried on the capability; this file does not decide what is destructive.
+       3. An admin is not shown four hundred rows. A wildcard reports as `unrestricted` and the
+          line simply says RBAC is not narrowing anything.
+  */
+
+  const capsBox = $('caps'), capWhat = $('capWhat'), capWhy = $('capWhy');
+
+  /** One line under the bar. Both halves are text nodes; neither is ever markup. */
+  function setCaps(what, why, kind) {
+    capsBox.hidden = what === '' && why === '';
+    capsBox.className = 'caps' + (kind ? ' ' + kind : '');
+    capWhat.textContent = what;
+    capWhy.textContent = why;
+  }
+
+  const capsKey = (kind) => [state.targetId, fNamespace.value || '', kind].join('\u0000');
+
+  /**
+   * Ask the engine what is possible here. `type` empty asks only for the catalogue, which is what
+   * fills the resource suggestions; with a type it also returns that type's capabilities.
+   *
+   * Everything in the answer is output from a server: it reaches the DOM through textContent and
+   * an option's text, like command output, and nothing of it is ever a URL or an attribute.
+   */
+  async function askCapabilities(kind) {
+    if (state.targetId === null) return null;
+    const key = capsKey(kind);
+    if (state.caps[key] !== undefined) return state.caps[key];
+    const body = { ...(fNamespace.value ? { namespace: fNamespace.value } : {}), ...(kind ? { type: kind } : {}) };
+    const r = await api('POST', `/v1/targets/${encodeURIComponent(state.targetId)}/capabilities`, body);
+    if (r.status !== 200) {
+      // A reason, never a blank. 503 is the ordinary "no kubectl yet" case and says so.
+      const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
+      state.caps[key] = null;
+      setCaps('what you can do here could not be worked out', why, 'warn');
+      return null;
+    }
+    state.caps[key] = r.body;
+    return r.body;
+  }
+
+  /** The resource suggestions, from the types this cluster actually serves. */
+  function renderKinds(types) {
+    const list = $('kinds');
+    clear(list);
+    for (const t of types) {
+      const o = new Option('', t.name);
+      // The label carries the Kind and the group, which is what tells a reader that
+      // `virtualmachines` is kubevirt.io's and not something they misremembered.
+      o.label = t.kind + (t.group ? ' · ' + t.group : '') + (t.namespaced ? '' : ' · cluster-scoped');
+      list.append(o);
+    }
+  }
+
+  /** `delete · asks first`. The gate's verdict and RBAC's, in that order of loudness. */
+  function verbLabel(c) {
+    const bits = [];
+    if (c.permission === 'denied') bits.push('RBAC denies');
+    else if (c.permission === 'unknown') bits.push('permission unknown');
+    else if (c.names.length > 0) bits.push('only ' + c.names.join(', '));
+    if (c.effect === 'confirm') bits.push('asks first');
+    if (c.effect === 'reject') bits.push('not supported here');
+    if (c.existence === 'unconfirmed') bits.push('unconfirmed');
+    return bits.length === 0 ? c.verb : c.verb + ' · ' + bits.join(' · ');
+  }
+
+  /** Whether picking this verb could produce a command that runs at all. */
+  const runnable = (c) => c.effect !== 'reject' && c.permission !== 'denied';
+
+  /**
+   * Replace the verb dropdown. `keep` is the verb to re-select if it is still on offer.
+   *
+   * With no capabilities known the fallback list is used, so the bar still works against an
+   * unreachable cluster: this feature informs the offer, it is not a gate on using the app.
+   */
+  function setVerbOptions(keep) {
+    const caps = state.verbs;
+    const previous = fVerb.value;
+    clear(fVerb);
+    if (caps === null || caps.length === 0) {
+      for (const v of FALLBACK_VERBS) fVerb.append(new Option(v, v));
+    } else {
+      for (const c of caps) {
+        const o = new Option(verbLabel(c), c.verb);
+        o.disabled = !runnable(c);
+        o.title = c.reason;
+        fVerb.append(o);
+      }
+    }
+    const wanted = keep !== undefined ? keep : previous;
+    const options = Array.from(fVerb.options);
+    const hit = options.find((o) => o.value === wanted);
+    if (hit !== undefined) {
+      fVerb.value = wanted;
+    } else if (wanted) {
+      // A verb the cluster does not offer still has to be shown, or the field would silently
+      // disagree with the command line directly beneath it -- which is the one thing the two-way
+      // binding exists to prevent.
+      const o = new Option(wanted + ' · not offered on this resource', wanted);
+      fVerb.append(o);
+      fVerb.value = wanted;
+    } else {
+      fVerb.value = (options.find((o) => !o.disabled) || options[0] || {}).value || '';
+    }
+  }
+
+  /** The sentence under the bar for the verb that is selected now. */
+  function describeSelectedVerb(answer) {
+    if (answer === null) return;
+    if (answer.type === null || answer.type === undefined) {
+      const name = fKind.value.trim();
+      setCaps(name ? 'this cluster serves no resource called "' + name + '"' : '', '', 'warn');
+      return;
+    }
+    const chosen = (state.verbs || []).find((c) => c.verb === fVerb.value);
+    const head = answer.permissions.kind === 'unrestricted'
+      ? 'RBAC does not narrow what you may do here'
+      : answer.permissions.kind === 'unknown'
+        ? 'your permissions here could not be read'
+        : answer.permissions.reason;
+    setCaps(answer.type.kind + ' · ' + head, chosen ? chosen.reason : '',
+      chosen && !runnable(chosen) ? 'warn' : '');
+  }
+
+  /**
+   * Partial discovery, and anything else the pass could not establish. These go in the left rail
+   * beside the kubeconfig's own warnings, because they are facts about the cluster rather than
+   * about the command being written.
+   */
+  function renderCapabilityNotes(answer) {
+    if (answer === null) return;
+    for (const n of answer.notes || []) $('treeNotes').append(note('warn', 'discovery', n));
+  }
+
+  /** Re-ask for the kind in the bar, then rebuild the dropdown around it. */
+  let capsTimer = 0;
+  function refreshCapabilities() {
+    clearTimeout(capsTimer);
+    capsTimer = setTimeout(async () => {
+      const kind = fKind.value.trim();
+      const answer = await askCapabilities(kind);
+      if (answer === null) { state.verbs = null; return; }
+      renderKinds(answer.types || []);
+      renderCapabilityNotes(answer);
+      state.verbs = kind ? (answer.capabilities || []) : null;
+      binding = true;
+      setVerbOptions(fVerb.value);
+      binding = false;
+      describeSelectedVerb(answer);
+    }, 200);
   }
 
   /* ------------------------------------------------------------------ variables */
@@ -380,9 +558,14 @@
   }
 
   function selectTarget(id) {
+    const changed = state.targetId !== id;
     state.targetId = id;
     $('env').value = id;
     renderTree();
+    // A different cluster serves different types and answers can-i differently, so nothing the
+    // page learned about the last one carries over. The engine's own cache is keyed by target
+    // too; this clears the page's copy so it asks again.
+    if (changed) { state.caps = {}; state.verbs = null; refreshCapabilities(); }
   }
 
   function renderEnv() {
@@ -490,7 +673,22 @@
     state.sending = false;
     checkUnstored();
 
-    if (r.status === 200) { showReceipt(r.body); loadHistory(); return; }
+    if (r.status === 200) {
+      showReceipt(r.body);
+      loadHistory();
+      /*
+       * A command that ran may have changed what the cluster serves or what this user may do --
+       * a CRD applied, a RoleBinding bound. The ENGINE already drops its own cached answer for
+       * anything the gate did not call a plain read; this drops the page's copy of it, which is
+       * only a debounce cache, so the next look asks again. Dropped unconditionally here rather
+       * than mirroring the gate's decision in this file: there must not be a second opinion
+       * about what counts as a read, and re-asking costs four requests the engine may well
+       * answer from its own cache.
+       */
+      state.caps = {};
+      refreshCapabilities();
+      return;
+    }
     if (r.status === 409) { openConfirm(r.body); return; }
     showFailure(r);
   };
@@ -1044,7 +1242,7 @@
   loadPrefs();
   loadHistory();
   load('kubectl get pods -n kube-system');
-  loadTargets().then(renderNamespaceList);
+  loadTargets().then(() => { renderNamespaceList(); refreshCapabilities(); });
   loadBinaries();
   if (!token) setSync('bad', 'no token in the URL fragment: nothing can be sent');
 })();
