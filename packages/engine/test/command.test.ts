@@ -757,7 +757,7 @@ describe('local file paths in an argv', () => {
 
   it('leaves alone what a working directory cannot change', () => {
     for (const argv of [
-      ['apply', '-f', '/abs/x.yaml'],
+      ['apply', '-f', path.resolve('/abs/x.yaml')],  // absolute, spelled for the host platform
       ['apply', '-f', '-'],
       ['apply', '-f', 'https://example.test/x.yaml'],
       ['get', 'pods', '-o', 'yaml'],
