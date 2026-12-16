@@ -39,12 +39,19 @@ reacting to. Then open the app normally. You can also try **System Settings → 
 where an *Open Anyway* button sometimes appears under a recent refusal, but it does not appear for
 every refusal, and the command above always works.
 
-Both were measured, on macOS 27.3 with Gatekeeper assessments enabled, against a `.dmg` carrying
-the quarantine flag a browser download puts there: `spctl --assess` rejected the app, a Finder
-double-click opened it translocated with no dialog, and clearing the attribute made it run from
-`/Applications` like anything else. **The refusal dialog is the documented behaviour on earlier
-macOS versions and was not reproduced here**, which is why both outcomes are described rather than
-one.
+What was actually measured, on macOS 27.3 with Gatekeeper assessments enabled, against the
+published `kubectlman-0.1.0-mac-arm64.dmg` downloaded from the release page, checksum-verified,
+given the quarantine flag a browser download puts there, mounted and dragged to `/Applications`:
+
+- `spctl --assess --type exec` rejects it. Gatekeeper will not approve this app.
+- A Finder double-click opens it anyway, App Translocated, with no dialog of any kind.
+- `open /Applications/kubectlman.app` from a terminal is refused outright: nothing launches and
+  nothing is said.
+- After `xattr -dr com.apple.quarantine`, both routes open it from `/Applications` itself.
+
+**The "is damaged" dialog is the documented behaviour on earlier macOS versions and was not
+reproduced here**, which is why both outcomes are described rather than one. If your macOS is older
+than this one, expect the dialog; the same command is the same answer.
 
 ### Windows
 
@@ -103,14 +110,16 @@ a feature that was skipped; it is one that signing gates. Watch the releases pag
 
 This matters more than usual for a first release, so it is stated plainly rather than implied.
 
-**macOS: installed and run.** The arm64 `.dmg` was given the quarantine flag a browser download
+**macOS: installed and run, from the published release.** The arm64 `.dmg` was downloaded from the
+release page, checked against `SHA256SUMS.txt`, given the quarantine flag a browser download
 carries, mounted, dragged to `/Applications`, and opened from there. The window opened at 1280x820,
 found the local docker-desktop cluster, resolved `kubectl v1.36.1` at `/Users/…/.docker/bin/kubectl`
-with *PATH from login-shell*, and ran `kubectl get pods -n kube-system` and `kubectl get nodes`:
-exit 0, with the receipt showing the spliced argv, the target, the binary's provenance and the
-Kubernetes API calls the command made. The same copy was then run from a directory with no
-repository anywhere near it, and no process of the app had a single file open under the source
-tree. The *PATH from login-shell* part is worth its own sentence: a GUI launch does not inherit
+with *PATH from login-shell*, and ran `kubectl get pods -n kube-system` at exit 0 in 48 ms, with
+three Kubernetes API calls and a receipt carrying the spliced argv, the target and the binary's
+provenance. `kubectl get nodes` behaved the same way on the identical build made locally. A copy
+run from a directory with no repository anywhere near it served its own page and held no file open
+under the source tree. The *PATH from login-shell* part is worth its own sentence: a GUI launch
+does not inherit
 your shell's PATH, so without that the app would have found no kubectl at all on the machine of
 anyone whose kubectl is not in `/usr/bin`.
 
