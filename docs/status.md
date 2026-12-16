@@ -357,7 +357,7 @@ carried is at least one major version less likely than it was.
 
 ## Tests
 
-`npm test` runs 1085 tests across 21 files covering the engine, the CLI and the desktop app's
+`npm test` runs 1092 tests across 21 files covering the engine, the CLI and the desktop app's
 discovery layer, including live runs against a real kubectl and a real cluster where one is present,
 skipping cleanly where not. They are not a substitute for the platform runs above.
 
