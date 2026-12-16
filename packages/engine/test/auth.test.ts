@@ -70,6 +70,50 @@ describe('dataDir', () => {
     expect(dataDir({ XDG_DATA_HOME: '/x' }, 'linux', '/h')).toBe(path.join('/x', 'kubectlman'));
     expect(dataDir({}, 'linux', '/h')).toBe(path.join('/h', '.local', 'share', 'kubectlman'));
   });
+  it('KUBECTLMAN_DATA overrides the platform default on every platform', () => {
+    expect(dataDir({ KUBECTLMAN_DATA: '/scratch/km' }, 'darwin', '/Users/u')).toBe('/scratch/km');
+    expect(dataDir({ KUBECTLMAN_DATA: '/scratch/km' }, 'linux', '/h')).toBe('/scratch/km');
+    expect(dataDir({ KUBECTLMAN_DATA: 'C:\\scratch' }, 'win32', '/h')).toBe('C:\\scratch');
+  });
+
+  it('KUBECTLMAN_DATA wins over XDG_DATA_HOME and LOCALAPPDATA', () => {
+    expect(dataDir({ KUBECTLMAN_DATA: '/scratch', XDG_DATA_HOME: '/x' }, 'linux', '/h')).toBe(
+      '/scratch',
+    );
+    expect(dataDir({ KUBECTLMAN_DATA: 'C:\\s', LOCALAPPDATA: 'C:\\L' }, 'win32', '/h')).toBe(
+      'C:\\s',
+    );
+  });
+
+  it('an empty or whitespace KUBECTLMAN_DATA is ignored, not obeyed', () => {
+    expect(dataDir({ KUBECTLMAN_DATA: '' }, 'linux', '/h')).toBe(
+      path.join('/h', '.local', 'share', 'kubectlman'),
+    );
+    expect(dataDir({ KUBECTLMAN_DATA: '   ' }, 'linux', '/h')).toBe(
+      path.join('/h', '.local', 'share', 'kubectlman'),
+    );
+  });
+
+  // Falling back to the real directory would be the dangerous outcome: the caller asked for
+  // isolation, and silently writing the launch token and grants into the directory they were
+  // trying to stay out of is how a scratch instance clobbers a real one.
+  it('a relative KUBECTLMAN_DATA throws rather than falling back to the real directory', () => {
+    expect(() => dataDir({ KUBECTLMAN_DATA: 'scratch' }, 'linux', '/h')).toThrow(
+      /KUBECTLMAN_DATA/,
+    );
+    expect(() => dataDir({ KUBECTLMAN_DATA: './scratch' }, 'darwin', '/h')).toThrow();
+  });
+
+  // The bug class that shipped three times here: Windows reads a drive-less rooted path against
+  // the process's own current drive, so it names a different directory depending on where the
+  // process happens to be standing.
+  it('a drive-less rooted path is refused on Windows and accepted on POSIX', () => {
+    expect(() => dataDir({ KUBECTLMAN_DATA: '\\scratch' }, 'win32', '/h')).toThrow(
+      /KUBECTLMAN_DATA/,
+    );
+    expect(dataDir({ KUBECTLMAN_DATA: '/scratch' }, 'linux', '/h')).toBe('/scratch');
+  });
+
   it('defaultTokenPath puts the token inside dataDir', () => {
     expect(defaultTokenPath({}, 'linux', '/h')).toBe(
       path.join('/h', '.local', 'share', 'kubectlman', 'token'),

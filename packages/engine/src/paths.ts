@@ -60,12 +60,34 @@ export function namesOneFile(
  * Per-user application data directory. On Windows, chmod cannot enforce
  * 0600, so the real protection for the token is its location: %LOCALAPPDATA%
  * is ACL'd to the owning user by default.
+ *
+ * `KUBECTLMAN_DATA` moves the whole directory, on every platform. The platform defaults below are
+ * each that platform's own convention, so honouring `XDG_DATA_HOME` on macOS would be wrong; what
+ * was missing was any knob at all there. Without one, a second engine overwrites the first's
+ * `port` and `token`, and since those two files are how the CLI and the desktop app FIND a running
+ * engine, the first instance keeps running and holding its port while nothing can reach it.
+ *
+ * A relative value throws rather than falling back. The caller asked for a different directory, and
+ * quietly writing the launch token and the credential-plugin grants into the one they were trying
+ * to stay out of is the outcome the override exists to prevent.
  */
 export function dataDir(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   home: string = os.homedir(),
 ): string {
+  const override = env.KUBECTLMAN_DATA?.trim();
+  if (override) {
+    if (!namesOneFile(override, platform)) {
+      throw new Error(
+        `KUBECTLMAN_DATA must be an absolute path naming one directory, not ${JSON.stringify(override)}. ` +
+          (platform === 'win32'
+            ? 'On Windows that means a drive letter or a UNC share: a rooted path with no drive is read against the current drive.'
+            : 'It must start with a separator.'),
+      );
+    }
+    return override;
+  }
   switch (platform) {
     case 'darwin':
       return path.join(home, 'Library', 'Application Support', 'kubectlman');

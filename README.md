@@ -191,6 +191,11 @@ and does not protect.
 | Linux | `$XDG_DATA_HOME/kubectlman`, else `~/.local/share/kubectlman` |
 | Windows | `%LOCALAPPDATA%\kubectlman` |
 
+Set `KUBECTLMAN_DATA` to an absolute path to move all of it, which is how you run a scratch
+instance beside your real one. Without it, a second engine overwrites the first's `port` and
+`token`, and since those are how the CLI and the desktop app find a running engine, the first one
+keeps running while nothing can reach it. A relative value is refused rather than ignored.
+
 `runs/` holds the newest 500 receipts at mode `0700`, with credential-shaped values removed and
 Secret output withheld. It is still your cluster's data. It carries its own `.gitignore` so it
 cannot be committed by accident.
