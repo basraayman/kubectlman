@@ -57,6 +57,13 @@
 
       <div class="sync" id="sync"><span class="arrows">⇅</span><span id="syncText"></span></div>
 
+      <!-- What the cluster says you can do here. Filled from POST /v1/targets/:id/capabilities;
+           every word in it is server-derived and reaches the DOM as text. -->
+      <div class="caps" id="caps" hidden>
+        <span class="capwhat" id="capWhat"></span>
+        <span class="capwhy" id="capWhy"></span>
+      </div>
+
       <div class="row literal">
         <input id="literal" class="cmd mono" spellcheck="false" autocomplete="off" autocapitalize="off">
         <select id="env" class="env" title="Environment: the target a run resolves against"></select>
@@ -182,13 +189,11 @@
   </section>
 </dialog>
 
-<datalist id="kinds">
-  <option value="pods"></option><option value="deployments"></option><option value="services"></option>
-  <option value="nodes"></option><option value="namespaces"></option><option value="configmaps"></option>
-  <option value="secrets"></option><option value="events"></option><option value="ingresses"></option>
-  <option value="statefulsets"></option><option value="daemonsets"></option><option value="jobs"></option>
-  <option value="pvc"></option><option value="serviceaccounts"></option>
-</datalist>
+<!-- Empty on purpose. Capability discovery fills it with the types THIS cluster serves, so a
+     custom resource appears here without anyone having written it down. Before the first answer
+     comes back there is nothing to suggest, which is the honest state rather than a guess at
+     fourteen common types that may or may not exist on the cluster in front of you. -->
+<datalist id="kinds"></datalist>
 <datalist id="namespaces"></datalist>
 
 <script>

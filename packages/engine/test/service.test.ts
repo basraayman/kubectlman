@@ -918,6 +918,71 @@ describe('the preferences window, against the real page source', () => {
     }
   });
 
+  /* ------------------------------------------------- what the cluster offers */
+
+  it('wires every control the capability code reaches for', async () => {
+    const html = await read('index.html');
+    const js = await read('app.js');
+    for (const id of ['caps', 'capWhat', 'capWhy', 'kinds']) {
+      expect(js).toContain(`$('${id}')`);
+      expect(html).toContain(`id="${id}"`);
+    }
+  });
+
+  /**
+   * The resource suggestions come from the cluster, not from this repository. A hardcoded list
+   * was right for the clusters whoever wrote it had and silently wrong everywhere else, and it
+   * could never name a custom resource.
+   */
+  it('ships an empty kinds datalist and fills it from discovery', async () => {
+    const html = await read('index.html');
+    expect(html).toMatch(/<datalist id="kinds"><\/datalist>/);
+    expect(await read('app.js')).toContain('function renderKinds');
+  });
+
+  /**
+   * The design's anti-goals, as assertions on the bytes that ship.
+   *
+   * The page must not carry its own idea of which verbs are destructive: the marker beside a verb
+   * comes off the capability, which carries the GATE'S verdict. A list of verbs in this file
+   * would be a second authority, and the quiet one would be the wrong one.
+   */
+  it('takes the destructive marker from the capability, not from a list in the page', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("c.effect === 'confirm'");
+    expect(js).toContain("c.permission === 'denied'");
+    // No verb-to-danger table anywhere in the page.
+    expect(js).not.toMatch(/DESTRUCTIVE|DANGEROUS|\bWRITE_VERBS\b/);
+    // The only verb list left is the fallback for when no cluster answered, and it is small.
+    const lists = [...js.matchAll(/const\s+[A-Z_]*VERBS[A-Z_]*\s*=\s*\[([^\]]*)\]/g)];
+    expect(lists).toHaveLength(1);
+    expect(lists[0]![1]!.split(',')).toHaveLength(3);
+  });
+
+  it('never offers a verb RBAC refuses, and never hides it either', async () => {
+    const js = await read('app.js');
+    expect(js).toContain('o.disabled = !runnable(c)');
+    expect(js).toContain("const runnable = (c) => c.effect !== 'reject' && c.permission !== 'denied'");
+  });
+
+  /** An admin's wildcard must not become a wall of rows. */
+  it('renders an unrestricted answer as one sentence rather than as a list', async () => {
+    expect(await read('app.js')).toContain("answer.permissions.kind === 'unrestricted'");
+  });
+
+  /**
+   * A failure is a moment, not an answer. 503 "no kubectl" stops being true the second one is
+   * installed, and the install button is in the same window; a cached null would leave the bar
+   * empty until the page was reloaded. Only a 200 goes in the page's cache.
+   */
+  it('caches a capability answer but never a capability failure', async () => {
+    const js = await read('app.js');
+    const fn = js.slice(js.indexOf('async function askCapabilities'));
+    const body = fn.slice(0, fn.indexOf('\n  }\n'));
+    expect(body).toContain('state.caps[key] = r.body;');
+    expect(body.match(/state\.caps\[key\] =/g)).toHaveLength(1);
+  });
+
   /**
    * The honesty requirement, as a test on the shipped bytes: the window renders the engine's own
    * verification sentence and never asserts one of its own.

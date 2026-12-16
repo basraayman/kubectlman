@@ -1,6 +1,11 @@
 # Capability discovery: working backward from the cluster
 
-**Status:** design, not built. Written 16 December 2026 alongside the Electron app work.
+**Status:** BUILT, 16 December 2026. The goals, non-goals and anti-goals below are what it was
+built to, and they held. Three claims in it did not survive contact with the cluster and are
+corrected in place, marked **Correction**; what was decided about the five open questions is in
+[the decisions document](2026-12-16-capability-discovery-decisions.md) beside this one.
+
+**Status when written:** design, not built. Written 16 December 2026 alongside the Electron app work.
 **Relationship to the main design:** an addition to
 `2026-12-15-kubectlman-design.md`. It is not milestone 6. Milestone 6 answers
 "what may this field contain"; this answers "what can I do here at all".
@@ -74,6 +79,24 @@ This is the literal form of "because there are pods, you can do XYZ":
 `kubectl scale` works on a Deployment and not on a ConfigMap. The mapping from
 subresource to kubectl verb is small and hand-written; the set of subresources
 available on this cluster is not.
+
+> **Correction.** "From the same discovery document" is true of the raw aggregated document and
+> false of any command this app may run. `kubectl api-resources` filters subresources out
+> entirely — measured, 0 of 67 names carry a slash, in `-o wide` and `-o json` alike, and v1.36.1
+> has no flag to include them. The listing above is the shape of `/api/v1`, which `get --raw`
+> reaches only behind a gate confirmation. Subresources come instead from
+> `/openapi/v3/<group-version>`, which is inside the one `--raw` prefix the gate already allows: a
+> type's subresources are the segments after `/{name}/` in its path list, verified against the
+> aggregated document across every group-version on the cluster with zero mismatches. It costs one
+> request per group-version (1.59 MB, ~130 ms for the core group), so it is fetched on demand for
+> the type the user selected rather than for the cluster.
+>
+> **Correction.** "The mapping from subresource to kubectl verb is small and hand-written" is
+> true, and understates the risk: every row of that table is a claim that can be wrong in the
+> false-positive direction. Two rows were wrong — `events` needs `list` on *events*, not on the
+> selected type, and `kubectl rollout` dispatches on a closed set of kinds nothing in discovery
+> declares. Both were caught by running against a real scoped ServiceAccount, not by a test. The
+> table now holds only verbs whose requirement is a property of the type selected.
 
 **3. What RBAC permits the current user.** `auth can-i --list`. This is the
 dimension that has no equivalent in an HTTP API client, and it is where most of
@@ -156,6 +179,13 @@ before the caching design is settled, not after.
   continues. Whether a partial capability list is shown, and how it is marked, is
   a product decision with a real failure mode: a silently incomplete list is the
   anti-goal above.
+
+  > **Correction.** kubectl prints no warning. Measured with an APIService whose backing Service
+  > does not exist: `kubectl api-resources` omitted the group, exited 0 and wrote nothing to
+  > stderr. Under aggregated discovery the group's version comes back marked `freshness: Stale`
+  > with no resources and kubectl drops it silently. The only signal available is the difference
+  > between what `api-resources` returned (20 named groups) and what `get --raw /apis` advertises
+  > (21) — which is why that third read is in the pass at all.
 - **Namespace scope.** `can-i --list` is per-namespace. Whether capabilities are
   computed for the current namespace, all permitted namespaces, or on demand
   affects both cost and presentation.

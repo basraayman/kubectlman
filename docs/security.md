@@ -208,6 +208,51 @@ prints the child's own bytes instead, which is your screen and your credentials.
 Run history lives in the OS data directory, never in a collection directory, at mode `0700` with
 its own `.gitignore`.
 
+## Capability discovery
+
+What the app shows you about a cluster — the types it serves, the verbs on them, what RBAC permits
+you — is **output from a server, and is treated as untrusted**. Every read goes through the ordinary
+run pipeline: the gate classifies it, the capture proxy records it, and its receipt is stored with
+the redacted stdout like any other command's. It is parsed field by field rather than trusted, and
+it reaches the page through `textContent` and an option's text, never as markup, a URL or an
+attribute a browser would fetch.
+
+**What is parsed is the verbatim stream, not the retained one, and that is deliberate.**
+`redactText` skips its document reducers only for a documentation verb, and the gate counts
+exactly one of those (`explain`). Everything discovery runs is therefore reduced — and a reduced
+discovery document is not a safer version of the answer, it is a different and quietly wrong one.
+Measured on this cluster: reducing `api-resources -o json` turned 67 resource types into 65, and
+reducing `auth can-i --list` cut 2,007 bytes to 524. Both still parse. A capability ruled out by a
+row that redaction removed is a false negative with nothing to show for it. Tests in
+`capabilities.test.ts` pin that damage, so the reason survives as something that fails rather than
+as a comment.
+
+Nothing unredacted is persisted by any of this. The verbatim bytes exist in memory for as long as
+the parse takes; the receipt written to disk holds the redacted copy; what leaves the route is
+structured fields each validated on its own; and free text in a note comes from the redacted
+stderr instead. The capability answer itself is never written to disk.
+
+Three boundaries it does not cross:
+
+- **It never decides what may run.** The destructive-or-read marker beside a verb is `classify()`'s
+  own verdict, asked of the gate rather than copied into a table. It is advisory: the gate
+  classifies the real argv again when the command is sent, and a command that needs confirmation
+  still gets it however the capability was labelled.
+- **It cannot answer for anyone but you.** `--as` and `--as-group` are denied flags and the capture
+  proxy strips `Impersonate-*`, so a capability list is always the real user of the selected target.
+- **It widens nothing.** The only place it touches the run path is cache invalidation, which
+  deletes a cached answer and can never add one.
+
+A permission list that could not be read is reported as **unknown**, never as permitted, and a
+subresource whose schema was not read is reported as **unconfirmed**, never as served. An
+incomplete catalogue is named rather than quietly served short: where the server advertises an API
+group that returned no resources, the group is listed in the answer's notes.
+
+Group and version strings out of a server's discovery document become segments of a `--raw` URL,
+so they are checked against the DNS shapes the API itself uses before they are put in one. The
+gate allows the whole `/openapi/v3/` subtree, so that check is what stops a group carrying a path
+segment somewhere else.
+
 ## Reporting
 
 See [SECURITY.md](../SECURITY.md). Please do not open a public issue for a vulnerability.

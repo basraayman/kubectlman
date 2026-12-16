@@ -8,8 +8,9 @@ import type { FastifyInstance } from 'fastify';
 import { issueToken } from '../src/auth.js';
 import type { Binary, ResolvedPath } from '../src/binaries.js';
 import { freeze } from '../src/command.js';
-import { redactArgv } from '../src/trace.js';
+import { redactArgv, redactText } from '../src/trace.js';
 import { approvalToken } from '../src/gate.js';
+import { parseCatalogue } from '../src/capabilities.js';
 import type { Target } from '../src/kubeconfig.js';
 import { sha256Hex } from '../src/verify.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
@@ -59,6 +60,14 @@ type Plan = {
   calls?: string[];
   stdout?: string;
   stderr?: string;
+  /**
+   * Different answers for different argvs, for a caller that runs several commands: each entry is
+   * a substring of the argv joined with spaces and the output to print when it matches, checked
+   * in order. Capability discovery needs this — one pass asks four questions and a stand-in that
+   * gave the same answer to all four would be testing nothing about which answer went where.
+   * `stdout` above remains the answer when nothing matches.
+   */
+  answers?: [match: string, stdout: string, exit?: number][];
   /** Bytes of 'a' to write to stdout, for the size cap. */
   fillBytes?: number;
   exit?: number;
@@ -98,6 +107,12 @@ const get = (p) => new Promise((resolve) => {
 (async () => {
   if (plan.sleepMs) await new Promise((r) => setTimeout(r, plan.sleepMs));
   for (const p of plan.calls || []) await get(p);
+  const hit = (plan.answers || []).find(([match]) => argv.join(' ').includes(match));
+  if (hit) {
+    process.stdout.write(hit[1]);
+    process.exitCode = hit[2] || 0;
+    return;
+  }
   if (plan.stdout) process.stdout.write(plan.stdout);
   if (plan.fillBytes) process.stdout.write('a'.repeat(plan.fillBytes));
   if (plan.stderr) process.stderr.write(plan.stderr);
@@ -963,6 +978,335 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       await skew();
       const before = (await fs.readdir(dir)).sort();
       expect((await skew()).json().verdict.supported).toBe(false);
+      expect((await fs.readdir(dir)).sort()).toEqual(before);
+    });
+  });
+
+  /* ------------------------------------------------- capability discovery */
+
+  describe('POST /v1/targets/:id/capabilities', () => {
+    const caps = (payload?: unknown, id: string = target.id) => app.inject({
+      method: 'POST',
+      url: `/v1/targets/${id}/capabilities`,
+      headers: { host: host(), authorization: `Bearer ${token}` },
+      ...(payload !== undefined && { payload: payload as object }),
+    });
+
+    const CATALOGUE = JSON.stringify({
+      kind: 'APIResourceList',
+      resources: [
+        {
+          name: 'pods', singularName: 'pod', namespaced: true, version: 'v1', kind: 'Pod',
+          verbs: ['create', 'delete', 'get', 'list', 'patch', 'update', 'watch'], shortNames: ['po'],
+        },
+        {
+          name: 'deployments', singularName: 'deployment', namespaced: true, group: 'apps',
+          version: 'v1', kind: 'Deployment', verbs: ['get', 'list', 'patch', 'update'],
+        },
+      ],
+    });
+    const APIS = JSON.stringify({ kind: 'APIGroupList', groups: [{ name: 'apps' }] });
+    const CAN_I = 'Resources   Non-Resource URLs   Resource Names   Verbs\n'
+      + 'pods        []                  []               [get list]\n'
+      + 'pods/log    []                  []               [get]\n';
+    const OPENAPI_CORE = JSON.stringify({
+      paths: {
+        '/api/v1/namespaces/{namespace}/pods': {},
+        '/api/v1/namespaces/{namespace}/pods/{name}': {},
+        '/api/v1/namespaces/{namespace}/pods/{name}/log': {},
+        '/api/v1/namespaces/{namespace}/pods/{name}/exec': {},
+      },
+    });
+
+    /** The four answers one discovery pass asks for, each matched on its own argv. */
+    const ANSWERS: [string, string, number?][] = [
+      ['api-resources', CATALOGUE],
+      ['--raw /openapi/v3/api/v1', OPENAPI_CORE],
+      ['--raw /apis', APIS],
+      ['can-i', CAN_I],
+    ];
+
+    /** Reassignable, so a test can change which kubectl this target resolves to mid-flight. */
+    let capsBinary!: Binary;
+    const serveCaps = async (answers = ANSWERS): Promise<void> => {
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: capsBinary, reason: 'r' }) });
+      capsBinary = await fakeKubectl({ answers, stdout: '' });
+    };
+
+    it('asks the cluster the three questions, through the ordinary pipeline', async () => {
+      await serveCaps();
+      const r = await caps();
+      expect(r.statusCode).toBe(200);
+      const b = r.json();
+      expect(b.types.map((t: { name: string }) => t.name)).toEqual(['pods', 'deployments']);
+      expect(b.permissions.kind).toBe('rules');
+      expect(b.cached).toBe(false);
+      // Each question went out as its own kubectl run, with the app's flags spliced in.
+      const verbs = (await ranWith()).map((e) => e.argv.filter((a) => !a.startsWith('--kuberc=') && !a.startsWith('--request-timeout=')));
+      expect(verbs).toContainEqual(['api-resources', '-o', 'json']);
+      expect(verbs).toContainEqual(['get', '--raw', '/apis']);
+      expect(verbs).toContainEqual(['auth', 'can-i', '--list', '-n', 'default']);
+    });
+
+    /**
+     * The three reads share ONE proxy session. `kubectl proxy` is the stand-in's `proxy` branch,
+     * so counting how many were started counts sessions. Three sessions would cost three startups
+     * and, on a context with a credential plugin, three helper invocations.
+     */
+    it('runs the whole pass on one proxy session', async () => {
+      await serveCaps();
+      await caps();
+      const children = await fs.readFile(argvLogPath(), 'utf8');
+      // The proxy child does not log, so this counts the WORK commands; the assertion that there
+      // was one session is that the proxy's port is the same in every generated kubeconfig.
+      const servers = new Set((await ranWith()).map((e) => /server:\s*(\S+)/.exec(e.kubeconfig)?.[1]));
+      expect(children.length).toBeGreaterThan(0);
+      expect(servers.size).toBe(1);
+    });
+
+    /**
+     * The read that is parsed must be kubectl's OWN bytes, not the retained copy.
+     *
+     * The retained copy has been through the document reducers, and those WITHHOLD an object by
+     * its kind -- which on a real catalogue means the `secrets` and `tokenreviews` entries are
+     * dropped from the list of types the cluster serves. Measured on docker-desktop: 67 types in,
+     * 65 out, no error either time.
+     *
+     * So the failure this pins is not a crash. It is `kubectl get secrets` reported as a type
+     * this cluster does not serve, on the one resource where "may I read this?" is the question
+     * people most want answered, with nothing on screen to say an answer went missing.
+     */
+    it('parses what kubectl wrote, not the copy the redactor reduced', async () => {
+      const withSecrets = JSON.stringify({
+        kind: 'APIResourceList',
+        resources: [
+          {
+            name: 'secrets', singularName: 'secret', namespaced: true, version: 'v1',
+            kind: 'Secret', verbs: ['get', 'list', 'delete'],
+          },
+          {
+            name: 'pods', singularName: 'pod', namespaced: true, version: 'v1', kind: 'Pod',
+            verbs: ['get', 'list'],
+          },
+        ],
+      });
+      // The premise, asserted rather than assumed: the reducers really do drop it.
+      const reduced = redactText(withSecrets, { literals: [], secretContext: false });
+      expect(reduced.text).not.toBe(withSecrets);
+      expect(parseCatalogue(reduced.text)!.types.map((t) => t.name)).not.toContain('secrets');
+
+      await serveCaps([['api-resources', withSecrets], ['--raw /apis', APIS], ['can-i', CAN_I],
+        ['--raw /openapi/v3/api/v1', OPENAPI_CORE]]);
+      const b = (await caps({ type: 'secrets' })).json();
+      expect(b.types.map((t: { name: string }) => t.name)).toContain('secrets');
+      expect(b.type).toMatchObject({ name: 'secrets', kind: 'Secret' });
+    });
+
+    it('joins the three into capabilities for a type it was asked about', async () => {
+      await serveCaps();
+      const b = (await caps({ type: 'pods' })).json();
+      expect(b.type.kind).toBe('Pod');
+      expect(b.subresources).toEqual(['exec', 'log']);
+      const byVerb = new Map(b.capabilities.map((c: { verb: string }) => [c.verb, c]));
+      expect(byVerb.get('get')).toMatchObject({ permission: 'permitted', existence: 'served', effect: 'allow' });
+      expect(byVerb.get('logs')).toMatchObject({ permission: 'permitted', existence: 'served' });
+      // The server serves pods/exec and RBAC does not grant it: served, and refused.
+      expect(byVerb.get('exec')).toMatchObject({ permission: 'denied', existence: 'served' });
+      // Not served at all, so not offered in any form.
+      expect(byVerb.has('scale')).toBe(false);
+      expect(byVerb.get('delete')).toMatchObject({ permission: 'denied', effect: 'confirm' });
+    });
+
+    it('answers with the type as null for a type this cluster does not serve', async () => {
+      await serveCaps();
+      const b = (await caps({ type: 'virtualmachines' })).json();
+      expect(b.type).toBeNull();
+      expect(b.capabilities).toEqual([]);
+    });
+
+    /** A short name is a spelling kubectl accepts, so it is a spelling this accepts. */
+    it('finds a type by its short name', async () => {
+      await serveCaps();
+      expect((await caps({ type: 'po' })).json().type.kind).toBe('Pod');
+    });
+
+    /* ----------------------------------------- partial discovery */
+
+    /**
+     * The measured case: an unreachable APIService makes `api-resources` omit a group silently,
+     * exit 0 and print nothing. Comparing it against `/apis` is the only signal there is, and a
+     * silently incomplete list is the anti-goal.
+     */
+    it('names a group the server advertises that produced no resources', async () => {
+      await serveCaps([
+        ['api-resources', CATALOGUE],
+        ['--raw /apis', JSON.stringify({ groups: [{ name: 'apps' }, { name: 'down.example.com' }] })],
+        ['can-i', CAN_I],
+      ]);
+      const b = (await caps()).json();
+      expect(b.missingGroups).toEqual(['down.example.com']);
+      expect(b.notes.join(' ')).toContain('down.example.com');
+      expect(b.notes.join(' ')).toMatch(/unavailable/);
+    });
+
+    /* ----------------------------------------- degrading, not failing */
+
+    it('still answers when one of the three reads fails, and says which', async () => {
+      await serveCaps([
+        ['api-resources', CATALOGUE],
+        ['--raw /apis', APIS],
+        ['can-i', 'error: the server rejected the request\n', 1],
+      ]);
+      const b = (await caps()).json();
+      expect(b.types).toHaveLength(2);
+      expect(b.permissions.kind).toBe('unknown');
+      expect(b.notes.join(' ')).toContain('can-i');
+    });
+
+    /** An unreadable permission list is never a yes. */
+    it('reports every capability as unknown, not permitted, when RBAC could not be read', async () => {
+      await serveCaps([
+        ['api-resources', CATALOGUE],
+        ['--raw /openapi/v3/api/v1', OPENAPI_CORE],
+        ['--raw /apis', APIS],
+        ['can-i', 'Unauthorized\n', 1],
+      ]);
+      const b = (await caps({ type: 'pods' })).json();
+      for (const c of b.capabilities) expect(c.permission).toBe('unknown');
+    });
+
+    it('says so when the catalogue itself could not be read, rather than answering with nothing', async () => {
+      await serveCaps([
+        ['api-resources', 'error: unable to retrieve the list of server APIs\n', 1],
+        ['--raw /apis', APIS],
+        ['can-i', CAN_I],
+      ]);
+      const b = (await caps()).json();
+      expect(b.types).toEqual([]);
+      expect(b.notes.join(' ')).toContain('api-resources');
+    });
+
+    it('reports a subresource as unconfirmed when the schema could not be read', async () => {
+      await serveCaps([
+        ['api-resources', CATALOGUE],
+        ['--raw /openapi/v3', 'error: not found\n', 1],
+        ['--raw /apis', APIS],
+        ['can-i', CAN_I],
+      ]);
+      const b = (await caps({ type: 'pods' })).json();
+      expect(b.subresources).toBeNull();
+      const logs = b.capabilities.find((c: { verb: string }) => c.verb === 'logs');
+      expect(logs).toMatchObject({ existence: 'unconfirmed', permission: 'permitted' });
+      expect(b.notes.join(' ')).toContain('/openapi/v3/api/v1');
+    });
+
+    /* ----------------------------------------- the cache */
+
+    it('reuses the answer, and asks again when told to refresh', async () => {
+      await serveCaps();
+      expect((await caps()).json().cached).toBe(false);
+      const after = (await ranWith()).length;
+      expect((await caps()).json().cached).toBe(true);
+      expect((await ranWith()).length).toBe(after); // nothing ran
+      expect((await caps({ refresh: true })).json().cached).toBe(false);
+      expect((await ranWith()).length).toBeGreaterThan(after);
+    });
+
+    /**
+     * A per-target kubectl can be changed in the preferences window while the app is open, and a
+     * different kubectl can report a different catalogue — the aggregated discovery a v1.30 client
+     * negotiates is not the one a v1.36 client does. A cached answer is this target's answer only
+     * while the same binary would produce it.
+     */
+    it('asks again when the target resolves to a different kubectl', async () => {
+      await serveCaps();
+      await caps();
+      expect((await caps()).json().cached).toBe(true);
+      const second = path.join(dir, 'kubectl-two');
+      await fs.copyFile(capsBinary.path, second);
+      await fs.chmod(second, 0o755);
+      capsBinary = { ...capsBinary, path: second };
+      const r = await caps();
+      expect(r.statusCode).toBe(200);
+      expect(r.json().cached).toBe(false);
+      expect(r.json().binary).toBe(second);
+    });
+
+    it('caches per namespace, because can-i --list is per namespace', async () => {
+      await serveCaps();
+      await caps();
+      expect((await caps({ namespace: 'kube-system' })).json().cached).toBe(false);
+      expect((await caps({ namespace: 'kube-system' })).json().cached).toBe(true);
+      const asked = (await ranWith()).filter((e) => e.argv.includes('can-i')).map((e) => e.argv.at(-1));
+      expect(asked).toEqual(['default', 'kube-system']);
+    });
+
+    /**
+     * A command the gate did not call a plain read may have installed a CRD or bound a RoleBinding.
+     * The TTL cannot see that; this can, because every such command goes through this service.
+     */
+    it('drops the cached answer after a command the gate did not call a read', async () => {
+      await serveCaps();
+      await caps();
+      expect((await caps()).json().cached).toBe(true);
+      // A read changes nothing.
+      expect((await post({ text: 'kubectl get pods' })).statusCode).toBe(200);
+      expect((await caps()).json().cached).toBe(true);
+      // A write does. It is refused without an approval, and the refusal is enough: what matters
+      // is that a command needing confirmation, once it HAS run, drops the answer -- so run one.
+      const argv = (await post({ text: 'kubectl delete pod web-1' })).json().argv;
+      const r = await post({
+        text: 'kubectl delete pod web-1',
+        approval: approvalToken(argv, token),
+      });
+      expect(r.statusCode).toBe(200);
+      expect((await caps()).json().cached).toBe(false);
+    });
+
+    /* ----------------------------------------- refusals */
+
+    it('refuses a namespace that is not a namespace, before running anything', async () => {
+      await serveCaps();
+      for (const bad of ['Default', '-x', 'a/b', '', 'x'.repeat(70), '--token=abc']) {
+        const r = await caps({ namespace: bad });
+        expect(r.statusCode).toBe(400);
+        expect(r.json().error).toBe('bad-namespace');
+      }
+      expect(await ranWith()).toEqual([]);
+    });
+
+    it('answers 404 for a target the kubeconfig does not offer', async () => {
+      await serveCaps();
+      expect((await caps({}, 'nope')).statusCode).toBe(404);
+    });
+
+    it('answers 503 naming the unmet pin when there is no kubectl to ask with', async () => {
+      await serve({
+        binaryFor: () => ({
+          choice: { kind: 'version', version: 'v1.34.13' },
+          unmet: 'version-not-installed',
+          reason: 'this target is pinned to kubectl v1.34.13, which is not installed',
+        }),
+      });
+      const r = await caps();
+      expect(r.statusCode).toBe(503);
+      expect(r.json()).toMatchObject({ error: 'no-kubectl', unmet: 'version-not-installed' });
+    });
+
+    it('answers 401 without the bearer, like every other route', async () => {
+      await serveCaps();
+      const r = await app.inject({
+        method: 'POST', url: `/v1/targets/${target.id}/capabilities`, headers: { host: host() },
+      });
+      expect(r.statusCode).toBe(401);
+    });
+
+    /** Discovery is four reads. It must not write, install or change a thing. */
+    it('writes nothing and installs nothing', async () => {
+      await serveCaps();
+      await caps({ type: 'pods' }); // warm-up, so the files a run creates already exist
+      const before = (await fs.readdir(dir)).sort();
+      await caps({ type: 'pods', refresh: true });
       expect((await fs.readdir(dir)).sort()).toEqual(before);
     });
   });
