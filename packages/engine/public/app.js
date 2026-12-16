@@ -41,6 +41,17 @@
 
   /* ------------------------------------------------------------------ tiny DOM helpers */
 
+  /*
+    Why a request failed, in the service's own words where it has any.
+
+    A 413 has none: the body limit is the HTTP server's and it answers before any route of ours
+    runs, so nothing on the other end has looked at the manifest to say what is wrong with it.
+    That is the one status this page has to explain for itself.
+  */
+  const whyFailed = (r) => (r.body && r.body.reason)
+    || (r.status === 413 ? 'this manifest is larger than the service will accept in one request' : '')
+    || 'the service answered ' + r.status;
+
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -1359,8 +1370,7 @@
     const r = await api('POST', '/v1/manifest', manifestBody(model.getValue()));
     if (mine !== checkSeq) return;
     if (r.status !== 200) {
-      const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
-      banner($('schemaNote'), 'err', 'this manifest could not be checked', why);
+      banner($('schemaNote'), 'err', 'this manifest could not be checked', whyFailed(r));
       window.monaco.editor.setModelMarkers(model, 'kubectlman', []);
       return;
     }
@@ -1459,8 +1469,7 @@
       ...(state.targetId !== null ? { targetId: state.targetId } : {}),
     });
     if (r.status !== 200) {
-      const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
-      banner($('enhanceNote'), 'err', 'this manifest could not be enhanced', why);
+      banner($('enhanceNote'), 'err', 'this manifest could not be enhanced', whyFailed(r));
       return null;
     }
     return r.body;

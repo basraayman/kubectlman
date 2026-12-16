@@ -1119,6 +1119,20 @@ describe('the preferences window, against the real page source', () => {
     expect(js).not.toMatch(/\bDEFAULT_TRANSFORMS\b|'strip',\s*'empty'/);
   });
 
+  /**
+   * The body limit is Fastify's, not a route's: a manifest over 1 MiB is answered 413 with an
+   * empty body before anything here has looked at it. `MAX_MANIFEST_BYTES` is 256 KiB so the
+   * normal refusal carries a reason, and a 413 is the one status the page has to explain itself.
+   */
+  it('explains the 413 the HTTP server answers, which carries no reason of its own', async () => {
+    const js = await read('app.js');
+    expect(js).toContain('r.status === 413');
+    expect(js).toContain('function checkManifest');
+    // One explanation, used by every caller, rather than a status check per request site.
+    expect([...js.matchAll(/r\.status === 413/g)]).toHaveLength(1);
+    expect([...js.matchAll(/whyFailed\(r\)/g)].length).toBeGreaterThan(1);
+  });
+
   it('never offers a verb RBAC refuses, and never hides it either', async () => {
     const js = await read('app.js');
     expect(js).toContain('o.disabled = !runnable(c)');
