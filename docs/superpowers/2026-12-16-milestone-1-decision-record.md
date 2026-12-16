@@ -128,12 +128,20 @@ exactly those words. `/v1/runs/:id` keeps env and PATH, which are display-only a
 - **`installRelease` and `listReleases` are unreachable from `src`.** There is no route, CLI command
   or UI affordance for downloading a kubectl. The install record is exercised only by tests. The
   README no longer claims otherwise.
-- **Exec credential plugins are deny-all** (`managedKuberc(dir, [])`), so EKS and GKE fail at the
-  proxy. Grants are krew-only. This is a milestone 2 design question, not a bug.
+- ~~**Exec credential plugins are deny-all** (`managedKuberc(dir, [])`), so EKS and GKE fail at the
+  proxy. Grants are krew-only. This is a milestone 2 design question, not a bug.~~ **DONE.** Built
+  as plugin grants that fail closed: `credential-plugins.json` at `0600`, `kubectlman plugins` to
+  see and change it, and a kuberc written per run naming only the plugin that target needs. The
+  krew `Grants` type is untouched and still krew-only; credential plugins are a separate store, a
+  separate route and a separate word, because conflating the two is how a krew grant would have
+  become a credential grant. *Still open:* no real EKS/GKE/AKS cluster has ever been used — see
+  `docs/status.md`.
 - **The milestone's own open question is structurally unanswerable from this branch.** Each run
   starts a fresh `kubectl proxy` and stops it in `finally`, so every run pays one credential-helper
   round and ~300 ms of startup; combined with deny-all, whether the proxy retires the ~94-invocation
-  cost cannot be answered in either direction.
+  cost cannot be answered in either direction. *Update:* deny-all is no longer the obstacle — a
+  granted plugin runs — but the measurement still needs a real cloud cluster, and the per-run proxy
+  lifetime above is unchanged. Still open, for a different reason than when this was written.
 - **The confirmation dialog meets none of the design's dialog requirements** — effect rather than
   verb, mandatory interaction delay, focus-steal protection, per-caller rate limit, typed
   confirmation above a threshold. It was a demo slice pulled forward out of order and is now the
@@ -190,8 +198,26 @@ An item closed after the record was written says so, and says what is left.
    mechanism to give it any. Narrowed (loopback bind, one host pattern, OS-assigned port never
    written down, one-run lifetime, default exec/attach refusal) and documented, not closed. The real
    answers are `--unix-socket` or dropping layer A.
-4. **Lifting the credential-plugin deny-all must drop `node_modules/.bin` from the child PATH in the
-   same change**, or a dependency shipping a helper-named shim becomes a credential-helper path.
+4. ~~**Lifting the credential-plugin deny-all must drop `node_modules/.bin` from the child PATH in the
+   same change**, or a dependency shipping a helper-named shim becomes a credential-helper path.~~
+   **CLOSED**, in the same change, and the measurement was worse than this item assumed: `npm start`
+   prepends **six** entries, not one — `<repo>/node_modules/.bin`, then one per directory up to `/`
+   (`/Users/<me>/git`, `/Users/<me>`, `/Users`, `/`), plus npm's `node-gyp-bin`. Only the first
+   exists. The other four are paths **any process running as the user can create**, ahead of
+   `/opt/homebrew/bin`, so the hazard was not only "a dependency ships a shim" but "anything local
+   can plant one". `dropInjectedPathEntries` removes them in `resolvePath`, not in `childEnv`,
+   because `resolved.path` is also what `discoverBinaries` walks for kubectl and what a plugin grant
+   is resolved against — grant-time and run-time resolution have to agree, and one sanitising point
+   is what keeps them in step.
+   *Also found, which this item did not name:* an allowlist entry that is not `filepath.Clean`-stable
+   (or empty) makes kubectl fail at **startup**, exit 1, on every invocation carrying that kuberc —
+   `kubectl version --client` and runs needing no plugin included. One bad grant would have stopped
+   the whole app, so `isGrantableCommand` guards the write and the read both.
+   *And:* kubectl's own two policy refusals (`plugin "aws" not allowed: policy set to "DenyAll"`,
+   `plugin path "aws" is not permitted by the credential plugin allowlist`) were not in
+   `HELPER_SHAPES`, while `credentialHelperPaths` deliberately makes no literal of a bare `aws` on
+   the stated grounds that the shape rules covered it. They did not. Fixed in the same change, since
+   lifting deny-all is what makes those two messages common.
 5. **The flag table is pinned to one kubectl version and a mismatch skips rather than fails**, so a
    user on v1.37 silently gets v1.36.1's arities. Fallbacks over-refuse — with one exception:
    `shorthandLetters` stops at the first letter the *pinned* table says takes a value, so if a later

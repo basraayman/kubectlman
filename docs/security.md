@@ -17,9 +17,13 @@ What it defends is narrower and worth stating exactly:
 
 ## Credentials
 
-The engine parses your kubeconfig to build a list of targets: context, namespace, server. **It never
-materialises the `users` block outside the engine** and never reads `kubectl config view`, which does
-not redact `exec` arguments or environment.
+The engine parses your kubeconfig to build a list of targets: context, namespace, server. It never
+reads `kubectl config view`, which does not redact `exec` arguments or environment.
+
+**One field of the `users` block leaves the engine, and only one:** `exec.command`, the name of a
+credential plugin, served by `GET /v1/plugins` and nowhere else. Consent cannot be asked for without
+naming the binary being consented to. `GET /v1/targets` does not carry it, nor does a receipt, a
+trace or a history entry. `args`, `env`, tokens and key material never leave the engine at all.
 
 A target is derived without connecting. Importing a kubeconfig contacts nothing.
 
@@ -50,6 +54,11 @@ The flag denylist is absolute, for every caller: `--server`, `--kubeconfig`, `--
 `--as`, `--as-group`, `--as-uid`, `--as-user-extra`, `--tls-server-name`, `--profile`,
 `--profile-output`, `--kuberc`, `--certificate-authority`, `--user`, `--cluster`.
 
+The child's `PATH` has npm's injected `node_modules/.bin` directories removed. `npm start` prepends
+one per directory from the package up to the filesystem root; all but the first do not exist and can
+be created by any process running as you, and they sit ahead of `/opt/homebrew/bin`. With credential
+plugins allowed to run, `command: aws` would otherwise resolve through them.
+
 The child gets a minimal explicit environment and an app-managed `--kuberc`. It never inherits
 `KUBECONFIG`, `KUBERC`, `KUBECTL_*`, or proxy and TLS variables. The managed kuberc is spliced after
 the dispatched command name, because kubectl resolves a kuberc alias *before* reading flags placed
@@ -58,6 +67,45 @@ earlier, which would otherwise let an alias dispatch without the app's policy.
 An approval is an HMAC over the exact frozen words, keyed by the launch token. It cannot be moved to
 another command and does not survive a restart. The service never issues one; anyone who can read
 the token file can compute one, which is why that file is `0600`.
+
+## Credential plugins
+
+A kubeconfig user with an `exec` block names a binary that kubectl runs, as you, to mint a cluster
+credential. **None runs unless you have granted it.** The managed kuberc sets
+`credentialPluginPolicy: DenyAll` on a fresh install, and grants live in `credential-plugins.json`
+at mode `0600` beside the launch token.
+
+The kuberc is written **per run**, naming only the plugin that run's target needs. A run against
+docker-desktop carries `DenyAll` even while `aws` is granted for an EKS context, so a grant made for
+one cluster is not live for commands that never needed it.
+
+What a grant actually covers, measured against kubectl v1.36.1 rather than assumed:
+
+- **The allowlist matches `command` and nothing else.** An entry carrying deliberately wrong `args`
+  still ran the plugin, and an `env` entry was ignored in favour of the kubeconfig's own. This was
+  an assumption the design rested on; it is now a measurement. A grant therefore covers that binary
+  **whatever arguments and environment your kubeconfig gives it**, and editing those later needs no
+  new grant. The consent text says so, because it is the part most likely to surprise.
+- **Both sides are resolved, then compared exactly.** kubectl puts the kubeconfig's `exec.command`
+  and the allowlist entry each through `exec.LookPath` when they are not absolute, and compares the
+  results. So a grant for `/opt/homebrew/bin/aws` does cover a kubeconfig saying `command: aws` —
+  but only while PATH resolves it there.
+- **A grant is always an absolute path.** A bare name would hand the decision to PATH, which can
+  change between granting and running. The app resolves bare names itself, against the same PATH the
+  child gets, and shows you the exact file before you grant it.
+- **The same basename elsewhere does not match**, and **symlinks are not followed** on either side.
+  Those two properties are what make an absolute grant mean something.
+- **No prefix and no glob.** A directory, `dir/*` and `prefix*` all deny.
+
+A grant is not a sandbox. Granting means that binary runs with your cluster credentials whenever a
+target needs it, and anything that can write to that path inherits the grant.
+
+The plugin's output is a credential and stays where kubectl keeps it. It is produced inside layer A
+of the capture proxy, which is the only process that reads your kubeconfig; its stderr is drained
+and dropped, and layer A's error body for a failed plugin is `text/plain`, which the capture
+listener withholds rather than records. Verified end to end with a stand-in plugin: the token it
+minted reached the API server and appeared in none of the receipt, the recorded calls, run history
+or the history files on disk.
 
 ## The capture proxy
 
@@ -87,7 +135,9 @@ The gate refuses the `proxy` verb for exactly the reason this section exists.
 
 Output is redacted at capture, before anything is written or returned: Secret `data` and
 `stringData`, `.dockerconfigjson`, `Impersonate-*` headers, `Cookie`, credential-shaped flag values,
-and literals taken from the kubeconfig's own exec configuration.
+and literals taken from the kubeconfig's own exec configuration. A credential-plugin refusal names
+the helper (`plugin "aws" not allowed: policy set to "DenyAll"`); the name is replaced and the
+reason kept, so the message still tells you to run `kubectlman plugins`.
 
 Where a document cannot be scanned safely, the whole stream is withheld with a reason
 (`secret-context`, `oversize`, `unscannable`) rather than partially scrubbed. `--raw` in the CLI

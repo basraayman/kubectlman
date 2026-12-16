@@ -28,9 +28,19 @@ requests, streaming, `exec`, an MCP endpoint and a packaged desktop app are desi
 
 Three things will bite you, so they go here rather than in a footnote:
 
-1. **Cloud clusters do not work yet.** A kubeconfig that authenticates with `exec` (EKS, GKE, AKS,
-   anything using `aws eks get-token` or `gke-gcloud-auth-plugin`) fails on every run. Client
-   certificates and static tokens work, which is what docker-desktop, kind and minikube use.
+1. **Cloud clusters need one command before they work.** A kubeconfig that authenticates with
+   `exec` (EKS, GKE, AKS, anything using `aws eks get-token`, `gke-gcloud-auth-plugin` or
+   `kubelogin`) runs no credential plugin until you grant it:
+
+   ```
+   kubectlman plugins                  # what your kubeconfig needs, and what granting it means
+   kubectlman plugins grant aws        # then type yes
+   ```
+
+   Until then those contexts fail with kubectl's own `policy set to "DenyAll"`. Client
+   certificates and static tokens need nothing, which is docker-desktop, kind and minikube.
+   **It has never been run against a real EKS, GKE or AKS cluster** — only against a stand-in
+   plugin and a local API server — so the first thing to fail will be something nobody has seen.
 2. **CI has never run.** No remote existed while this was built, so the macOS, Linux and Windows
    workflow has never executed. Only macOS has been exercised, by hand.
 3. **`kubectl exec` does not reach the cluster**, even non-interactively. Use your terminal.
@@ -72,7 +82,13 @@ kubectlman targets
 kubectlman run -- kubectl get pods -n kube-system
 kubectlman runs --limit 10
 kubectlman show <id>
+kubectlman plugins                            # credential plugins needed, and which are granted
+kubectlman plugins grant <command>            # let that binary authenticate you to a cluster
+kubectlman plugins revoke <command>
 ```
+
+`plugins grant` prints what granting does and then asks you to type `yes`. With no terminal it
+refuses unless you pass `--yes`, so a script cannot grant a credential plugin by accident.
 
 kubectl's stdout goes to stdout and its stderr to stderr, while the receipt and everything the CLI
 says itself go to stderr, so `kubectlman run -- kubectl get pods -o json | jq` works.
@@ -94,6 +110,11 @@ supplies the target.
 **Asks first**: anything that changes cluster state, anything that reads Secrets, and any command
 whose effect it cannot determine.
 
+**Runs no credential plugin you have not granted.** kubectl's own `credentialPluginPolicy` is set
+to `DenyAll` on a fresh install, and each run is given an allowlist naming only the plugin that
+run's target needs — so a run against docker-desktop carries `DenyAll` even while `aws` is granted
+for an EKS context.
+
 An approval is an HMAC over those exact frozen words, keyed by the launch token. It cannot be moved
 to a different command and does not survive a restart.
 
@@ -113,6 +134,11 @@ and does not protect.
 `runs/` holds the newest 500 receipts at mode `0700`, with credential-shaped values removed and
 Secret output withheld. It is still your cluster's data. It has its own `.gitignore` so it cannot
 be committed by accident.
+
+`credential-plugins.json` holds the credential plugins you have granted, at mode `0600`, beside the
+launch token. Each entry is one absolute path. Editing it by hand is fine; an entry that is not an
+absolute, normalised path is ignored with a warning rather than passed to kubectl, which refuses a
+whole kuberc over one and would then fail every command.
 
 ## Relationship to Postman
 
