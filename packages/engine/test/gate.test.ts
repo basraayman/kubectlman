@@ -69,9 +69,16 @@ describe('kubectl run, which is an interactive session when it attaches', () => 
 describe('destructive verbs', () => {
   it.each([
     'taint', 'rollout', 'replace', 'set', 'label', 'annotate', 'create', 'debug', 'run',
-    'expose', 'certificate', 'cp', 'attach', 'uncordon', 'apply', 'delete', 'patch',
+    'expose', 'certificate', 'attach', 'uncordon', 'apply', 'delete', 'patch',
     'scale', 'cordon', 'drain', 'autoscale',
   ])('confirms %s', (v) => expect(decisionOf([v, 'x'])).toBe('confirm'));
+
+  // `cp` is swept separately because its arguments are PATHS, not a resource: a bare `x` is a
+  // relative local path, which the gate refuses before it ever reaches the verb's own policy.
+  it('confirms cp, whose arguments are file specs rather than a resource', () => {
+    expect(decisionOf(['cp', '/work/x', 'pod:/remote'])).toBe('confirm');
+    expect(decisionOf(['cp', 'pod:/remote', '/work/x'])).toBe('confirm');
+  });
 });
 
 describe('verbs this milestone never runs', () => {
@@ -112,7 +119,7 @@ describe('verb coverage', () => {
     // Read: no confirmation.
     'api-resources': 'allow', 'api-versions': 'allow', 'cluster-info': 'allow', completion: 'allow',
     describe: 'allow', diff: 'allow', events: 'allow', explain: 'allow', get: 'allow',
-    kustomize: 'allow', logs: 'allow', top: 'allow', version: 'allow',
+    logs: 'allow', top: 'allow', version: 'allow',
     // kubectl's own built-in help commands. Inert, and classified so that a plugin grant named
     // `help` cannot cover one.
     help: 'allow', options: 'allow',
@@ -127,6 +134,10 @@ describe('verb coverage', () => {
     // Not decided on the verb alone; bare, each of these confirms.
     auth: 'confirm', attach: 'confirm', debug: 'confirm', exec: 'confirm',
     'port-forward': 'confirm',
+    // A read, and refused BARE: `kubectl kustomize` with no directory renders the one the
+    // process is standing in, which for this service is nobody's. Named, it allows — see
+    // "local paths that no file flag names" below.
+    kustomize: 'reject',
   };
 
   it('covers exactly the verbs kubectl has', () => {
@@ -516,6 +527,58 @@ describe('cluster-info', () => {
   it('allows the plain form through a global flag', () => {
     expect(decisionOf(['cluster-info', '-n', 'prod'])).toBe('allow');
     expect(decisionOf(['cluster-info', '--warnings-as-errors'])).toBe('allow');
+  });
+});
+
+/**
+ * The relative-path refusal covers every local path in the argv, not only a file flag's value.
+ * Three sat outside it and resolved against the SERVICE's working directory — wherever it was
+ * started, which is nobody's project. The ruling the file-flag fix made is applied unchanged: a
+ * caller that knows where it is standing resolves the path before this runs, and one that cannot
+ * is told so rather than handed a different directory.
+ */
+describe('local paths that no file flag names', () => {
+  it('refuses the ones nobody can resolve', () => {
+    for (const argv of [
+      ['cp', './local', 'pod:/remote'],
+      ['cp', 'local', 'pod:/remote'],
+      ['cp', 'pod:/remote', './local'],              // which side is local follows the direction
+      ['cp', '-c', 'app', './local', 'pod:/remote'],
+      ['cp', 'ns/pod:/var/run/secrets/token', 'out'],
+      ['cluster-info', 'dump', '--output-directory=./out'],
+      ['cluster-info', 'dump', '--output-directory', './out'],
+      ['kustomize', './overlay'],
+      ['kustomize', '.'],
+      ['kustomize'],                                 // its default directory is the caller's
+      ['kustomize', '/abs/overlay', '-o', './out.yaml'],
+    ]) {
+      expect([argv.join(' '), decisionOf(argv)]).toEqual([argv.join(' '), 'reject']);
+      expect([argv.join(' '), reasonOf(argv)])
+        .toEqual([argv.join(' '), expect.stringContaining('absolute path')]);
+      expect([argv.join(' '), reasonOf(argv)])
+        .toEqual([argv.join(' '), expect.stringContaining('working directory')]);
+    }
+  });
+
+  it('leaves alone what a working directory cannot change', () => {
+    for (const argv of [
+      ['cp', '/work/local', 'pod:/remote'],
+      ['cp', 'pod:/remote', '/work/local'],
+      ['cp', '-', 'pod:/remote'],                    // not stdin, and not a path to resolve either
+      ['cp', 'pod:/a', 'pod2:/b'],                   // kubectl's own error, not the gate's business
+      ['kustomize', '/work/overlay'],
+      ['kustomize', 'github.com/kubernetes-sigs/kustomize/examples/helloWorld'],
+      ['kustomize', '/work/overlay', '-o', '/work/out.yaml'],
+      ['cluster-info', 'dump', '--output-directory=/tmp/out'],
+      ['cluster-info', 'dump', '-o', 'json'],        // a FORMAT on this command, not a path
+    ]) expect([argv.join(' '), decisionOf(argv)]).not.toEqual([argv.join(' '), 'reject']);
+  });
+
+  it('still classifies kustomize as a read once its directory is named', () => {
+    // The verb table above records the BARE form, which is refused for its implicit directory;
+    // the verb itself is still a read and must not have become a confirmation.
+    expect(decisionOf(['kustomize', '/work/overlay'])).toBe('allow');
+    expect(decisionOf(['kustomize', 'github.com/org/repo'])).toBe('allow');
   });
 });
 

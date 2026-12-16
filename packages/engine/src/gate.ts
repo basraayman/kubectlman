@@ -25,7 +25,7 @@
 import crypto from 'node:crypto';
 import {
   filePathSites, flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, isRelativeFilePath,
-  KUBECTL_VERBS, locateCommandName, locateVerb, longFlagName, shortFlagTakesValue,
+  KUBECTL_VERBS, localPathSites, locateCommandName, locateVerb, longFlagName, shortFlagTakesValue,
   shorthandLetters,
 } from './command.js';
 
@@ -353,7 +353,8 @@ function fileFlag(argv: readonly string[]): string | undefined {
 }
 
 /**
- * The first file flag whose path is RELATIVE, or undefined.
+ * The first local path in the argv that is RELATIVE, named for a reason a person reads, or
+ * undefined.
  *
  * A relative path means "from where the reader is standing", and the reader is a child of this
  * service — started wherever `npm start` ran, which is nobody's project directory. The branch
@@ -365,9 +366,15 @@ function fileFlag(argv: readonly string[]): string | undefined {
  * its `cwd`, and the service resolves against it before this runs), and a caller which does not —
  * a browser has no working directory at all — is told so. Refusing is the only honest answer
  * left: reading a different file of the same name is the one outcome nobody can detect.
+ *
+ * `localPathSites`, not `filePathSites`: three paths sat outside the file-flag view and resolved
+ * against the service's directory all the same — `cp ./local pod:/remote`, whose entire purpose
+ * is local paths, `cluster-info dump --output-directory=./out`, and `kustomize ./overlay` with
+ * the directory `kustomize` defaults to when none is named. Making an exception of any of them
+ * would rebuild the inconsistency the file-flag fix removed.
  */
-function relativeFilePath(argv: readonly string[]): string | undefined {
-  return filePathSites(argv).find((s) => isRelativeFilePath(s.value))?.flag;
+function relativeLocalPath(argv: readonly string[]): string | undefined {
+  return localPathSites(argv).find((s) => isRelativeFilePath(s.value))?.what;
 }
 
 /** True when the resource argument names Secrets, in any of kubectl's spellings. */
@@ -796,7 +803,7 @@ function decide(argv: readonly string[], grants: Grants): Decision {
     return reject(`${denied} is rejected for every caller; the app supplies the target and its credentials`);
   }
 
-  const relative = relativeFilePath(argv);
+  const relative = relativeLocalPath(argv);
   if (relative !== undefined) {
     return reject(
       `${relative} needs an absolute path: a relative one would be read from the service's own`

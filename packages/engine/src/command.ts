@@ -853,26 +853,190 @@ export function isRelativeFilePath(value: string): boolean {
   return !path.isAbsolute(value);
 }
 
+/* ------------------------------------------- local paths that no file flag names */
+
 /**
- * The same argv with every relative file-flag path resolved against `cwd`.
+ * Local paths an argv names WITHOUT a file flag. A per-command table, because the same spelling
+ * means different things on different commands: `-o` is an output FORMAT on every verb but
+ * `kustomize`, where it is the file the rendered manifests are written to — verified, and it
+ * wrote the file with no confirmation asked.
+ *
+ * `--output-directory` is keyed under `cluster-info` rather than `cluster-info dump`, which is
+ * where the generated table defines it. The flag is defined by that one subcommand and by nothing
+ * else in the whole table, so reading it wherever `cluster-info` is dispatched costs an argv
+ * kubectl would reject anyway; `command.test.ts` pins its arity against the subcommand's entry.
+ */
+type PathFlag = { readonly long: string; readonly short?: string };
+const COMMAND_PATH_FLAGS: ReadonlyMap<string, readonly PathFlag[]> = new Map([
+  ['cluster-info', [{ long: '--output-directory' }]],
+  ['kustomize', [{ long: '--output', short: 'o' }]],
+]);
+
+/**
+ * True when a value is spelled as a path relative to where the reader stands. Narrower than
+ * `isRelativeFilePath`, and used for `kustomize`, whose argument may also be a REMOTE target with
+ * no URL scheme at all: verified against v1.36.1 (kustomize v5.8.1),
+ * `kubectl kustomize github.com/kubernetes-sigs/kustomize/examples/helloWorld` is fetched from
+ * GitHub and exits 0, while `example.com/foo` and `gitlab.com/org/repo` are read as local
+ * directories. Which bare words kustomize claims as a repo spec is kustomize's own grammar, and
+ * re-implementing another program's grammar is exactly what this file does not do. A leading `.`
+ * is the one spelling no repo spec can have, so those resolve and nothing else is touched.
+ */
+function isDotRelative(value: string): boolean {
+  return value === '.' || value === '..' || value.startsWith('./') || value.startsWith('../');
+}
+
+/**
+ * Commands whose POSITIONAL arguments name local paths, with the rule for telling which ones.
+ *
+ *   cp         `[[namespace/]pod:]path`, and kubectl's own `extractFileSpec` splits on the FIRST
+ *              colon — so a word with any colon in it is a remote spec and must not be rewritten.
+ *              Verified: `cp ./odd:dir/f pod:/remote` is answered "one of src or dest must be a
+ *              local file specification", because kubectl read `./odd` as a pod name. Which side
+ *              is local follows the direction of the copy, which is why both are read the same
+ *              way rather than by position.
+ *   kustomize  one optional directory, which may be a remote target: see isDotRelative.
+ */
+type PathPositionals = {
+  /** What to call this position in a reason a person reads. */
+  readonly what: string;
+  readonly isLocal: (word: string) => boolean;
+  /** The path kubectl uses when the command carries no positional at all. */
+  readonly whenAbsent?: string;
+};
+const COMMAND_PATH_POSITIONALS: ReadonlyMap<string, PathPositionals> = new Map([
+  ['cp', { what: 'the local side of kubectl cp', isLocal: (w: string) => !w.includes(':') }],
+  ['kustomize', { what: "kubectl kustomize's directory", isLocal: isDotRelative, whenAbsent: '.' }],
+]);
+
+/**
+ * Indices of the positional words after the command name, read with the DISPATCHED command's own
+ * flag arity so that a flag's VALUE is never mistaken for one — `cp -c app ./local pod:/remote`
+ * must not rewrite the container name. Stops at `--`, after which the words are another
+ * program's, and stops at a flag the table cannot read rather than guessing which of the words
+ * behind it is a path.
+ */
+function positionalsAfter(argv: readonly string[], nameIndex: number, verb: string): number[] {
+  const out: number[] = [];
+  let i = nameIndex + 1;
+  while (i < argv.length) {
+    const word = argv[i]!;
+    if (word === '--') break;
+    if (!isFlag(word)) {
+      out.push(i);
+      i++;
+      continue;
+    }
+    const arity = clusterArity(word, verb);
+    if (arity === 'value') i += 2;
+    else if (arity === 'bool') i++;
+    else break;
+  }
+  return out;
+}
+
+/** One local path in an argv, and enough about how it is written to put a different value back. */
+export type LocalPathSite = {
+  /** The word this path is written in or named by; where it would be inserted, when implicit. */
+  readonly index: number;
+  /** What to call it in a reason a person reads: a flag's long spelling, or a phrase. */
+  readonly what: string;
+  readonly value: string;
+  /** Where the value is written: in the word at `index`, or as the word after it. */
+  readonly inWord: boolean;
+  /** No word carries this path at all: kubectl defaults it to its own working directory. */
+  readonly implicit?: true;
+};
+
+/**
+ * Every local path in an argv, in order: the file-flag values above, plus the per-command flags
+ * and positionals that name a path without one, plus the path a command DEFAULTS to when it
+ * carries none.
+ *
+ * Kept separate from `filePathSites` rather than folded into it. The gate's `fileFlag` asks "does
+ * the resource come from a file nobody read", which is a different question with different
+ * consequences (`FILE_READ_VERBS`, and the Secret-exposure marking), and a positional directory
+ * is not an answer to it.
+ */
+export function localPathSites(argv: readonly string[]): LocalPathSite[] {
+  const sites: LocalPathSite[] = filePathSites(argv).map((s) => ({
+    index: s.index, what: s.flag, value: s.value, inWord: s.inWord,
+  }));
+  const at = locateCommandName(argv);
+  if (at.kind !== 'name') return sites;
+  const verb = argv[at.index]!;
+
+  for (const { long, short } of COMMAND_PATH_FLAGS.get(verb) ?? []) {
+    for (let i = 0; i < argv.length; i++) {
+      const word = argv[i]!;
+      if (word === '--') break;
+      if (!isFlag(word)) continue;
+      const names = word.startsWith('--')
+        ? longFlagName(word) === long
+        : short !== undefined && shorthandLetters(word, verb).includes(short);
+      if (!names) continue;
+      const value = flagValueAt(argv, i, long, short, verb);
+      if (value === undefined) continue;
+      const inWord = word.includes('=')
+        || (!word.startsWith('--') && gluedValue(word, shorthandLetters(word, verb).length) !== undefined);
+      sites.push({ index: i, what: long, value, inWord });
+    }
+  }
+
+  const positionals = COMMAND_PATH_POSITIONALS.get(verb);
+  if (positionals !== undefined) {
+    const indices = positionalsAfter(argv, at.index, verb);
+    for (const i of indices) {
+      if (positionals.isLocal(argv[i]!)) {
+        sites.push({ index: i, what: positionals.what, value: argv[i]!, inWord: true });
+      }
+    }
+    // Only when the command carries NO positional: a word that is there, local or not, is the
+    // one kubectl reads, and the default never applies.
+    if (indices.length === 0 && positionals.whenAbsent !== undefined) {
+      sites.push({
+        index: at.index + 1,
+        what: positionals.what,
+        value: positionals.whenAbsent,
+        inWord: false,
+        implicit: true,
+      });
+    }
+  }
+  return sites;
+}
+
+/**
+ * The same argv with every relative local path resolved against `cwd`.
  *
  * The service's child inherits the SERVICE's working directory — wherever `npm start` ran — so
  * `-f ./x.yaml` meant a file in the service's directory, not in the caller's. A caller that knows
  * where it is standing says so and gets the file it meant; one that does not is refused by the
  * gate rather than handed a different file. Resolving here, next to the flag table, is what makes
  * `logs -f web-1` survive it: the pod name is not a file-flag value and is not touched.
+ *
+ * The child's own `cwd` is deliberately NOT set to the caller's. That would hand a caller control
+ * of the working directory of a process this app spawns, and nothing in the gate has reasoned
+ * about what that permits; rewriting the words instead keeps every path the gate classifies
+ * visible in the argv it classified.
  */
-export function resolveFilePaths(argv: readonly string[], cwd: string): string[] {
+export function resolveLocalPaths(argv: readonly string[], cwd: string): string[] {
   const out = [...argv];
-  for (const site of filePathSites(argv)) {
+  const inserts: { at: number; value: string }[] = [];
+  for (const site of localPathSites(argv)) {
     if (!isRelativeFilePath(site.value)) continue;
     const absolute = path.resolve(cwd, site.value);
-    if (site.inWord) {
+    if (site.implicit === true) {
+      inserts.push({ at: site.index, value: absolute });
+    } else if (site.inWord) {
       const word = out[site.index]!;
       out[site.index] = word.slice(0, word.length - site.value.length) + absolute;
     } else {
       out[site.index + 1] = absolute;
     }
   }
+  // Inserted last and from the back, so every index taken from the original argv still points
+  // where it did while the words were being rewritten.
+  for (const insert of [...inserts].sort((a, b) => b.at - a.at)) out.splice(insert.at, 0, insert.value);
   return out;
 }

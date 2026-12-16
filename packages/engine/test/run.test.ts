@@ -877,6 +877,25 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect((await post({ text: 'kubectl diff -f /work/app/deploy.yaml' })).statusCode).toBe(200);
   });
 
+  it('resolves a local path that no file flag names, and refuses it when it cannot', async () => {
+    await serve();
+    // `cp`'s entire purpose is local paths, and it resolved against the SERVICE's directory.
+    const res = await post({ text: 'kubectl cp ./local pod:/remote', cwd: '/work/app' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().argv).toEqual(['cp', '/work/app/local', 'pod:/remote']);
+    // Bare `kubectl kustomize` renders the directory the process stands in, so the caller's is
+    // spliced in where kubectl would have defaulted to its own.
+    const bare = await post({ text: 'kubectl kustomize', cwd: '/work/app' });
+    expect(bare.statusCode).toBe(200);
+    expect(bare.json().argv).toContain('/work/app');
+    // And with no cwd to resolve against, each is refused rather than pointed somewhere else.
+    for (const text of ['kubectl cp ./local pod:/remote', 'kubectl kustomize', 'kubectl kustomize ./overlay']) {
+      const no = await post({ text });
+      expect([text, no.statusCode]).toEqual([text, 403]);
+      expect([text, no.json().reason]).toEqual([text, expect.stringContaining('absolute path')]);
+    }
+  });
+
   it('refuses a cwd that is not an absolute path rather than resolving against something else', async () => {
     await serve();
     for (const cwd of ['work/app', './work', '', 42, null]) {

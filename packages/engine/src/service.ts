@@ -6,7 +6,7 @@ import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
   findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb,
-  parseCommand, ParseError, renderCommand, resolveFilePaths, type Flag, type Parsed,
+  parseCommand, ParseError, renderCommand, resolveLocalPaths, type Flag, type Parsed,
   type Structured,
 } from './command.js';
 import type { Grants } from './gate.js';
@@ -418,7 +418,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
      * `--follow` and the word after it is the pod, so a resolver without the table would rewrite
      * the pod name of the most common command this app runs.
      */
-    if (cwd !== undefined) argv = resolveFilePaths(argv, cwd);
+    if (cwd !== undefined) argv = resolveLocalPaths(argv, cwd);
 
     const targets = await deps.targets();
     const target = targetId === undefined

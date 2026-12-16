@@ -157,10 +157,35 @@ An item closed after the record was written says so, and says what is left.
    version mismatch skips the byte-diff anyway (item 5).
    *Residual:* the allowlist admits every non-denied kubectl global flag, on the stated grounds
    that none of them changes what a command writes to **stdout**.
-2. **Relative paths that are not file-flag values** resolve against the *service's* working
-   directory: `kubectl cp ./local pod:/remote`, `cluster-info dump --output-directory=./out`, and
-   `kubectl kustomize ./overlay` — the last of which is **allowed without confirmation**. `cp`'s
-   entire purpose is local paths.
+2. ~~**Relative paths that are not file-flag values** resolve against the *service's* working
+   directory.~~ **CLOSED.** `localPathSites` in `command.ts` now reads every local path in an argv,
+   not only a file flag's value, and the gate's relative-path refusal and the service's resolution
+   both read it: `cp`'s local side (by kubectl's own rule — `extractFileSpec` splits on the first
+   colon, so a word with any colon is a `[[namespace/]pod:]path` remote spec and is not
+   rewritten, and which side is local follows the direction of the copy),
+   `cluster-info dump --output-directory`, `kustomize`'s directory, and the directory `kustomize`
+   defaults to when none is named. The child's `cwd` is still the service's own — the words are
+   rewritten instead, so every path the gate classifies is visible in the argv it classified.
+   Verified end to end against kubectl v1.36.1 and docker-desktop: `cluster-info dump` wrote under
+   the caller's directory and nothing under the service's; `cp` resolved one side and left the pod
+   spec alone in both directions; bare `kustomize` rendered the caller's kustomization.
+   *Also found and fixed, which this item did not name:* `kustomize -o ./out.yaml` **writes a file**
+   and is **allowed without confirmation** — verified, it created the file under the service's
+   directory. Same family, same table, so it is closed in the same change.
+   *Residual, newly named:* a `kustomize` target that is relative but not spelled with a leading
+   `.` (`kustomize overlay`) is left alone, because kustomize also accepts remote targets with no
+   URL scheme — verified, `kustomize github.com/kubernetes-sigs/kustomize/examples/helloWorld`
+   fetches from GitHub and exits 0 while `gitlab.com/org/repo` is read as a local directory.
+   Telling them apart means re-implementing kustomize's repo detection, which is the kind of guess
+   this codebase does not make. A flag of unknown arity before a positional also stops the
+   positional walk rather than refusing, so `cp --newflag ./a pod:/b` keeps the old behaviour; the
+   consequence is the status quo rather than a new grant, and `cp` is confirm-gated with the argv
+   shown.
+   *Behaviour change worth a release note:* bare `kubectl kustomize` is now **rejected** for a
+   caller that sends no working directory (the browser), because its implicit `.` is the caller's
+   directory and nobody can resolve it. The CLI sends one, so it is unaffected. `gate.test.ts`'s
+   verb-coverage table records `kustomize: 'reject'` for the bare form and a separate test keeps
+   the verb itself classified as a read.
 3. **Layer A of the capture proxy has no authentication of its own** and `kubectl proxy` offers no
    mechanism to give it any. Narrowed (loopback bind, one host pattern, OS-assigned port never
    written down, one-run lifetime, default exec/attach refusal) and documented, not closed. The real
