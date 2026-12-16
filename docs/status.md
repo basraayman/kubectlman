@@ -28,6 +28,21 @@ Two Windows product bugs were found last session by reading the first Windows te
 than from a failing test of their own; both were about what "absolute" means on Windows, and both
 now ask one predicate (`namesOneFile` in `paths.ts`). See the milestone 1 decision record §6.
 
+**A third was found this session, and it is the one the first two fixes missed.** They corrected the
+*value* -- `isRelativeFilePath` asks `namesOneFile` of `-f deploy.yaml`. The *base* that value is
+resolved against, the caller's `cwd`, was still only checked with `path.isAbsolute`. Measured:
+`path.win32.isAbsolute('\project')` is true and `path.win32.resolve('\project', 'deploy.yaml')`
+is `\project\deploy.yaml`, still drive-less, so kubectl reads it against its own current drive --
+the same wrong-file outcome, reintroduced one level up. Now `isUsableCwd(cwd, platform)` in
+`service.ts`.
+
+The lesson worth keeping is about the test, not the bug. The obvious test -- post a bad `cwd` to
+`POST /v1/run` -- passes on macOS and Linux whichever predicate is used, because POSIX's
+`isAbsolute` rejects a backslash string anyway, and the Windows leg skips that whole suite. It was
+written, the fix was mutated away, and it still passed on all three legs. Every predicate of this
+kind now takes an explicit `platform` so both branches are exercised from one machine, and the
+`skipIf(win32)` tests that were standing in for Windows coverage were replaced rather than kept.
+
 ## Authentication to clusters
 
 **Exec credential plugins work once you grant them, and have never been run against a real cloud
