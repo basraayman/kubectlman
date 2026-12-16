@@ -203,3 +203,108 @@ Recorded because each cost real time and the fix is not obvious from the result.
 - Assorted factual slips, each corrected by an agent that measured: the kubectl command count (44,
   then 41, both wrong — it is 43), `dl.k8s.io` redirecting (it does not — HTTP/2 200, no `Location`),
   and the number of unguarded shebangs in `proxy.test.ts` (three, then four — it is four).
+
+---
+
+## Appendix — every ruling, in the order made
+
+Headlines only; the reasoning for the load-bearing ones is in §3 and §5 above. Preserved verbatim
+from the execution ledger before it was deleted, so the record is complete rather than nearly so.
+
+- R1 — approval tokens need the launch secret.
+- R2 — `Binary` records its digest.
+- R3 — the route owns the pipeline; `runCommand` stays argv-based.
+- R4 — `.
+- R5 — Task 1 removes the superseded Go/Wails implementation.
+- R6 — `module: node20`, not `node22`.
+- R7 — run history goes in the OS data directory, not the repo.
+- R8 — Windows file modes: accept with a real mitigation, not a bare skip.
+- R9 — `Origin: null` stays accepted.
+- R10 — Task 1 owns the loopback listener.
+- R11 — Task 2 does not probe PATH.
+- R12 — a context that cannot be targeted must say so, not vanish.
+- R13 — the host-dependent `path.
+- R14 — the helper command path stays in the warning detail.
+- R15 — the YAML parse-error leak is Critical, not Important.
+- R16 — strip userinfo from the server URL.
+- R17 — the plan's kuberc instruction is wrong and would have broken every invocation.
+- R18 — kuberc: flag and env var are MUTUALLY EXCLUSIVE.
+- R20 — the 5s login-shell timeout is fiction.
+- R21 — Task 4 signature verification: mapped by direct probe before dispatch.
+- R22 — do NOT commit the kubectl binary as a test fixture.
+- R23 — the plan's gate verb lists are incomplete.
+- R24 — CORRECTION TO R21.
+- R25 — my R2 was imprecise and the reviewer caught it.
+- R26 — raising two of the reviewer's Minors into the fix round.
+- R27 — `-n {{ns}}` must not be refused.
+- R28 — CONFIRMED BYPASS of the task's security property.
+- R29 — raising the reviewer's Minor 1, because Task 6 depends on it.
+- R30 — the spec's hard flag denylist is INCOMPLETE.
+- R32 — Task 6 implementer runs on the most capable model, not the session default.
+- R33 — the gate's full verb classification, decided here so the implementer does not guess.
+- R34 — accepting the implementer's stricter `cluster-info dump`.
+- R35 — also accepting `config view --raw` rejecting rather than confirming.
+- R36 — `edit` must be REJECTED, not confirmed.
+- R37 — accepting the two new exports from `command.
+- R38 — both Criticals VERIFIED against kubectl v1.
+- R39 — folding five Minors into this round.
+- R40 — `diff` stays READ.
+- R41 — accepting `auth -n=prod can-i` changing from confirm to allow.
+- R42 — THREE open items, all verified by me, all fixed in round 3.
+- R43 — accepting three deliberately changed gate expectations.
+- R44 — adding the interpolate refusal the implementer left to my judgment.
+- R45 — CRITICAL, verified by me, fixed in round 5.
+- R46 — correcting R43.
+- R47 — accepting the implementer's deviation, which is better than my instruction.
+- R48 — accepting `-t attach web-1` confirming rather than rejecting.
+- R50 — parking `-f <word> logs`, the deviation's one live gap.
+- R51 — parking the glued-shorthand over-refusal.
+- R52 — parking pre-verb space-form `--raw`.
+- R53 — the implementer's proxy concern is partly resolved, by me, not by it.
+- R54 — C1 CONFIRMED by me.
+- R55 — C2: the kind-less backstop is conditioned on an INVERTED flag.
+- R56 — I1: the allowlist is not actually an allowlist for `metadata.
+- R58 — the 1 MiB cap is right for RETENTION and wrong as a blanket rule.
+- R59 — prep for Task 8, verified: the minimal child environment is sufficient.
+- R60 — `uniqueKeys: false` converts a withheld document into a verbatim Secret leak.
+- R62 — the oversize/secret-context ordering is a hazard MY round-2 ruling created.
+- R63 — correcting R60.
+- R64 — my R60 fix was incomplete: I changed the flag but not the ROUTE.
+- R65 — my R57 widening created a new defect: the `exec.
+- Ruling: resume the same implementer for round 5 rather than escalating a tier.
+- R69 — BLOCKING, and the process error behind it is MINE.
+- Ruling: REVERT the explain passthrough rather than tighten it, and park the cosmetic bug.
+- R70 — CI HAS NEVER RUN, on any platform.
+- R71 — `--request-timeout` does not bound the process, measured against a real kubectl.
+- R73 — Task 8 found a real gap in Task 7's work: layer A was missing `--kuberc`.
+- Ruling: `Receipt.
+- R75 — CRITICAL: the app's own flags are appended AFTER a user `--`, so they never reach kubectl.
+- R77 — the test covering R76 passes through a DIFFERENT rule.
+- Ruling: accept the reviewer's `-f` adjudication — exempt `diff`, keep withholding `apply`.
+- Ruling: extend the env/path ruling to the argv — `Receipt.
+- Ruling: accept `KUBERC: 'off'` in binaries.
+- R79 — ruling: MOVE argv redaction into `storable()`, in this task, rather than Task 9.
+- R80 — ruling: the gate must REFUSE `run -i`/`--attach`, not merely mark it.
+- R81 — ruling: accept the implementer's placement over my instruction.
+- R82 — ruling: move the splice point to AFTER the dispatched command name.
+- Ruling: the 409 confirmation body keeps the verbatim argv.
+- R83 — the security property behind R75 is now DEMONSTRATED, not asserted.
+- R84 — BLOCKING: round 2's own fix retains nearly the whole credential when it contains `=`.
+- R86 — the per-verb arity damage was wider than the review stated.
+- Ruling: `logs -fp` stays fail-closed and parked.
+- R88 — ruling: a history entry carrying a redaction marker must not be silently re-runnable.
+- Ruling: no separate `redact` pass on write, against the brief.
+- Ruling: `/v1/runs/:id` keeps env and PATH.
+- R89 — ruling: fix the orphaned `.
+- R90 — ruling: fix `listRuns` reading whole files.
+- R91 — ruling: make `storable()` an allowlist.
+- Ruling: accept the port file.
+- Ruling: keep `--yes`, as built.
+- R92 — the live receipt shows PATH "resolved from: process", including `node_modules/.
+- R96 — ruling: the browser's copy of the approval encoding must be pinned by a test.
+- R97 — three deviations from my brief, each measured, each accepted.
+- R98 — CARRY the version-pinned flag table.
+- R99 — CARRY `cp` and `cluster-info dump --output-directory`.
+- R100 — CARRY the two LOW hardening gaps, surfaced to the owner rather than fixed.
+- R101 — three of the wave's own claims were overstated, and the re-review corrected them.
+- R102 — the generated table's real floor, sharpened.
