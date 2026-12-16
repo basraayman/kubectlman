@@ -109,6 +109,42 @@ export function isSystemDefaultPath(
   return entries.every((e) => POSIX_SYSTEM_DEFAULTS.has(trimTrailingSlashes(e)));
 }
 
+/**
+ * Directories npm puts on PATH for a script it runs, which must not be on the PATH a credential
+ * plugin is resolved against.
+ *
+ * `npm start` prepends one `node_modules/.bin` per directory from the package up to the
+ * filesystem root — measured on this repository, six entries:
+ *
+ *     <repo>/node_modules/.bin   /Users/<me>/git/node_modules/.bin   /Users/<me>/node_modules/.bin
+ *     /Users/node_modules/.bin   /node_modules/.bin                  .../@npmcli/run-script/lib/node-gyp-bin
+ *
+ * Only the first of those exists. The rest are paths **any process running as the user can
+ * create**, sitting AHEAD of `/opt/homebrew/bin` — so once a credential plugin is allowed to run,
+ * `/Users/<me>/node_modules/.bin/aws` is what `command: aws` resolves to. The first is no better:
+ * any dependency that ships a bin named `aws`, `kubelogin` or `gke-gcloud-auth-plugin` becomes
+ * the credential helper, and a transitive dependency is nobody's decision.
+ *
+ * This is done in `resolvePath` rather than in `childEnv` on purpose. `resolved.path` is also
+ * what `discoverBinaries` walks for kubectl and what a plugin grant is resolved against, and
+ * grant-time and run-time resolution MUST agree — a grant resolved against one PATH and checked
+ * against another is a grant that means nothing.
+ */
+export function dropInjectedPathEntries(
+  entries: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  // Windows accepts both separators in a PATH entry, and npm writes `\` there.
+  const split = (e: string) => (platform === 'win32' ? e.split(/[\\/]+/) : e.split('/'));
+  return entries.filter((entry) => {
+    const parts = split(entry).filter((p) => p !== '');
+    const last = parts.at(-1);
+    if (last === '.bin' && parts.at(-2) === 'node_modules') return false;
+    // npm's own shim directory, injected by the same mechanism.
+    return !(last === 'node-gyp-bin' && parts.at(-2) === 'lib');
+  });
+}
+
 const START = '__KUBECTLMAN_PATH_START__';
 const END = '__KUBECTLMAN_PATH_END__';
 
@@ -181,12 +217,17 @@ export async function resolvePath(
     loginShell?: () => Promise<LoginShellOutcome>;
   } = {},
 ): Promise<ResolvedPath> {
-  if (opts.configured && opts.configured.length > 0) {
-    return { path: [...opts.configured], source: 'configured' };
-  }
   const platform = opts.platform ?? process.platform;
+  // Sanitised even when the user configured it explicitly: a grant names one absolute binary, and
+  // it must name the same one however the PATH was obtained.
+  if (opts.configured && opts.configured.length > 0) {
+    return { path: dropInjectedPathEntries(opts.configured, platform), source: 'configured' };
+  }
   const delimiter = platform === 'win32' ? ';' : ':';
-  const inherited = (env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean);
+  const inherited = dropInjectedPathEntries(
+    (env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean),
+    platform,
+  );
   if (platform !== 'win32' && isSystemDefaultPath(inherited, platform)) {
     let outcome: LoginShellOutcome;
     try {
@@ -195,7 +236,11 @@ export async function resolvePath(
       outcome = { failure: 'error' };
     }
     if (outcome && 'path' in outcome) {
-      return { path: outcome.path.split(':').filter(Boolean), source: 'login-shell', shell: outcome.shell };
+      return {
+        path: dropInjectedPathEntries(outcome.path.split(':').filter(Boolean), platform),
+        source: 'login-shell',
+        shell: outcome.shell,
+      };
     }
     const reason = outcome?.failure ?? 'unavailable';
     return {

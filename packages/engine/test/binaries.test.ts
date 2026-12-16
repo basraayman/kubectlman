@@ -5,7 +5,7 @@ import path from 'node:path';
 import { parse } from 'yaml';
 import {
   cachedLoginShell, discoverBinaries, installRecordPath, isSystemDefaultPath, managedKuberc,
-  pickBinary, resolvePath, runLoginShell, type Binary,
+  dropInjectedPathEntries, pickBinary, resolvePath, runLoginShell, type Binary,
 } from '../src/binaries.js';
 import { assertStillVerified } from '../src/download.js';
 import { sha256File } from '../src/verify.js';
@@ -319,5 +319,73 @@ describe.skipIf(process.platform === 'win32')('runLoginShell', () => {
     const elapsed = Date.now() - start;
     expect(r).toEqual({ shell, failure: 'timeout' });
     expect(elapsed).toBeLessThan(2000);
+  });
+});
+
+describe('dropInjectedPathEntries', () => {
+  // Measured, not assumed: `npm start` prepends FIVE node_modules/.bin directories, walking up
+  // from the package to the filesystem root, plus npm's own node-gyp-bin. Four of those five do
+  // not exist, and any process running as the user can create them — so with credential plugins
+  // allowed, `/Users/<me>/node_modules/.bin/aws` is a plantable path that sits AHEAD of
+  // /opt/homebrew/bin/aws on the child's PATH.
+  const npmInjected = [
+    '/Users/me/git/proj/node_modules/.bin',
+    '/Users/me/git/node_modules/.bin',
+    '/Users/me/node_modules/.bin',
+    '/Users/node_modules/.bin',
+    '/node_modules/.bin',
+    '/Users/me/.hermes/node/lib/node_modules/npm/node_modules/@npmcli/run-script/lib/node-gyp-bin',
+  ];
+
+  it('removes every node_modules/.bin npm injects, and keeps the real PATH', () => {
+    expect(dropInjectedPathEntries([...npmInjected, '/opt/homebrew/bin', '/usr/bin'], 'darwin'))
+      .toEqual(['/opt/homebrew/bin', '/usr/bin']);
+  });
+
+  it('removes them on Windows too, with either separator', () => {
+    expect(dropInjectedPathEntries(
+      ['C:\\p\\node_modules\\.bin', 'C:/p/node_modules/.bin', 'C:\\Windows\\System32'],
+      'win32',
+    )).toEqual(['C:\\Windows\\System32']);
+  });
+
+  it('keeps a directory that merely mentions node_modules but is not an injected bin dir', () => {
+    const keep = ['/opt/node_modules', '/opt/.bin', '/opt/node_modules/.binary', '/opt/node_modules/.bin/sub'];
+    expect(dropInjectedPathEntries(keep, 'darwin')).toEqual(keep);
+  });
+
+  it('tolerates a trailing slash, which a shell profile writes often enough', () => {
+    expect(dropInjectedPathEntries(['/p/node_modules/.bin/', '/usr/bin'], 'darwin')).toEqual(['/usr/bin']);
+  });
+});
+
+describe('resolvePath drops npm-injected entries', () => {
+  // Why here and not only in childEnv: resolved.path is ALSO what discoverBinaries walks for
+  // kubectl and what a credential-plugin grant is resolved against. One sanitising point, so
+  // grant-time and run-time resolution cannot disagree.
+  it('drops them from an inherited PATH', async () => {
+    const r = await resolvePath(
+      { PATH: '/proj/node_modules/.bin:/opt/homebrew/bin:/usr/bin' },
+      { platform: 'linux', loginShell: async () => undefined },
+    );
+    expect(r.path).toEqual(['/opt/homebrew/bin', '/usr/bin']);
+  });
+
+  it('drops them from a login shell PATH', async () => {
+    const r = await resolvePath({ PATH: '/usr/bin:/bin' }, {
+      platform: 'darwin',
+      loginShell: async () => ({ shell: '/bin/zsh', path: '/n/node_modules/.bin:/opt/homebrew/bin' }),
+    });
+    expect(r.path).toEqual(['/opt/homebrew/bin']);
+  });
+
+  it('drops them from a configured PATH as well: a grant must mean the same thing everywhere', async () => {
+    const r = await resolvePath({}, { configured: ['/c/node_modules/.bin', '/usr/bin'], platform: 'linux' });
+    expect(r).toEqual({ path: ['/usr/bin'], source: 'configured' });
+  });
+
+  it('leaves a PATH with nothing injected exactly as it was', async () => {
+    const r = await resolvePath({ PATH: '/opt/homebrew/bin:/usr/bin:/bin' }, { platform: 'linux' });
+    expect(r.path).toEqual(['/opt/homebrew/bin', '/usr/bin', '/bin']);
   });
 });
