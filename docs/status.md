@@ -164,15 +164,32 @@ carried is at least one major version less likely than it was.
   `kubectl get pods -n kube-system` and the pod list came back, exit 0 in 45 ms, with the receipt
   showing the spliced argv, the target, the binary and three wire calls.
 - With a service already running from `npm run serve`, the app attached to it on the same port,
-  started no engine of its own, and left it running after it quit.
+  started no engine of its own, and left it running after it quit. Quitting an app that *did* start
+  one stopped it. A second `npm start -w @kubectlman/app` exited without starting a second engine.
 - The renderer has no `require`, no `process`, no `module` and no injected global. Four
   renderer-initiated navigations off the origin were blocked and `window.open` returned null.
+- Every web permission the origin can ask for is denied: Notification, geolocation, clipboard-read
+  and getUserMedia all refused, while `crypto.subtle` (which the page needs to compute an approval)
+  still works. `http://127.0.0.1` is a secure context to Chromium, so this was askable.
+- The macOS menu reads "Quit kubectlman", and Copy, Paste, Select All and Reload are present.
+  Reload was pressed: the page re-read the fragment, re-authenticated and came back.
 - The launch token appeared in no process's argv and in no log.
 
-**What has not been verified about the app:** it has never been opened on Windows or Linux; the
-fuses have only been flipped on a macOS development binary; and there is no automated test of the
-window, because Electron cannot be driven by the vitest run the engine uses. `packages/app`'s tests
-cover the discovery policy and the fuse configuration, and stop at the Electron boundary.
+**What has not been verified about the app:**
+
+- **It has never been opened on Windows or Linux.** No CI leg opens a window, and nobody has run
+  `npm run app` on either. Everything above is a macOS result.
+- **The fuses have only ever been flipped on a macOS development binary.** They are applied to a
+  built binary, so there is nothing to apply them to on the other two platforms until packaging
+  exists. The one measurement behind them is macOS-only too: with `RunAsNode` enabled,
+  `ELECTRON_RUN_AS_NODE=1 Electron -e 'console.log(process.version)'` printed `v24.23.0`; disabled,
+  it ran nothing.
+- **There is no automated test of the window.** Electron cannot be driven by the vitest run the
+  engine uses, so `packages/app`'s 27 tests cover the discovery policy and the fuse configuration
+  and stop at the Electron boundary. Everything on the Electron side of that line was verified by
+  running it and reading the result, once, by hand. A regression there would be silent.
+- **Nothing is packaged and nothing is signed**, so none of the properties that depend on a signed
+  bundle — notarization, `OnlyLoadAppFromAsar`, asar integrity, auto-update — exists yet.
 
 ## Tests
 
