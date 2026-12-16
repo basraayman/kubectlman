@@ -9,6 +9,8 @@
     "node": ">=22"
   },
   "scripts": {
+    "app": "npm run build && npm start --workspace @kubectlman/app",
+    "app:fuses": "npm run build --workspace @kubectlman/app && npm run fuses --workspace @kubectlman/app --",
     "build": "npm run build --workspaces --if-present",
     "serve": "npm run serve --workspace @kubectlman/engine",
     "smoke": "node scripts/smoke-built-service.mjs",

@@ -1,0 +1,20 @@
+{
+  "name": "@kubectlman/app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "dist/main.js",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "electron dist/main.js",
+    "fuses": "node scripts/apply-fuses.mjs",
+    "test": "vitest run --root ../.. packages/app",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@electron/fuses": "^2.1.3",
+    "electron": "^45.7.0"
+  }
+}
