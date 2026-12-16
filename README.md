@@ -43,7 +43,7 @@ work. The verb and resource lists come from the cluster in front of you and what
 there, so a custom resource shows up without anyone having written it down. You can download a
 kubectl from the app and pin one per target.
 
-There is a YAML editor with completion and validation. Schemas come from the cluster's own
+There is a YAML editor with completion, hover and validation. Schemas come from the cluster's own
 `/openapi/v3`, so what it offers you is what the server in front of you actually accepts, including
 your CRDs, and not what some bundled copy of Kubernetes 1.36 thinks. Validation runs locally with
 no cluster at all; validating against the cluster is a server dry-run you ask for per use, because
@@ -52,8 +52,23 @@ it is a write path with `--dry-run` on it rather than a read.
 Validating locally first is worth more than it sounds: a broken Deployment produced four
 diagnostics locally where `kubectl apply --dry-run=server` reported one and stopped.
 
-Collections are read-only examples. Environments, YAML ingest, the MCP endpoint and the testing
-surface do not exist yet.
+Where a field names another object, such as `configMapKeyRef.name`, `serviceAccountName` or a
+RoleBinding's `roleRef`, the suggestions are the objects in that namespace. Which kind to look for
+is read out of the schema rather than a list in this app, so it works for a CRD nobody here has
+heard of, and the names are read when the editor asks for a completion rather than as you type.
+
+The cluster tab in the sidebar browses what the cluster is running and pulls objects out of it as
+manifests. `status`, `uid`, `resourceVersion`, `creationTimestamp` and `managedFields` come off on
+the way in, which is what makes an object applicable again. Enhance shows what else can be changed,
+one group per transform, with the whole-file diff underneath and a tick box per group. Formatting is
+a group of its own and starts off, so a real change cannot hide inside a reindent.
+
+Secrets are never offered and never ingested. `kubectl get` on a Secret needs a confirmation these
+reads do not carry, so the type is listed with that reason rather than hidden. Read one from the
+command bar, where you can confirm it.
+
+Collections are read-only examples, and what you ingest is kept in the page and lost when you close
+it. Environments, collections as files, the MCP endpoint and the testing surface do not exist yet.
 
 Three things will bite you, so they go here rather than in a footnote.
 
@@ -87,7 +102,8 @@ What has actually been checked by running it:
 | cloud auth | a stand-in plugin on loopback | real EKS, GKE or AKS: no STS, OIDC or device-code prompt has ever run |
 | installers | built on all three; macOS installed from the published DMG and used | the Windows and Linux installers have never been launched by anyone |
 | signing | nothing is signed | notarization, asar integrity and auto-update all depend on signing |
-| the editor | completion, local validation and cluster dry-run, all run against docker-desktop | any cluster but that one; the editor has never been opened on Windows or Linux |
+| the editor | completion, hover, local validation and cluster dry-run, all run against docker-desktop | any cluster but that one; the editor has never been opened on Windows or Linux |
+| ingest | browsed and pulled a ConfigMap and the coredns Deployment off docker-desktop | a cluster with CRDs, or one where RBAC narrows what you may list |
 
 A kubectl found on your PATH is used as-is and the receipt says it was never verified. One this app
 downloaded is checked against a SHA-256 served from the same origin as the binary, which catches

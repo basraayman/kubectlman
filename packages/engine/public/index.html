@@ -31,12 +31,23 @@
       <h2>
         <span class="railtabs">
           <button class="railtab on" id="tabCollections" data-rail="collections">Collections</button>
+          <button class="railtab" id="tabCluster" data-rail="cluster">Cluster</button>
           <button class="railtab" id="tabHistory" data-rail="history">History</button>
         </span>
       </h2>
       <div class="tree" id="collections"></div>
+      <!-- What this cluster is running, from capability discovery: the types it serves and this
+           user may list, then the names in them, then the objects themselves on request. -->
+      <div class="tree" id="cluster" hidden>
+        <div class="row clusterbar">
+          <button id="clusterRefresh">Browse this cluster</button>
+          <button id="ingestSelected" disabled>Ingest <span id="ingestCount">0</span></button>
+        </div>
+        <div class="banner" id="clusterNote" hidden></div>
+        <div id="clusterTypes"></div>
+      </div>
       <div class="tree" id="history" hidden></div>
-      <p class="hint" id="railHint">Collections are examples. Runs you send are kept under History, on this machine only.</p>
+      <p class="hint" id="railHint">Collections are examples; what you ingest from a cluster is kept in this page only, until you close it. Runs you send are kept under History, on this machine.</p>
     </section>
   </aside>
 
@@ -104,8 +115,28 @@
       <div class="panehead">
         <h3>Manifest</h3>
         <div class="seg">
+          <button id="enhance" title="Strip what the cluster added, drop empty fields, add the recommended label, reformat">Enhance…</button>
           <button id="dryRun" title="Send this manifest to the cluster for a server dry run">Validate against the cluster</button>
         </div>
+      </div>
+
+      <!--
+        Enhance, grouped by transform with the whole-file diff underneath. Accept or reject per
+        group; the diff below is of the file as the ticked groups would leave it. Formatting is a
+        group of its own and starts off for an ingested file, because a diff whose real change is
+        buried in a reindent is how a bad edit gets waved through.
+      -->
+      <div class="enhance" id="enhancePanel" hidden>
+        <div class="panehead">
+          <h3>Enhance <span class="sub" id="enhanceSummary"></span></h3>
+          <div class="seg">
+            <button id="enhanceApply">Apply to the editor</button>
+            <button id="enhanceClose">Close</button>
+          </div>
+        </div>
+        <div class="banner" id="enhanceNote" hidden></div>
+        <div class="groups" id="enhanceGroups"></div>
+        <div class="diffhost" id="diffHost"></div>
       </div>
       <!-- What the suggestions and the problems below are derived from, and what they are not. -->
       <div class="banner" id="schemaNote" hidden></div>

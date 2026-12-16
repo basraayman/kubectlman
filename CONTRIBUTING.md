@@ -24,9 +24,10 @@ most of why it is a separate package.
 - `packages/app`: the Electron window, service discovery, the navigation lockdown and the fuses.
 
 Built so far: running a gated command and recording it truthfully, collections as read-only
-examples, the cluster panel, credential-plugin grants, per-target kubectl selection, and capability
-discovery. Not built: environments, collections as files, streaming and interactive, the manifest
-editor, assertions, the MCP endpoint, extensions.
+examples, the cluster panel, credential-plugin grants, per-target kubectl selection, capability
+discovery, and the manifest editor: schema-backed completion, hover and validation, a server dry
+run, ingest from the cluster, and enhance. Not built: environments, collections as files, streaming
+and interactive, assertions, the MCP endpoint, extensions.
 
 ## Running it
 
@@ -34,7 +35,7 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 
 ```
 npm install
-npm test          # 1092 tests, engine, CLI and app
+npm test          # 1328 tests, engine, CLI and app
 npm run typecheck
 npm run build     # emits packages/*/dist, which is what ships
 npm run smoke     # starts the BUILT service and checks it serves its own page
@@ -110,7 +111,10 @@ leg skips the suite that would catch it.
 on everything except documentation verbs, so reading the retained receipt copy where you wanted the
 display copy silently drops data. Swapping them in one discovery read turned a 67-type resource list
 into 65 types, and all 86 route tests still passed. The two that vanished were `secrets` and
-`tokenreviews`.
+`tokenreviews`. It bites ingest differently. A real ConfigMap keeps its `data`, because the reducer
+that strips `data` only fires for an object carrying no `kind`, but the PEM scrub replaces a
+certificate inside it with `[redacted]` and the document still parses. An ingested manifest read
+from the retained copy would look complete and carry `[redacted]` where the certificate was.
 
 **A warm HTTP cache answers `304` with an empty body.** The capture proxy's wire log looks like the
 authoritative record of what kubectl fetched and is a trap for exactly this reason: anything built on

@@ -1064,6 +1064,61 @@ describe('the preferences window, against the real page source', () => {
     expect(lists[0]![1]!.split(',')).toHaveLength(3);
   });
 
+  /* ------------------------------------------------- the editor, enhance and ingest */
+
+  it('wires every control the enhance panel and the cluster browser reach for', async () => {
+    const html = await read('index.html');
+    const js = await read('app.js');
+    const ids = ['enhance', 'enhancePanel', 'enhanceGroups', 'enhanceSummary', 'enhanceNote',
+      'enhanceApply', 'enhanceClose', 'diffHost', 'clusterRefresh', 'clusterNote', 'clusterTypes',
+      'ingestSelected', 'ingestCount'];
+    for (const id of ids) {
+      expect([id, js.includes(`$('${id}')`)]).toEqual([id, true]);
+      expect([id, html.includes(`id="${id}"`)]).toEqual([id, true]);
+    }
+    expect(html).toContain('data-rail="cluster"');
+  });
+
+  /**
+   * Monaco renders hover contents as MARKDOWN, and everything in one of ours is server text: a
+   * field description written by whoever wrote the CRD. Rule 2 of the page says command output
+   * reaches the DOM as text and never as markup, and a schema description is no different.
+   */
+  it('escapes the schema\'s own prose before Monaco renders it as markdown', async () => {
+    const js = await read('app.js');
+    const line = /const md = (\(s\) =>[^;]+);/.exec(js);
+    expect(line).not.toBeNull();
+    const md = new Function(`return ${line![1]!}`)() as (s: string) => string;
+    // A description that would otherwise become a heading, a link and an image.
+    const nasty = '# Title [click](javascript:alert(1)) ![x](http://evil/p) **bold** `code`';
+    const escaped = md(nasty);
+    expect(escaped).not.toContain('[click](');
+    expect(escaped).not.toContain('![x]');
+    expect(escaped).not.toContain('**bold**');
+    // And the words themselves survive: escaping must not eat the documentation.
+    expect(escaped.replace(/\\/g, '')).toBe(nasty);
+  });
+
+  it('asks for a hover with the same route and the same provider registration as completion', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("registerHoverProvider('yaml'");
+    expect(js).toContain("registerCompletionItemProvider('yaml'");
+    // One body builder for both, so a hover cannot quietly ask the cluster for more than a
+    // completion does or send a namespace one of them would not.
+    expect(js).toMatch(/manifestBody\(model\.getValue\(\), undefined, model\.getOffsetAt\(position\)\)/);
+  });
+
+  /**
+   * The design's rule about the diff, as an assertion on the bytes: formatting is a group of its
+   * own and the page must not tick it for the user. The engine decides which groups default on
+   * (`defaultOn`), and the page reads that rather than carrying a list of its own.
+   */
+  it('takes the default group selection from the engine, not from a list in the page', async () => {
+    const js = await read('app.js');
+    expect(js).toContain('g.defaultOn');
+    expect(js).not.toMatch(/\bDEFAULT_TRANSFORMS\b|'strip',\s*'empty'/);
+  });
+
   it('never offers a verb RBAC refuses, and never hides it either', async () => {
     const js = await read('app.js');
     expect(js).toContain('o.disabled = !runnable(c)');

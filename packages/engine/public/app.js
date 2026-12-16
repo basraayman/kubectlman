@@ -71,6 +71,14 @@
     caps: {},
     /** The capabilities of the kind currently in the bar, or null when none are known. */
     verbs: null,
+    /**
+     * Collections pulled out of a cluster, newest first. IN MEMORY ONLY: nothing on disk holds a
+     * collection yet, so these live for as long as the page does and the rail says so.
+     */
+    ingested: [],
+    /** The inventory the rail is showing, and which object names are ticked for ingest. */
+    inventory: null,
+    picked: new Map(),
   };
 
   /**
@@ -597,7 +605,172 @@
       }
       box.append(group);
     }
+    /*
+      Collections pulled out of a cluster, under the examples. They hold MANIFESTS rather than
+      commands, so a click opens the editor instead of filling the command bar -- and every one
+      carries where it came from, because a manifest with no provenance is a file somebody will
+      apply to the wrong cluster.
+    */
+    for (const c of state.ingested) {
+      const group = el('div', 'group');
+      group.append(el('div', 'label', '▾ ' + c.name));
+      for (const item of c.items) {
+        const b = el('button', 'node leaf');
+        b.append(el('span', 'kind', item.kind));
+        b.append(el('span', null, item.namespace ? item.namespace + '/' + item.name : item.name));
+        b.title = item.apiVersion + ' ' + item.kind + ' ' + item.name
+          + '\nfrom ' + c.source.context + ' at ' + c.source.at
+          + (item.applied.length ? '\nenhanced: ' + item.applied.join(', ') : '');
+        b.addEventListener('click', () => openManifest(item));
+        group.append(b);
+      }
+      box.append(group);
+    }
   }
+
+  /** Put an ingested manifest in the editor, with the groups its ingest already worked out. */
+  async function openManifest(item) {
+    showTab('editor');
+    await openEditor();
+    if (!ed.editor) return;
+    ed.editor.getModel().setValue(item.text);
+    ed.editor.setPosition({ lineNumber: 1, column: 1 });
+    ed.editor.focus();
+    if (item.notes.length > 0) banner($('schemaNote'), '', 'ingested from ' + item.apiVersion, item.notes.join(' · '));
+  }
+
+  /* ------------------------------------------------------------------ the cluster browser */
+
+  /*
+    What this cluster is running, as a collection you can fill from it.
+
+    Three steps, and the split is the point: the TYPES come from capability discovery, which the
+    page has already paid for; the NAMES are `-o name`, kilobytes; the OBJECTS themselves are
+    megabytes and are fetched only for what somebody ticked. Nothing here decides what may be
+    read -- the engine filters the types to the ones RBAC permits and the gate will read, and
+    every one of these requests is a kubectl command that goes through the gate like any other.
+  */
+
+  const clusterUrl = (what) => '/v1/targets/' + encodeURIComponent(state.targetId) + '/' + what;
+
+  async function loadInventory(types) {
+    if (state.targetId === null) {
+      banner($('clusterNote'), '', 'no cluster selected', 'pick a context in the Cluster panel above');
+      return null;
+    }
+    // The namespace the command bar is working in, so the rail browses where the user is rather
+    // than only the target's default. The engine checks it again; this keeps a half-typed one out.
+    const ns = fNamespace.value.trim();
+    const where = /^[a-z0-9-]{1,63}$/.test(ns) ? { namespace: ns } : {};
+    const r = await api('POST', clusterUrl('inventory'), { ...where, ...(types ? { types } : {}) });
+    if (r.status !== 200) {
+      const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
+      banner($('clusterNote'), 'err', 'this cluster could not be browsed', why);
+      return null;
+    }
+    if (r.body.notes.length > 0) banner($('clusterNote'), '', 'about this cluster', r.body.notes.join(' · '));
+    else $('clusterNote').hidden = true;
+    return r.body;
+  }
+
+  async function browseCluster() {
+    const got = await loadInventory();
+    if (!got) return;
+    state.inventory = got;
+    state.picked = new Map();
+    renderInventory();
+  }
+
+  function renderInventory() {
+    const box = $('clusterTypes');
+    clear(box);
+    updatePicked();
+    if (!state.inventory) return;
+    for (const t of state.inventory.types) {
+      const group = el('div', 'group');
+      const head = el('button', 'node');
+      head.append(el('span', null, '▸ ' + t.name));
+      head.append(el('span', 'kind', t.kind));
+      if (!t.ingestable) {
+        // The reason, not a hidden row: a type left out silently reads as "this cluster has none".
+        head.append(el('span', 'withheld', 'withheld'));
+        head.disabled = true;
+      }
+      head.title = t.reason;
+      head.addEventListener('click', () => expandType(t, group, head));
+      group.append(head);
+      box.append(group);
+    }
+  }
+
+  async function expandType(type, group, head) {
+    const already = group.querySelector('.objects');
+    if (already) { already.remove(); head.firstChild.textContent = '▸ ' + type.name; return; }
+    head.firstChild.textContent = '▾ ' + type.name;
+    const spelled = type.group ? type.name + '.' + type.group : type.name;
+    const got = await loadInventory([spelled]);
+    if (!got) return;
+    const list = el('div', 'objects');
+    if (got.objects.length === 0) list.append(el('p', 'hint', 'No ' + type.name + ' here.'));
+    for (const o of got.objects) {
+      const row = el('label', 'node leaf pick');
+      const tick = el('input');
+      tick.type = 'checkbox';
+      const key = (o.group ? o.resource + '.' + o.group : o.resource) + '/' + o.namespace + '/' + o.name;
+      tick.checked = state.picked.has(key);
+      tick.addEventListener('change', () => {
+        if (tick.checked) state.picked.set(key, { resource: spelled, name: o.name, ...(o.namespace ? { namespace: o.namespace } : {}) });
+        else state.picked.delete(key);
+        updatePicked();
+      });
+      row.append(tick);
+      row.append(el('span', null, o.name));
+      if (o.namespace) row.append(el('span', 'kind', o.namespace));
+      list.append(row);
+    }
+    group.append(list);
+  }
+
+  function updatePicked() {
+    $('ingestCount').textContent = String(state.picked.size);
+    $('ingestSelected').disabled = state.picked.size === 0;
+  }
+
+  /**
+   * Pull what was ticked and land it as a collection.
+   *
+   * The objects come back already stripped of what the cluster put on them -- `status`, `uid`,
+   * `resourceVersion`, `creationTimestamp`, `managedFields` -- because that is part of the ingest
+   * and not something to do afterwards. Formatting is NOT applied: it is a group in the Enhance
+   * panel and it starts off, which is what the design asks for.
+   */
+  async function ingestPicked() {
+    if (state.picked.size === 0 || state.targetId === null) return;
+    const btn = $('ingestSelected');
+    btn.disabled = true;
+    try {
+      const r = await api('POST', clusterUrl('ingest'), { objects: [...state.picked.values()] });
+      if (r.status !== 200) {
+        const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
+        banner($('clusterNote'), 'err', 'these objects could not be ingested', why);
+        return;
+      }
+      if (r.body.notes.length > 0) banner($('clusterNote'), '', 'about this ingest', r.body.notes.join(' · '));
+      else $('clusterNote').hidden = true;
+      if (r.body.items.length === 0) return;
+      state.ingested.unshift(r.body);
+      state.picked = new Map();
+      renderInventory();
+      renderCollections();
+      showRail('collections');
+      openManifest(r.body.items[0]);
+    } finally {
+      updatePicked();
+    }
+  }
+
+  $('clusterRefresh').addEventListener('click', () => browseCluster());
+  $('ingestSelected').addEventListener('click', () => ingestPicked());
 
   /* ------------------------------------------------------------------ history */
 
@@ -631,6 +804,7 @@
   function showRail(which) {
     for (const t of document.querySelectorAll('.railtab')) t.classList.toggle('on', t.dataset.rail === which);
     $('collections').hidden = which !== 'collections';
+    $('cluster').hidden = which !== 'cluster';
     $('history').hidden = which !== 'history';
     if (which === 'history') loadHistory();
   }
@@ -963,6 +1137,8 @@
     editor: null,
     /** The load promise, so two clicks on the tab do not fetch 3.9 MB twice. */
     loading: null,
+    /** The create promise, so two callers do not build two editors on the one host. */
+    opening: null,
     /** Engine notes already shown, so a debounced check does not stack the same sentence. */
     notes: new Set(),
   };
@@ -1017,8 +1193,20 @@
     return document.documentElement.getAttribute('data-theme') === 'light' ? 'vs' : 'vs-dark';
   }
 
+  /*
+    ONE editor, however many callers ask for one. Monaco is fetched lazily on the first visit to
+    this tab, and `showTab('editor')` and a click on an ingested manifest both ask -- so without a
+    single promise to await, two `create` calls race on the same host, Monaco reports "Element
+    already has context attribute", and the second editor's value lands in the first one's model.
+  */
   async function openEditor() {
     if (ed.editor) return;
+    if (ed.opening) return ed.opening;
+    ed.opening = openEditorOnce();
+    return ed.opening;
+  }
+
+  async function openEditorOnce() {
     const host = $('editorHost');
     try {
       await loadMonaco();
@@ -1049,6 +1237,7 @@
       triggerCharacters: [':', '-', ' '],
       provideCompletionItems: provideCompletions,
     });
+    window.monaco.languages.registerHoverProvider('yaml', { provideHover });
     ed.editor.onDidChangeModelContent(() => scheduleCheck());
     scheduleCheck(0);
   }
@@ -1094,13 +1283,59 @@
     };
   }
 
-  function manifestBody(text, offset) {
+  /**
+   * What the API server's own schema says about the field under the pointer.
+   *
+   * The hover is asked for SEPARATELY from completion and from the debounced check, because
+   * Monaco asks for the three at different moments and at different places. `hover: null` means
+   * "asked, nothing to say here"; an absent key would mean "never asked", and the page must not
+   * render one as the other.
+   */
+  async function provideHover(model, position) {
+    const r = await api('POST', '/v1/manifest', manifestBody(model.getValue(), undefined, model.getOffsetAt(position)));
+    if (r.status !== 200 || !r.body || !r.body.hover) return null;
+    const h = r.body.hover;
+    const head = [code(h.path || 'document')];
+    if (h.type) head.push(md(h.type));
+    if (h.required) head.push('**required**');
+    const parts = [head.join(' · ')];
+    if (h.documentation) parts.push(md(h.documentation));
+    if (h.enum && h.enum.length > 0) parts.push('one of: ' + h.enum.map(code).join(', '));
+    // Where this came from, in the engine's words, when it did not come from the cluster.
+    if (h.status !== 'cluster' && h.reason) parts.push('_' + md(h.reason) + '_');
+    const from = model.getPositionAt(h.start);
+    const to = model.getPositionAt(h.end);
+    return {
+      range: new window.monaco.Range(from.lineNumber, from.column, to.lineNumber, to.column),
+      contents: [{ value: parts.join('\n\n') }],
+    };
+  }
+
+  /*
+    Monaco renders hover contents as MARKDOWN, and every string in one of ours is server text: a
+    field description written by whoever wrote the CRD. Rule 2 of this file says command output
+    reaches the DOM as text and never as markup, and a schema description is no different, so the
+    markdown punctuation is escaped and what the API server wrote renders as what it wrote.
+  */
+  const md = (s) => String(s).replace(/([\\`*_{}[\]()#+\-.!|~<>])/g, '\\$1');
+  /** The same, for a code span: a backtick inside one would end it. */
+  const code = (s) => '`' + String(s).replace(/`/g, '') + '`';
+
+  function manifestBody(text, offset, hoverOffset) {
     const namespaces = knownNamespaces();
+    const ns = fNamespace.value.trim();
     return {
       text,
       ...(state.targetId !== null ? { targetId: state.targetId } : {}),
       ...(offset !== undefined ? { offset } : {}),
+      ...(hoverOffset !== undefined ? { hoverOffset } : {}),
       ...(namespaces ? { namespaces } : {}),
+      /*
+        Where a reference resolves when the DOCUMENT names no namespace. The engine prefers the
+        document's own -- it has the parser; this page does not -- and falls back to this, which
+        is the namespace the command bar is working in.
+      */
+      ...(/^[a-z0-9-]{1,63}$/.test(ns) ? { namespace: ns } : {}),
     };
   }
 
@@ -1204,6 +1439,153 @@
       box.append(row);
     }
   }
+
+  /* ------------------------------------------------------------------ enhance */
+
+  /**
+   * Enhance: grouped by transform, accepted or rejected per group, whole-file diff underneath.
+   *
+   * The groups come from what the TRANSFORMS REPORT -- each one says what it changed and why --
+   * and not from a text diff of the result. Monaco renders the file view below; the grouping is
+   * this layer above it. Every pass is a re-parse and a re-emit in the engine: there is no parser
+   * in this file and none of this is a text edit.
+   */
+  const enh = { base: '', groups: [], on: new Set(), text: '', diff: null, models: null };
+
+  async function askEnhance(apply) {
+    const r = await api('POST', '/v1/manifest/enhance', {
+      text: enh.base,
+      apply,
+      ...(state.targetId !== null ? { targetId: state.targetId } : {}),
+    });
+    if (r.status !== 200) {
+      const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
+      banner($('enhanceNote'), 'err', 'this manifest could not be enhanced', why);
+      return null;
+    }
+    return r.body;
+  }
+
+  async function openEnhance() {
+    if (!ed.editor) return;
+    enh.base = ed.editor.getModel().getValue();
+    $('enhanceNote').hidden = true;
+    // With nothing applied: the groups and their counts, and a text identical to the base. One
+    // round trip answers "what could be done", and ticking a box asks what that would produce.
+    const first = await askEnhance([]);
+    if (!first) return;
+    enh.groups = first.groups;
+    enh.on = new Set(first.groups.filter((g) => g.defaultOn && g.count > 0).map((g) => g.id));
+    $('enhancePanel').hidden = false;
+    $('pane-editor').classList.add('enhancing');
+    renderEnhanceGroups();
+    // The diff of what the DEFAULT set does, not of nothing: the panel opens with boxes already
+    // ticked, and a diff showing no change beside them would be a lie about what Apply would do.
+    const shown = enh.on.size === 0 ? first : await askEnhance([...enh.on]);
+    await refreshDiff(shown || first);
+  }
+
+  function closeEnhance() {
+    $('enhancePanel').hidden = true;
+    $('pane-editor').classList.remove('enhancing');
+    if (enh.diff) { enh.diff.dispose(); enh.diff = null; }
+    if (enh.models) { enh.models.original.dispose(); enh.models.modified.dispose(); enh.models = null; }
+  }
+
+  function renderEnhanceGroups() {
+    const box = $('enhanceGroups');
+    clear(box);
+    for (const g of enh.groups) {
+      const row = el('label', 'group-row' + (g.count === 0 ? ' empty' : ''));
+      const tick = el('input');
+      tick.type = 'checkbox';
+      tick.checked = enh.on.has(g.id);
+      tick.disabled = g.count === 0;
+      tick.addEventListener('change', async () => {
+        if (tick.checked) enh.on.add(g.id); else enh.on.delete(g.id);
+        /*
+          The transforms run in a fixed order and each one sees what the one before it left, so a
+          group's count and line total only mean anything for the set that is actually ticked.
+          Asking again is the honest answer, and it costs nothing: the engine re-parses text it
+          already has, with no cluster read.
+        */
+        const answer = await askEnhance([...enh.on]);
+        if (answer) await refreshDiff(answer);
+      });
+      row.append(tick);
+      const text = el('span', 'group-text');
+      text.append(el('b', null, g.title));
+      text.append(el('span', 'kind', g.count === 0
+        ? (g.reason || 'nothing to change')
+        : g.count + (g.truncated ? '+' : '') + ' change' + (g.count === 1 ? '' : 's')
+          + ' · ' + g.lines + ' line' + (g.lines === 1 ? '' : 's')));
+      text.append(el('span', 'group-detail', g.detail));
+      // The first few, by path, so a group is not a number somebody has to take on trust.
+      if (g.changes.length > 0) {
+        const list = el('div', 'group-changes mono');
+        for (const c of g.changes.slice(0, 6)) list.append(el('div', null, c.path + ' — ' + c.what));
+        if (g.count > g.changes.length) list.append(el('div', 'kind', 'and ' + (g.count - g.changes.length) + ' more'));
+        text.append(list);
+      }
+      row.append(text);
+      box.append(row);
+    }
+  }
+
+  /**
+   * The file view, from Monaco's own diff editor.
+   *
+   * Monaco computes a diff in a web worker when it has one and ON THE MAIN THREAD when it does
+   * not, which is this app: measured in Chromium against the vendored bundle, `getLineChanges()`
+   * answers and the decorations render, with Monaco's own "falling back to the main thread"
+   * warning in the console and no worker request. A manifest is kilobytes, so the cost of that
+   * fallback is not one anybody can feel.
+   */
+  async function refreshDiff(answer) {
+    enh.text = answer.text;
+    const applied = answer.applied.length === 0 ? 'nothing ticked' : 'applying ' + answer.applied.join(', ');
+    $('enhanceSummary').textContent = applied
+      + (answer.reformatted ? ' · this file does not round-trip byte for byte; the whole of it is re-emitted' : '');
+    if (answer.notes.length > 0) banner($('enhanceNote'), '', 'about this document', answer.notes.join(' · '));
+    else $('enhanceNote').hidden = true;
+    const m = window.monaco;
+    if (!enh.diff) {
+      enh.diff = m.editor.createDiffEditor($('diffHost'), {
+        theme: monacoTheme(),
+        automaticLayout: true,
+        readOnly: true,
+        originalEditable: false,
+        // Inline: the panel is as wide as the editor above it, and a manifest's lines are long.
+        renderSideBySide: false,
+        renderOverviewRuler: false,
+        minimap: { enabled: false },
+        scrollBeyondLastLine: false,
+        fontSize: 13,
+      });
+    }
+    if (!enh.models) {
+      enh.models = {
+        original: m.editor.createModel(enh.base, 'yaml'),
+        modified: m.editor.createModel(answer.text, 'yaml'),
+      };
+      enh.diff.setModel(enh.models);
+    } else {
+      // setValue, not a new model: a new pair every tick would leak one model per click.
+      enh.models.modified.setValue(answer.text);
+    }
+  }
+
+  $('enhance').addEventListener('click', () => openEnhance());
+  $('enhanceClose').addEventListener('click', () => closeEnhance());
+  $('enhanceApply').addEventListener('click', () => {
+    if (!ed.editor) return;
+    // Through the editor's own edit stack, so one Undo takes the whole thing back off.
+    const model = ed.editor.getModel();
+    ed.editor.executeEdits('enhance', [{ range: model.getFullModelRange(), text: enh.text }]);
+    ed.editor.pushUndoStop();
+    closeEnhance();
+    scheduleCheck(0);
+  });
 
   /*
     Cluster validation. The one thing in this tab that touches a live cluster, and the engine
