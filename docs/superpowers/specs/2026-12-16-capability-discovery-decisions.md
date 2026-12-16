@@ -179,6 +179,27 @@ complete type discovery is two HTTP requests because aggregated discovery is GA,
 with hundreds of CRDs costs the same two. Both measurement traps it records are real, and the
 `get --raw /apis` one is now load-bearing rather than a hazard.
 
+## Why the parse reads the verbatim stream
+
+Every read in the pass goes through the ordinary run pipeline, so its receipt is stored with the
+redacted stdout like any other command's. The PARSE, though, reads `display.stdout` — the bytes
+kubectl wrote — and that needs stating, because reaching for the retained copy instead looks like
+the safer choice and is not.
+
+`redactText` skips its document reducers only for a documentation verb, and the gate counts
+exactly one (`explain`). Everything discovery runs is therefore reduced, and measured on this
+cluster the reduction is severe: `api-resources -o json` came back as **65 resource types instead
+of 67**, and `auth can-i --list` went from 2,007 bytes to **524**. Neither fails. Both parse into
+a plausible, smaller, wrong answer — and a capability ruled out by a row that redaction removed is
+a false negative with nothing on screen to say so. `skew.ts` reaches for `display.stdout` for the
+same reason and says so at its call site; this follows that precedent rather than inventing one.
+
+The protection is not that the bytes were cleaned. It is that **nothing unredacted is persisted
+or shown**: the verbatim bytes live in memory for the length of the parse, the receipt on disk
+holds the redacted copy, what leaves the route is structured fields validated one at a time, and
+free text in a note comes from the redacted stderr instead. Three tests in `capabilities.test.ts`
+measure the damage, so the reason is pinned by something that fails rather than by a comment.
+
 ## What the gate decides, and what this does not
 
 `Capability.effect` is `classify()`'s own verdict on a representative argv. It is not a second

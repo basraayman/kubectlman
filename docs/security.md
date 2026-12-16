@@ -211,10 +211,26 @@ its own `.gitignore`.
 ## Capability discovery
 
 What the app shows you about a cluster — the types it serves, the verbs on them, what RBAC permits
-you — is **output from a server, on exactly the same terms as command output**. It arrives through
-the ordinary run pipeline (the gate classifies each read, the capture proxy records it, redaction
-applies), it is parsed field by field rather than trusted, and it reaches the page through
-`textContent` and an option's text, never as markup, a URL or an attribute a browser would fetch.
+you — is **output from a server, and is treated as untrusted**. Every read goes through the ordinary
+run pipeline: the gate classifies it, the capture proxy records it, and its receipt is stored with
+the redacted stdout like any other command's. It is parsed field by field rather than trusted, and
+it reaches the page through `textContent` and an option's text, never as markup, a URL or an
+attribute a browser would fetch.
+
+**What is parsed is the verbatim stream, not the retained one, and that is deliberate.**
+`redactText` skips its document reducers only for a documentation verb, and the gate counts
+exactly one of those (`explain`). Everything discovery runs is therefore reduced — and a reduced
+discovery document is not a safer version of the answer, it is a different and quietly wrong one.
+Measured on this cluster: reducing `api-resources -o json` turned 67 resource types into 65, and
+reducing `auth can-i --list` cut 2,007 bytes to 524. Both still parse. A capability ruled out by a
+row that redaction removed is a false negative with nothing to show for it. Tests in
+`capabilities.test.ts` pin that damage, so the reason survives as something that fails rather than
+as a comment.
+
+Nothing unredacted is persisted by any of this. The verbatim bytes exist in memory for as long as
+the parse takes; the receipt written to disk holds the redacted copy; what leaves the route is
+structured fields each validated on its own; and free text in a note comes from the redacted
+stderr instead. The capability answer itself is never written to disk.
 
 Three boundaries it does not cross:
 

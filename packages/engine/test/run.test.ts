@@ -8,8 +8,9 @@ import type { FastifyInstance } from 'fastify';
 import { issueToken } from '../src/auth.js';
 import type { Binary, ResolvedPath } from '../src/binaries.js';
 import { freeze } from '../src/command.js';
-import { redactArgv } from '../src/trace.js';
+import { redactArgv, redactText } from '../src/trace.js';
 import { approvalToken } from '../src/gate.js';
+import { parseCatalogue } from '../src/capabilities.js';
 import type { Target } from '../src/kubeconfig.js';
 import { sha256Hex } from '../src/verify.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
@@ -1061,6 +1062,44 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const servers = new Set((await ranWith()).map((e) => /server:\s*(\S+)/.exec(e.kubeconfig)?.[1]));
       expect(children.length).toBeGreaterThan(0);
       expect(servers.size).toBe(1);
+    });
+
+    /**
+     * The read that is parsed must be kubectl's OWN bytes, not the retained copy.
+     *
+     * The retained copy has been through the document reducers, and those WITHHOLD an object by
+     * its kind -- which on a real catalogue means the `secrets` and `tokenreviews` entries are
+     * dropped from the list of types the cluster serves. Measured on docker-desktop: 67 types in,
+     * 65 out, no error either time.
+     *
+     * So the failure this pins is not a crash. It is `kubectl get secrets` reported as a type
+     * this cluster does not serve, on the one resource where "may I read this?" is the question
+     * people most want answered, with nothing on screen to say an answer went missing.
+     */
+    it('parses what kubectl wrote, not the copy the redactor reduced', async () => {
+      const withSecrets = JSON.stringify({
+        kind: 'APIResourceList',
+        resources: [
+          {
+            name: 'secrets', singularName: 'secret', namespaced: true, version: 'v1',
+            kind: 'Secret', verbs: ['get', 'list', 'delete'],
+          },
+          {
+            name: 'pods', singularName: 'pod', namespaced: true, version: 'v1', kind: 'Pod',
+            verbs: ['get', 'list'],
+          },
+        ],
+      });
+      // The premise, asserted rather than assumed: the reducers really do drop it.
+      const reduced = redactText(withSecrets, { literals: [], secretContext: false });
+      expect(reduced.text).not.toBe(withSecrets);
+      expect(parseCatalogue(reduced.text)!.types.map((t) => t.name)).not.toContain('secrets');
+
+      await serveCaps([['api-resources', withSecrets], ['--raw /apis', APIS], ['can-i', CAN_I],
+        ['--raw /openapi/v3/api/v1', OPENAPI_CORE]]);
+      const b = (await caps({ type: 'secrets' })).json();
+      expect(b.types.map((t: { name: string }) => t.name)).toContain('secrets');
+      expect(b.type).toMatchObject({ name: 'secrets', kind: 'Secret' });
     });
 
     it('joins the three into capabilities for a type it was asked about', async () => {

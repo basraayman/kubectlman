@@ -4,6 +4,7 @@ import {
   parseCatalogue, parsePermissions, parseSubresources, splitResource, type Capability,
   type Catalogue, type Permissions, type ResourceType,
 } from '../src/capabilities.js';
+import { redactText } from '../src/trace.js';
 
 /* ------------------------------------------------------------------ real fixtures
  *
@@ -825,5 +826,53 @@ describe('findType', () => {
     expect(findType(catalogue(), 'virtualmachines')).toBeUndefined();
     expect(findType(catalogue(), '')).toBeUndefined();
     expect(findType(catalogue(), '   ')).toBeUndefined();
+  });
+});
+
+/**
+ * WHY DISCOVERY PARSES THE VERBATIM STREAM.
+ *
+ * Every read in the pass goes through the ordinary run pipeline, so its receipt is stored with
+ * the REDACTED stdout like any other command's. What is parsed, though, is `display.stdout` --
+ * the bytes kubectl wrote -- and that is not an oversight to be tidied up later.
+ *
+ * `redactText`'s document reducers only skip their work for a DOCUMENTATION verb, and the gate's
+ * `DOCUMENTATION_VERBS` holds exactly one: `explain`. Everything discovery runs is therefore
+ * reduced, and reduced output is not a smaller version of the truth -- it is a DIFFERENT and
+ * quietly wrong answer. These tests measure the damage so that the reason is pinned by a failing
+ * test rather than by a comment somebody can delete.
+ *
+ * Nothing unredacted is persisted by any of this: what leaves the route is structured fields that
+ * were validated one at a time, free text in a note comes from the redacted stderr instead, and
+ * the answer itself is held in memory and never written to disk.
+ */
+describe('redaction and discovery', () => {
+  it('silently loses resource types from a catalogue it reduces', () => {
+    const reduced = redactText(API_RESOURCES, { literals: [], secretContext: false });
+    const whole = parseCatalogue(API_RESOURCES);
+    const after = parseCatalogue(reduced.text);
+    // Not a crash and not an empty answer -- a SHORTER one, which is the dangerous shape: it
+    // parses, it looks complete, and types the cluster serves are missing from it.
+    expect(reduced.redacted).toContain('verbs');
+    expect(after).toBeDefined();
+    expect(after!.types.length).toBeLessThan(whole!.types.length);
+  });
+
+  it('cuts most of a permission list it reduces', () => {
+    const reduced = redactText(SCOPED_CAN_I, { literals: [], secretContext: false });
+    expect(reduced.text.length).toBeLessThan(SCOPED_CAN_I.length);
+    const whole = parsePermissions(SCOPED_CAN_I);
+    const after = parsePermissions(reduced.text);
+    expect(whole.kind).toBe('rules');
+    const count = (p: Permissions): number => (p.kind === 'rules' ? p.rules.length : -1);
+    // Fewer rules, or rows that no longer parse. Either way the answer changed, and a capability
+    // ruled out by a row that was removed is the false NEGATIVE this feature is meant to avoid.
+    expect(count(after) < count(whole) || after.unparsed > whole.unparsed).toBe(true);
+  });
+
+  it('leaves a documentation verb alone, which is why `explain` could be parsed either way', () => {
+    const r = redactText(API_RESOURCES, { literals: [], secretContext: false, documentation: true });
+    expect(r.text).toBe(API_RESOURCES);
+    expect(r.redacted).toEqual([]);
   });
 });
