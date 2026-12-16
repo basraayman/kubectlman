@@ -501,6 +501,23 @@ export type RedactTextOptions = {
    * checked first.
    */
   documentation?: boolean;
+  /**
+   * This input is one HTTP header value, not a stream of output — so the document reducers are
+   * skipped for a reason that needs no argv: a header is a single short quoted string and cannot
+   * BE a Kubernetes document, truncated or otherwise. Everything targeted still runs: literals,
+   * credential-helper shapes, home paths, PEM blocks and the opaque-token scrub.
+   *
+   * Separate from `documentation` rather than borrowed from it. The two reach the same branch but
+   * assert different things — `documentation` is a claim about a verb that only a caller holding
+   * the argv may make — and a header has no argv to make it from.
+   *
+   * Measured, which is why this exists: a real PodSecurity admission warning contains
+   * `securityContext.capabilities.drop=["ALL"]`, and `scrubFreeText`'s structure detector
+   * (`/\{|\[\s*["{]/`) fires on `["ALL"]` and replaces the rest of the line with
+   * `[redacted: unparsed structure]`. The single most common warning a cluster sends was being
+   * truncated mid-sentence by a reducer written for `kubectl logs`.
+   */
+  headerValue?: boolean;
 };
 
 /**
@@ -543,8 +560,10 @@ function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextRes
     return WITHHELD;
   });
 
-  // Stated by the caller from the argv, never recognised from the bytes: see `documentation`.
-  if (opts.documentation === true) {
+  // Not a document, by two different routes: a verb the caller resolved (`documentation`, stated
+  // from the argv and never recognised from the bytes) or an HTTP header value, which cannot be
+  // one. Both skip the document reducers and keep every targeted scrub.
+  if (opts.documentation === true || opts.headerValue === true) {
     return { text: scrubOpaque(text, removed), redacted: [...removed].sort() };
   }
 

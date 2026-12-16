@@ -223,6 +223,12 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .call .st.bad { color: var(--bad); }
 .call .ms { color: var(--faint); width: 4rem; flex: none; text-align: right; }
 .call .p { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An API server's Warning header for the call above it: deprecation, Pod Security, a webhook. */
+.call-warn { display: flex; gap: .5rem; margin: .1rem 0 .35rem 2.4rem; padding: .3rem .5rem;
+             border-left: 2px solid var(--warn); background: var(--bg2); border-radius: 0 3px 3px 0; }
+.call-warn .wtag { color: var(--warn); flex: none; text-transform: uppercase; font-size: 10px;
+                   letter-spacing: .08em; padding-top: .1rem; }
+.call-warn .wtext { color: var(--text); white-space: pre-wrap; word-break: break-word; }
 
 /* ------------------------------------------------------------------ confirm dialog */
 

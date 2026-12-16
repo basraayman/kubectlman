@@ -701,6 +701,20 @@
       row.append(el('span', 'p', c.verb + ' ' + c.path));
       row.append(el('span', 'ms', c.ms + ' ms'));
       calls.append(row);
+      /*
+        The API server's own Warning headers for this call. This is how it reports a deprecated
+        API, and how Pod Security, validating webhooks and field validation report back — so it is
+        the one place a receipt can say that a command touched something on its way out.
+
+        Text the SERVER chose, so it goes in through textContent like every other untrusted byte.
+        It is already redacted engine-side; nothing here re-scrubs it and nothing renders markup.
+      */
+      for (const w of c.warnings || []) {
+        const note = el('div', 'call-warn');
+        note.append(el('span', 'wtag', 'warning'));
+        note.append(el('span', 'wtext', w));
+        calls.append(note);
+      }
     }
   }
 
