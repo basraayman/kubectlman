@@ -13,14 +13,22 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { issueToken } from './auth.js';
 import {
-  discoverBinaries, managedKuberc, pickBinary, resolvePath, type ResolvedPath,
+  discoverBinaries, managedKuberc, pickBinary, resolvePath, type Binary, type ResolvedPath,
 } from './binaries.js';
+import {
+  defaultFetch, installRelease, listChannels, removeRelease, singleFlight,
+} from './download.js';
 import {
   allowedCommandsFor, grantPlugin, pluginReport, readPluginGrants, revokePlugin,
 } from './grants.js';
 import { readTargets, type Target } from './kubeconfig.js';
+import { defaultPrefs, readPrefs, writePrefs, type BinaryChoice } from './prefs.js';
+import { resolveBinary, type BinarySelection } from './skew.js';
 import { dataDir, defaultPortPath, defaultTokenPath, historyDir } from './paths.js';
-import { start, type BinariesReport, type ViewDeps } from './service.js';
+import {
+  start, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
+} from './service.js';
+import { Sha256Verifier } from './verify.js';
 
 /** kubectl's own precedence: `KUBECONFIG` when it is set, otherwise `~/.kube/config`. */
 export function kubeconfigPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
@@ -37,10 +45,20 @@ async function main(): Promise<void> {
   const dir = dataDir();
   const cacheDir = path.join(dir, 'binaries');
   const resolved: ResolvedPath = await resolvePath(process.env);
-  // Discovered once: each candidate costs a `kubectl version --client` child, and a route that
-  // re-ran that on every poll would spawn more processes than it reported.
-  const binaries = await discoverBinaries(resolved, cacheDir);
-  const selected = pickBinary(binaries);
+  /*
+   * Discovery is CACHED, and refreshed only when something changed it. Each candidate costs a
+   * `kubectl version --client` child, so a route that re-ran it on every poll would spawn more
+   * processes than it reported -- which is why it was done once at launch and never again.
+   *
+   * Installing and removing are exactly the events that invalidate it, so they refresh it rather
+   * than leaving the page to poll a list that cannot change on its own.
+   */
+  let binaries: Binary[] = await discoverBinaries(resolved, cacheDir);
+  let selected = pickBinary(binaries);
+  const refreshBinaries = async (): Promise<void> => {
+    binaries = await discoverBinaries(resolved, cacheDir);
+    selected = pickBinary(binaries);
+  };
   const files = kubeconfigPaths();
 
   /**
@@ -78,15 +96,64 @@ async function main(): Promise<void> {
     revoke: (command: string) => revokePlugin(dir, command),
   };
 
-  const report: BinariesReport = {
-    binaries,
-    resolved,
-    ...(selected !== undefined && { selected: selected.path }),
+  /**
+   * Preferences, re-read per request rather than captured at launch, for the same reason the
+   * grants and the kubeconfig are: a choice that needed a restart to take effect would be a
+   * choice the user could not trust they had made.
+   */
+  const prefs: PrefsDeps = {
+    read: () => readPrefs(dir),
+    write: (p) => writePrefs(dir, p),
+    locations: () => ({ dataDir: dir, historyDir: historyDir(), binariesDir: cacheDir }),
   };
+
+  /**
+   * Which kubectl this target runs with, and why. The choice comes from preferences, the
+   * candidates from the cached discovery, and `resolveBinary` puts them together -- including the
+   * refusal to substitute anything for a pin the user set. The sentence it returns is what the
+   * receipt shows and what a 503 says.
+   */
+  const binaryFor = async (target: Target): Promise<BinarySelection> => {
+    const { kubectl } = await readPrefs(dir);
+    const choice: BinaryChoice = kubectl[target.id] ?? { kind: 'latest' };
+    return resolveBinary(choice, binaries);
+  };
+
   const view: ViewDeps = {
     // Re-read per request, so the tree answers a kubeconfig that changed under it.
     targets: () => readTargets(files),
-    binaries: () => report,
+    // Built per request from the cached discovery, so an install that refreshed it is visible
+    // without a restart. Nothing re-runs `kubectl version --client` here.
+    binaries: (): BinariesReport => ({
+      binaries,
+      resolved,
+      ...(selected !== undefined && { selected: selected.path }),
+    }),
+  };
+
+  /**
+   * Downloading a kubectl. `installRelease` is given this app's own cache directory, the host's
+   * own os/arch and a version the route has already matched against an allowlist; the caller
+   * supplies none of those.
+   *
+   * `Sha256Verifier` is the only verifier that exists. It reports `signature: 'unavailable'`,
+   * which `installRelease`'s policy table accepts and which every surface displaying the result
+   * states plainly -- see `GET /v1/releases`.
+   */
+  const installing = singleFlight<Binary>();
+  const binaryDeps: BinaryDeps = {
+    releases: () => listChannels(defaultFetch),
+    install: (version) => installing(version, async () => {
+      const { hostOs, hostArch } = await listChannels(defaultFetch);
+      const b = await installRelease(version, hostOs, hostArch, cacheDir, new Sha256Verifier());
+      await refreshBinaries();
+      return b;
+    }),
+    remove: async (version) => {
+      const gone = await removeRelease(version, cacheDir);
+      if (gone) await refreshBinaries();
+      return gone;
+    },
   };
 
   const svc = await start({
@@ -95,20 +162,24 @@ async function main(): Promise<void> {
     port: Number(process.env.KUBECTLMAN_PORT ?? 0) || 0,
     view,
     plugins,
+    binaries: binaryDeps,
+    prefs,
     historyDir: historyDir(),
-    // Without a kubectl there is nothing to run: `POST /v1/run` then answers 503 and the page says
-    // so, which is better than a service that accepts a command and fails on exec.
-    ...(selected !== undefined && {
-      run: {
-        // The same call the page lists, so the target a user picks is the target a run resolves.
-        targets: async () => (await view.targets()).targets,
-        binaryFor: () => selected,
-        resolvedPath: () => resolved,
-        kubercPath: kubercFor,
-        kubeconfigPaths: () => files,
-        timeoutMs: TIMEOUT_MS,
-      },
-    }),
+    /*
+     * Always configured, even with no kubectl on the machine. `binaryFor` answers `undefined`
+     * then and the route says so with a reason -- and it stops answering `undefined` the moment
+     * `POST /v1/binaries/install` produces one, with no restart. Gating the whole capability at
+     * launch, which is what 0.1.0 did, would have left the new install button apparently broken.
+     */
+    run: {
+      // The same call the page lists, so the target a user picks is the target a run resolves.
+      targets: async () => (await view.targets()).targets,
+      binaryFor,
+      resolvedPath: () => resolved,
+      kubercPath: kubercFor,
+      kubeconfigPaths: () => files,
+      timeoutMs: TIMEOUT_MS,
+    },
   });
 
   // So the CLI can find a service that chose its own port. Not secret (the port is in the URL

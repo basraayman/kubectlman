@@ -50,7 +50,7 @@ async function serve(run: (req: any) => Promise<Receipt>) {
   app = createService({
     tokenPath, bindHost: '127.0.0.1',
     run: {
-      targets: () => [target], binaryFor: () => receipt().binary, resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
+      targets: () => [target], binaryFor: () => ({ choice: { kind: 'latest' as const }, binary: receipt().binary, reason: 'test' }), resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
       kubercPath: () => '/k', kubeconfigPaths: () => [], timeoutMs: 1000, run: run as any,
     },
   });
@@ -65,7 +65,10 @@ const io = (over: Partial<Io> = {}): Io => ({
   home: '/nonexistent',
   stdout: { write: (s) => { out += s; } },
   stderr: { write: (s) => { errOut += s; } },
-  cwd: '/work',
+  // Host-shaped, not `'/work'`: the real CLI sends `process.cwd()`, which on Windows is always
+  // drive-qualified, and the service now refuses a drive-less base. A POSIX literal here made nine
+  // CLI tests fail on Windows and pass everywhere else -- a fixture that was not the thing shipped.
+  cwd: path.resolve('/work'),
   interactive: false,
   ask: async () => { throw new Error('asked'); },
   fetch,

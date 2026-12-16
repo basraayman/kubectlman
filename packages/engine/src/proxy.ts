@@ -41,6 +41,19 @@ export { redact } from './trace.js';
 export type WireCall = {
   id: string; verb: string; path: string; status: number; ms: number;
   requestBody?: unknown; responseBody?: unknown; redacted: string[];
+  /**
+   * The `Warning` headers the API server attached to this response, redacted, in order. Absent
+   * when it sent none, which on a single-version cluster is most of the time.
+   *
+   * This is what the apiserver uses to say that a request touched a deprecated API, and it is
+   * also how Pod Security, validating webhooks and the apiserver's own field validation report
+   * back — which in practice is what populates it. Named `warnings` rather than `deprecations`
+   * for that reason: the mechanism is one header and the app does not pretend to know which kind
+   * of warning it is carrying.
+   *
+   * Untrusted, like every other byte a server sends: redacted on the way in and rendered as text.
+   */
+  warnings?: string[];
 };
 export type ProxySession = {
   capturePort: number;
@@ -122,6 +135,53 @@ class Capture {
     const r = redact(urlPath, parsed.value);
     return { body: r.body, redacted: r.redacted };
   }
+}
+
+/* ------------------------------------------------------------------- the Warning header */
+
+/** Bounds on what one call may contribute to the trace. A header is attacker-influenced text. */
+const MAX_WARNINGS = 16;
+const MAX_WARNING_CHARS = 2048;
+
+/**
+ * `warn-code SP warn-agent SP warn-text`, where warn-text is an RFC 9110 quoted-string. Kubernetes
+ * sends `299 - "…"`. A quoted-pair is any backslash-escaped character, so `\"` inside the text does
+ * not end it.
+ */
+const WARNING_SHAPE = /^\d{3} \S+ "((?:[^"\\]|\\[\s\S])*)"/;
+
+/**
+ * The `Warning` headers of one response, in order, as plain text.
+ *
+ * **Read from `rawHeaders`, never from `headers.warning`.** Node joins duplicate `Warning` values
+ * into one string with `", "`, and a real Kubernetes admission warning contains `", "` inside its
+ * own quoted text — measured against a v1.36.1 apiserver:
+ *
+ *     Warning: 299 - "would violate PodSecurity \"restricted:latest\":
+ *     allowPrivilegeEscalation != false (container \"c\" must set …=false), unrestricted
+ *     capabilities (container \"c\" must set …=[\"ALL\"]), runAsNonRoot != true (…), …"
+ *
+ * so splitting that joined value on `", "` turns one warning into four, each of them truncated
+ * mid-sentence. `rawHeaders` keeps every header line exactly as it arrived, which is the only
+ * representation that can tell two warnings from one.
+ *
+ * The quoted text is returned on its own: the code and the agent (`299 - `) say nothing a reader
+ * of a receipt needs. A value that does not match the shape is returned **verbatim** rather than
+ * dropped — a server that sends a malformed warning has still said something, and silently losing
+ * it would be the worse failure in a tool whose purpose is showing what happened.
+ */
+export function warningHeaders(rawHeaders: readonly string[]): string[] {
+  const out: string[] = [];
+  // rawHeaders is a flat [name, value, name, value, …] list, so names sit on even offsets.
+  for (let i = 0; i + 1 < rawHeaders.length && out.length < MAX_WARNINGS; i += 2) {
+    if (rawHeaders[i]!.toLowerCase() !== 'warning') continue;
+    const value = rawHeaders[i + 1]!;
+    const m = WARNING_SHAPE.exec(value);
+    // Unescape the quoted-pairs the quoted-string introduced, and nothing else.
+    const text = m ? m[1]!.replace(/\\([\s\S])/g, '$1') : value;
+    if (text !== '') out.push(text.slice(0, MAX_WARNING_CHARS));
+  }
+  return out;
 }
 
 /** One JSON document, or a stream of them one per line (a watch). Anything else is not recorded. */
@@ -369,6 +429,7 @@ export async function startProxySession(
     const reqCap = new Capture();
     const resCap = new Capture();
     let status = 0;
+    let warnings: string[] = [];
     let done = false;
     const finish = () => {
       if (done) return;
@@ -379,10 +440,30 @@ export async function startProxySession(
         redacted: [...new Set([...rq.redacted, ...rs.redacted])].sort() };
       if (rq.body !== undefined) call.requestBody = rq.body;
       if (rs.body !== undefined) call.responseBody = rs.body;
+      if (warnings.length > 0) call.warnings = warnings;
       recorded.push(call);
     };
     const up = http.request({ host: '127.0.0.1', port: upstreamPort, method: req.method, path: admitted.url, headers: forwardHeaders(req.headers, upstreamPort) }, (ures) => {
       status = ures.statusCode ?? 0;
+      /*
+       * Recorded here, where the response head is in hand, and redacted with the same literals
+       * the bodies get. A warning is text the SERVER chose, so it is scrubbed before it is
+       * remembered and rendered as text afterwards.
+       *
+       * `headerValue` turns off the document reducers, and it is not an optimisation: without it
+       * the most common warning a cluster sends is mangled, because a real PodSecurity message
+       * contains `drop=["ALL"]` and the free-text structure detector truncates the line there.
+       * See `RedactTextOptions.headerValue`. `secretContext` stays false: a header cannot carry a
+       * Secret body, and the decision about those is `redact()`'s.
+       *
+       * `withheld` is not consulted: `redactText` returns its marker AS the text when it fails
+       * closed, so a withheld warning is still recorded as the marker. An empty result is dropped
+       * rather than recorded as a blank warning.
+       */
+      warnings = warningHeaders(ures.rawHeaders)
+        .map((w) => redactText(w, { literals, secretContext: false, headerValue: true }).text.trim())
+        .filter((w) => w !== '');
+      // Unaltered: what the client receives is never changed, only what is remembered.
       res.writeHead(status, ures.headers);
       ures.on('data', (c: Buffer) => resCap.push(c));
       ures.on('end', finish);

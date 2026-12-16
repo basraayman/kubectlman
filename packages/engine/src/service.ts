@@ -8,14 +8,19 @@ import {
   parseCommand, ParseError, renderCommand, resolveLocalPaths, type Flag, type Parsed,
   type Structured,
 } from './command.js';
+import type { ReleaseList } from './download.js';
 import type { Grants } from './gate.js';
 import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
-import { resolvePublicDir } from './paths.js';
-import { RefusedError, runCommand, type Receipt } from './run.js';
-import { appendRun, DEFAULT_LIST, listRuns, readRun } from './store.js';
+import { namesOneFile, resolvePublicDir } from './paths.js';
+import { parsePrefs, type Prefs } from './prefs.js';
+import { provenanceOf, RefusedError, runCommand, type Receipt } from './run.js';
+import { checkSkew, type BinarySelection } from './skew.js';
+import {
+  appendRun, clearRuns, DEFAULT_LIST, listRuns, MAX_KEEP, MAX_LIST, readRun,
+} from './store.js';
 
 /**
  * What `POST /v1/run` needs in order to run anything. Supplied by whoever starts the service, so
@@ -24,7 +29,16 @@ import { appendRun, DEFAULT_LIST, listRuns, readRun } from './store.js';
  */
 export interface RunDeps {
   targets(): Promise<Target[]> | Target[];
-  binaryFor(target: Target): Promise<Binary> | Binary;
+  /**
+   * The kubectl this target runs with, resolved PER RUN and not captured at launch.
+   *
+   * `undefined` means there is no kubectl to run at all, and the route answers 503 with a reason
+   * rather than 500. It is resolved per run because `POST /v1/binaries/install` can produce the
+   * first kubectl on a machine that had none: a service that decided at launch that runs were
+   * impossible would stay that way until a restart, which would make the install button look
+   * broken at precisely the moment it had just worked.
+   */
+  binaryFor(target: Target): Promise<BinarySelection> | BinarySelection;
   resolvedPath(): Promise<ResolvedPath> | ResolvedPath;
   /**
    * The managed kuberc for THIS run, which is why it takes the target. The credential-plugin
@@ -73,6 +87,39 @@ export interface PluginDeps {
   revoke(command: string): Promise<boolean> | boolean;
 }
 
+/**
+ * Reading and replacing the stored preferences. A thin seam over `prefs.ts`, here rather than in
+ * `ViewDeps` because it writes, and because the directory it writes to is whoever started the
+ * service's business and not this module's.
+ */
+export interface PrefsDeps {
+  read(): Promise<Prefs> | Prefs;
+  write(prefs: Prefs): Promise<void> | void;
+  /**
+   * Where this app keeps things, for the preferences window to show. Home paths, which is why it
+   * is served only to the local page behind the bearer -- the same terms a receipt's `env` and
+   * `path` are already on.
+   */
+  locations(): { dataDir: string; historyDir: string; binariesDir: string };
+}
+
+/** How long `POST /v1/targets/:id/skew` gives `kubectl version`. */
+const SKEW_TIMEOUT_MS = 15_000;
+
+/**
+ * The server's `gitVersion` out of `kubectl version -o json`, or `undefined` when there is none —
+ * which is what an unreachable cluster produces, since kubectl still prints the CLIENT version and
+ * exits non-zero. Validated as a string rather than trusted: this is parsed output.
+ */
+function serverGitVersion(stdout: string): string | undefined {
+  try {
+    const v = (JSON.parse(stdout) as { serverVersion?: { gitVersion?: unknown } }).serverVersion?.gitVersion;
+    return typeof v === 'string' && v !== '' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `discoverBinaries`' output, the PATH it was found on, and the one a run would use. */
 export type BinariesReport = {
   binaries: Binary[];
@@ -80,6 +127,25 @@ export type BinariesReport = {
   /** Path of the binary `RunDeps.binaryFor` would return, when there is one. */
   selected?: string;
 };
+
+/**
+ * Downloading and removing a kubectl. Separate from `ViewDeps` because **these are the only
+ * routes in the service that touch the network or write a binary to disk**, and a service can
+ * usefully list what it found without being able to install anything: omit this and the three
+ * routes answer 503, which is exactly what 0.1.0 did.
+ *
+ * `install` takes a version and nothing else. It is deliberately not given a URL, a path, an os
+ * or an arch — the host platform is resolved server-side and the version is matched against an
+ * allowlist, because it becomes both a URL segment and a path segment.
+ */
+export interface BinaryDeps {
+  /** What dl.k8s.io offers for this host. The one outbound call this service makes. */
+  releases(): Promise<ReleaseList>;
+  /** Download, verify and install one release. Throws with a reason; installs nothing on failure. */
+  install(version: string): Promise<Binary>;
+  /** Remove one installed release. False when it was not installed. */
+  remove(version: string): Promise<boolean>;
+}
 
 export interface ServiceOptions {
   tokenPath: string;
@@ -92,6 +158,13 @@ export interface ServiceOptions {
   view?: ViewDeps;
   /** Omit and the credential-plugin routes answer 503: nothing can be granted or listed. */
   plugins?: PluginDeps;
+  /**
+   * Omit and the three kubectl-download routes answer 503. A service configured without this
+   * cannot reach the network at all, which is what every release up to 0.1.0 shipped.
+   */
+  binaries?: BinaryDeps;
+  /** Omit and the two preferences routes answer 503: nothing is stored and nothing is read. */
+  prefs?: PrefsDeps;
   /**
    * Where run history is kept (see `historyDir()`). Omit and nothing is recorded and the history
    * routes answer 503: there is deliberately no default, because any default would be a path
@@ -118,6 +191,35 @@ type Body = {
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** The refusal text, in one place so the route and its tests cannot disagree about it. */
+export const CWD_REFUSAL =
+  'cwd must be an absolute path that names one directory (on Windows, with a drive letter or a UNC share)';
+
+/**
+ * Whether a caller's working directory may be used as the base for resolving its relative file
+ * paths.
+ *
+ * **`namesOneFile`, not `path.isAbsolute`** — the third instance of this repository's recurring
+ * Windows trap, and the one the first two fixes missed because it is the BASE rather than the
+ * value. `isRelativeFilePath` was already corrected to ask the right question of `-f deploy.yaml`;
+ * the directory that value is resolved AGAINST was still only checked for being rooted. Measured:
+ * `path.win32.isAbsolute('\project')` is true, and `path.win32.resolve('\project',
+ * 'deploy.yaml')` is `\project\deploy.yaml` — **still drive-less**. kubectl then reads it
+ * against ITS OWN current drive, which is a different file of the same name, and that is precisely
+ * the outcome `isRelativeFilePath` exists to prevent.
+ *
+ * `platform` is a parameter for the same reason it is one on `isRelativeFilePath`: the Windows
+ * branch has to be testable from a POSIX machine. Without it, a test of this through the route
+ * passes on macOS whichever predicate is used — and the Windows CI leg skips the whole
+ * `POST /v1/run` suite, so nothing anywhere would have caught a regression.
+ */
+export function isUsableCwd(
+  cwd: unknown,
+  platform: NodeJS.Platform = process.platform,
+): cwd is string {
+  return typeof cwd === 'string' && namesOneFile(cwd, platform);
+}
+
 /** Validate the request body by hand: it arrives from a client and nothing here may be assumed. */
 function readBody(raw: unknown): { body: Body } | { error: string } {
   if (!isRecord(raw)) return { error: 'the body must be a JSON object' };
@@ -133,10 +235,8 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   }
   // Refused rather than ignored: a caller that sends a directory this service cannot read as one
   // means its paths to be resolved, and resolving them against the wrong base is the failure this
-  // whole seam exists to prevent.
-  if (cwd !== undefined && (typeof cwd !== 'string' || !path.isAbsolute(cwd))) {
-    return { error: 'cwd must be an absolute path' };
-  }
+  // whole seam exists to prevent. See `isUsableCwd` for why the predicate is what it is.
+  if (cwd !== undefined && !isUsableCwd(cwd)) return { error: CWD_REFUSAL };
   return {
     body: {
       text,
@@ -426,6 +526,210 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     return reply.code(200).send(await view.binaries());
   });
 
+  /* ------------------------------------------------------- downloading a kubectl */
+
+  /**
+   * What this app will offer to install, and — stated in the same answer — **exactly what it
+   * verifies**, because this is the route a client builds an install button from.
+   *
+   * `verification` is not decoration. Signature verification is blocked upstream (see
+   * `sigstore-limitation.test.ts`), so an installed binary is checked against a checksum served
+   * from the same origin as the binary: that detects corruption and truncation, and does not
+   * detect a compromised origin. A UI that renders this verbatim cannot accidentally claim more.
+   */
+  app.get('/v1/releases', async (_req, reply) => {
+    const binaries = opts.binaries;
+    if (binaries === undefined) return reply.code(503).send({ error: 'downloads-not-configured' });
+    try {
+      return reply.code(200).send({
+        ...(await binaries.releases()),
+        verification: {
+          digest: 'sha256 published beside the binary on dl.k8s.io',
+          signature: 'unavailable',
+          summary:
+            'Downloads are checked against the SHA-256 published beside them. That checksum comes'
+            + ' from the same origin as the binary, so it detects a corrupted or truncated'
+            + ' download and does not detect a compromised origin. Signature verification is not'
+            + ' performed: Kubernetes publishes detached cosign artifacts with no Rekor bundle,'
+            + ' which the sigstore library cannot verify safely.',
+        },
+      });
+    } catch (e) {
+      // A network failure is not a server fault; say which host could not be reached, not a stack.
+      return reply.code(502).send({ error: 'release-list-unavailable', reason: (e as Error).message });
+    }
+  });
+
+  /**
+   * Install one kubectl release. **The only route in this service that touches the network**, and
+   * the only one that writes an executable to disk, so it is explicit by construction: a POST
+   * naming a version, never a side effect of listing or selecting.
+   *
+   * `latest` resolves to the `stable.txt` channel and the resolved version is echoed back, so a
+   * client never has to guess what it got. It is NOT `latest.txt`, which tracks pre-releases —
+   * measured at `v1.39.0-alpha.0`, which `installRelease`'s own allowlist would then refuse.
+   *
+   * A failure installs nothing: `installRelease` stages into a private temp directory inside the
+   * cache and atomically renames, and removes the staging directory on every path out.
+   */
+  app.post('/v1/binaries/install', async (req, reply) => {
+    const binaries = opts.binaries;
+    if (binaries === undefined) return reply.code(503).send({ error: 'downloads-not-configured' });
+    const raw = req.body;
+    const asked = isRecord(raw) ? raw.version : undefined;
+    if (typeof asked !== 'string' || asked === '') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'version must be a non-empty string' });
+    }
+    let version = asked;
+    if (asked === 'latest' || asked === 'stable') {
+      try {
+        version = (await binaries.releases()).stable;
+      } catch (e) {
+        return reply.code(502).send({ error: 'release-list-unavailable', reason: (e as Error).message });
+      }
+    }
+    if (!/^v\d+\.\d+\.\d+$/.test(version)) {
+      return reply.code(400).send({
+        error: 'bad-version',
+        reason: `'${asked}' is not a kubectl release version: give vMAJOR.MINOR.PATCH, or 'latest'`,
+      });
+    }
+    let binary: Binary;
+    try {
+      binary = await binaries.install(version);
+    } catch (e) {
+      // 502, not 500: what failed is the download or its verification, not this service.
+      return reply.code(502).send({ error: 'install-failed', version, reason: (e as Error).message });
+    }
+    // The same words the receipt will use for this binary, from the same function. See
+    // `provenanceOf`: one answer to "what is known about these bytes", not two.
+    return reply.code(200).send({ installed: binary, requested: asked, provenance: provenanceOf(binary) });
+  });
+
+  /**
+   * Remove one installed release. Takes the version, never a path: the cache directory is this
+   * service's own and a caller has no business naming a file inside it.
+   */
+  app.post('/v1/binaries/remove', async (req, reply) => {
+    const binaries = opts.binaries;
+    if (binaries === undefined) return reply.code(503).send({ error: 'downloads-not-configured' });
+    const raw = req.body;
+    const version = isRecord(raw) ? raw.version : undefined;
+    if (typeof version !== 'string' || !/^v\d+\.\d+\.\d+$/.test(version)) {
+      return reply.code(400).send({ error: 'bad-version', reason: 'version must be vMAJOR.MINOR.PATCH' });
+    }
+    try {
+      return reply.code(200).send({ removed: await binaries.remove(version), version });
+    } catch (e) {
+      return reply.code(409).send({ error: 'remove-failed', version, reason: (e as Error).message });
+    }
+  });
+
+  /* ------------------------------------------------------------------ preferences */
+
+  /** The stored preferences. Holds no credential; it is served to the page like the rest. */
+  app.get('/v1/prefs', async (_req, reply) => {
+    const prefs = opts.prefs;
+    if (prefs === undefined) return reply.code(503).send({ error: 'prefs-not-configured' });
+    return reply.code(200).send(await prefs.read());
+  });
+
+  /**
+   * Replace the preferences. A whole document, validated field by field by `parsePrefs` — so a
+   * client that sends an unknown field, a theme this app does not offer, a `keep` outside the
+   * store's range or a malformed per-target choice gets a document with those parts dropped
+   * rather than a 400, and the answer is **what was actually stored**. A client that cares can
+   * compare; one that does not cannot drift from the file.
+   *
+   * PUT rather than PATCH deliberately: a per-target choice can be REMOVED (back to `latest`),
+   * and a merge semantics would make deletion unexpressible without a sentinel.
+   */
+  app.put('/v1/prefs', async (req, reply) => {
+    const prefs = opts.prefs;
+    if (prefs === undefined) return reply.code(503).send({ error: 'prefs-not-configured' });
+    if (!isRecord(req.body)) {
+      return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    }
+    const stored = parsePrefs(req.body);
+    await prefs.write(stored);
+    return reply.code(200).send(stored);
+  });
+
+  /**
+   * Whether this target's kubectl is within kubectl's supported skew of its server.
+   *
+   * The server version is learned by **running `kubectl version -o json` through the ordinary run
+   * pipeline** — the gate, the capture proxy, the managed kuberc and redaction all apply, and
+   * `version` is already on the read allowlist. That is the design's own rule: kubectl is the only
+   * interface to a cluster, and this route does not get an exception from it.
+   *
+   * It **warns and offers; it never installs**. `verdict.fix` names a minor; acting on it is a
+   * separate, explicit POST to the install route.
+   *
+   *   200 a verdict, or `verdict: null` when the server version could not be read
+   *   503 there is no kubectl to ask with, or runs are not configured
+   *
+   * It takes no body. A client must therefore send **no** `Content-Type: application/json`, or
+   * send `{}`: Fastify refuses an empty body against that content type in its own parser, before
+   * any handler runs, and the 400 it produces mentions neither this route nor the real problem.
+   * The page's `api()` only sets the header when there is a body, so it is already correct.
+   */
+  app.post('/v1/targets/:id/skew', async (req, reply) => {
+    const deps = opts.run;
+    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+    const id = (req.params as { id: string }).id;
+    const target = (await deps.targets()).find((t) => t.id === id);
+    if (target === undefined) return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+
+    const selection = await deps.binaryFor(target);
+    if (selection.binary === undefined) {
+      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
+    }
+    const argv = ['version', '-o', 'json'];
+    let receipt: Receipt;
+    try {
+      receipt = await (deps.run ?? runCommand)({
+        argv,
+        target,
+        binary: selection.binary,
+        selection,
+        resolved: await deps.resolvedPath(),
+        kubercPath: await deps.kubercPath(target),
+        kubeconfigPaths: await deps.kubeconfigPaths(),
+        secret: token,
+        grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
+        timeoutMs: Math.min(SKEW_TIMEOUT_MS, deps.timeoutMs),
+        command: 'kubectl version -o json',
+        ...(deps.env !== undefined && { env: deps.env() }),
+      });
+    } catch (e) {
+      if (e instanceof RefusedError) return reply.code(403).send({ error: e.kind, reason: e.reason });
+      throw e;
+    }
+    /*
+     * `display.stdout` and not `stdout`: the retained copy has been through the document
+     * reducers, and what is parsed here must be the bytes kubectl wrote. This never leaves the
+     * engine -- only the two version strings and a verdict built from them do -- and `version -o
+     * json` carries no credential: it is the client's build info and the server's build info.
+     */
+    const server = serverGitVersion(receipt.display.stdout);
+    const verdict = server === undefined ? undefined : checkSkew(selection.binary.version, server);
+    return reply.code(200).send({
+      targetId: id,
+      client: selection.binary.version,
+      binary: selection.binary.path,
+      selection,
+      verdict: verdict ?? null,
+      ...(server === undefined && {
+        reason: receipt.exitCode === 0
+          ? 'kubectl answered, but its output carried no server version: the cluster may be unreachable'
+          : `kubectl exited ${String(receipt.exitCode)} without reaching the server`,
+      }),
+      exitCode: receipt.exitCode,
+      calls: receipt.calls.length,
+    });
+  });
+
   /**
    * Parse a command line into fields, or render fields into a command line — whichever the body
    * asks for, with the answer always describing the resulting TEXT. Pure: it reads no file, runs
@@ -526,13 +830,29 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
     // The service's own bound wins: a caller cannot ask for a longer one.
     const timeoutMs = Math.min(parsed.body.timeoutMs ?? deps.timeoutMs, deps.timeoutMs);
+    // Resolved here, after the target and before anything is executed. A machine with no kubectl
+    // gets a reason it can act on, not a 500 -- and it stops being true the moment one is
+    // installed, with no restart.
+    const selection = await deps.binaryFor(target);
+    if (selection.binary === undefined) {
+      // The reason is `resolveBinary`'s own sentence, which names the missing version or path.
+      // A generic "no kubectl" would be useless to a user who pinned one deliberately.
+      return reply.code(503).send({
+        error: 'no-kubectl',
+        unmet: selection.unmet,
+        choice: selection.choice,
+        reason: selection.reason,
+      });
+    }
+    const binary = selection.binary;
     const run = deps.run ?? runCommand;
     let receipt: Receipt;
     try {
       receipt = await run({
         argv,
         target,
-        binary: await deps.binaryFor(target),
+        binary,
+        selection,
         resolved: await deps.resolvedPath(),
         kubercPath: await deps.kubercPath(target),
         kubeconfigPaths: await deps.kubeconfigPaths(),
@@ -555,7 +875,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
     if (opts.historyDir !== undefined) {
       // The run has happened; failing to remember it must not hide its result.
-      await appendRun(opts.historyDir, receipt).catch((e: unknown) => {
+      // The user's own `keep`, read now rather than at startup, so lowering it in the preferences
+      // window prunes on the next run. A service with no prefs configured keeps the store default.
+      const keep = opts.prefs === undefined ? undefined : (await opts.prefs.read()).keep;
+      await appendRun(opts.historyDir, receipt, new Date(), keep).catch((e: unknown) => {
         app.log.warn({ err: e }, 'run history could not be written');
       });
     }
@@ -568,6 +891,33 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const raw = Number((req.query as { limit?: string }).limit);
     const limit = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_LIST;
     return reply.code(200).send({ runs: await listRuns(opts.historyDir, limit) });
+  });
+
+  /**
+   * Where data lives and how much of it there is: the read-only half of the preferences window's
+   * storage pane. Separate from `GET /v1/prefs` so that what is STORED and what is DERIVED are
+   * not mixed into one document a `PUT` would then have to reject half of.
+   */
+  app.get('/v1/storage', async (_req, reply) => {
+    const prefs = opts.prefs;
+    if (prefs === undefined) return reply.code(503).send({ error: 'prefs-not-configured' });
+    const { keep } = await prefs.read();
+    return reply.code(200).send({
+      ...prefs.locations(),
+      keep,
+      maxKeep: MAX_KEEP,
+      runs: opts.historyDir === undefined ? null : (await listRuns(opts.historyDir, MAX_LIST)).length,
+      historyConfigured: opts.historyDir !== undefined,
+    });
+  });
+
+  /**
+   * Delete every stored run. Explicit, and a POST: this is the "clear history" control in the
+   * preferences window, and it is not something a prefetch or a stray GET may do.
+   */
+  app.post('/v1/runs/clear', async (_req, reply) => {
+    if (opts.historyDir === undefined) return reply.code(503).send({ error: 'history-not-configured' });
+    return reply.code(200).send({ cleared: await clearRuns(opts.historyDir) });
   });
 
   /** One stored run. It carries the receipt's env and PATH (home paths): local UI only. */

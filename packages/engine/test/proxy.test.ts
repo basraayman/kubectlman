@@ -9,7 +9,7 @@ import type { Target } from '../src/kubeconfig.js';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { guardLateErrors, readPort, splitSessionPath, startProxySession, type ProxySession } from '../src/proxy.js';
+import { guardLateErrors, readPort, splitSessionPath, startProxySession, warningHeaders, type ProxySession } from '../src/proxy.js';
 
 /**
  * Every layer-A stand-in below is a `#!/bin/sh` script, which Windows cannot execute. Guarded at
@@ -89,6 +89,16 @@ beforeEach(async () => {
     }
     if (req.url === '/notfound') { res.statusCode = 404; return void res.end('{"kind":"Status"}'); }
     if (req.url === '/text') return void res.end('plain text ' + PW);
+    if (req.url?.startsWith('/warn')) {
+      // Two headers, the first carrying ", " inside its own quoted text -- the exact shape a real
+      // PodSecurity admission warning has, and the one `headers.warning` cannot represent.
+      res.appendHeader('Warning', '299 - "would violate PodSecurity: a != false (set a=false), unrestricted b (set b=[\\"ALL\\"])"');
+      res.appendHeader('Warning', '299 - "v1 Widget is deprecated"');
+      if (req.url === '/warn-malformed') res.appendHeader('Warning', 'not-the-shape-at-all');
+      if (req.url === '/warn-secret') res.appendHeader('Warning', `299 - "helper at ${os.homedir()}/.aws/creds said no"`);
+      res.setHeader('content-type', 'application/json');
+      return void res.end('{}');
+    }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ path: req.url }));
   });
@@ -505,5 +515,90 @@ describe('late child errors', () => {
     const p = readPort(c, []);
     expect(() => c.emit('exit', 1)).not.toThrow();
     await expect(p).rejects.toThrow(/exited with code 1/);
+  });
+});
+
+/**
+ * `Warning` is how the apiserver says a request touched a deprecated API, and how Pod Security,
+ * validating webhooks and field validation report back. Parsed outside the posix guard because it
+ * is pure.
+ */
+describe('warningHeaders', () => {
+  it('returns the quoted text of each Warning, dropping the code and agent', () => {
+    expect(warningHeaders(['Warning', '299 - "v1 Widget is deprecated"'])).toEqual(['v1 Widget is deprecated']);
+  });
+
+  it('keeps two warnings separate even when one contains ", " -- what headers.warning cannot do', () => {
+    const raw = [
+      'Warning', '299 - "a != false (set a=false), unrestricted b (set b=[\\"ALL\\"])"',
+      'Warning', '299 - "second"',
+    ];
+    expect(warningHeaders(raw)).toEqual(['a != false (set a=false), unrestricted b (set b=["ALL"])', 'second']);
+    // The property this exists for, stated as a test: Node's own joining is lossy here, so a
+    // parser reading `headers.warning` and splitting it would see THREE warnings where the server
+    // sent two, two of them cut mid-sentence.
+    expect(raw.filter((_, i) => i % 2 === 1).join(', ').split(', ')).toHaveLength(3);
+  });
+
+  it('unescapes quoted-pairs and nothing else', () => {
+    expect(warningHeaders(['Warning', '299 - "says \\"hi\\" and a back\\\\slash"']))
+      .toEqual(['says "hi" and a back\\slash']);
+  });
+
+  it('matches the header name case-insensitively and ignores every other header', () => {
+    expect(warningHeaders(['Content-Type', 'application/json', 'WARNING', '299 - "x"', 'Audit-Id', 'y']))
+      .toEqual(['x']);
+  });
+
+  it('keeps a malformed value verbatim rather than dropping what the server said', () => {
+    expect(warningHeaders(['Warning', 'not the shape at all'])).toEqual(['not the shape at all']);
+    expect(warningHeaders(['Warning', '299 - unquoted text'])).toEqual(['299 - unquoted text']);
+  });
+
+  it('drops an empty one and tolerates an odd-length raw list', () => {
+    expect(warningHeaders(['Warning', '299 - ""'])).toEqual([]);
+    expect(warningHeaders(['Warning'])).toEqual([]);
+    expect(warningHeaders([])).toEqual([]);
+  });
+
+  it('bounds both the count and the size, because this is text a server chose', () => {
+    const many = Array.from({ length: 40 }, () => ['Warning', '299 - "x"']).flat();
+    expect(warningHeaders(many)).toHaveLength(16);
+    const long = warningHeaders(['Warning', `299 - "${'y'.repeat(9000)}"`]);
+    expect(long[0]).toHaveLength(2048);
+  });
+});
+
+describe.skipIf(!posixOnly)('Warning headers on a recorded call', () => {
+  it('records each one, in order, and leaves the client response untouched', async () => {
+    const s = await start();
+    const r = await get(s, '/warn');
+    expect(r.status).toBe(200);
+    const [c] = s.calls();
+    expect(c!.warnings).toEqual([
+      'would violate PodSecurity: a != false (set a=false), unrestricted b (set b=["ALL"])',
+      'v1 Widget is deprecated',
+    ]);
+  });
+
+  it('leaves the field absent when the server sent none', async () => {
+    const s = await start();
+    await get(s, '/api/v1/nodes');
+    expect(s.calls()[0]).not.toHaveProperty('warnings');
+  });
+
+  it('keeps a malformed warning beside the well-formed ones', async () => {
+    const s = await start();
+    await get(s, '/warn-malformed');
+    expect(s.calls()[0]!.warnings).toContain('not-the-shape-at-all');
+    expect(s.calls()[0]!.warnings).toHaveLength(3);
+  });
+
+  it('redacts a warning before recording it: a header is text the server chose', async () => {
+    const s = await start();
+    await get(s, '/warn-secret');
+    const w = s.calls()[0]!.warnings!.join('\n');
+    expect(w).not.toContain(os.homedir());
+    expect(w).toContain('[redacted]');
   });
 });

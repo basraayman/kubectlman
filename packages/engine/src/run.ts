@@ -48,6 +48,7 @@ import {
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
 import { helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
+import type { BinarySelection } from './skew.js';
 import { redactArgv, redactText, type WithheldReason } from './trace.js';
 
 /** What a stream lost on its way into the receipt, and why nothing of it was kept. */
@@ -113,6 +114,17 @@ export type Receipt = {
   argv: string[];
   binary: Binary;
   provenance: Provenance;
+  /**
+   * Which kubectl ran and **why that one**: the target's choice and one sentence explaining it.
+   *
+   * Separate from `provenance`, which answers a different question. `provenance` is what is known
+   * about these bytes; `selection` is why these bytes rather than another's. A pinned-and-verified
+   * install and an accidental one would otherwise read identically.
+   *
+   * Optional because `runCommand` is called directly by tests and by callers that have no notion
+   * of a per-target choice. The service always supplies it.
+   */
+  selection?: BinarySelection;
   target: Target;
   path: string[];
   pathSource: ResolvedPath['source'];
@@ -152,6 +164,9 @@ export function storable(r: Receipt): Omit<Receipt, 'display'> {
     argv: redactArgv(r.argv),
     binary: r.binary,
     provenance: r.provenance,
+    // Stored: "which kubectl and why" is exactly the question run history exists to answer later,
+    // and it carries no credential -- a cache path and a version string.
+    ...(r.selection !== undefined && { selection: r.selection }),
     target: r.target,
     path: r.path,
     pathSource: r.pathSource,
@@ -188,6 +203,8 @@ export type RunRequest = {
   argv: string[];
   target: Target;
   binary: Binary;
+  /** Why this binary, for the receipt. The service passes `resolveBinary`'s answer through. */
+  selection?: BinarySelection;
   resolved: ResolvedPath;
   /** The app-managed kuberc. Travels in argv, never in the environment. */
   kubercPath: string;
@@ -254,7 +271,12 @@ function approved(argv: readonly string[], approval: unknown, secret: string): b
   }
 }
 
-function provenanceOf(binary: Binary): Provenance {
+/**
+ * What is known about one binary's bytes. Exported because the install route reports the SAME
+ * words the receipt will: a page that said "verified" on install and "signature unavailable" in
+ * the receipt would be two answers to one question, and the honest one would be the quiet one.
+ */
+export function provenanceOf(binary: Binary): Provenance {
   if (binary.unverifiable !== undefined) {
     return {
       source: 'unverifiable',
@@ -430,6 +452,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       argv: redactArgv(executed),
       binary: req.binary,
       provenance: provenanceOf(req.binary),
+      ...(req.selection !== undefined && { selection: req.selection }),
       target: req.target,
       path: [...req.resolved.path],
       pathSource: req.resolved.source,

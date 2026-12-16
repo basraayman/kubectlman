@@ -8,7 +8,7 @@ import { issueToken } from '../src/auth.js';
 import { historyDir } from '../src/paths.js';
 import type { Receipt } from '../src/run.js';
 import { createService, type RunDeps } from '../src/service.js';
-import { appendRun, listRuns, MAX_KEEP, MAX_LIST, readRun } from '../src/store.js';
+import { appendRun, clearRuns, listRuns, MAX_KEEP, MAX_LIST, readRun } from '../src/store.js';
 
 const DIRTY = 'hunter2-the-childs-own-bytes';
 
@@ -172,7 +172,7 @@ describe('history routes', () => {
     app.inject({ method: 'GET', url, headers: { host: host(), authorization: `Bearer ${token}`, ...headers } });
   const run: RunDeps = {
     targets: () => [receipt().target],
-    binaryFor: () => receipt().binary,
+    binaryFor: () => ({ choice: { kind: 'latest' as const }, binary: receipt().binary, reason: 'test' }),
     resolvedPath: () => ({ path: [], source: 'login-shell' } as never),
     kubercPath: () => '/k',
     kubeconfigPaths: () => [],
@@ -215,5 +215,85 @@ describe('history routes', () => {
   it('answers 503 when no history directory is configured', async () => {
     await serve();
     expect((await get('/v1/runs')).statusCode).toBe(503);
+  });
+});
+
+describe('keep, from the user preferences', () => {
+  let dir: string;
+  beforeEach(() => { dir = path.join(tmp, 'runs'); });
+  const fill = async (n: number, keep?: number) => {
+    for (let i = 0; i < n; i++) {
+      await appendRun(dir, receipt({ command: `kubectl get pods # ${i}` }), new Date(1_700_000_000_000 + i), keep);
+    }
+  };
+
+  it('prunes to the value given rather than to MAX_KEEP', async () => {
+    await fill(8, 3);
+    const runs = await listRuns(dir, 100);
+    expect(runs).toHaveLength(3);
+    // The newest three, so the oldest went.
+    // The stored command is re-rendered from the frozen argv, so `#` comes back quoted.
+    expect(runs.map((r) => r.command)).toEqual([
+      "kubectl get pods '#' 7", "kubectl get pods '#' 6", "kubectl get pods '#' 5",
+    ]);
+  });
+
+  it('takes the sidecar with the run it prunes', async () => {
+    await fill(6, 2);
+    const left = (await fs.readdir(dir)).filter((f) => f.endsWith('.json') || f.endsWith('.summary'));
+    expect(left).toHaveLength(4);
+  });
+
+  /** A stored value must not be able to delete everything, nor to switch pruning off. */
+  it('clamps a nonsensical value instead of obeying it', async () => {
+    await fill(3, 0);
+    expect(await listRuns(dir, 100)).toHaveLength(1);
+    await fs.rm(dir, { recursive: true, force: true });
+    await fill(3, -10);
+    expect(await listRuns(dir, 100)).toHaveLength(1);
+    await fs.rm(dir, { recursive: true, force: true });
+    await fill(3, Number.NaN);
+    expect(await listRuns(dir, 100)).toHaveLength(3);
+    await fs.rm(dir, { recursive: true, force: true });
+    await fill(3, 1e9);
+    expect(await listRuns(dir, 100)).toHaveLength(3);
+  });
+
+  it('keeps the store default when no value is given', async () => {
+    await fill(3);
+    expect(await listRuns(dir, 100)).toHaveLength(3);
+  });
+});
+
+describe('clearRuns', () => {
+  let dir: string;
+  beforeEach(() => { dir = path.join(tmp, 'runs'); });
+
+  it('removes every run and its sidecar, and reports how many', async () => {
+    for (let i = 0; i < 4; i++) await appendRun(dir, receipt(), new Date(1_700_000_000_000 + i));
+    expect(await clearRuns(dir)).toBe(4);
+    expect(await listRuns(dir, 100)).toEqual([]);
+    expect((await fs.readdir(dir)).filter((f) => f.endsWith('.json') || f.endsWith('.summary'))).toEqual([]);
+  });
+
+  /** "Clear history" must not become "remove whatever directory this points at". */
+  it('leaves the directory and its .gitignore, and touches nothing it did not write', async () => {
+    await appendRun(dir, receipt());
+    await fs.writeFile(path.join(dir, 'notes.txt'), 'mine');
+    await fs.writeFile(path.join(dir, 'not-an-id.json'), '{}');
+    expect(await clearRuns(dir)).toBe(1);
+    expect((await fs.readdir(dir)).sort()).toEqual(['.gitignore', 'not-an-id.json', 'notes.txt']);
+    expect(await fs.readFile(path.join(dir, '.gitignore'), 'utf8')).toBe('*\n');
+  });
+
+  it('reports 0 for a directory that does not exist', async () => {
+    expect(await clearRuns(path.join(dir, 'nope'))).toBe(0);
+  });
+
+  it('leaves the store usable afterwards', async () => {
+    await appendRun(dir, receipt());
+    await clearRuns(dir);
+    const id = await appendRun(dir, receipt({ command: 'kubectl get svc' }));
+    expect((await readRun(dir, id)).command).toBe('kubectl get svc');
   });
 });

@@ -3,7 +3,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { installRecordPath, readInstallRecord } from '../src/binaries.js';
-import { assertStillVerified, installRelease, listReleases, type FetchLike } from '../src/download.js';
+import {
+  assertStillVerified, describeFetchFailure, HISTORY_MINORS, hostPlatform, installRelease, listChannels, listReleases,
+  removeRelease, singleFlight, type FetchLike,
+} from '../src/download.js';
 import { sha256Hex, Sha256Verifier, type Verifier } from '../src/verify.js';
 
 const BLOB = Buffer.from('#!/bin/sh\necho fake kubectl\n');
@@ -273,5 +276,220 @@ describe('assertStillVerified', () => {
     await expect(
       assertStillVerified({ path: p, version: 'v1', managed: true, sha256: sha256Hex(BLOB) }),
     ).rejects.toThrow(/digest check failed/);
+  });
+});
+
+describe('hostPlatform', () => {
+  it('maps the three supported platforms and refuses the rest', () => {
+    expect(hostPlatform('darwin', 'arm64')).toEqual({ hostOs: 'darwin', hostArch: 'arm64' });
+    expect(hostPlatform('win32', 'x64')).toEqual({ hostOs: 'windows', hostArch: 'amd64' });
+    expect(hostPlatform('linux', 'x64')).toEqual({ hostOs: 'linux', hostArch: 'amd64' });
+    expect(() => hostPlatform('freebsd', 'x64')).toThrow(/no kubectl release for freebsd/);
+    expect(() => hostPlatform('linux', 'ia32')).toThrow(/no kubectl release for linux/);
+  });
+});
+
+describe('listChannels', () => {
+  const channels = (extra: Record<string, string> = {}) => stubFetch({
+    '/release/stable.txt': 'v1.37.4\n',
+    '/release/stable-1.37.txt': 'v1.37.4\n',
+    '/release/stable-1.36.txt': 'v1.36.9\n',
+    '/release/stable-1.35.txt': 'v1.35.14\n',
+    ...extra,
+  });
+
+  it('offers the newest patch of each published minor, newest first', async () => {
+    const r = await listChannels(channels(), 'linux', 'x64');
+    expect(r.channels).toEqual([
+      { minor: '1.37', version: 'v1.37.4' },
+      { minor: '1.36', version: 'v1.36.9' },
+      { minor: '1.35', version: 'v1.35.14' },
+    ]);
+    expect(r.stable).toBe('v1.37.4');
+    expect([r.hostOs, r.hostArch]).toEqual(['linux', 'amd64']);
+  });
+
+  it('skips a minor that is no longer published rather than failing the whole listing', async () => {
+    // stable-1.36 is absent from the stub, so it 404s.
+    const r = await listChannels(stubFetch({
+      '/release/stable.txt': 'v1.37.4\n',
+      '/release/stable-1.37.txt': 'v1.37.4\n',
+      '/release/stable-1.35.txt': 'v1.35.14\n',
+    }), 'linux', 'x64');
+    expect(r.channels.map((c) => c.minor)).toEqual(['1.37', '1.35']);
+  });
+
+  it('skips a channel answering something that is not a release version', async () => {
+    const r = await listChannels(channels({ '/release/stable-1.36.txt': 'v1.36.0-rc.1\n' }), 'linux', 'x64');
+    expect(r.channels.map((c) => c.version)).toEqual(['v1.37.4', 'v1.35.14']);
+  });
+
+  it('asks for exactly HISTORY_MINORS channels and never for latest.txt', async () => {
+    const asked: string[] = [];
+    const spy: FetchLike = async (url) => {
+      asked.push(url);
+      const body = url.endsWith('/stable.txt') ? 'v1.37.4\n' : 'v1.0.0\n';
+      return { ok: true, status: 200, bytes: async () => Buffer.from(body) };
+    };
+    await listChannels(spy, 'linux', 'x64');
+    expect(asked.filter((u) => /stable-\d+\.\d+\.txt$/.test(u))).toHaveLength(HISTORY_MINORS);
+    // latest.txt tracks pre-releases (measured: v1.39.0-alpha.0), so nothing here may read it.
+    expect(asked.some((u) => u.includes('latest.txt'))).toBe(false);
+    for (const u of asked) expect(u.startsWith('https://dl.k8s.io/release/')).toBe(true);
+  });
+
+  it('does not walk past 1.0', async () => {
+    const r = await listChannels(stubFetch({ '/release/stable.txt': 'v1.2.3', '/release/stable-1.2.txt': 'v1.2.3' }), 'linux', 'x64');
+    expect(r.channels).toEqual([{ minor: '1.2', version: 'v1.2.3' }]);
+  });
+
+  it('propagates a non-404 failure instead of silently offering a short list', async () => {
+    const failing: FetchLike = async (url) => url.endsWith('/stable.txt')
+      ? { ok: true, status: 200, bytes: async () => Buffer.from('v1.37.4') }
+      : { ok: false, status: 503, bytes: async () => Buffer.alloc(0) };
+    await expect(listChannels(failing, 'linux', 'x64')).rejects.toThrow(/503/);
+  });
+});
+
+describe('removeRelease', () => {
+  const install = () => installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch());
+
+  it('removes the version directory and leaves the rest of the cache alone', async () => {
+    const b = await install();
+    await installRelease('v1.35.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch());
+    expect(await removeRelease('v1.34.0', dir)).toBe(true);
+    await expect(fs.stat(path.dirname(b.path))).rejects.toThrow();
+    expect(await fs.readdir(dir)).toEqual(['v1.35.0']);
+  });
+
+  it('takes the install record with it', async () => {
+    const b = await install();
+    await removeRelease('v1.34.0', dir);
+    await expect(fs.stat(installRecordPath(b.path))).rejects.toThrow();
+  });
+
+  it('reports false for a version that was never installed', async () => {
+    expect(await removeRelease('v1.34.0', dir)).toBe(false);
+  });
+
+  it('refuses a version that is not a release version, since it becomes a path segment', async () => {
+    for (const bad of ['../..', 'v1.34', 'latest', '', 'v1.34.0/../..', 'v1.34.0-rc.1']) {
+      await expect(removeRelease(bad, dir)).rejects.toThrow(/invalid kubectl version/);
+    }
+  });
+
+  it('refuses a symlinked version directory rather than following it out of the cache', async () => {
+    if (process.platform === 'win32') return;
+    const outside = path.join(dir, 'outside');
+    await fs.mkdir(outside);
+    await fs.writeFile(path.join(outside, 'keep'), 'x');
+    await fs.symlink(outside, path.join(dir, 'v1.34.0'));
+    await expect(removeRelease('v1.34.0', dir)).rejects.toThrow(/not a directory/);
+    expect(await fs.readdir(outside)).toEqual(['keep']);
+  });
+});
+
+describe('singleFlight', () => {
+  it('joins a caller arriving while the same key is in flight, running the work once', async () => {
+    const run = singleFlight<string>();
+    let started = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const work = async () => { started++; await gate; return 'done'; };
+    const a = run('v1.37.4', work);
+    const b = run('v1.37.4', work);
+    release();
+    expect(await Promise.all([a, b])).toEqual(['done', 'done']);
+    expect(started).toBe(1);
+  });
+
+  it('does not block a different key', async () => {
+    const run = singleFlight<string>();
+    let started = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const slow = async () => { started++; await gate; return 'slow'; };
+    const held = run('v1.37.4', slow);
+    // A different version resolves while the first is still held.
+    expect(await run('v1.33.13', async () => { started++; return 'fast'; })).toBe('fast');
+    release();
+    await held;
+    expect(started).toBe(2);
+  });
+
+  it('does not cache a rejection: a failed install can be retried at once', async () => {
+    const run = singleFlight<string>();
+    await expect(run('v1.37.4', async () => { throw new Error('network'); })).rejects.toThrow('network');
+    expect(await run('v1.37.4', async () => 'second try')).toBe('second try');
+  });
+
+  it('runs the work again once the first has settled', async () => {
+    const run = singleFlight<number>();
+    let n = 0;
+    expect(await run('k', async () => ++n)).toBe(1);
+    expect(await run('k', async () => ++n)).toBe(2);
+  });
+
+  it('serialises two real installs of the same version into one', async () => {
+    const run = singleFlight<Awaited<ReturnType<typeof installRelease>>>();
+    const go = () => run('v1.34.0', () => installRelease('v1.34.0', 'linux', 'amd64', dir, new Sha256Verifier(), releaseFetch()));
+    const [a, b] = await Promise.all([go(), go()]);
+    expect(a).toBe(b);
+    expect(await fs.readdir(path.join(dir, 'v1.34.0'))).toEqual(['kubectl', 'kubectl.install.json']);
+    // No staging directory survived either call.
+    expect((await fs.readdir(dir)).filter((f) => f.startsWith('.install-'))).toEqual([]);
+  });
+});
+
+/**
+ * Node's `fetch` rejects with a bare `TypeError: fetch failed` and hides the real error in
+ * `cause`; mid-body it rejects with the single word `terminated`. Both reached a user as a word
+ * they could do nothing with, which is what this is for.
+ */
+describe('download failures say what actually went wrong', () => {
+  it('names the cause code and message out of a fetch rejection', () => {
+    const e = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+    });
+    expect(describeFetchFailure(e)).toBe('UND_ERR_CONNECT_TIMEOUT: Connect Timeout Error');
+  });
+
+  it('falls back to the outer message when there is no cause', () => {
+    expect(describeFetchFailure(new Error('terminated'))).toBe('terminated');
+    expect(describeFetchFailure(undefined)).toBe('unknown error');
+    expect(describeFetchFailure({ cause: {} })).toBe('unknown error');
+  });
+
+  it('names the host when the connection could not be made at all', async () => {
+    const failing: FetchLike = async () => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND' } });
+    };
+    await expect(listReleases(failing)).rejects.toThrow(/dl\.k8s\.io/);
+  });
+
+  it('says how far a body got when the connection dies part-way', async () => {
+    const dying: FetchLike = async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://dl.k8s.io/release/stable.txt',
+      bytes: async () => Buffer.alloc(0),
+      // eslint-disable-next-line require-yield
+      stream: async function* () {
+        yield new Uint8Array([1, 2, 3]);
+        throw new Error('terminated');
+      },
+    });
+    await expect(listReleases(dying)).rejects.toThrow(/failed after 3 bytes: terminated/);
+  });
+
+  it('still reports the size cap as the size cap, not as a connection failure', async () => {
+    const huge: FetchLike = async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://dl.k8s.io/release/stable.txt',
+      bytes: async () => Buffer.alloc(0),
+      stream: async function* () { yield new Uint8Array(1 << 16); },
+    });
+    await expect(listReleases(huge)).rejects.toThrow(/download exceeds 4096 bytes/);
   });
 });

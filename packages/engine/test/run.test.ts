@@ -13,7 +13,7 @@ import { approvalToken } from '../src/gate.js';
 import type { Target } from '../src/kubeconfig.js';
 import { sha256Hex } from '../src/verify.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
-import { createService, type RunDeps } from '../src/service.js';
+import { createService, CWD_REFUSAL, type RunDeps } from '../src/service.js';
 
 /**
  * Every `execFile` and `spawn` this module makes, so the tests can assert that a shell is never
@@ -808,7 +808,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     token = await issueToken(tokenPath);
     deps = {
       targets: () => [target],
-      binaryFor: () => binary,
+      binaryFor: () => ({ choice: { kind: 'latest' }, binary, reason: 'the only kubectl in this test' }),
       resolvedPath: () => resolved,
       kubercPath: () => kubercPath,
       kubeconfigPaths: () => [userKubeconfig],
@@ -822,6 +822,158 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
 
   afterEach(async () => {
     await app?.close();
+  });
+
+  /**
+   * The capability is resolved per run, not at launch, so that installing the first kubectl on a
+   * machine that had none starts working without a restart. A 503 naming the cause is what the
+   * page turns into an install prompt; a 500 would not be.
+   */
+  it('answers 503 with a reason, not 500, when there is no kubectl for the target', async () => {
+    await serve({
+      binaryFor: () => ({
+        choice: { kind: 'version', version: 'v1.34.13' },
+        unmet: 'version-not-installed',
+        reason: 'this target is pinned to kubectl v1.34.13, which is not installed. Nothing else was substituted.',
+      }),
+    });
+    const res = await post({ text: 'kubectl get pods' });
+    expect(res.statusCode).toBe(503);
+    expect(res.json()).toMatchObject({ error: 'no-kubectl', unmet: 'version-not-installed' });
+    // The resolver's own sentence, not a generic one: a user who pinned deliberately needs to be
+    // told WHICH version is missing.
+    expect(res.json().reason).toMatch(/pinned to kubectl v1\.34\.13, which is not installed/);
+    expect(res.json().choice).toEqual({ kind: 'version', version: 'v1.34.13' });
+  });
+
+  it('asks for the binary again on every run, so a newly installed one is picked up', async () => {
+    let current: Binary | undefined;
+    await serve({
+      binaryFor: () => (current === undefined
+        ? { choice: { kind: 'latest' }, unmet: 'none-at-all', reason: 'nothing installed yet' }
+        : { choice: { kind: 'latest' }, binary: current, reason: 'the newest install' }),
+    });
+    expect((await post({ text: 'kubectl get pods' })).statusCode).toBe(503);
+    current = await fakeKubectl({ stdout: 'NAME\n' });
+    expect((await post({ text: 'kubectl get pods' })).statusCode).toBe(200);
+  });
+
+  /* ------------------------------------------------- the skew check */
+
+  describe('POST /v1/targets/:id/skew', () => {
+    const skew = (id: string = target.id) => app.inject({
+      method: 'POST', url: `/v1/targets/${id}/skew`,
+      headers: { host: host(), authorization: `Bearer ${token}` },
+    });
+
+    /**
+     * Serve with a stand-in that answers `version -o json`. The CLIENT version comes from the
+     * Binary record -- what discovery wrote down -- and the SERVER version from the command's own
+     * output, which is the split the real route has. `binary` is assigned after `serve` because
+     * `fakeKubectl` rewrites the one stand-in and its plan; `binaryFor` is called per request, so
+     * the late assignment is what every request sees.
+     */
+    const serveVersion = async (clientVersion: string, server?: string): Promise<void> => {
+      let binary!: Binary;
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary, reason: 'r' }) });
+      binary = {
+        ...(await fakeKubectl({
+          stdout: JSON.stringify({
+            clientVersion: { gitVersion: clientVersion },
+            ...(server !== undefined && { serverVersion: { gitVersion: server } }),
+          }),
+        })),
+        version: clientVersion,
+      };
+    };
+
+    it('runs kubectl version through the ordinary pipeline and reports the verdict', async () => {
+      await serveVersion('v1.34.13', 'v1.36.1');
+      const r = await skew();
+      expect(r.statusCode).toBe(200);
+      const b = r.json();
+      expect(b.client).toBe('v1.34.13');
+      expect(b.verdict).toMatchObject({ supported: false, serverMinor: '1.36', fix: { minor: '1.36' } });
+      expect(b.verdict.message).toMatch(/Installing the latest 1\.36 would fix it/);
+      // Through the real pipeline: the capture proxy saw the exchange.
+      expect(b.exitCode).toBe(0);
+    });
+
+    it('asks kubectl for the version in json and adds the app flags, like any other run', async () => {
+      await serveVersion('v1.36.1', 'v1.36.1');
+      await skew();
+      const logged = (await fs.readFile(argvLogPath(), 'utf8')).trim().split('\n')
+        .map((l) => JSON.parse(l) as { argv: string[] }).filter((e) => e.argv[0] === 'version');
+      expect(logged).toHaveLength(1);
+      const argv = logged[0]!.argv;
+      // The app's own flags are spliced in after the command name, so the three asked-for words
+      // are present and in order rather than contiguous.
+      expect(argv[0]).toBe('version');
+      expect(argv.filter((a) => a === '-o' || a === 'json')).toEqual(['-o', 'json']);
+      expect(argv.some((a) => a.startsWith('--kuberc='))).toBe(true);
+      expect(argv.some((a) => a.startsWith('--request-timeout='))).toBe(true);
+    });
+
+    it('calls a one-minor gap supported and offers no fix', async () => {
+      await serveVersion('v1.37.4', 'v1.36.1');
+      const v = (await skew()).json().verdict;
+      expect(v).toMatchObject({ supported: true, delta: 1 });
+      expect(v.fix).toBeUndefined();
+    });
+
+    it('answers verdict: null with a reason when the server version could not be read', async () => {
+      // kubectl still prints the CLIENT version and exits when a cluster is unreachable.
+      await serveVersion('v1.36.1', undefined);
+      const b = (await skew()).json();
+      expect(b.verdict).toBeNull();
+      expect(b.reason).toMatch(/carried no server version|without reaching the server/);
+    });
+
+    it('answers 404 for a target the kubeconfig does not offer', async () => {
+      await serveVersion('v1.36.1', 'v1.36.1');
+      expect((await skew('nope')).statusCode).toBe(404);
+    });
+
+    it('answers 503 naming the unmet pin when there is no kubectl to ask with', async () => {
+      await serve({
+        binaryFor: () => ({
+          choice: { kind: 'version', version: 'v1.34.13' },
+          unmet: 'version-not-installed',
+          reason: 'this target is pinned to kubectl v1.34.13, which is not installed',
+        }),
+      });
+      const r = await skew();
+      expect(r.statusCode).toBe(503);
+      expect(r.json()).toMatchObject({ error: 'no-kubectl', unmet: 'version-not-installed' });
+      expect(r.json().reason).toMatch(/v1\.34\.13/);
+    });
+
+    it('answers 401 without the bearer, like every other route', async () => {
+      await serveVersion('v1.36.1', 'v1.36.1');
+      const r = await app.inject({ method: 'POST', url: '/v1/targets/t/skew', headers: { host: host() } });
+      expect(r.statusCode).toBe(401);
+    });
+
+    /** It warns. It does not act -- the owner's decision, as a test. */
+    it('writes nothing and installs nothing, however bad the verdict is', async () => {
+      await serveVersion('v1.20.0', 'v1.36.1');
+      // One warm-up call, so the files a run creates on its first pass (its own argv log) exist
+      // before the comparison; what is being asserted is that the SKEW CHECK adds nothing, not
+      // that running kubectl writes nothing.
+      await skew();
+      const before = (await fs.readdir(dir)).sort();
+      expect((await skew()).json().verdict.supported).toBe(false);
+      expect((await fs.readdir(dir)).sort()).toEqual(before);
+    });
+  });
+
+  it('puts the selection on the receipt, so a run says which kubectl and why that one', async () => {
+    await serve();
+    const res = await post({ text: 'kubectl get pods' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().selection).toEqual({
+      choice: { kind: 'latest' }, binary: res.json().binary, reason: 'the only kubectl in this test',
+    });
   });
 
   it('runs an allowed command and answers with the receipt', async () => {
@@ -896,15 +1048,17 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     }
   });
 
+
   it('refuses a cwd that is not an absolute path rather than resolving against something else', async () => {
     await serve();
     for (const cwd of ['work/app', './work', '', 42, null]) {
       const res = await post({ text: 'kubectl diff -f ./deploy.yaml', cwd });
       expect([JSON.stringify(cwd), res.statusCode, res.json().reason])
-        .toEqual([JSON.stringify(cwd), 400, 'cwd must be an absolute path']);
+        .toEqual([JSON.stringify(cwd), 400, CWD_REFUSAL]);
     }
     expect(execCalls).toHaveLength(0);
   });
+
 
   it('binds the approval to the RESOLVED words, which are the ones a person is shown', async () => {
     await serve();
@@ -1016,7 +1170,7 @@ describe.skipIf(process.platform === 'win32')('the kuberc one run is given', () 
       bindHost: '127.0.0.1',
       run: {
         targets: () => [target, other],
-        binaryFor: () => binary,
+        binaryFor: () => ({ choice: { kind: 'latest' as const }, binary, reason: 'the only kubectl in this test' }),
         resolvedPath: () => resolved,
         kubercPath: (t) => { asked.push(t.context); return kubercs[t.context]!; },
         kubeconfigPaths: () => [userKubeconfig],

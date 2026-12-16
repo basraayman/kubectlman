@@ -701,6 +701,20 @@
       row.append(el('span', 'p', c.verb + ' ' + c.path));
       row.append(el('span', 'ms', c.ms + ' ms'));
       calls.append(row);
+      /*
+        The API server's own Warning headers for this call. This is how it reports a deprecated
+        API, and how Pod Security, validating webhooks and field validation report back — so it is
+        the one place a receipt can say that a command touched something on its way out.
+
+        Text the SERVER chose, so it goes in through textContent like every other untrusted byte.
+        It is already redacted engine-side; nothing here re-scrubs it and nothing renders markup.
+      */
+      for (const w of c.warnings || []) {
+        const note = el('div', 'call-warn');
+        note.append(el('span', 'wtag', 'warning'));
+        note.append(el('span', 'wtext', w));
+        calls.append(note);
+      }
     }
   }
 
@@ -715,7 +729,319 @@
     t.addEventListener('click', () => showTab(t.dataset.tab));
   }
 
+  /* ------------------------------------------------------------------ preferences */
+
+  /*
+    A dialog in this page, not a second native window: the desktop shell has no preload by design,
+    so there is no bridge a native window could use to tell the page to open a panel. One
+    implementation, both front ends, and that property kept.
+
+    Every string that reaches the DOM here goes through textContent or an input's value, exactly
+    as command output does -- a kubectl path and a cluster context name are no more trustworthy
+    than a log line.
+  */
+
+  const prefsDialog = $('prefsDialog');
+  const media = window.matchMedia('(prefers-color-scheme: light)');
+
+  /** The stored document, plus what the engine says is installed and available. */
+  const pstate = { prefs: null, releases: null, binaries: null, storage: null, verdicts: {} };
+
+  /**
+    `data-theme` always holds a CONCRETE light or dark. The stored preference may be `system`,
+    which is resolved here and re-resolved when the OS flips, so the light palette lives in one
+    CSS block instead of being duplicated inside a prefers-color-scheme query.
+  */
+  function applyTheme(appearance) {
+    const resolved = appearance === 'system' ? (media.matches ? 'light' : 'dark') : appearance;
+    document.documentElement.setAttribute('data-theme', resolved);
+  }
+  media.addEventListener('change', () => {
+    if (pstate.prefs && pstate.prefs.appearance === 'system') applyTheme('system');
+  });
+
+  function prefsStatus(text, bad) {
+    const n = $('prefsStatus');
+    n.textContent = text || '';
+    n.classList.toggle('bad', !!bad);
+  }
+
+  /** Replace the whole document. The engine answers with what it actually stored; that wins. */
+  async function savePrefs(next) {
+    prefsStatus('saving…');
+    const r = await api('PUT', '/v1/prefs', next);
+    if (r.status !== 200) {
+      prefsStatus('could not save: ' + ((r.body && r.body.reason) || r.status), true);
+      return false;
+    }
+    pstate.prefs = r.body;
+    applyTheme(r.body.appearance);
+    prefsStatus('saved');
+    setTimeout(() => prefsStatus(''), 1500);
+    return true;
+  }
+
+  async function loadPrefs() {
+    const r = await api('GET', '/v1/prefs');
+    if (r.status === 200) {
+      pstate.prefs = r.body;
+      applyTheme(r.body.appearance);
+    } else {
+      // No preferences on this service: the page still works, on the dark default.
+      applyTheme('dark');
+    }
+  }
+
+  const prow = (label, sub) => {
+    const row = el('div', 'prow');
+    const grow = el('span', 'grow', label);
+    if (sub !== undefined) grow.append(el('span', 'sub', sub));
+    row.append(grow);
+    return row;
+  };
+
+  /** Build the kubectl pane: a choice per target, what is installed, what can be installed. */
+  function renderKubectlPane() {
+    const prefs = pstate.prefs || { kubectl: {} };
+    const list = (pstate.binaries && pstate.binaries.binaries) || [];
+    const installed = list.filter((b) => b.managed);
+
+    const targets = $('prefTargets');
+    clear(targets);
+    if (state.targets.length === 0) targets.append(el('p', 'hint', 'No targets yet: import a kubeconfig.'));
+    for (const t of state.targets) {
+      const choice = prefs.kubectl[t.id] || { kind: 'latest' };
+      const row = prow(t.context, t.namespace + ' · ' + t.server);
+      const sel = el('select');
+      sel.append(new Option('latest (newest installed)', 'latest'));
+      for (const b of installed) sel.append(new Option('pin ' + b.version, 'version:' + b.version));
+      for (const b of list.filter((x) => !x.managed)) {
+        sel.append(new Option('pin ' + b.version + ' — ' + b.path, 'path:' + b.path));
+      }
+      const current = choice.kind === 'latest' ? 'latest'
+        : choice.kind === 'version' ? 'version:' + choice.version : 'path:' + choice.path;
+      // A pin to something no longer present must still be visible as the pin it is, not silently
+      // snap to 'latest' -- that would be the page telling the user their choice had changed.
+      if (!Array.from(sel.options).some((o) => o.value === current)) {
+        const missing = new Option(
+          (choice.kind === 'version' ? choice.version : choice.path) + ' — not installed', current);
+        sel.append(missing);
+      }
+      sel.value = current;
+      sel.addEventListener('change', async () => {
+        const v = sel.value;
+        const next = v === 'latest' ? { kind: 'latest' }
+          : v.startsWith('version:') ? { kind: 'version', version: v.slice(8) }
+          : { kind: 'path', path: v.slice(5) };
+        const kubectl = { ...prefs.kubectl, [t.id]: next };
+        if (await savePrefs({ ...prefs, kubectl })) await refreshPrefsPanes();
+      });
+      row.append(sel);
+      const check = el('button', 'mini', 'Check skew');
+      check.addEventListener('click', () => checkSkew(t.id, check));
+      row.append(check);
+      targets.append(row);
+      const v = pstate.verdicts[t.id];
+      if (v !== undefined) {
+        const note = el('div', 'verdict' + (v.ok === false ? ' bad' : v.ok === true ? ' good' : ''), v.text);
+        targets.append(note);
+        if (v.fix) {
+          const fixRow = el('div', 'prow');
+          fixRow.append(el('span', 'grow', 'Install the latest ' + v.fix + ' to fix it'));
+          const go = el('button', 'mini go', 'Install ' + v.fix);
+          go.addEventListener('click', () => installVersion(v.fixVersion, go));
+          fixRow.append(go);
+          targets.append(fixRow);
+        }
+      }
+    }
+
+    const inst = $('prefInstalled');
+    clear(inst);
+    if (installed.length === 0) {
+      inst.append(el('p', 'hint', 'Nothing installed yet. This app has not downloaded a kubectl.'));
+    }
+    for (const b of installed) {
+      const row = prow(b.version, b.path + ' · signature ' + (b.signature || 'not-recorded'));
+      const rm = el('button', 'mini rm', 'Remove');
+      rm.addEventListener('click', () => removeVersion(b.version, rm));
+      row.append(rm);
+      inst.append(row);
+    }
+
+    const rel = $('prefReleases');
+    clear(rel);
+    const releases = pstate.releases;
+    if (releases === null) {
+      rel.append(el('p', 'hint', 'Loading…'));
+      return;
+    }
+    if (releases.error) {
+      rel.append(el('p', 'hint', 'Could not reach the release server: ' + releases.error));
+      return;
+    }
+    $('prefVerification').textContent = releases.verification ? releases.verification.summary : '';
+    for (const c of releases.channels || []) {
+      const have = installed.some((b) => b.version === c.version);
+      const row = prow(c.version, c.version === releases.stable ? 'latest stable' : 'newest ' + c.minor);
+      const go = el('button', 'mini' + (have ? '' : ' go'), have ? 'Installed' : 'Install');
+      go.disabled = have;
+      if (!have) go.addEventListener('click', () => installVersion(c.version, go));
+      row.append(go);
+      rel.append(row);
+    }
+  }
+
+  async function installVersion(version, button) {
+    const was = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Installing…';
+    prefsStatus('downloading kubectl ' + version + '…');
+    const r = await api('POST', '/v1/binaries/install', { version });
+    button.textContent = was;
+    if (r.status !== 200) {
+      button.disabled = false;
+      prefsStatus('install failed: ' + ((r.body && r.body.reason) || r.status), true);
+      return;
+    }
+    // What was actually checked, in the engine's own words. Never "verified".
+    prefsStatus('installed ' + r.body.installed.version + ' — ' + r.body.provenance.summary);
+    await refreshPrefsPanes();
+  }
+
+  async function removeVersion(version, button) {
+    button.disabled = true;
+    const r = await api('POST', '/v1/binaries/remove', { version });
+    if (r.status !== 200) {
+      button.disabled = false;
+      prefsStatus('could not remove: ' + ((r.body && r.body.reason) || r.status), true);
+      return;
+    }
+    prefsStatus(r.body.removed ? 'removed ' + version : version + ' was not installed');
+    await refreshPrefsPanes();
+  }
+
+  async function checkSkew(targetId, button) {
+    const was = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Checking…';
+    // No body and no content-type: the engine refuses an empty JSON body before the route runs.
+    const r = await api('POST', '/v1/targets/' + encodeURIComponent(targetId) + '/skew');
+    button.disabled = false;
+    button.textContent = was;
+    if (r.status !== 200) {
+      pstate.verdicts[targetId] = { ok: false, text: (r.body && r.body.reason) || ('the service answered ' + r.status) };
+    } else if (r.body.verdict === null) {
+      pstate.verdicts[targetId] = { ok: null, text: r.body.reason || 'the server version could not be read' };
+    } else {
+      const v = r.body.verdict;
+      pstate.verdicts[targetId] = {
+        ok: v.supported,
+        text: v.message,
+        // Offered, never acted on: the owner's decision is warn, do not act.
+        ...(v.fix ? { fix: v.fix.minor, fixVersion: fixVersionFor(v.fix.minor) } : {}),
+      };
+    }
+    renderKubectlPane();
+  }
+
+  /** The release in the channel the verdict names, if the listing has it. */
+  function fixVersionFor(minor) {
+    const c = ((pstate.releases && pstate.releases.channels) || []).find((x) => x.minor === minor);
+    return c ? c.version : null;
+  }
+
+  function renderStoragePane() {
+    const st = pstate.storage;
+    const paths = $('prefPaths');
+    clear(paths);
+    if (st === null) {
+      paths.append(el('p', 'hint', 'Loading…'));
+      return;
+    }
+    for (const [label, value] of [['Application data', st.dataDir], ['Run history', st.historyDir],
+      ['Downloaded kubectl', st.binariesDir]]) {
+      paths.append(prow(label, value));
+    }
+    $('prefKeep').max = String(st.maxKeep);
+    $('prefKeep').value = String(st.keep);
+    $('prefRunCount').textContent = st.historyConfigured
+      ? (st.runs === 0 ? 'Nothing stored.' : st.runs + ' run(s) stored on this machine.')
+      : 'History is not enabled on this service.';
+    $('prefClear').disabled = !st.historyConfigured || st.runs === 0;
+  }
+
+  async function refreshPrefsPanes() {
+    const [b, s] = await Promise.all([api('GET', '/v1/binaries'), api('GET', '/v1/storage')]);
+    pstate.binaries = b.status === 200 ? b.body : { binaries: [] };
+    pstate.storage = s.status === 200 ? s.body : null;
+    renderKubectlPane();
+    renderStoragePane();
+    // The header line names the binary a run would use, which an install or a pin just changed.
+    loadBinaries();
+  }
+
+  async function openPrefs() {
+    prefsStatus('');
+    pstate.releases = null;
+    prefsDialog.showModal();
+    await loadPrefs();
+    for (const r of $('prefTheme').querySelectorAll('input')) {
+      r.checked = r.value === (pstate.prefs ? pstate.prefs.appearance : 'dark');
+    }
+    await refreshPrefsPanes();
+    // Last, and separately: this is the one call that leaves the machine, so the rest of the
+    // window is usable while it is in flight or if it never answers.
+    const rel = await api('GET', '/v1/releases');
+    pstate.releases = rel.status === 200
+      ? rel.body
+      : { error: (rel.body && rel.body.reason) || ('the service answered ' + rel.status) };
+    renderKubectlPane();
+  }
+
+  $('openPrefs').addEventListener('click', openPrefs);
+  $('prefsClose').addEventListener('click', () => prefsDialog.close());
+  document.addEventListener('keydown', (e) => {
+    if (e.key === ',' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      if (!prefsDialog.open) openPrefs();
+    }
+  });
+  for (const t of document.querySelectorAll('.ptab')) {
+    t.addEventListener('click', () => {
+      for (const x of document.querySelectorAll('.ptab')) x.classList.toggle('on', x === t);
+      for (const name of ['kubectl', 'appearance', 'storage']) {
+        $('ppane-' + name).hidden = name !== t.dataset.ptab;
+      }
+    });
+  }
+  for (const r of $('prefTheme').querySelectorAll('input')) {
+    r.addEventListener('change', () => {
+      if (r.checked) savePrefs({ ...pstate.prefs, appearance: r.value });
+    });
+  }
+  $('prefKeepSave').addEventListener('click', async () => {
+    const n = Number($('prefKeep').value);
+    if (!Number.isFinite(n) || n < 1) return prefsStatus('runs kept must be at least 1', true);
+    if (await savePrefs({ ...pstate.prefs, keep: n })) await refreshPrefsPanes();
+  });
+  $('prefClear').addEventListener('click', async () => {
+    $('prefClear').disabled = true;
+    const r = await api('POST', '/v1/runs/clear', {});
+    if (r.status !== 200) {
+      prefsStatus('could not clear history: ' + r.status, true);
+      $('prefClear').disabled = false;
+      return;
+    }
+    prefsStatus('cleared ' + r.body.cleared + ' run(s)');
+    await refreshPrefsPanes();
+    loadHistory();
+  });
+
+  /* ------------------------------------------------------------------ boot */
+
   renderCollections();
+  loadPrefs();
   loadHistory();
   load('kubectl get pods -n kube-system');
   loadTargets().then(renderNamespaceList);

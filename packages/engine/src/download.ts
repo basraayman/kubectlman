@@ -33,6 +33,29 @@ function assertTrustedUrl(url: string): void {
   }
 }
 
+/**
+ * What actually went wrong, out of a `fetch` rejection.
+ *
+ * Node's `fetch` rejects with a bare `TypeError: fetch failed` — or, mid-body, with the even less
+ * helpful `terminated` — and puts the real error in `cause`. Reported as-is, an install that could
+ * not resolve DNS, could not open a socket, or hit a TLS failure all read identically and tell the
+ * user nothing they can act on. This is the one place that digs the cause out, so every caller
+ * gets a message naming the actual failure.
+ *
+ * Measured: a CDN connect timeout surfaced as `TypeError: fetch failed` with
+ * `cause.code = 'UND_ERR_CONNECT_TIMEOUT'`, and the route reported the word "terminated".
+ */
+export function describeFetchFailure(e: unknown): string {
+  const err = e as { message?: unknown; cause?: { code?: unknown; message?: unknown } } | null;
+  const cause = err?.cause;
+  const code = typeof cause?.code === 'string' ? cause.code : undefined;
+  const detail = typeof cause?.message === 'string' && cause.message !== ''
+    ? cause.message
+    : typeof err?.message === 'string' ? err.message : 'unknown error';
+  // The code first: it is the part that distinguishes DNS from TLS from a refused connection.
+  return code === undefined ? detail : `${code}: ${detail}`;
+}
+
 export const defaultFetch: FetchLike = async (url, opts) => {
   const res = await fetch(url, { redirect: 'follow', ...(opts?.signal ? { signal: opts.signal } : {}) });
   return {
@@ -71,7 +94,15 @@ async function get(fetchLike: FetchLike, url: string, { maxBytes = MAX_SMALL_BYT
 }
 
 async function read(fetchLike: FetchLike, url: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
-  const res = await fetchLike(url, { signal });
+  let res: Awaited<ReturnType<FetchLike>>;
+  try {
+    res = await fetchLike(url, { signal });
+  } catch (e) {
+    // The HOST, not the whole URL: it is the part a user can check, and a release URL carries
+    // nothing secret either way. Wrapped here rather than in `defaultFetch` so that every
+    // implementation of `FetchLike` reports a reachability failure the same way.
+    throw new Error(`could not reach ${new URL(url).host}: ${describeFetchFailure(e)}`);
+  }
   if (!res.ok) {
     await res.cancel?.().catch(() => {});
     throw new Error(`download failed (${res.status}): ${url}`);
@@ -90,12 +121,32 @@ async function read(fetchLike: FetchLike, url: string, maxBytes: number, signal:
   }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of res.stream()) {
-    total += chunk.length;
-    if (total > maxBytes) throw tooBig(); // leaving the loop cancels the stream
-    chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+  try {
+    for await (const chunk of res.stream()) {
+      total += chunk.length;
+      if (total > maxBytes) throw tooBig(); // leaving the loop cancels the stream
+      chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+    }
+  } catch (e) {
+    // The size cap is this function's own refusal and already says what it means; anything else
+    // is the connection dying part-way, which `fetch` reports as the bare word `terminated`.
+    if (e instanceof Error && e.message.startsWith('download exceeds')) throw e;
+    throw new Error(
+      `download of ${url} failed after ${total} bytes: ${describeFetchFailure(e)}`,
+    );
   }
   return Buffer.concat(chunks);
+}
+
+/** The os/arch segments of a release URL for this host, or a refusal naming the platform. */
+export function hostPlatform(
+  platform: NodeJS.Platform = process.platform,
+  arch: NodeJS.Architecture = process.arch,
+): { hostOs: string; hostArch: string } {
+  const hostOs = OS_NAMES[platform];
+  const hostArch = ARCH_NAMES[arch];
+  if (!hostOs || !hostArch) throw new Error(`no kubectl release for ${platform}/${arch}`);
+  return { hostOs, hostArch };
 }
 
 export async function listReleases(
@@ -103,12 +154,142 @@ export async function listReleases(
   platform: NodeJS.Platform = process.platform,
   arch: NodeJS.Architecture = process.arch,
 ): Promise<{ stable: string; hostOs: string; hostArch: string }> {
-  const hostOs = OS_NAMES[platform];
-  const hostArch = ARCH_NAMES[arch];
-  if (!hostOs || !hostArch) throw new Error(`no kubectl release for ${platform}/${arch}`);
+  const { hostOs, hostArch } = hostPlatform(platform, arch);
   const stable = (await get(fetchLike, `${RELEASE_BASE}/stable.txt`)).toString('utf8').trim();
   if (!/^v\d+\.\d+\.\d+$/.test(stable)) throw new Error('stable channel returned an unexpected version');
   return { stable, hostOs, hostArch };
+}
+
+/** One published minor channel: `stable-1.34.txt` answering `v1.34.13`. */
+export type ReleaseChannel = { minor: string; version: string };
+
+export type ReleaseList = {
+  /** What `stable.txt` says. This is what "latest" means throughout; see below. */
+  stable: string;
+  hostOs: string;
+  hostArch: string;
+  /** The newest patch of each recent minor, newest first, `stable` included. */
+  channels: ReleaseChannel[];
+};
+
+/**
+ * How many minors back to offer. Kubernetes supports three at a time and kubectl is supported
+ * within one minor of its server, so eight covers every cluster anyone is realistically pointing
+ * this at, including the neglected ones, without turning the list into an archive.
+ */
+export const HISTORY_MINORS = 8;
+
+/** Like `get`, but a 404 is "that channel is not published" rather than a failure. */
+async function getOptional(fetchLike: FetchLike, url: string, limits: Limits = {}): Promise<Buffer | undefined> {
+  try {
+    return await get(fetchLike, url, limits);
+  } catch (e) {
+    if (/^download failed \(404\)/.test((e as Error).message)) return undefined;
+    throw e;
+  }
+}
+
+/**
+ * The kubectl releases this app will offer to install: the newest patch of each of the last
+ * `HISTORY_MINORS` minors, read from dl.k8s.io's own `stable-<major>.<minor>.txt` channels.
+ *
+ * ## Why the channels and not the GitHub API
+ *
+ * `assertTrustedUrl` pins every download to `dl.k8s.io`, and the obvious way to enumerate
+ * releases — `api.github.com/repos/kubernetes/kubernetes/releases` — would introduce a second
+ * trusted origin, a rate limit, and a JSON shape to validate, in order to learn something the
+ * release server already publishes as seven bytes of text. The channels go through the same
+ * `get()`, so they inherit the same host pin, the same 4 KB cap and the same timeout.
+ *
+ * ## "Latest" is `stable.txt`. It is NOT `latest.txt`
+ *
+ * Measured on 2026-12-16: `stable.txt` answered `v1.37.4` and **`latest.txt` answered
+ * `v1.39.0-alpha.0`**. `latest.txt` tracks pre-releases, so treating the owner's "latest" as that
+ * file would install an alpha onto a workstation — and `installRelease`'s own
+ * `/^v\d+\.\d+\.\d+$/` allowlist would then refuse the very version it had been told to fetch.
+ * `latest.txt` is deliberately not read anywhere in this app.
+ *
+ * A channel that 404s is skipped rather than failing the listing: which minors are still
+ * published is the release team's business and changes without notice. A channel answering
+ * something that is not a release version is skipped for the same reason it is never installed.
+ */
+export async function listChannels(
+  fetchLike: FetchLike,
+  platform: NodeJS.Platform = process.platform,
+  arch: NodeJS.Architecture = process.arch,
+  limits: Limits = {},
+): Promise<ReleaseList> {
+  const { stable, hostOs, hostArch } = await listReleases(fetchLike, platform, arch);
+  const [major, minor] = stable.slice(1).split('.').map(Number) as [number, number, number];
+  const wanted: string[] = [];
+  for (let m = minor; m > minor - HISTORY_MINORS && m >= 0; m--) wanted.push(`${major}.${m}`);
+  const found = await Promise.all(wanted.map(async (m): Promise<ReleaseChannel | undefined> => {
+    const body = await getOptional(fetchLike, `${RELEASE_BASE}/stable-${m}.txt`, limits);
+    if (body === undefined) return undefined;
+    const version = body.toString('utf8').trim();
+    return /^v\d+\.\d+\.\d+$/.test(version) ? { minor: m, version } : undefined;
+  }));
+  return { stable, hostOs, hostArch, channels: found.filter((c): c is ReleaseChannel => c !== undefined) };
+}
+
+/**
+ * Run at most one `work()` per key at a time; a caller arriving while one is in flight joins it
+ * and gets the same result rather than starting a second.
+ *
+ * Installing is what this is for. Two concurrent installs of the SAME version would both stage a
+ * copy and then race on the rename into the cache, and the loser's `flag: 'wx'` on the install
+ * record would surface as a bewildering `EEXIST` rather than as either a success or a refusal.
+ * Joining is the right semantic here and not merely the safe one: both callers want the same
+ * bytes at the same path, so there is nothing to disagree about.
+ *
+ * Keyed, not global: installing v1.37.4 must not block installing v1.33.13, and a long download
+ * holding a global lock would make the second request look hung.
+ *
+ * A rejection is NOT cached — the entry is cleared in `finally`, so a failed install can be
+ * retried immediately. Caching it would turn one network blip into a permanent refusal.
+ */
+export function singleFlight<T>(): (key: string, work: () => Promise<T>) => Promise<T> {
+  const inFlight = new Map<string, Promise<T>>();
+  return (key, work) => {
+    const running = inFlight.get(key);
+    if (running !== undefined) return running;
+    // Started inside the same synchronous turn as the `set`, so nothing can interleave between
+    // the lookup above and the registration below.
+    const p = (async () => {
+      try {
+        return await work();
+      } finally {
+        inFlight.delete(key);
+      }
+    })();
+    inFlight.set(key, p);
+    return p;
+  };
+}
+
+/**
+ * Delete one installed release: `<cacheDir>/<version>/` and nothing else.
+ *
+ * The version is matched against the same allowlist `installRelease` uses, because it becomes a
+ * path segment here exactly as it becomes a URL segment there — and this one deletes. Returns
+ * whether there was anything to remove, so a caller can tell "gone" from "was never there"
+ * without racing a stat against the removal.
+ */
+export async function removeRelease(version: string, cacheDir: string): Promise<boolean> {
+  if (!/^v\d+\.\d+\.\d+$/.test(version)) throw new Error(`invalid kubectl version: ${version}`);
+  const dir = path.join(cacheDir, version);
+  // Refuse a symlinked version directory rather than following it out of the cache.
+  let present: boolean;
+  try {
+    const st = await fs.lstat(dir);
+    if (!st.isDirectory()) throw new Error(`refusing to remove: ${dir} is not a directory`);
+    present = true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    present = false;
+  }
+  if (present) await fs.rm(dir, { recursive: true, force: true });
+  return present;
 }
 
 /**

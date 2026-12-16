@@ -5,12 +5,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
+import type { Binary } from '../src/binaries.js';
 import { freeze } from '../src/command.js';
 import { approvalToken, checkApproval } from '../src/gate.js';
 import { pluginReport } from '../src/grants.js';
 import { readTargets } from '../src/kubeconfig.js';
 import { resolvePublicDir } from '../src/paths.js';
-import { createService, type BinariesReport, type ViewDeps } from '../src/service.js';
+import { defaultPrefs, type Prefs } from '../src/prefs.js';
+import { MAX_KEEP } from '../src/store.js';
+import { provenanceOf } from '../src/run.js';
+import {
+  createService, isUsableCwd, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
+} from '../src/service.js';
 
 const fixture = (name: string) =>
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
@@ -40,7 +46,7 @@ let token: string;
 const host = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
 const origin = () => `http://${host()}`;
 
-const serve = async (opts: { view?: ViewDeps } = { view }) => {
+const serve = async (opts: { view?: ViewDeps; binaries?: BinaryDeps; prefs?: PrefsDeps } = { view }) => {
   const tokenPath = path.join(tmp, 'token');
   token = await issueToken(tokenPath);
   app = createService({ tokenPath, bindHost: '127.0.0.1', ...opts });
@@ -53,6 +59,14 @@ const get = (url: string, headers: Record<string, string> = {}) =>
 const post = (url: string, payload: unknown, headers: Record<string, string> = {}) =>
   app.inject({
     method: 'POST',
+    url,
+    headers: { host: host(), authorization: `Bearer ${token}`, ...headers },
+    payload: payload as object,
+  });
+
+const put = (url: string, payload: unknown, headers: Record<string, string> = {}) =>
+  app.inject({
+    method: 'PUT',
     url,
     headers: { host: host(), authorization: `Bearer ${token}`, ...headers },
     payload: payload as object,
@@ -568,5 +582,396 @@ describe('the credential-plugin routes', () => {
     }
     // args and env are never read for this: only exec.command and interactiveMode.
     expect(text).not.toContain('get-token');
+  });
+});
+
+/* ------------------------------------------------------- downloading a kubectl */
+
+const RELEASES = {
+  stable: 'v1.37.4',
+  hostOs: 'linux',
+  hostArch: 'amd64',
+  channels: [{ minor: '1.37', version: 'v1.37.4' }, { minor: '1.36', version: 'v1.36.8' }],
+};
+
+const installed: Binary = {
+  path: '/cache/v1.37.4/kubectl', version: 'v1.37.4', managed: true,
+  sha256: 'cd'.repeat(32), signature: 'unavailable',
+};
+
+/** Records what it was asked for, so a test can assert the caller supplied no path and no arch. */
+function stubBinaries(over: Partial<BinaryDeps> = {}): BinaryDeps & { asked: string[] } {
+  const asked: string[] = [];
+  return {
+    asked,
+    releases: async () => RELEASES,
+    install: async (v) => { asked.push(`install:${v}`); return installed; },
+    remove: async (v) => { asked.push(`remove:${v}`); return true; },
+    ...over,
+  };
+}
+
+describe('GET /v1/releases', () => {
+  it('answers 503 when the service was started without the ability to download', async () => {
+    await serve({ view });
+    expect((await get('/v1/releases')).statusCode).toBe(503);
+    expect((await post('/v1/binaries/install', { version: 'v1.37.4' })).statusCode).toBe(503);
+    expect((await post('/v1/binaries/remove', { version: 'v1.37.4' })).statusCode).toBe(503);
+  });
+
+  it('answers 401 without the bearer, like every other route', async () => {
+    await serve({ view, binaries: stubBinaries() });
+    const r = await app.inject({ method: 'GET', url: '/v1/releases', headers: { host: host() } });
+    expect(r.statusCode).toBe(401);
+  });
+
+  it('lists the channels and states exactly what an install verifies', async () => {
+    await serve({ view, binaries: stubBinaries() });
+    const r = await get('/v1/releases');
+    expect(r.statusCode).toBe(200);
+    const body = r.json();
+    expect(body.channels).toEqual(RELEASES.channels);
+    expect(body.stable).toBe('v1.37.4');
+    // The honesty requirement, as a test: nothing here may read as a verified publisher.
+    expect(body.verification.signature).toBe('unavailable');
+    expect(body.verification.summary).toMatch(/same origin as the binary/);
+    expect(body.verification.summary).toMatch(/not detect a compromised origin/);
+    expect(JSON.stringify(body)).not.toMatch(/\bverified\b/i);
+  });
+
+  it('answers 502 when the release server cannot be reached, naming nothing else', async () => {
+    await serve({ view, binaries: stubBinaries({ releases: async () => { throw new Error('getaddrinfo ENOTFOUND dl.k8s.io'); } }) });
+    const r = await get('/v1/releases');
+    expect(r.statusCode).toBe(502);
+    expect(r.json().error).toBe('release-list-unavailable');
+  });
+});
+
+describe('POST /v1/binaries/install', () => {
+  it('installs an exact version and reports the same provenance the receipt will', async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    const r = await post('/v1/binaries/install', { version: 'v1.37.4' });
+    expect(r.statusCode).toBe(200);
+    expect(deps.asked).toEqual(['install:v1.37.4']);
+    const body = r.json();
+    expect(body.installed).toEqual(installed);
+    expect(body.provenance).toEqual(provenanceOf(installed));
+    expect(body.provenance.signature).toBe('unavailable');
+    expect(body.provenance.summary).toMatch(/the signature was not verified/);
+  });
+
+  it("resolves 'latest' to the stable channel and echoes both", async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    for (const asked of ['latest', 'stable']) {
+      const r = await post('/v1/binaries/install', { version: asked });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().requested).toBe(asked);
+      expect(r.json().installed.version).toBe('v1.37.4');
+    }
+    expect(deps.asked).toEqual(['install:v1.37.4', 'install:v1.37.4']);
+  });
+
+  it('refuses anything that is not a release version, before any network call', async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    for (const bad of ['v1.37', '1.37.4', 'v1.37.4-rc.1', '../../etc', 'v1.37.4/../..', 'nightly', '']) {
+      const r = await post('/v1/binaries/install', { version: bad });
+      expect([400]).toContain(r.statusCode);
+    }
+    expect(deps.asked).toEqual([]);
+  });
+
+  it('refuses a body that does not name a version', async () => {
+    await serve({ view, binaries: stubBinaries() });
+    for (const body of [{}, { version: 42 }, { version: '' }, { version: null }, []]) {
+      expect((await post('/v1/binaries/install', body)).statusCode).toBe(400);
+    }
+    // A bare string is not JSON object content at all: Fastify refuses the media type before the
+    // route sees it, which is the same answer the plugin routes give and is still a refusal.
+    expect((await post('/v1/binaries/install', 'v1.37.4')).statusCode).toBe(415);
+  });
+
+  it('answers 502 with the reason when the download or its verification fails', async () => {
+    await serve({ view, binaries: stubBinaries({ install: async () => { throw new Error('digest mismatch: downloaded blob does not match the published sha256'); } }) });
+    const r = await post('/v1/binaries/install', { version: 'v1.37.4' });
+    expect(r.statusCode).toBe(502);
+    expect(r.json()).toMatchObject({ error: 'install-failed', version: 'v1.37.4' });
+    expect(r.json().reason).toMatch(/digest mismatch/);
+  });
+});
+
+describe('POST /v1/binaries/remove', () => {
+  it('removes a version and says so', async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    const r = await post('/v1/binaries/remove', { version: 'v1.36.8' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ removed: true, version: 'v1.36.8' });
+    expect(deps.asked).toEqual(['remove:v1.36.8']);
+  });
+
+  it('reports false for a version that was not installed', async () => {
+    await serve({ view, binaries: stubBinaries({ remove: async () => false }) });
+    expect((await post('/v1/binaries/remove', { version: 'v1.36.8' })).json().removed).toBe(false);
+  });
+
+  it('takes a version and never a path', async () => {
+    const deps = stubBinaries();
+    await serve({ view, binaries: deps });
+    for (const bad of ['/cache/v1.36.8/kubectl', '../../bin', 'v1.36', 'latest']) {
+      expect((await post('/v1/binaries/remove', { version: bad })).statusCode).toBe(400);
+    }
+    expect(deps.asked).toEqual([]);
+  });
+
+  it('answers 409 rather than 500 when the removal itself is refused', async () => {
+    await serve({ view, binaries: stubBinaries({ remove: async () => { throw new Error('refusing to remove: /cache/v1.36.8 is not a directory'); } }) });
+    const r = await post('/v1/binaries/remove', { version: 'v1.36.8' });
+    expect(r.statusCode).toBe(409);
+    expect(r.json().reason).toMatch(/not a directory/);
+  });
+});
+
+/* ------------------------------------------------------------------ preferences */
+
+describe('the preferences routes', () => {
+  const store = (initial = defaultPrefs()) => {
+    let held = initial;
+    return {
+      read: () => held,
+      write: (p: Prefs) => { held = p; },
+      locations: () => ({ dataDir: '/data', historyDir: '/data/runs', binariesDir: '/data/binaries' }),
+      get held() { return held; },
+    };
+  };
+
+  it('answer 503 when the service was started without them', async () => {
+    await serve({ view });
+    expect((await get('/v1/prefs')).statusCode).toBe(503);
+    expect((await put('/v1/prefs', defaultPrefs())).statusCode).toBe(503);
+  });
+
+  it('answer 401 without the bearer', async () => {
+    await serve({ view, prefs: store() });
+    expect((await app.inject({ method: 'GET', url: '/v1/prefs', headers: { host: host() } })).statusCode).toBe(401);
+  });
+
+  it('serve the stored document', async () => {
+    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } } });
+    await serve({ view, prefs: s });
+    expect((await get('/v1/prefs')).json()).toEqual(s.held);
+  });
+
+  it('store a replacement and answer with exactly what was stored', async () => {
+    const s = store();
+    await serve({ view, prefs: s });
+    const sent = { schema: 1, appearance: 'light', keep: 10, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } } };
+    const r = await put('/v1/prefs', sent);
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual(sent);
+    expect(s.held).toEqual(sent);
+  });
+
+  /** The answer is what was stored, so a client cannot end up believing something the file denies. */
+  it('drop what they cannot validate and answer with the result rather than a 400', async () => {
+    const s = store();
+    await serve({ view, prefs: s });
+    const r = await put('/v1/prefs', {
+      schema: 1,
+      appearance: 'solarized',
+      keep: 10_000_000,
+      telemetry: true,
+      kubectl: { good: { kind: 'latest' }, bad: { kind: 'version', version: 'nightly' } },
+    });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().appearance).toBe('system');
+    expect(r.json().keep).toBe(MAX_KEEP);
+    expect(r.json()).not.toHaveProperty('telemetry');
+    expect(Object.keys(r.json().kubectl)).toEqual(['good']);
+    expect(s.held).toEqual(r.json());
+  });
+
+  it('refuse a body that is not an object', async () => {
+    const s = store();
+    await serve({ view, prefs: s });
+    for (const body of [[], 42, null]) {
+      expect((await put('/v1/prefs', body)).statusCode).toBe(400);
+    }
+    expect(s.held).toEqual(defaultPrefs());
+  });
+
+  it('allow a per-target choice to be removed, which PATCH semantics could not express', async () => {
+    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } } });
+    await serve({ view, prefs: s });
+    await put('/v1/prefs', { ...s.held, kubectl: { prod: { kind: 'latest' } } });
+    expect(Object.keys(s.held.kubectl)).toEqual(['prod']);
+  });
+});
+
+describe('GET /v1/storage', () => {
+  const store = () => ({
+    read: () => ({ ...defaultPrefs(), keep: 25 }),
+    write: () => undefined,
+    locations: () => ({ dataDir: '/data', historyDir: '/data/runs', binariesDir: '/data/binaries' }),
+  });
+
+  it('answers 503 without preferences', async () => {
+    await serve({ view });
+    expect((await get('/v1/storage')).statusCode).toBe(503);
+  });
+
+  it('reports where data lives and how much is kept', async () => {
+    await serve({ view, prefs: store() });
+    const b = (await get('/v1/storage')).json();
+    expect(b).toMatchObject({
+      dataDir: '/data', historyDir: '/data/runs', binariesDir: '/data/binaries',
+      keep: 25, maxKeep: MAX_KEEP,
+    });
+  });
+
+  it('says history is not configured rather than reporting zero runs', async () => {
+    await serve({ view, prefs: store() });
+    const b = (await get('/v1/storage')).json();
+    expect(b.historyConfigured).toBe(false);
+    expect(b.runs).toBeNull();
+  });
+
+  it('answers 401 without the bearer', async () => {
+    await serve({ view, prefs: store() });
+    expect((await app.inject({ method: 'GET', url: '/v1/storage', headers: { host: host() } })).statusCode).toBe(401);
+  });
+});
+
+/**
+ * The preferences window is page code with no build step, so it is tested the way the approval
+ * encoding is: the real bytes are read off disk and the function under test is rebuilt from them.
+ * Nothing here runs a runtime the product does not.
+ */
+describe('the preferences window, against the real page source', () => {
+  const pageDir = fileURLToPath(new URL('../public/', import.meta.url));
+  const read = (name: string) => fs.readFile(path.join(pageDir, name), 'utf8');
+
+  /** Pull a plain (non-async) function out of the IIFE by source text. */
+  function extractPlain(source: string, name: string): string {
+    const start = source.indexOf(`function ${name}(`);
+    expect([name, start]).not.toEqual([name, -1]);
+    let depth = 0;
+    for (let i = source.indexOf('{', start); i < source.length; i++) {
+      if (source[i] === '{') depth++;
+      else if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
+    }
+    throw new Error(`${name} is not brace-balanced`);
+  }
+
+  /** `applyTheme` with a stub document and matchMedia, so the resolution rule can be asserted. */
+  const themeApplier = async (systemIsLight: boolean) => {
+    const src = extractPlain(await read('app.js'), 'applyTheme');
+    const set: string[] = [];
+    const doc = { documentElement: { setAttribute: (_k: string, v: string) => { set.push(v); } } };
+    const fn = new Function('document', 'media', `${src}; return applyTheme;`)(
+      doc, { matches: systemIsLight },
+    ) as (a: string) => void;
+    return { fn, set };
+  };
+
+  it('resolves the stored appearance to a concrete light or dark', async () => {
+    for (const [systemIsLight, expected] of [[true, 'light'], [false, 'dark']] as const) {
+      const { fn, set } = await themeApplier(systemIsLight);
+      fn('light'); fn('dark'); fn('system');
+      expect(set).toEqual(['light', 'dark', expected]);
+    }
+  });
+
+  /**
+   * The light palette exists once. If `system` were driven by a `prefers-color-scheme` block
+   * instead, the palette would be written twice and the copies would drift.
+   */
+  it('defines the light palette exactly once, keyed on the resolved attribute', async () => {
+    // Comments stripped first: the one above the palette explains why the at-rule is not used,
+    // and that explanation must not be the thing that fails the test.
+    const css = (await read('app.css')).replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(css.match(/:root\[data-theme="light"\]\s*\{/g)).toHaveLength(1);
+    expect(css).not.toContain('prefers-color-scheme');
+  });
+
+  it('leaves no hardcoded colour where a theme has to change one', async () => {
+    const css = await read('app.css');
+    // Everything outside the two palette blocks and the dialog backdrops must go through a
+    // variable; a literal would be right in one theme and wrong in the other.
+    const body = css.replace(/:root(\[data-theme="light"\])?\s*\{[^}]*\}/g, '')
+      .replace(/.*::backdrop[^}]*\}/g, '');
+    expect(body.match(/#[0-9a-fA-F]{3,8}\b/g)).toBeNull();
+  });
+
+  it('wires every control the preferences code reaches for', async () => {
+    const html = await read('index.html');
+    const js = await read('app.js');
+    const ids = [...js.matchAll(/\$\('([A-Za-z-]+)'\)/g)].map((m) => m[1]!);
+    const prefIds = ids.filter((id) => id.startsWith('pref') || id === 'openPrefs');
+    expect(prefIds.length).toBeGreaterThan(8);
+    for (const id of new Set(prefIds)) expect(html).toContain(`id="${id}"`);
+    for (const pane of ['kubectl', 'appearance', 'storage']) {
+      expect(html).toContain(`id="ppane-${pane}"`);
+      expect(html).toContain(`data-ptab="${pane}"`);
+    }
+  });
+
+  /**
+   * The honesty requirement, as a test on the shipped bytes: the window renders the engine's own
+   * verification sentence and never asserts one of its own.
+   */
+  it('never claims a download was verified', async () => {
+    const html = await read('index.html');
+    const js = await read('app.js');
+    // The engine's words are rendered; the page states nothing about verification itself.
+    expect(js).toContain('r.body.provenance.summary');
+    expect(js).toContain('releases.verification ? releases.verification.summary');
+    for (const source of [html, js]) {
+      expect(source).not.toMatch(/\bsignature verified\b|\bverified publisher\b|\bverified download\b/i);
+    }
+  });
+});
+
+/**
+ * The caller's working directory, as the base for resolving its relative file paths.
+ *
+ * Tested here with an explicit platform rather than through `POST /v1/run`, and that is the whole
+ * point of the test: `path.win32.isAbsolute('\\project')` is TRUE while POSIX's is false, so a
+ * route test of the same thing passes on macOS and Linux whichever predicate the route uses — and
+ * the Windows CI leg skips the entire `POST /v1/run` suite. A regression here would have been
+ * invisible on all three legs. This is the third instance of that trap in this repository.
+ */
+describe('isUsableCwd', () => {
+  it('refuses a Windows rooted path with no drive, which path.isAbsolute accepts', () => {
+    for (const cwd of ['\\project', '\\project\\sub', '/project', '/project/sub']) {
+      expect(path.win32.isAbsolute(cwd)).toBe(true);
+      expect(isUsableCwd(cwd, 'win32')).toBe(false);
+    }
+  });
+
+  it('accepts only a drive-qualified path or a UNC share on Windows', () => {
+    for (const cwd of ['C:\\project', 'c:/project', 'Z:\\', '\\\\server\\share', '//server/share']) {
+      expect(isUsableCwd(cwd, 'win32')).toBe(true);
+    }
+    for (const cwd of ['C:', 'C:work', 'work', './work', '', '\\\\', '\\\\\\x']) {
+      expect(isUsableCwd(cwd, 'win32')).toBe(false);
+    }
+  });
+
+  it('accepts an absolute POSIX path and refuses a relative one', () => {
+    for (const cwd of ['/home/me/project', '/']) expect(isUsableCwd(cwd, 'linux')).toBe(true);
+    for (const cwd of ['home/me', './work', '..', '', 'C:\\project']) {
+      expect(isUsableCwd(cwd, 'linux')).toBe(false);
+    }
+  });
+
+  it('refuses anything that is not a string, on either platform', () => {
+    for (const platform of ['win32', 'linux'] as const) {
+      for (const cwd of [undefined, null, 42, [], {}, ['/ok']]) {
+        expect(isUsableCwd(cwd, platform)).toBe(false);
+      }
+    }
   });
 });

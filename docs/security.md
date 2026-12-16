@@ -41,6 +41,36 @@ A target is derived without connecting. Importing a kubeconfig contacts nothing.
 The token is delivered in the URL fragment, which browsers do not send to servers and which does not
 appear in server logs.
 
+## Downloading a kubectl
+
+`POST /v1/binaries/install` is the only route in the service that touches the network, and the only
+one that writes an executable to disk. It is behind the same bearer, `Host` and `Origin` checks as
+everything else, and it happens only when you ask for it — nothing downloads on a timer, on a
+target switch, or because a skew check said something.
+
+- The caller supplies a **version string and nothing else**. No URL, no path, no architecture: the
+  host's own os/arch are resolved server-side and the version is matched against
+  `/^v\d+\.\d+\.\d+$/` before it becomes either a URL segment or a path segment.
+- Downloads are pinned to `dl.k8s.io` and its CDN, after redirects, by `assertTrustedUrl`. The
+  release listing goes through the same fetch helper, so it inherits that pin, a 4 KB size cap and a
+  timeout. **No second origin was introduced** — the GitHub releases API would have been the easy
+  way to enumerate versions and is deliberately not used.
+- The blob is held in memory under a 128 MB cap, verified, written into a private temp directory
+  inside the cache, and only then atomically renamed into place at mode 0700. A failure at any point
+  leaves no half-installed binary, and the staging directory is removed on every path out.
+- **What is verified is a SHA-256 published beside the binary, by the same origin as the binary.**
+  That detects a corrupted or truncated download. It does not detect a compromised origin.
+  Signature verification is not performed: Kubernetes publishes detached cosign artifacts with no
+  Rekor bundle, which `@sigstore/verify` cannot verify safely (see
+  `packages/engine/test/sigstore-limitation.test.ts`, which is a tripwire for the day it can).
+  Every surface that reports an install states this, in those words.
+- Before every exec the binary is re-hashed against the digest recorded when it was installed, so a
+  binary swapped after verification does not run.
+
+Preferences (`prefs.json`) hold no credential. The file is `0600` beside the launch token because it
+names filesystem paths, and a stored binary path is validated as naming one file — not merely as
+"absolute", which on Windows is not the same thing.
+
 ## The desktop window
 
 The window is a second front end onto that same service, not a privileged one. It is given nothing
