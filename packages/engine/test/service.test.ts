@@ -1565,7 +1565,48 @@ describe('following a log, against the real page source', () => {
     expect(html).toContain('id="stopFollow"');
     expect(html).toContain('hidden');
     expect(js).toContain("$('stopFollow').addEventListener('click'");
-    expect(functionNamed(js, 'setSendMode')).toContain("'Follow' : 'Send'");
+    /*
+     * The button wears the act's word before it is pressed. A forward is not a follow, so the
+     * verb word the engine's view carries decides which of the two it says; the transport
+     * question itself stays `state.streams`, the engine's one answer.
+     */
+    const send = functionNamed(js, 'setSendMode');
+    expect(send).toContain("state.dispatched === 'port-forward' ? 'Forward' : 'Follow'");
+    expect(send).toContain("'Send'");
+  });
+
+  /** The status line during a forward says forwarding; a follow still says following. */
+  it('says forwarding while a forward runs', async () => {
+    const fn = functionNamed(await read('app.js'), 'startFollow');
+    expect(fn).toContain("'port-forward' ? 'forwarding…' : 'following…'");
+  });
+
+  /**
+   * The line a stream ends on carries the port kubectl forwarded, from the ended frame -- the
+   * frame is the page's window into the receipt's end facts. No line, no field, and no claim:
+   * a stream that printed no Forwarding line says nothing about a port.
+   */
+  it('shows the port a forward bound on the line it ended with', async () => {
+    const fn = functionNamed(await read('app.js'), 'endFollow');
+    expect(fn).toContain('ended.forwards');
+    expect(fn).toContain("' · forwarded '");
+  });
+
+  /** The Receipt tab shows the same fact, and only when the frame carried one. */
+  it('shows the forwarded port on the Receipt tab only when kubectl printed one', async () => {
+    const fn = functionNamed(await read('app.js'), 'showStreamReceipt');
+    expect(fn).toContain('ended.forwards');
+    expect(fn).toContain("'forwarded'");
+  });
+
+  /**
+   * The history rail's row shows the port too, out of the listing's own summary: the stream
+   * block travels in it, so a day later the row still says what the forward bound.
+   */
+  it('shows the port in the history row, from the summary the listing carries', async () => {
+    const fn = functionNamed(await read('app.js'), 'loadHistory');
+    expect(fn).toContain('run.stream');
+    expect(fn).toContain("'forwarded '");
   });
 
   /**

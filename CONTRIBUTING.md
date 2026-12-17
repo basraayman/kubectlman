@@ -27,13 +27,15 @@ Built so far: running a gated command and recording it truthfully, the cluster p
 credential-plugin grants, per-target kubectl selection, capability discovery, the manifest editor
 (schema-backed completion, hover and validation, a server dry run, ingest from the cluster, and
 enhance), the workspace (collections and environments as files, with run history linked to a saved
-request by id), following a log, and a one-shot `exec`. Not built: `port-forward` and `attach`,
+request by id), following a log, forwarding a port, and a one-shot `exec`. Not built: `attach`,
 assertions, the MCP endpoint, extensions.
 
 ## Two transports, one path to kubectl
 
 `POST /v1/run` is execFile-and-wait. `POST /v1/stream` is the same command with its output pumped
-out as it arrives, for the one shape whose output does not all exist at once (`logs --follow`).
+out as it arrives, for the two shapes whose output does not all exist at once: the flag-driven one
+(`logs --follow`) and the verb-driven one (`port-forward`, where the verb is the stream and no
+flag asks for it).
 
 They share two functions. Two copies would be two orderings to keep in step, and a step that went
 missing from one of them would fail nowhere.

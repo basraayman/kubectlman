@@ -70,7 +70,7 @@ export type StreamRecord = {
   lines: number;
   /**
    * What kubectl said it forwarded, parsed from the `Forwarding from <host>:<local> -> <remote>`
-   * line it prints on stderr — the fact a port-forward's receipt carries that a finished run's
+   * line it prints on stdout — the fact a port-forward's receipt carries that a finished run's
    * does not: a local port the user did not choose. Absent unless kubectl printed the line.
    * argv is not a source, and a receipt never claims a port the child did not name.
    */
@@ -112,6 +112,11 @@ export type StreamFrame =
     lines: number;
     /** What the redactors removed, per stream, so the page can say so without the receipt. */
     redacted: { stdout: string[]; stderr: string[] };
+    /**
+     * What kubectl said it forwarded, so the page can show the port at the end of the stream
+     * without the receipt. The receipt's fact, by the same scan: no line, no field here either.
+     */
+    forwards?: Array<{ local: number; remote: string }>;
   };
 
 /** A stream that is running. */
@@ -234,7 +239,12 @@ export async function startStream(
   };
   /** Per stream, because each one's marker says how much of IT came through. */
   const counts = { stdout: { bytes: 0, lines: 0 }, stderr: { bytes: 0, lines: 0 } };
-  // Stderr only: the Forwarding line is kubectl's, and kubectl prints it there. See createForwardScan.
+  /*
+    Stdout, measured rather than assumed: kubectl v1.36.1 prints BOTH Forwarding lines -- the
+    IPv4 bind and the [::1] bind -- on stdout, and nothing on stderr (docker-desktop, run
+    directly and through this engine's own argv form). The scan follows the measurement.
+    See createForwardScan.
+  */
   const forwards = createForwardScan();
 
   for (const which of ['stdout', 'stderr'] as const) {
@@ -249,7 +259,7 @@ export async function startStream(
       counts[which].bytes += Buffer.byteLength(chunk, 'utf8');
       // Before the channel split, and on both paths: the toggle decides what the page sees, not
       // what the receipt knows. See createForwardScan.
-      if (which === 'stderr') forwards.push(chunk);
+      if (which === 'stdout') forwards.push(chunk);
       /*
         Fed on both paths. On the redacted path its return value is what goes out. On the verbatim
         path the return value is dropped and only `categories()` is kept, so the receipt can still
@@ -329,6 +339,8 @@ export async function startStream(
         stderrBytes: counts.stderr.bytes,
         lines,
         redacted,
+        // No line, no field, as on the receipt: the frame claims only what kubectl printed.
+        ...(forwards.found.length > 0 && { forwards: [...forwards.found] }),
       });
       const receipt: Receipt = {
         command: quoteCommand(redactArgv(argv)),
@@ -409,7 +421,9 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, 
 const FORWARDING_LINE = /^Forwarding from ([^\s:]+):(\d+) -> (\d+)$/;
 
 /**
- * The receipt's source of forwarded ports: a line-framed scan of the RAW stderr.
+ * The receipt's source of forwarded ports: a line-framed scan of the RAW stdout. Which pipe is
+ * a measurement, not a guess: kubectl v1.36.1 prints the Forwarding lines there and nothing on
+ * stderr (see the feed site).
  *
  * Deliberately not the redactors' output being parsed, and deliberately not their carry buffer.
  * The verbatim path drops what the redactor returns, and the receipt's facts are filled either

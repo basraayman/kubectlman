@@ -65,6 +65,10 @@ Already known and documented, so not worth a report:
 - `kubectl exec` reaches the cluster only as a gated one-shot: the gate confirms it, and an
   interactive `-i`/`-t` form is refused. `kubectl attach` still does not reach the cluster:
   `kubectl proxy`'s default reject list refuses that subresource before the apiserver sees it.
+- `kubectl port-forward` runs as a stream, and its listening socket is kubectl's own, bound to
+  loopback only: the gate refuses `--address` in any spelling before the confirm. The forward ends
+  with the stream: Stop, a closed page, a stopped engine, the command ending by itself, or the
+  one-hour ceiling, whichever is first.
 - Environment files hold variable values as plain text at mode `0600`. There is no secret store
   here and no encryption at rest: a token pasted into a variable is a token on your disk. The
   files are kept out of the collection directory so that sharing a collection does not carry them.

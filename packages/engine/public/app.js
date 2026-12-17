@@ -118,6 +118,12 @@
      * because `-f` is a follow on `logs` and a filename on `get` and this page has no parser.
      */
     streams: false,
+    /**
+     * The word the engine dispatches on, from the same view: null when the text is not a command
+     * line. Used for the one place the page needs the verb -- the Send button's word for a
+     * forward. Not a second rule for what streams; `streams` above is that answer.
+     */
+    dispatched: null,
     /** The stream that is running, while one is: `{ id, control }`. Null otherwise. */
     live: null,
     /**
@@ -293,17 +299,23 @@
     }
     renderVars(view.variables);
     state.streams = view.streams === true;
+    // The dispatched word, for the Send button's one verb question. The transport answer above
+    // is the engine's; this is the word cobra dispatches on, out of the same view.
+    state.dispatched = view.dispatched.kind === 'name' ? view.dispatched.word : null;
     setSendMode();
   }
 
   /**
    * What the Send button says. A command whose output arrives over time is a different act from
    * one that finishes: it runs until you stop it, and the button should say so before it is
-   * pressed rather than after.
+   * pressed rather than after. A forward is a different act from a follow, and the verb word
+   * decides which of the two it wears -- from the engine's view, as the transport is.
    */
   function setSendMode() {
     const button = $('send');
-    button.textContent = state.streams ? 'Follow' : 'Send';
+    button.textContent = state.streams
+      ? (state.dispatched === 'port-forward' ? 'Forward' : 'Follow')
+      : 'Send';
     button.title = state.streams
       ? 'Run this and show its output as it arrives, until you stop it'
       : '';
@@ -1897,6 +1909,12 @@
       b.append(el('span', ok ? 'hist-ok' : 'hist-bad', ok ? '●' : '✕'));
       b.append(el('span', 'hist-cmd', run.command.replace(/^kubectl\s+/, '')));
       b.append(el('span', 'kind', new Date(run.at).toLocaleTimeString()));
+      // The port a forward bound, out of the listing's own summary: the stream block travels in
+      // it, so the row still says it a day later. No line, no field, and no claim.
+      const forwards = (run.stream && run.stream.forwards) || [];
+      if (forwards.length > 0) {
+        b.append(el('span', 'kind', 'forwarded ' + forwards.map((f) => f.local + ' -> ' + f.remote).join(', ')));
+      }
       b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at
         + (run.origin && run.origin.environmentId ? '\nenvironment ' + run.origin.environmentId : '');
       if (run.origin && run.origin.requestId) b.append(el('span', 'kind', 'saved'));
@@ -2151,10 +2169,13 @@
     }
   }
 
-  /* ------------------------------------------------------------------ following a log
+  /* ------------------------------------------------------------------ streams: a log followed, a port forwarded
 
      A command whose output arrives over time runs at `POST /v1/stream`, which answers a chunked
      NDJSON body: one JSON frame per line, read here with `fetch` and `response.body.getReader()`.
+     The `ended` frame carries the receipt's end facts -- why it ended, the counts, what the
+     redactors removed, and the port a forward bound -- so the page can say so without the
+     receipt, which stays in run history.
 
      Three things about this that are not accidents.
 
@@ -2233,7 +2254,7 @@
       $(name + 'Note').hidden = true;
     }
     showTab('response');
-    setStatus('following…', null);
+    setStatus(state.dispatched === 'port-forward' ? 'forwarding…' : 'following…', null);
     banner($('stdoutNote'), 'warn', 'shown as it arrives, redacted on the way through',
       'nothing of this stream is stored: the receipt in run history carries the counts and the'
       + ' reason it ended, and none of the output');
@@ -2291,9 +2312,14 @@
    */
   function endFollow(started, ended) {
     const ok = ended.reason === 'completed' ? ended.exitCode === 0 : null;
+    // The port a forward bound, when kubectl printed its line: the frame's fact, on the line the
+    // stream ends with. No line, no field, and no claim -- a stream that printed nothing says
+    // nothing about a port.
+    const ports = (ended.forwards || []).map((f) => f.local + ' -> ' + f.remote).join(', ');
     setStatus('streamed · ' + (ENDED[ended.reason] || ended.reason)
       + ' · exit ' + String(ended.exitCode) + ' · ' + ended.lines + ' lines · '
-      + (ended.stdoutBytes + ended.stderrBytes) + ' bytes · ' + ended.durationMs + ' ms', ok);
+      + (ended.stdoutBytes + ended.stderrBytes) + ' bytes · ' + ended.durationMs + ' ms'
+      + (ports ? ' · forwarded ' + ports : ''), ok);
     showStreamReceipt(started, ended);
   }
 
@@ -2314,6 +2340,11 @@
     if (ended.signal) fact($('rFacts'), 'signal', String(ended.signal), 'warn');
     fact($('rFacts'), 'duration', ended.durationMs + ' ms', 'plain');
     fact($('rFacts'), 'lines', String(ended.lines), 'plain');
+    // The same fact the ending line carries, and only when the frame carried one: the Receipt
+    // tab claims no port kubectl never printed.
+    if ((ended.forwards || []).length > 0) {
+      fact($('rFacts'), 'forwarded', ended.forwards.map((f) => f.local + ' -> ' + f.remote).join(', '), 'plain');
+    }
     fact($('rFacts'), 'stdout', ended.stdoutBytes + ' bytes', 'plain');
     fact($('rFacts'), 'stderr', ended.stderrBytes + ' bytes', 'plain');
     if (started && started.pid) fact($('rFacts'), 'pid', String(started.pid), 'plain');

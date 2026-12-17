@@ -425,29 +425,52 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
 
   /* ------------------------------------------------------------------ what kubectl forwarded */
 
+  /*
+   * The Forwarding lines are measured on stdout, not stderr: kubectl v1.36.1 prints them there
+   * (both the IPv4 bind and the [::1] bind) and nothing on stderr. The fake's stdout fields are
+   * where the real line lives, so the scan is pinned against the pipe kubectl actually writes.
+   */
   it('records the port kubectl forwarded, from the line it printed', async () => {
     const s = sink();
     const live = await startStream(request(await fakeKubectl({
       lines: 1,
-      stderr: 'Forwarding from 127.0.0.1:8080 -> 53\n',
+      line: 'Forwarding from 127.0.0.1:8080 -> 53',
     }), {}), s.send);
     const receipt = await live.done;
     expect(receipt.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
   });
 
   /*
+   * The ended frame carries the same fact the receipt does. The page shows the port at the end
+   * of the stream, and the frame is the page's window into the receipt's end facts: what the
+   * redactors removed travels on it for exactly this reason.
+   */
+  it('sends the forwarded port on the ended frame', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({
+      lines: 1,
+      line: 'Forwarding from 127.0.0.1:18080 -> 80',
+    }), {}), s.send);
+    await live.done;
+    expect(s.ended()?.forwards).toEqual([{ local: 18080, remote: '80' }]);
+  });
+
+  /*
    * The port is in the argv and kubectl never printed its line: the receipt still claims no
-   * forward. kubectl's own line is the only source; argv is not one.
+   * forward. kubectl's own line is the only source; argv is not one. The scanned pipe (stdout)
+   * carries an error line and no Forwarding line, and the field is absent on both surfaces.
    */
   it('claims no port kubectl never printed, even one its own argv asked for', async () => {
     const s = sink();
     const argv = freeze('kubectl port-forward pod/web-1 8080:80');
     const live = await startStream(request(await fakeKubectl({
       lines: 1,
-      stderr: 'error: unexpected EOF\n',
+      line: 'error: unexpected EOF',
     }), { argv, approval: approvalToken(argv, SECRET) }), s.send);
     const receipt = await live.done;
     expect(receipt.stream?.forwards).toBeUndefined();
+    // And on the frame, which is fed by the same scan: no line, no field there either.
+    expect(s.ended()?.forwards).toBeUndefined();
   });
 
   /*
@@ -459,10 +482,10 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     const s = sink();
     const live = await startStream(request(await fakeKubectl({
       lines: 1,
-      stderr: 'Forwarding from 127.0.0.1:8080 -> 53\n',
+      line: 'Forwarding from 127.0.0.1:8080 -> 53',
     }), { output: 'verbatim' }), s.send);
     const receipt = await live.done;
-    expect(s.text('stderr')).toContain('Forwarding from 127.0.0.1:8080 -> 53');
+    expect(s.text('stdout')).toContain('Forwarding from 127.0.0.1:8080 -> 53');
     expect(receipt.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
   });
 
@@ -471,7 +494,7 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     const live = await startStream(request(await fakeKubectl({
       lines: 2,
       everyMs: 40,
-      stderrParts: ['Forwarding from 127.0.0.1:8', '080 -> 53\n'],
+      chunks: ['Forwarding from 127.0.0.1:8', '080 -> 53\n'],
     }), {}), s.send);
     const receipt = await live.done;
     expect(receipt.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
