@@ -81,18 +81,20 @@
   The bar buttons were browser-default buttons until now: no background, no radius, no shadow, the
   platform's own chrome. That is why they looked flat beside everything else.
 */
-.clusterbar button, .ghost, .danger, .send, .mini {
+.clusterbar button, .ghost, .danger, .dangerline, .send, .mini {
   transition: transform 90ms ease, box-shadow 90ms ease, background-color 90ms ease,
               border-color 90ms ease, color 90ms ease;
   box-shadow: var(--rest);
 }
 .clusterbar button:hover:not(:disabled), .ghost:hover:not(:disabled),
-.danger:hover:not(:disabled), .send:hover:not(:disabled), .mini:hover:not(:disabled) {
+.danger:hover:not(:disabled), .dangerline:hover:not(:disabled),
+.send:hover:not(:disabled), .mini:hover:not(:disabled) {
   transform: translateY(-1px);
   box-shadow: var(--lift);
 }
 .clusterbar button:active:not(:disabled), .ghost:active:not(:disabled),
-.danger:active:not(:disabled), .send:active:not(:disabled), .mini:active:not(:disabled) {
+.danger:active:not(:disabled), .dangerline:active:not(:disabled),
+.send:active:not(:disabled), .mini:active:not(:disabled) {
   transform: translateY(1px);
   box-shadow: var(--press);
 }
@@ -196,14 +198,6 @@ body {
   `display` a rule further down sets, which is the entire failure being fixed.
 */
 [hidden] { display: none !important; }
-
-/*
-  A button that changes the cluster. Outlined rather than filled: Send is the filled one and there
-  should be exactly one of those per screen, or neither reads as the primary thing. The colour is
-  carried on the border and the text, so it still reads as dangerous next to a disabled sibling.
-*/
-button.danger { border-color: var(--bad); color: var(--bad); }
-button.danger:hover:not(:disabled) { background: var(--bad); color: var(--bg0); }
 
 /* ------------------------------------------------------------------ shell */
 
@@ -444,6 +438,29 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .danger { background: var(--bad); border: none; color: var(--sel-text); border-radius: 5px;
           padding: .35rem 1rem; font: inherit; font-weight: 600; cursor: pointer; }
 .danger:hover { filter: brightness(1.08); }
+
+/*
+  The toolbar's version: same colour, outlined. `.danger` above is the filled primary in a dialog,
+  where it is the single action being confirmed and should shout. This one sits in a row beside
+  Enhance, Save and Validate for the whole session, and a filled red button living there
+  permanently reads as an alarm rather than an action. It also must not be the heaviest thing on
+  screen: Send is the filled primary, and two of those compete.
+
+  The colour rides on the border and the text, which is what still separates it from its
+  neighbours at a glance, and the fill arrives on hover, once the pointer has singled it out.
+*/
+/*
+  Both selectors, because this button lives inside a `.seg` and `.seg button` is a class plus an
+  element where a bare `.dangerline` is only a class. Specificity settles that before source order
+  ever gets a say, so the first version of this rule lost every colour it set and the button
+  rendered exactly like its grey neighbours until the pointer touched it. Which is the one state
+  where telling it apart does not matter.
+*/
+.dangerline,
+.seg button.dangerline { background: none; border: 1px solid var(--bad); color: var(--bad);
+              border-radius: 5px; padding: .35rem .9rem; font: inherit; cursor: pointer; }
+.dangerline:hover:not(:disabled),
+.seg button.dangerline:hover:not(:disabled) { background: var(--bad); color: var(--sel-text); }
 
 /* ------------------------------------------------------------------ rail tabs and history */
 /*
