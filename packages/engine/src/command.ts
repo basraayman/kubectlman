@@ -1050,3 +1050,55 @@ export function resolveLocalPaths(argv: readonly string[], cwd: string): string[
   for (const insert of [...inserts].sort((a, b) => b.at - a.at)) out.splice(insert.at, 0, insert.value);
   return out;
 }
+
+/* ------------------------------------------------------------ output that arrives over time */
+
+/**
+ * The verbs whose output arrives over time rather than all at once, and the flag that asks for it.
+ *
+ * One entry, because one is what is built. `port-forward`, `exec` and `attach` are long-lived too
+ * and are NOT here: they need a transport this milestone does not have (a listening socket, and a
+ * terminal the gate refuses), so routing them here would claim a capability that does not exist.
+ * `get -w` is absent for a different reason — a watch is a stream, but it is a different flag on a
+ * verb whose output the page renders as a document, and a second answer to "what is a stream"
+ * built on a second flag is the kind of thing that drifts.
+ */
+const FOLLOW_FLAG: ReadonlyMap<string, { long: string; short: string }> = new Map([
+  ['logs', { long: '--follow', short: 'f' }],
+]);
+
+/**
+ * True when this frozen argv's output arrives over time, so it needs the streaming transport
+ * rather than one `execFile` and a receipt.
+ *
+ * **This picks a transport and nothing else.** It is not a permission: `classify` sees the same
+ * argv and answers exactly as it would without this, and the route that uses it runs the gate
+ * first like every other caller. What it buys is that the engine and the page agree about which
+ * shape streams, instead of the page looking for an `-f` with a rule of its own.
+ *
+ * The flag is read with the DISPATCHED command's own arity, which is the whole reason this lives
+ * beside the flag table: on `logs`, `-f` is `--follow`, and on `get` the same letter names a file.
+ * A transport chosen by looking for `-f` anywhere would send `get -f secret.yaml` down a path with
+ * no deadline on it. Scanning stops at `--`, after which `tail -f` belongs to another program.
+ *
+ * Presence decides, in any spelling, as it does for the gate's own terminal-flag read: parsing
+ * Go's `--follow=false` spellings is more machinery than the case is worth, and the cost is one
+ * odd spelling taking a transport that ends the moment kubectl exits.
+ */
+export function streamsOutput(argv: readonly string[]): boolean {
+  const at = locateCommandName(argv);
+  if (at.kind === 'none') return false;
+  const verb = argv[at.index]!;
+  const flag = FOLLOW_FLAG.get(verb);
+  if (flag === undefined) return false;
+  for (const word of argv) {
+    if (word === '--') return false;
+    if (!isFlag(word)) continue;
+    if (word.startsWith('--')) {
+      if (longFlagName(word) === flag.long) return true;
+    } else if (shorthandLetters(word, verb).includes(flag.short)) {
+      return true;
+    }
+  }
+  return false;
+}

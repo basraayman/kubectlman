@@ -1,0 +1,646 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { issueToken } from '../src/auth.js';
+import type { Binary, ResolvedPath } from '../src/binaries.js';
+import { freeze } from '../src/command.js';
+import { approvalToken } from '../src/gate.js';
+import type { Target } from '../src/kubeconfig.js';
+import { RefusedError, storable } from '../src/run.js';
+import { createService, type RunDeps } from '../src/service.js';
+import { listRuns, readRun } from '../src/store.js';
+import {
+  createStreamRegistry, MAX_STREAM_MS, startStream, type StreamFrame, type StreamRequest,
+} from '../src/stream.js';
+
+const SECRET = '9f'.repeat(32);
+const target: Target = { id: 'prod', context: 'prod-ctx', namespace: 'default', server: 'https://example.invalid' };
+
+let dir: string;
+let upstream: http.Server;
+let upstreamPort: number;
+let userKubeconfig: string;
+let kubercPath: string;
+let resolved: ResolvedPath;
+
+/** What the kubectl stand-in does once it is running. */
+type Plan = {
+  upstreamPort?: number;
+  /** One line per tick, this many milliseconds apart. `{n}` becomes the tick number. */
+  line?: string;
+  everyMs?: number;
+  /** Stop after this many lines and exit with `exit`; absent means "go until killed". */
+  lines?: number;
+  exit?: number;
+  /** Write these to stderr before the first tick. */
+  stderr?: string;
+  /** Ignore SIGTERM, which is what the SIGKILL backstop exists for. */
+  ignoreTerm?: boolean;
+  /** Write these exact chunks to stdout, with no newline added, one per tick. */
+  chunks?: string[];
+};
+
+const controlPath = () => path.join(dir, 'plan.json');
+
+/**
+ * A kubectl stand-in that writes over time: `proxy` announces a port and hangs (layer A), anything
+ * else follows the plan. Driven by a control file, because the runner builds the child environment
+ * from scratch and nothing of the test's own would survive into it.
+ */
+async function fakeKubectl(plan: Plan): Promise<Binary> {
+  if (process.execPath.includes(' ')) throw new Error('this test needs a node path without spaces');
+  await fs.writeFile(controlPath(), JSON.stringify({ upstreamPort, ...plan }));
+  const bin = path.join(dir, 'kubectl');
+  await fs.writeFile(bin, `#!${process.execPath}
+const fs = require('node:fs');
+const plan = JSON.parse(fs.readFileSync(${JSON.stringify(controlPath())}, 'utf8'));
+const argv = process.argv.slice(2);
+if (argv[0] === 'proxy') {
+  console.log('Starting to serve on 127.0.0.1:' + plan.upstreamPort);
+  setInterval(() => {}, 1 << 30);
+  return;
+}
+fs.appendFileSync(${JSON.stringify(path.join(dir, 'argv.log'))}, JSON.stringify({ argv, env: process.env }) + '\\n');
+if (plan.ignoreTerm) process.on('SIGTERM', () => {});
+if (plan.stderr) process.stderr.write(plan.stderr);
+let n = 0;
+const tick = () => {
+  n++;
+  if (plan.chunks) {
+    if (n <= plan.chunks.length) process.stdout.write(plan.chunks[n - 1]);
+  } else {
+    process.stdout.write((plan.line || 'tick {n}').replace('{n}', String(n)) + '\\n');
+  }
+  const total = plan.chunks ? plan.chunks.length : plan.lines;
+  if (total !== undefined && n >= total) {
+    clearInterval(timer);
+    process.exitCode = plan.exit || 0;
+    // Left open for a moment so a queued write is not discarded with the pipe.
+    setTimeout(() => {}, 50);
+  }
+};
+const timer = setInterval(tick, plan.everyMs || 30);
+tick();
+`, { mode: 0o755 });
+  return { path: bin, version: 'v1.36.1', managed: false };
+}
+
+type Ran = { argv: string[]; env: Record<string, string> };
+async function ranWith(): Promise<Ran[]> {
+  try {
+    return (await fs.readFile(path.join(dir, 'argv.log'), 'utf8'))
+      .split('\n').filter(Boolean).map((l) => JSON.parse(l) as Ran);
+  } catch {
+    return [];
+  }
+}
+
+function request(binary: Binary, over: Partial<StreamRequest> = {}): StreamRequest {
+  return {
+    argv: freeze('kubectl logs -f web-1'),
+    target,
+    binary,
+    resolved,
+    kubercPath,
+    kubeconfigPaths: [userKubeconfig],
+    secret: SECRET,
+    timeoutMs: 5000,
+    env: { HOME: os.homedir(), PATH: resolved.path.join(path.delimiter) },
+    ...over,
+  };
+}
+
+/** A sink that records every frame, plus the text of each stream as the page would see it. */
+function sink() {
+  const frames: StreamFrame[] = [];
+  const text = (stream: 'stdout' | 'stderr') =>
+    frames.filter((f) => f.type === 'out' && f.stream === stream).map((f) => (f as { text: string }).text).join('');
+  return {
+    frames,
+    text,
+    send: (f: StreamFrame) => { frames.push(f); },
+    ended: () => frames.find((f) => f.type === 'ended') as undefined | Extract<StreamFrame, { type: 'ended' }>,
+  };
+}
+
+const isRunning = (pid: number | undefined): boolean => {
+  if (pid === undefined) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+async function waitFor(ok: () => boolean | Promise<boolean>, ms = 5000): Promise<boolean> {
+  for (let waited = 0; waited < ms; waited += 20) {
+    if (await ok()) return true;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return await ok();
+}
+
+/** Wait until none of this test's kubectl stand-ins is left, layer A included. */
+const untilGone = (ms = 6000) => waitFor(async () => (await stillRunning()) === 0, ms);
+
+/** How many of this test's kubectl stand-ins are still alive, layer A included. */
+async function stillRunning(): Promise<number> {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { stdout } = await promisify(execFile)('/bin/ps', ['-A', '-o', 'pid=,command=']);
+  return stdout.split('\n').filter((l) => l.includes(path.join(dir, 'kubectl'))).length;
+}
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'streamtest-'));
+  upstream = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ kind: 'PodList', apiVersion: 'v1', items: [] }));
+  });
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  upstreamPort = (upstream.address() as net.AddressInfo).port;
+  userKubeconfig = path.join(dir, 'user-kubeconfig');
+  await fs.writeFile(userKubeconfig, 'apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n    token: topsecrettoken\n');
+  kubercPath = path.join(dir, 'kuberc');
+  await fs.writeFile(kubercPath, 'apiVersion: kubectl.config.k8s.io/v1beta1\nkind: Preference\ncredentialPluginPolicy: DenyAll\n');
+  resolved = { path: [dir, '/usr/bin', '/bin'], source: 'login-shell', shell: '/bin/zsh' };
+});
+
+afterEach(async () => {
+  upstream.closeAllConnections();
+  await new Promise((r) => upstream.close(r));
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+// The kubectl stand-in is a shebang script, which Windows cannot execute.
+describe.skipIf(process.platform === 'win32')('startStream', () => {
+  it('sends output as it arrives rather than all at the end', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ lines: 4, everyMs: 40 }), {}), s.send);
+    // Frames before the child has finished: the whole point.
+    await waitFor(() => s.text('stdout').includes('tick 2'));
+    expect(s.ended()).toBeUndefined();
+    const receipt = await live.done;
+    expect(s.text('stdout')).toBe('tick 1\ntick 2\ntick 3\ntick 4\n');
+    expect(receipt.stream?.reason).toBe('completed');
+    expect(receipt.exitCode).toBe(0);
+  });
+
+  it('says what it started with before any output', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ lines: 1 })), s.send);
+    const first = s.frames[0];
+    expect(first?.type).toBe('started');
+    expect((first as { id: string }).id).toBe(live.id);
+    expect((first as { command: string }).command).toBe('kubectl logs -f web-1');
+    await live.done;
+  });
+
+  /*
+   * The gate, unchanged, on the streaming path. `classify` is called by `prepareExec`, which both
+   * transports share: these assert that sharing it is what actually happens.
+   */
+  it('refuses what the gate rejects, and spawns nothing', async () => {
+    const s = sink();
+    const binary = await fakeKubectl({ lines: 1 });
+    await expect(startStream(request(binary, { argv: freeze('kubectl config view') }), s.send))
+      .rejects.toThrow(RefusedError);
+    expect(await ranWith()).toEqual([]);
+    expect(s.frames).toEqual([]);
+  });
+
+  it('refuses a confirm-first command with no approval, and runs it with one', async () => {
+    const binary = await fakeKubectl({ lines: 1 });
+    // `logs -f` is a read; the word cobra eats before the verb is what makes this one a confirm.
+    const confirmable = freeze('kubectl -f web-1 logs');
+    const s1 = sink();
+    await expect(startStream(request(binary, { argv: confirmable }), s1.send)).rejects.toMatchObject({
+      kind: 'confirmation-required',
+    });
+    expect(await ranWith()).toEqual([]);
+    const s2 = sink();
+    const live = await startStream(
+      request(binary, { argv: confirmable, approval: approvalToken(confirmable, SECRET) }), s2.send);
+    await live.done;
+    expect((await ranWith())[0]!.argv).toContain('logs');
+  });
+
+  it('executes the exact argv it classified, with no deadline flag and no shell', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ lines: 1 })), s.send);
+    await live.done;
+    const ran = (await ranWith())[0]!;
+    expect(ran.argv).toEqual(['logs', '--request-timeout=0', `--kuberc=${kubercPath}`, '-f', 'web-1']);
+    // Built from scratch: nothing of the parent's kubeconfig or kuberc reaches it.
+    expect(ran.env.KUBERC).toBeUndefined();
+    expect(ran.env.KUBECONFIG).not.toBe(userKubeconfig);
+  });
+
+  /* ------------------------------------------------------------------ how it ends */
+
+  it('stops on request, and the child is gone before `done` resolves', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ everyMs: 30 })), s.send);
+    await waitFor(() => s.text('stdout').includes('tick 2'));
+    const pid = (s.frames[0] as { pid?: number }).pid;
+    expect(isRunning(pid)).toBe(true);
+    await live.stop('stopped');
+    const receipt = await live.done;
+    expect(receipt.stream?.reason).toBe('stopped');
+    expect(isRunning(pid)).toBe(false);
+    expect(s.ended()?.reason).toBe('stopped');
+  });
+
+  it('SIGKILLs a child that ignores SIGTERM', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ everyMs: 30, ignoreTerm: true })), s.send);
+    await waitFor(() => s.text('stdout').includes('tick 2'));
+    const pid = (s.frames[0] as { pid?: number }).pid;
+    await live.stop('stopped');
+    await live.done;
+    expect(isRunning(pid)).toBe(false);
+  }, 15000);
+
+  it('ends at the ceiling, and says that is why', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ everyMs: 30 }), { ceilingMs: 250 }), s.send);
+    const receipt = await live.done;
+    expect(receipt.stream?.reason).toBe('deadline');
+    expect(receipt.timedOut).toBe(true);
+  }, 15000);
+
+  it('cannot be asked for a longer ceiling than the one the service sets', async () => {
+    const s = sink();
+    const live = await startStream(
+      request(await fakeKubectl({ lines: 1 }), { ceilingMs: MAX_STREAM_MS * 10 }), s.send);
+    await live.done;
+    expect(live.ceilingMs).toBe(MAX_STREAM_MS);
+  });
+
+  it('records the exit code of a child that ended by itself', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ lines: 2, exit: 1, stderr: 'error: unexpected EOF\n' })), s.send);
+    const receipt = await live.done;
+    expect(receipt.exitCode).toBe(1);
+    expect(receipt.stream?.reason).toBe('completed');
+    expect(s.text('stderr')).toContain('unexpected EOF');
+  });
+
+  it('leaves no kubectl behind, layer A included', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ everyMs: 30 })), s.send);
+    await waitFor(() => s.text('stdout').includes('tick 2'));
+    expect(await stillRunning()).toBeGreaterThan(0);
+    await live.stop('stopped');
+    await live.done;
+    expect(await stillRunning()).toBe(0);
+  }, 15000);
+
+  /* ------------------------------------------------------------------ what reaches the page */
+
+  it('redacts on the way through, across a read boundary', async () => {
+    const body = 'MIIBOGIBAAJBAKJQWERTYUIOPASDFGH1234567890';
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({
+      everyMs: 40,
+      chunks: ['-----BEGIN RSA PRIVATE KEY-----\n', body + '\n', '-----END RSA PRIVATE KEY-----\nready\n'],
+    })), s.send);
+    const receipt = await live.done;
+    expect(s.text('stdout')).not.toContain(body);
+    expect(s.text('stdout')).toContain('ready');
+    expect(receipt.redaction.stdout.redacted).toContain('pem');
+  }, 15000);
+
+  it('sends none of a stream whose output may carry Secret material', async () => {
+    const s = sink();
+    /*
+     * A word cobra eats before the verb reaches `logs` as its pod argument, so the gate cannot say
+     * what is being read and marks both streams exposed. It is the one argv that both streams and
+     * carries that marking, which is why this test uses an odd-looking command rather than an
+     * invented one: the marking has to come from the gate, not from the test.
+     */
+    const argv = freeze('kubectl -f web-1 logs');
+    const live = await startStream(request(await fakeKubectl({ lines: 2, line: 'hunter2' }), {
+      argv, approval: approvalToken(argv, SECRET),
+    }), s.send);
+    const receipt = await live.done;
+    expect(s.text('stdout')).not.toContain('hunter2');
+    expect(receipt.redaction.stdout.redacted).toContain('secret-context');
+  });
+
+  /* ------------------------------------------------------------------ the receipt */
+
+  it('writes a receipt that holds the counts and none of the output', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ lines: 3, line: 'a line about nothing' })), s.send);
+    const receipt = await live.done;
+    expect(receipt.stdout).not.toContain('a line about nothing');
+    expect(receipt.stdout).toContain('streamed');
+    expect(receipt.redaction.stdout.withheld).toBe('streamed');
+    expect(receipt.stream).toMatchObject({ reason: 'completed', lines: 3 });
+    expect(receipt.stream!.stdoutBytes).toBe(3 * 'a line about nothing\n'.length);
+    // And the unstorable copy carries no bytes either, because none were ever held.
+    expect(receipt.display.stdout).not.toContain('a line about nothing');
+    expect(storable(receipt).stream).toEqual(receipt.stream);
+  });
+
+  it('records the command and the wire calls, as a bounded run does', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ lines: 1 })), s.send);
+    const receipt = await live.done;
+    expect(receipt.command).toBe('kubectl logs -f web-1');
+    expect(receipt.target.id).toBe('prod');
+    expect(receipt.argv).toContain('--request-timeout=0');
+    expect(Array.isArray(receipt.calls)).toBe(true);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('the stream registry', () => {
+  it('stops every live stream, which is what the service does when it shuts down', async () => {
+    const registry = createStreamRegistry();
+    const binary = await fakeKubectl({ everyMs: 30 });
+    const a = sink();
+    const b = sink();
+    const one = await startStream(request(binary), a.send);
+    const two = await startStream(request(binary), b.send);
+    registry.add(one);
+    registry.add(two);
+    expect(registry.list()).toHaveLength(2);
+    await registry.stopAll('service-stopped');
+    expect((await one.done).stream?.reason).toBe('service-stopped');
+    expect((await two.done).stream?.reason).toBe('service-stopped');
+    expect(registry.list()).toHaveLength(0);
+    expect(await stillRunning()).toBe(0);
+  }, 20000);
+
+  it('forgets a stream that ended on its own, so the list is what is live', async () => {
+    const registry = createStreamRegistry();
+    const live = await startStream(request(await fakeKubectl({ lines: 1 })), sink().send);
+    registry.add(live);
+    await live.done;
+    expect(await waitFor(() => registry.list().length === 0)).toBe(true);
+    expect(registry.get(live.id)).toBeUndefined();
+  });
+});
+
+/*
+ * The HTTP surface. These use a real socket rather than `app.inject`, because inject buffers the
+ * whole response and a stream's response does not complete until the stream does -- which is the
+ * property under test.
+ */
+describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
+  let app: FastifyInstance;
+  let token: string;
+  let historyDir: string;
+  const port = () => (app.server.address() as net.AddressInfo).port;
+  const base = () => `http://127.0.0.1:${port()}`;
+  /** For a request with a JSON body. A POST with this header and no body is a 400 from Fastify. */
+  const headers = () => ({
+    authorization: `Bearer ${token}`,
+    origin: base(),
+    'content-type': 'application/json',
+  });
+  /** For a request with no body at all. */
+  const bare = () => ({ authorization: `Bearer ${token}`, origin: base() });
+
+  async function serve(plan: Plan = { everyMs: 30 }, over: Partial<RunDeps> = {}): Promise<Binary> {
+    const binary = await fakeKubectl(plan);
+    const tokenPath = path.join(dir, 'token');
+    token = await issueToken(tokenPath);
+    historyDir = path.join(dir, 'runs');
+    app = createService({
+      tokenPath,
+      bindHost: '127.0.0.1',
+      historyDir,
+      run: {
+        targets: () => [target],
+        binaryFor: () => ({ choice: { kind: 'latest' }, binary, reason: 'the only kubectl in this test' }),
+        resolvedPath: () => resolved,
+        kubercPath: () => kubercPath,
+        kubeconfigPaths: () => [userKubeconfig],
+        env: () => ({ HOME: os.homedir(), PATH: resolved.path.join(path.delimiter) }),
+        timeoutMs: 5000,
+        ...over,
+      },
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    return binary;
+  }
+
+  afterEach(async () => {
+    await app?.close();
+  });
+
+  const open = (body: unknown, signal?: AbortSignal) =>
+    fetch(`${base()}/v1/stream`, { method: 'POST', headers: headers(), body: JSON.stringify(body), ...(signal ? { signal } : {}) });
+
+  /**
+   * Read NDJSON frames off a live response, as the page does, WITHOUT closing the body: cancelling
+   * the reader closes the socket, which this route reads as the page going away and which ends the
+   * stream. (That is the behaviour under test in one case below and an accident in every other.)
+   */
+  function watch(res: Response) {
+    const got: StreamFrame[] = [];
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let bodyEnded = false;
+    const pump = (async () => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (value !== undefined) buffer += decoder.decode(value, { stream: true });
+        for (let cut = buffer.indexOf('\n'); cut !== -1; cut = buffer.indexOf('\n')) {
+          got.push(JSON.parse(buffer.slice(0, cut)) as StreamFrame);
+          buffer = buffer.slice(cut + 1);
+        }
+        if (done) { bodyEnded = true; return; }
+      }
+    })().catch(() => { bodyEnded = true; });
+    return {
+      got,
+      /** Wait until the predicate holds over the frames received so far. */
+      until: (p: (f: StreamFrame[]) => boolean) => waitFor(() => p(got)),
+      /** Wait for the response body to finish, which the route does only when the stream has. */
+      finished: async () => { await pump; return bodyEnded; },
+      close: () => reader.cancel().catch(() => undefined),
+    };
+  }
+
+  const textOf = (got: StreamFrame[]) =>
+    got.filter((f) => f.type === 'out').map((f) => (f as { text: string }).text).join('');
+
+  it('answers NDJSON and sends frames before the response completes', async () => {
+    await serve({ lines: 4, everyMs: 40 });
+    const res = await open({ text: 'kubectl logs -f web-1' });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('application/x-ndjson');
+    const w = watch(res);
+    // Frames arrive before the body finishes, which is the whole point.
+    expect(await w.until((f) => f.some((x) => x.type === 'out'))).toBe(true);
+    await w.finished();
+    expect(w.got[0]!.type).toBe('started');
+    expect(textOf(w.got)).toBe('tick 1\ntick 2\ntick 3\ntick 4\n');
+    expect(w.got.at(-1)).toMatchObject({ type: 'ended', reason: 'completed', exitCode: 0, lines: 4 });
+  }, 20000);
+
+  /*
+   * The route refuses anything it would not stream. Without this it is a second `POST /v1/run`
+   * with no deadline on it: `--request-timeout=0` is spliced in here, and a `get pods` down this
+   * path would be a kubectl with nothing bounding it but the hour-long ceiling.
+   */
+  it('refuses a command that does not stream, and names the route that runs it', async () => {
+    await serve();
+    const res = await open({ text: 'kubectl get pods' });
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: string; reason: string };
+    expect(body.error).toBe('not-a-stream');
+    expect(body.reason).toContain('/v1/run');
+  });
+
+  it('is the gate, unchanged: rejects, confirms, and runs with an approval', async () => {
+    await serve({ lines: 1 });
+    const rejected = await open({ text: 'kubectl logs -f web-1 --kubeconfig /tmp/x' });
+    expect(rejected.status).toBe(403);
+    expect((await rejected.json() as { error: string }).error).toBe('rejected');
+
+    const confirm = await open({ text: 'kubectl -f web-1 logs' });
+    expect(confirm.status).toBe(409);
+    const asked = await confirm.json() as { error: string; argv: string[] };
+    expect(asked.error).toBe('confirmation-required');
+    expect(asked.argv).toEqual(['-f', 'web-1', 'logs']);
+
+    const ok = await open({ text: 'kubectl -f web-1 logs', approval: approvalToken(asked.argv, token) });
+    expect(ok.status).toBe(200);
+    await watch(ok).finished();
+  }, 20000);
+
+  it('needs the bearer, the bound host and the page origin, like every other route', async () => {
+    await serve();
+    const body = JSON.stringify({ text: 'kubectl logs -f web-1' });
+    const ct = { 'content-type': 'application/json' };
+    const noToken = await fetch(`${base()}/v1/stream`, { method: 'POST', headers: ct, body });
+    expect(noToken.status).toBe(401);
+    const badOrigin = await fetch(`${base()}/v1/stream`, {
+      method: 'POST', headers: { ...headers(), origin: 'http://evil.example' }, body,
+    });
+    expect(badOrigin.status).toBe(403);
+    expect((await badOrigin.json() as { error: string }).error).toBe('forbidden origin');
+    // `localhost` resolves to loopback and is refused on purpose: see isAllowedHost.
+    const badHost = await fetch(`http://localhost:${port()}/v1/stream`, {
+      method: 'POST', headers: { ...headers(), origin: base() }, body,
+    });
+    expect(badHost.status).toBe(403);
+  });
+
+  it('answers 503 when the service was started without the ability to run anything', async () => {
+    const tokenPath = path.join(dir, 'token');
+    token = await issueToken(tokenPath);
+    app = createService({ tokenPath, bindHost: '127.0.0.1' });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const res = await open({ text: 'kubectl logs -f web-1' });
+    expect(res.status).toBe(503);
+  });
+
+  /* ------------------------------------------------------------------ how it ends */
+
+  it('ends the stream and the child when the page goes away', async () => {
+    await serve({ everyMs: 30 });
+    const control = new AbortController();
+    const res = await open({ text: 'kubectl logs -f web-1' }, control.signal);
+    const w = watch(res);
+    expect(await w.until((f) => f.some((x) => x.type === 'out'))).toBe(true);
+    expect(await stillRunning()).toBeGreaterThan(0);
+    // The socket closing is the ONLY signal there is that a page has gone.
+    control.abort();
+    expect(await untilGone()).toBe(true);
+    expect(await waitFor(async () => (await listRuns(historyDir, 10)).length > 0)).toBe(true);
+    expect((await listRuns(historyDir, 10))[0]!.stream?.reason).toBe('disconnected');
+  }, 30000);
+
+  it('stops a stream by id, and 404s one it does not have', async () => {
+    await serve({ everyMs: 30 });
+    const res = await open({ text: 'kubectl logs -f web-1' });
+    const w = watch(res);
+    expect(await w.until((f) => f.length > 0)).toBe(true);
+    const id = (w.got[0] as { id: string }).id;
+    const unknown = await fetch(`${base()}/v1/streams/${crypto.randomUUID()}/stop`, { method: 'POST', headers: bare() });
+    expect(unknown.status).toBe(404);
+    const stop = await fetch(`${base()}/v1/streams/${id}/stop`, { method: 'POST', headers: bare() });
+    expect(stop.status).toBe(200);
+    // Answered once the child is gone, not once the signal was sent.
+    expect(await stillRunning()).toBe(0);
+    await w.finished();
+    expect((await listRuns(historyDir, 10))[0]!.stream?.reason).toBe('stopped');
+  }, 30000);
+
+  it('lists what is live, and nothing once it has ended', async () => {
+    await serve({ everyMs: 30 });
+    const res = await open({ text: 'kubectl logs -f web-1' });
+    const w = watch(res);
+    expect(await w.until((f) => f.length > 0)).toBe(true);
+    const listed = await (await fetch(`${base()}/v1/streams`, { headers: bare() })).json() as { streams: { id: string; command: string }[] };
+    expect(listed.streams).toHaveLength(1);
+    expect(listed.streams[0]!.command).toBe('kubectl logs -f web-1');
+    await fetch(`${base()}/v1/streams/${(w.got[0] as { id: string }).id}/stop`, { method: 'POST', headers: bare() });
+    const after = await (await fetch(`${base()}/v1/streams`, { headers: bare() })).json() as { streams: unknown[] };
+    expect(after.streams).toHaveLength(0);
+    await w.finished();
+  }, 30000);
+
+  /** A kubectl left running after the engine stopped is the bug this whole file is about. */
+  it('stops every live stream when the service closes', async () => {
+    await serve({ everyMs: 30 });
+    const res = await open({ text: 'kubectl logs -f web-1' });
+    const w = watch(res);
+    expect(await w.until((f) => f.length > 0)).toBe(true);
+    expect(await stillRunning()).toBeGreaterThan(0);
+    await app.close();
+    expect(await stillRunning()).toBe(0);
+    expect(await waitFor(async () => (await listRuns(historyDir, 10)).length > 0)).toBe(true);
+    expect((await listRuns(historyDir, 10))[0]!.stream?.reason).toBe('service-stopped');
+    await w.close();
+  }, 30000);
+
+  /*
+   * Not about streaming, and here because streaming is what found it. On fastify 5.12.9 the
+   * default `forceCloseConnections: 'idle'` makes `close()` hang forever after ONE request the
+   * client abandoned in flight -- an ordinary route is enough. `main.ts` turns SIGTERM into
+   * `close()` and Electron SIGTERMs the engine on quit, so that is an engine that outlives the
+   * window it was started from.
+   */
+  it('closes even when a request was abandoned in flight, which is what a page reload does', async () => {
+    await serve({ everyMs: 30 });
+    const control = new AbortController();
+    await open({ text: 'kubectl logs -f web-1' }, control.signal).then((r) => r.body!.getReader().read());
+    control.abort();
+    await new Promise((r) => setTimeout(r, 200));
+    const started = Date.now();
+    await Promise.race([
+      app.close(),
+      new Promise((_r, reject) => setTimeout(() => reject(new Error('close() did not return')), 5000)),
+    ]);
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 20000);
+
+  /* ------------------------------------------------------------------ run history */
+
+  it('writes one receipt, when the stream ends, holding counts and no output', async () => {
+    await serve({ lines: 3, line: 'a line about nothing' });
+    const res = await open({ text: 'kubectl logs -f web-1' });
+    await watch(res).finished();
+    const runs = await listRuns(historyDir, 10);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.command).toBe('kubectl logs -f web-1');
+    expect(runs[0]!.stream).toMatchObject({ reason: 'completed', lines: 3 });
+    const stored = await readRun(historyDir, runs[0]!.id);
+    expect(JSON.stringify(stored)).not.toContain('a line about nothing');
+    expect(stored.redaction.stdout.withheld).toBe('streamed');
+    expect('display' in stored).toBe(false);
+  }, 20000);
+});

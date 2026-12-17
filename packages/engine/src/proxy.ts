@@ -467,12 +467,36 @@ export async function startProxySession(
       res.writeHead(status, ures.headers);
       ures.on('data', (c: Buffer) => resCap.push(c));
       ures.on('end', finish);
-      ures.on('aborted', finish);
+      /*
+       * A response that starts and then stops having anything behind it. `pipe` ends the
+       * destination on `end` and on nothing else, so without this the client is left holding an
+       * open response for as long as it cares to wait. That was only ever a lost socket until
+       * `logs -f` arrived: measured against the real chain, SIGKILL on layer A under a follow left
+       * `kubectl logs -f --request-timeout=0` waiting until the stream's one-hour ceiling.
+       *
+       * Destroyed rather than ended, because ending writes the terminating chunk and says the body
+       * finished. It did not. kubectl reads the truncation as `unexpected EOF` and exits 1, which
+       * is what the user should see.
+       *
+       * `error` is listened for as well as `aborted`, and removing it fails nothing: a truncated
+       * body and an unparseable one both arrive here as `aborted`, and no upstream in the tests
+       * produces the other event. It stays because an `error` with no listener is not a lost
+       * response, it is an unhandled event that takes the engine down.
+       */
+      const cut = () => { finish(); res.destroy(); };
+      ures.on('aborted', cut);
+      ures.on('error', cut);
       ures.pipe(res);
     });
     up.on('error', () => {
       status ||= 502;
-      if (!res.headersSent) res.writeHead(502, { 'content-type': 'text/plain' });
+      /*
+       * Only a request that never produced a response head gets a body of our own. Past that point
+       * the client is reading the cluster's bytes, and `upstream unavailable` spliced into them
+       * would be this app inventing a line in a log the user is reading.
+       */
+      if (res.headersSent) { finish(); res.destroy(); return; }
+      res.writeHead(502, { 'content-type': 'text/plain' });
       res.end('upstream unavailable');
       finish();
     });

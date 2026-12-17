@@ -5,7 +5,7 @@ import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
   findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb,
-  parseCommand, ParseError, renderCommand, resolveLocalPaths, type Flag, type Parsed,
+  parseCommand, ParseError, renderCommand, resolveLocalPaths, streamsOutput, type Flag, type Parsed,
   type Structured,
 } from './command.js';
 import type { ReleaseList } from './download.js';
@@ -20,6 +20,9 @@ import type { ProxySession } from './proxy.js';
 import {
   openSession, provenanceOf, RefusedError, runCommand, type Receipt, type SessionRequest,
 } from './run.js';
+import {
+  createStreamRegistry, startStream, type LiveStream, type StreamFrame,
+} from './stream.js';
 import { checkSkew, type BinarySelection } from './skew.js';
 import {
   capabilitiesFor, findType, inventoryTypes, missingGroups, openApiPathFor, parseAdvertisedGroups,
@@ -735,6 +738,15 @@ type CommandView = {
    * can disagree with what runs.
    */
   dispatched: { kind: 'name'; index: number; word: string } | { kind: 'none' };
+  /**
+   * Whether this text's output arrives over time, so it runs at `POST /v1/stream` rather than at
+   * `POST /v1/run`.
+   *
+   * Answered HERE so the page does not answer it: a page looking for an `-f` of its own would have
+   * a second rule for what streams, and `-f` is a filename on one verb and a boolean on another.
+   * `streamsOutput` is the one answer, and both routes read it.
+   */
+  streams: boolean;
 };
 
 function viewOf(text: string): CommandView {
@@ -776,6 +788,7 @@ function viewOf(text: string): CommandView {
       name.kind === 'name'
         ? { kind: 'name', index: name.index, word: words[name.index]! }
         : { kind: 'none' },
+    streams: streamsOutput(words),
   };
 }
 
@@ -812,7 +825,25 @@ function readStructured(raw: unknown): { value: Structured } | { error: string }
 
 export function createService(opts: ServiceOptions): FastifyInstance {
   const token = fs.readFileSync(opts.tokenPath, 'utf8').trim();
-  const app = Fastify();
+  /*
+   * `forceCloseConnections: true`, because the default does not close this service.
+   *
+   * Measured on fastify 5.12.9: with the default (`'idle'`), ONE request that the client aborted
+   * while it was in flight makes `close()` hang forever -- an ordinary slow route, no streaming
+   * anywhere. `server.closeIdleConnections()` does not reach the socket, and `close()` waits for a
+   * connection that is already destroyed. A browser reload abandons whatever the page had in
+   * flight, so this is not a rare state.
+   *
+   * What that cost us: `main.ts` turns SIGTERM into `svc.close().then(() => process.exit(0))`, and
+   * Electron's `before-quit` SIGTERMs the engine -- so closing the window could leave the engine
+   * running, holding cluster access, with nothing in the UI to see it or stop it. With streaming
+   * it is worse, because a stream IS an in-flight request.
+   *
+   * The cost of `true` is that a request still in flight when the service is told to stop is cut
+   * off. That is the right trade for a shutdown: the alternative is not shutting down. Long-lived
+   * responses are ended properly first, by the `preClose` hook below, which runs before this.
+   */
+  const app = Fastify({ forceCloseConnections: true });
 
   // Read from the listening server so that listening on port 0 works.
   const boundPort = (): number => {
@@ -2329,12 +2360,38 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    *   404 the named target is not one the kubeconfig offers
    *   503 the service was started without the ability to run anything
    */
-  app.post('/v1/run', async (req, reply) => {
-    const deps = opts.run;
-    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+  /**
+   * Everything the two run routes do before they diverge: validate the body, merge the named
+   * environment UNDER the request's own variables, interpolate, freeze, make the caller's relative
+   * paths absolute, resolve the target and the kubectl, and read the grants.
+   *
+   * One copy, because two would be two orderings to keep in step. A streaming route that had its
+   * own would be a route where the environment merge, the interpolation refusal or the path
+   * resolution could go missing and nothing would fail -- and `interpolate` before `freeze` is the
+   * step that stops a `{{variable}}` becoming a verb, which is not a step to have two of.
+   *
+   * Returns either what the caller needs or the reply to send, which is the shape that keeps every
+   * refusal's status and wording identical on both routes.
+   */
+  type ResolvedRun = {
+    /** The frozen, interpolated, path-resolved argv. Nothing re-resolves it after this. */
+    argv: string[];
+    /** The command text the argv came from, for `display.command`. */
+    resolvedText: string;
+    target: Target;
+    selection: BinarySelection;
+    binary: Binary;
+    timeoutMs: number;
+    grants: Grants;
+    approval?: string;
+    origin?: RunOrigin;
+  };
 
-    const parsed = readBody(req.body);
-    if ('error' in parsed) return reply.code(400).send({ error: 'bad-request', reason: parsed.error });
+  async function resolveRun(
+    body: unknown, deps: RunDeps, reply: FastifyReply,
+  ): Promise<{ value: ResolvedRun } | { refused: FastifyReply }> {
+    const parsed = readBody(body);
+    if ('error' in parsed) return { refused: reply.code(400).send({ error: 'bad-request', reason: parsed.error }) };
     const { text, vars, targetId, approval, cwd, environment } = parsed.body;
 
     /*
@@ -2353,15 +2410,15 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     let stored: Record<string, string> = {};
     if (environment !== undefined) {
       const where = opts.workspace;
-      if (where === undefined) return reply.code(503).send({ error: 'workspace-not-configured' });
+      if (where === undefined) return { refused: reply.code(503).send({ error: 'workspace-not-configured' }) };
       try {
         stored = (await readEnvironment(where.environmentsDir, environment)).environment.values;
       } catch (e) {
         if (!(e instanceof WorkspaceError)) throw e;
-        return reply.code(e.kind === 'not-found' ? 404 : 400).send({
+        return { refused: reply.code(e.kind === 'not-found' ? 404 : 400).send({
           error: e.kind === 'not-found' ? 'unknown-environment' : 'bad-environment',
           reason: e.message,
-        });
+        }) };
       }
     }
     const resolvedVars = { ...stored, ...vars };
@@ -2375,8 +2432,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     } catch (e) {
       // InterpolationError is a refusal (a variable in a verb or flag-name position); a
       // ParseError is text that is not a command line at all, which is a malformed request.
-      if (e instanceof InterpolationError) return reply.code(403).send({ error: 'interpolation', reason: e.message });
-      if (e instanceof ParseError) return reply.code(400).send({ error: 'bad-command', reason: e.message });
+      if (e instanceof InterpolationError) return { refused: reply.code(403).send({ error: 'interpolation', reason: e.message }) };
+      if (e instanceof ParseError) return { refused: reply.code(400).send({ error: 'bad-command', reason: e.message }) };
       throw e;
     }
 
@@ -2384,7 +2441,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     try {
       argv = freeze(resolvedText);
     } catch (e) {
-      if (e instanceof ParseError) return reply.code(400).send({ error: 'bad-command', reason: e.message });
+      if (e instanceof ParseError) return { refused: reply.code(400).send({ error: 'bad-command', reason: e.message }) };
       throw e;
     }
 
@@ -2407,9 +2464,11 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       ? (targets.length === 1 ? targets[0] : undefined)
       : targets.find((t) => t.id === targetId);
     if (target === undefined) {
-      return targetId === undefined
-        ? reply.code(400).send({ error: 'target-required', reason: `name one of the ${targets.length} targets to run against` })
-        : reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+      return {
+        refused: targetId === undefined
+          ? reply.code(400).send({ error: 'target-required', reason: `name one of the ${targets.length} targets to run against` })
+          : reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' }),
+      };
     }
 
     // The service's own bound wins: a caller cannot ask for a longer one.
@@ -2421,16 +2480,36 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (selection.binary === undefined) {
       // The reason is `resolveBinary`'s own sentence, which names the missing version or path.
       // A generic "no kubectl" would be useless to a user who pinned one deliberately.
-      return reply.code(503).send({
+      return { refused: reply.code(503).send({
         error: 'no-kubectl',
         unmet: selection.unmet,
         choice: selection.choice,
         reason: selection.reason,
-      });
+      }) };
     }
-    const binary = selection.binary;
+    return {
+      value: {
+        argv,
+        resolvedText,
+        target,
+        selection,
+        binary: selection.binary,
+        timeoutMs,
+        grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
+        ...(approval !== undefined && { approval }),
+        ...(origin !== undefined && { origin }),
+      },
+    };
+  }
+
+  app.post('/v1/run', async (req, reply) => {
+    const deps = opts.run;
+    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+    const resolved = await resolveRun(req.body, deps, reply);
+    if ('refused' in resolved) return resolved.refused;
+    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin } = resolved.value;
+
     const run = deps.run ?? runCommand;
-    const grants = deps.grants === undefined ? { plugins: [] } : await deps.grants();
     let receipt: Receipt;
     try {
       receipt = await run({
@@ -2471,16 +2550,187 @@ export function createService(opts: ServiceOptions): FastifyInstance {
      */
     if (classify(argv, grants).decision !== 'allow') invalidateCapabilities(target.id);
 
-    if (opts.historyDir !== undefined) {
-      // The run has happened; failing to remember it must not hide its result.
-      // The user's own `keep`, read now rather than at startup, so lowering it in the preferences
-      // window prunes on the next run. A service with no prefs configured keeps the store default.
-      const keep = opts.prefs === undefined ? undefined : (await opts.prefs.read()).keep;
-      await appendRun(opts.historyDir, receipt, new Date(), keep, origin).catch((e: unknown) => {
-        app.log.warn({ err: e }, 'run history could not be written');
+    // The run has happened; failing to remember it must not hide its result.
+    await remember(receipt, origin);
+    return reply.code(200).send(receipt);
+  });
+
+  /* ------------------------------------------------------------ output over time */
+
+  /** The streams this service has running. One per service, stopped when it closes. */
+  const streams = createStreamRegistry();
+
+  /**
+   * Write one run to history, from whichever route produced it. Failing to remember a run must
+   * never hide its result, which is why every call site swallows the error into the log.
+   */
+  const remember = async (receipt: Receipt, origin?: RunOrigin): Promise<void> => {
+    if (opts.historyDir === undefined) return;
+    // The user's own `keep`, read now rather than at startup, so lowering it in the preferences
+    // window prunes on the next run. A service with no prefs configured keeps the store default.
+    const keep = opts.prefs === undefined ? undefined : (await opts.prefs.read()).keep;
+    await appendRun(opts.historyDir, receipt, new Date(), keep, origin).catch((e: unknown) => {
+      app.log.warn({ err: e }, 'run history could not be written');
+    });
+  };
+
+  /**
+   * Run a command whose output arrives over time, and send it on as it does.
+   *
+   * Everything before the spawn is `POST /v1/run`'s: the same `resolveRun`, then `startStream`,
+   * which calls the same `prepareExec`. The gate sees the same frozen argv and answers the same
+   * way, so the statuses here mean exactly what they mean there -- 403 refused, 409 confirm with
+   * the argv to approve, 400 not a command, 404 no such target, 503 nothing can run.
+   *
+   * **One new refusal: 400 `not-a-stream`.** This route splices `--request-timeout=0` in, so a
+   * command that does not stream would be a kubectl with nothing bounding it but the ceiling. The
+   * page asks `POST /v1/command` which shape it has rather than deciding for itself, and both
+   * answers come from `streamsOutput`.
+   *
+   * ## The transport, and why it is this one
+   *
+   * A chunked `application/x-ndjson` response to an ordinary POST: one JSON object per line, read
+   * in the page with `fetch` and `response.body.getReader()`.
+   *
+   * It is this rather than a WebSocket or an `EventSource` because of authentication, which both
+   * of those make harder rather than easier. A browser sends no `Authorization` header on a
+   * WebSocket handshake, so the bearer would have to move into the URL or into a first message,
+   * and the `Origin` check that `onRequest` applies to every route would have to be written again
+   * by hand for the upgrade. `EventSource` cannot set a header at all, so the token would travel
+   * in the query string -- which is the one place this app deliberately never puts it, because a
+   * query string reaches access logs and `req.url` while the launch fragment does not. A POST with
+   * a header is already authenticated by the hook that authenticates everything else, and nothing
+   * about it is new.
+   */
+  app.post('/v1/stream', async (req, reply) => {
+    const deps = opts.run;
+    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+    const resolved = await resolveRun(req.body, deps, reply);
+    if ('refused' in resolved) return resolved.refused;
+    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin } = resolved.value;
+
+    if (!streamsOutput(argv)) {
+      return reply.code(400).send({
+        error: 'not-a-stream',
+        reason: 'this command finishes, so it runs at POST /v1/run, which bounds it with a deadline.'
+          + ' Only a command whose output arrives over time (today: kubectl logs with --follow)'
+          + ' runs here.',
       });
     }
-    return reply.code(200).send(receipt);
+
+    /*
+     * Frames are buffered only until the response head is written, which cannot happen before
+     * `startStream` has either started a child or thrown: a refusal must be able to answer 403 or
+     * 409 with a JSON body, and a 200 head already on the wire would make that impossible.
+     * `startStream` sends the `started` frame before it resolves, so there is always one waiting.
+     */
+    let pending: StreamFrame[] | null = [];
+    let finished = false;
+    const write = (frame: StreamFrame): void => {
+      if (pending !== null) { pending.push(frame); return; }
+      if (!finished) reply.raw.write(`${JSON.stringify(frame)}\n`);
+    };
+
+    let live: LiveStream;
+    try {
+      live = await startStream({
+        argv,
+        target,
+        binary,
+        selection,
+        resolved: await deps.resolvedPath(),
+        kubercPath: await deps.kubercPath(target),
+        kubeconfigPaths: await deps.kubeconfigPaths(),
+        // The approval is an HMAC keyed by the launch token, which is also the bearer: the
+        // holder of the token file computes it, so no endpoint hands one out.
+        secret: token,
+        ...(approval !== undefined && { approval }),
+        grants,
+        timeoutMs,
+        command: resolvedText,
+        ...(deps.env !== undefined && { env: deps.env() }),
+      }, write, async (receipt) => {
+        /*
+         * The last step of ending, awaited inside `stop()`: the run is remembered and the response
+         * is closed before anything that stopped this stream believes it has finished. Remembering
+         * BEFORE the close also means a client that has read the `ended` frame and seen the body
+         * finish can read the run out of history; the other order left a window where it could not.
+         */
+        await remember(receipt, origin);
+        finished = true;
+        reply.raw.end();
+      });
+    } catch (e) {
+      if (e instanceof RefusedError) {
+        return e.kind === 'confirmation-required'
+          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv] })
+          : reply.code(403).send({ error: e.kind, reason: e.reason });
+      }
+      throw e;
+    }
+    streams.add(live);
+    /*
+     * Dropped at the START of a stream rather than at its end, which is where `POST /v1/run` drops
+     * it. A stream ends when the user says so, which may be an hour later, and a cached catalogue
+     * held for that hour because the command that might have changed it had not finished yet would
+     * be the wrong way round. Same coarse rule, same pure `classify` on the same frozen argv.
+     */
+    if (classify(argv, grants).decision !== 'allow') invalidateCapabilities(target.id);
+
+    reply.hijack();
+    reply.raw.socket?.setNoDelay(true);
+    reply.raw.writeHead(200, {
+      'content-type': 'application/x-ndjson',
+      // Nothing about a live stream may be stored by anything between here and the page.
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    const queued = pending;
+    pending = null;
+    for (const frame of queued) write(frame);
+
+    /*
+     * The socket closing is the ONLY signal there is that a page has gone: a closed tab, a
+     * reloaded page, a browser that quit. `finished` tells that apart from the close this route
+     * performs itself when the stream has ended normally.
+     */
+    reply.raw.on('close', () => {
+      if (!finished) void live.stop('disconnected');
+    });
+
+    // Nothing after this: the response is ended and the run remembered by the `onEnd` above, which
+    // `done` resolving means has already happened.
+    await live.done.catch(() => undefined);
+    return reply;
+  });
+
+  /**
+   * Stop one stream. A POST, and by id: this is a button, not something a prefetch may do, and
+   * stopping "the current stream" would be ambiguous the moment a second page is open.
+   *
+   * Answers once the child is gone, not once the signal is sent, so a caller that stops a stream
+   * and then counts processes gets the answer it expects.
+   */
+  app.post('/v1/streams/:id/stop', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const live = streams.get(id);
+    if (live === undefined) return reply.code(404).send({ error: 'not-found', reason: 'no stream with that id is running' });
+    await live.stop('stopped');
+    return reply.code(200).send({ stopped: id });
+  });
+
+  /** What is running right now. The command and when it started; never any of its output. */
+  app.get('/v1/streams', async (_req, reply) => reply.code(200).send({ streams: streams.list() }));
+
+  /**
+   * Nothing this service started outlives it. `close()` is what the desktop app's `before-quit`
+   * reaches (it SIGTERMs the engine, and `main.ts` turns that into this), what Ctrl-C reaches, and
+   * what every test reaches -- so this one hook covers the window closing, the terminal closing
+   * and the process being asked to stop. Each stream's own `stop` ends its kubectl and its layer A
+   * before this resolves.
+   */
+  app.addHook('preClose', async () => {
+    await streams.stopAll('service-stopped');
   });
 
   /**
