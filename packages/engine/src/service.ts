@@ -2609,6 +2609,17 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if ('refused' in resolved) return resolved.refused;
     const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin } = resolved.value;
 
+    /*
+      Which channel the frames carry. The page sends the state of its own retained/verbatim
+      toggle, so a followed log obeys the same switch a finished run does; before this, a follow
+      was redacted whatever the toggle said, while the identical command without -f showed the
+      child's own bytes, and nothing on screen explained the difference.
+
+      Anything but the exact string is redacted, which covers absent, misspelled, and a client
+      that has not been taught about this yet.
+    */
+    const output = (isRecord(req.body) && req.body.output === 'verbatim') ? 'verbatim' : 'redacted';
+
     if (!streamsOutput(argv)) {
       return reply.code(400).send({
         error: 'not-a-stream',
@@ -2648,6 +2659,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         grants,
         timeoutMs,
         command: resolvedText,
+        output,
         ...(deps.env !== undefined && { env: deps.env() }),
       }, write, async (receipt) => {
         /*

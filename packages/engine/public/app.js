@@ -2184,6 +2184,11 @@
     // which a second click would start a second stream against the same page.
     $('send').disabled = true;
     const body = { text: literal.value, vars: state.vars };
+    // The same switch that decides how a finished run is SHOWN decides how this one arrives. A
+    // stream has one channel and cannot carry both the child's bytes and a redacted copy the way
+    // a finished run does, so the choice is made here, at the start, which is why the toggle is
+    // disabled while one is running.
+    body.output = state.stream === 'verbatim' ? 'verbatim' : 'redacted';
     if (state.targetId !== null) body.targetId = state.targetId;
     if (state.environmentId !== null) body.environment = state.environmentId;
     if (state.request !== null) body.origin = state.request;

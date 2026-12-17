@@ -317,6 +317,66 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     expect(receipt.redaction.stdout.redacted).toContain('pem');
   }, 15000);
 
+  /*
+    The verbatim channel. `run.ts` states the split this restores: redaction's boundaries are the
+    stored trace and the MCP response, not the user's own screen, and a finished run already shows
+    the child's own bytes in Verbatim. A follow used to be redacted whatever the toggle said, so
+    `kubectl logs web-1` and `kubectl logs -f web-1` disagreed about the same bytes with nothing
+    on screen to explain it.
+  */
+  it('sends the child\'s own bytes when the caller asks for verbatim', async () => {
+    const body = 'MIIBOGIBAAJBAKJQWERTYUIOPASDFGH1234567890';
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({
+      everyMs: 40,
+      chunks: ['-----BEGIN RSA PRIVATE KEY-----\n', body + '\n', '-----END RSA PRIVATE KEY-----\nready\n'],
+    }), { output: 'verbatim' }), s.send);
+    const receipt = await live.done;
+    expect(s.text('stdout')).toContain(body);
+    expect(s.text('stdout')).toContain('ready');
+    // Nothing is stored either way, so the categories are the only record that it happened.
+    expect(receipt.redaction.stdout.redacted).toContain('pem');
+    expect(receipt.redaction.stdout.withheld).toBe('streamed');
+    // And the receipt says which channel the page was sent, because nothing else survives to say.
+    expect(storable(receipt).stdout).toContain('verbatim');
+  }, 15000);
+
+  /*
+    The default. A route that has not been taught about this -- an MCP surface, most of all --
+    must not hand a model a private key out of somebody's log by saying nothing.
+  */
+  it('redacts when no channel is named, and when one is misspelled', async () => {
+    const body = 'MIIBOGIBAAJBAKJQWERTYUIOPASDFGH1234567890';
+    for (const over of [{}, { output: 'Verbatim' as 'verbatim' }, { output: 'raw' as 'verbatim' }]) {
+      const s = sink();
+      const live = await startStream(request(await fakeKubectl({
+        everyMs: 40,
+        chunks: ['-----BEGIN RSA PRIVATE KEY-----\n', body + '\n', '-----END RSA PRIVATE KEY-----\nready\n'],
+      }), over), s.send);
+      const receipt = await live.done;
+      expect(s.text('stdout')).not.toContain(body);
+      expect(receipt.redaction.stdout.redacted).toContain('pem');
+      expect(storable(receipt).stdout).toContain('redacted');
+    }
+  }, 30000);
+
+  /*
+    The flush at the end scans the last partial line so its categories are counted, but the
+    verbatim path has already sent those bytes as they arrived. Sending the tail again would
+    repeat the end of every stream that did not finish on a newline.
+  */
+  it('does not repeat a trailing partial line on the verbatim channel', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({
+      everyMs: 30,
+      chunks: ['one\ntwo\nno-newline-here'],
+    }), { output: 'verbatim' }), s.send);
+    await live.done;
+    const text = s.text('stdout');
+    expect(text).toContain('no-newline-here');
+    expect(text.match(/no-newline-here/g)).toHaveLength(1);
+  }, 15000);
+
   it('sends none of a stream whose output may carry Secret material', async () => {
     const s = sink();
     /*
