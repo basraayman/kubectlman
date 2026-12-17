@@ -63,8 +63,8 @@ Already known and documented, so not worth a report:
 - Sigstore verification of downloaded kubectl binaries is unavailable upstream; installs are
   checksum-verified only, against a checksum served from the same origin as the binary.
 - `kubectl exec` reaches the cluster only as a gated one-shot: the gate confirms it, and an
-  interactive `-i`/`-t` form is refused. `kubectl attach` still does not reach the cluster: the
-  capture proxy refuses that subresource.
+  interactive `-i`/`-t` form is refused. `kubectl attach` still does not reach the cluster:
+  `kubectl proxy`'s default reject list refuses that subresource before the apiserver sees it.
 - Environment files hold variable values as plain text at mode `0600`. There is no secret store
   here and no encryption at rest: a token pasted into a variable is a token on your disk. The
   files are kept out of the collection directory so that sharing a collection does not carry them.
