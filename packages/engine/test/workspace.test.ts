@@ -62,9 +62,25 @@ describe('where the workspace lives', () => {
     expect(runs.startsWith(collectionsDir({}, 'darwin', home) + path.sep)).toBe(false);
   });
 
+  /**
+   * The override, on both platforms, from one machine.
+   *
+   * The value is spelled for the platform being ASSERTED and the expectation is joined with the
+   * host's separator, because that is what `collectionsDir` does. Written the obvious way
+   * (`path.join(path.sep, 'scratch')`) this passed on macOS and Linux and failed the Windows leg:
+   * `path.sep` is a backslash there, so the value became `\scratch`, which is drive-less and is
+   * exactly what `namesOneFile` refuses. The repository's recurring Windows trap, in a test of
+   * mine, caught by the leg that exists for it.
+   */
   it('follows KUBECTLMAN_DATA, so a scratch instance keeps its own collections', () => {
-    const where = path.join(path.sep, 'scratch');
-    expect(collectionsDir({ KUBECTLMAN_DATA: where }, 'linux', '/h')).toBe(path.join(where, 'collections'));
+    expect(collectionsDir({ KUBECTLMAN_DATA: '/scratch' }, 'linux', '/h'))
+      .toBe(path.join('/scratch', 'collections'));
+    expect(environmentsDir({ KUBECTLMAN_DATA: 'C:\\scratch' }, 'win32', 'C:\\h'))
+      .toBe(path.join('C:\\scratch', 'environments'));
+  });
+
+  it('refuses a drive-less override on Windows, where it would name a file on every drive', () => {
+    expect(() => collectionsDir({ KUBECTLMAN_DATA: '\\scratch' }, 'win32', 'C:\\h')).toThrow(/drive/);
   });
 
   it('writes no .gitignore into the collection directory, because collections are meant to be committed', async () => {
