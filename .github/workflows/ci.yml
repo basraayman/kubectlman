@@ -7,12 +7,38 @@ on:
 permissions:
   contents: read
 
+# Supersede, rather than queue behind, a run nobody is waiting for any more.
+#
+# Without this every push started three more jobs and the previous run kept its place in the
+# queue. The cost is not the run -- a leg takes about a minute -- it is that GitHub's macOS ARM
+# capacity is scarce, so a macOS leg can sit queued for over ten minutes while ubuntu and windows
+# have long since finished. Three pushes in quick succession meant three macOS legs competing for
+# that capacity when only the last one's answer mattered.
+#
+# Keyed on the PR's head branch when there is one, so the `push` and `pull_request` events for the
+# same branch share a group and one cancels the other. A bare `push:` with `pull_request:` runs
+# everything twice once a PR exists; this is what stops that being six jobs a push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, windows-2025]
+        # macOS only where its answer is load-bearing: a pull request, or the default branch.
+        #
+        # It is the scarce runner and the least informative leg here. Development happens on macOS
+        # and the full suite is run locally before every push, so a macOS leg mostly re-reports
+        # what the author already saw; its platform-specific behaviour is POSIX paths, which the
+        # ubuntu leg covers. Windows is the opposite and stays on every push: nobody here runs it,
+        # and it has now caught four bugs that macOS and Linux cannot catch by construction --
+        # three path bugs and a CRLF bug that made a test pass whether or not the code worked.
+        os: >-
+          ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+              && fromJSON('["ubuntu-24.04", "windows-2025", "macos-15"]')
+              || fromJSON('["ubuntu-24.04", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
