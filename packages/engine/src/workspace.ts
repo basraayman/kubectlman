@@ -20,9 +20,11 @@
  *   2. **No credentials, and no field this module did not ask for.** Every document is copied
  *      field by field out of what was parsed. A hand-edited file that grew a `users:` block, an
  *      `exec:` entry or a `token:` does not round-trip through a save: the fields are simply not
- *      read. Nothing here ever reads a kubeconfig.
+ *      read. Nothing here ever reads a kubeconfig. `importCollection` is where that matters most,
+ *      because it is the one path that takes a document nobody here wrote, and it says when it
+ *      had to rewrite the file to keep this true.
  *   3. **No path from a file.** A collection a user downloaded can name `../../.ssh/id_rsa`. The
- *      only string that ever becomes a filename is the id, which `isWorkspaceId` admits, and a
+ *      only strings that ever become a filename are ids, which `isWorkspaceId` admits, and a
  *      folder is a LABEL that is rendered rather than walked.
  *   4. **No truncation in place.** A replace is a temp file in the same directory and a rename, so
  *      a crash leaves the old file or the new one. A create is `O_EXCL`, which cannot overwrite
@@ -149,15 +151,17 @@ export const MAX_COLLECTION_BYTES = 1024 * 1024;
 export const MAX_ENVIRONMENT_BYTES = 64 * 1024;
 export const MAX_ITEMS = 500;
 /**
- * How many collections one listing reads.
+ * How many collections one listing reads: the ceiling on a page, not on the directory.
  *
- * A listing has to PARSE each file to say its name and what is in it, so it costs the whole
- * directory in bytes, and the rail asks for one after every save. Two hundred at a megabyte each is
- * the ceiling on that, and it is said out loud rather than being a silent truncation: past it the
- * route reports how many were left out, because a collection that vanished from a sidebar is
- * indistinguishable from one that was deleted.
+ * A listing has to PARSE each file to say its name and what is in it, so the cost of a listing is
+ * the bytes of every file it reads and the rail asks for one after every save. That is why the
+ * page is taken HERE and not in whatever draws the result: paging a sidebar out of a listing that
+ * has already read a thousand files saves nothing. A caller asking for more than this gets this
+ * many and is told the limit that was applied, along with how many files the directory holds.
  */
 export const MAX_COLLECTIONS = 200;
+/** One page, when a caller names no size. Fills a sidebar twice over and parses 50 files. */
+export const DEFAULT_PAGE = 50;
 export const MAX_VARIABLES = 200;
 /** One variable value. Long enough for a selector or an image reference, short of a document. */
 export const MAX_VALUE_LENGTH = 4096;
@@ -183,18 +187,32 @@ export class WorkspaceError extends Error {
 /* ------------------------------------------------------------------ names */
 
 /**
+ * The Win32 device names, which are devices whatever extension follows them: `nul.yaml` is the
+ * null device and not a file, so a collection written to it is accepted and then gone.
+ *
+ * Refused on every platform rather than only on Windows. A collection directory is the one here
+ * meant to be committed and sent to somebody, so an id that is a file on this machine and a
+ * device on theirs is not an id at all. `createDoc` can never produce one, because every id it
+ * makes carries a `-nonce` suffix; the import path can, because the id comes from a filename
+ * somebody else chose.
+ */
+const DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+/**
  * Whether this string may become a filename in the workspace directory.
  *
- * Written as four explicit refusals rather than one regex because `$` in a JavaScript regex also
+ * Written as five explicit refusals rather than one regex because `$` in a JavaScript regex also
  * matches before a trailing newline, so `/^[A-Za-z0-9._-]+$/` accepts `prod\n` — and the trailing
  * byte would then be part of a real filename. The first rule below admits a character set with no
  * separator, no drive letter, no NUL and no newline in it at all; the third keeps a leading dot
- * out, so no id can name a hidden file; the fourth keeps `..` out of a name that passed the rest.
+ * out, so no id can name a hidden file; the fourth keeps `..` out of a name that passed the rest;
+ * the fifth keeps a Win32 device out.
  */
 export function isWorkspaceId(id: string): boolean {
   if (typeof id !== 'string' || id.length === 0 || id.length > 64) return false;
   if (/[^A-Za-z0-9._-]/.test(id)) return false;
   if (!/^[A-Za-z0-9]/.test(id)) return false;
+  if (DEVICE_NAME.test(id)) return false;
   return !id.includes('..');
 }
 
@@ -235,7 +253,7 @@ const isText = (v: unknown, max: number): v is string =>
  * `..` and a leading separator are refused all the same: the cheapest moment to stop a value
  * looking like a path is before anything downstream has to remember that it is not one.
  */
-function isFolderPath(v: unknown): v is string {
+export function isFolderLabel(v: unknown): v is string {
   if (typeof v !== 'string') return false;
   if (v === '') return true;
   if (v.length > MAX_FOLDER_LENGTH || v.includes('\\')) return false;
@@ -268,7 +286,7 @@ function parseItem(raw: unknown, index: number): Parsed<Item> {
   }
   if (raw.id !== undefined && !isItemId(raw.id)) return { error: `${at} has an id this app will not store` };
   if (!isText(raw.name, MAX_NAME_LENGTH)) return { error: `${at} needs a name` };
-  if (!isFolderPath(raw.folder ?? '')) return { error: `${at} has a folder that is not a label` };
+  if (!isFolderLabel(raw.folder ?? '')) return { error: `${at} has a folder that is not a label` };
   if (typeof raw.text !== 'string' || raw.text.trim() === '') return { error: `${at} has no text` };
   const common = {
     id: isItemId(raw.id) ? raw.id : newItemId(),
@@ -598,6 +616,32 @@ async function createDoc<T>(
   throw new WorkspaceError('conflict', 'could not find a free filename for this collection');
 }
 
+/**
+ * Create a document under an id the caller named, which only the import path does.
+ *
+ * `fileFor` holds the id to `isWorkspaceId`, so it cannot name a file outside the directory, a
+ * hidden one or a Win32 device; `wx` means it cannot overwrite one that is there. The refusal
+ * NAMES the id, because the way forward for a person who re-imported a file they already have is
+ * to import it again without one, and they have to be able to see which collection is in the way.
+ */
+async function createDocAt<T>(dir: string, id: string, value: T, codec: Codec<T>): Promise<{ id: string; rev: string }> {
+  const file = fileFor(dir, id, codec.suffix);
+  const data = codec.render(value);
+  if (data.length > codec.max) {
+    throw new WorkspaceError('too-large', `this would be ${String(data.length)} bytes; the limit is ${String(codec.max)}`);
+  }
+  await ensureDir(dir);
+  try {
+    await fs.writeFile(file, data, { flag: 'wx', mode: 0o600 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new WorkspaceError('conflict', `a collection is already stored as ${id}`);
+    }
+    throw e;
+  }
+  return { id, rev: revOf(data) };
+}
+
 async function deleteDoc(dir: string, id: string, suffix: string): Promise<boolean> {
   const file = fileFor(dir, id, suffix);
   try {
@@ -625,15 +669,53 @@ async function idsIn(dir: string, suffix: string): Promise<string[]> {
     .sort();
 }
 
-/** A listing and how many files it did not read. See `MAX_COLLECTIONS`. */
-export type Listing<T> = { entries: T[]; omitted: number };
+/**
+ * One page of a listing: the entries read, the window they came from, and how many files the
+ * directory holds in all.
+ *
+ * `total` comes from the one `readdir` and costs nothing, so a caller always knows whether there
+ * is more without anything having parsed it. `limit` is echoed because it is clamped: a caller
+ * asking for ten thousand gets `MAX_COLLECTIONS` and has to be able to tell.
+ */
+export type Listing<T> = { entries: T[]; total: number; offset: number; limit: number };
+
+/**
+ * Which slice of a directory to read. Out-of-range values are clamped, never refused.
+ *
+ * `around` asks for the page that HOLDS a given id, and overrides `offset` when the id is there.
+ * Without it, creating or importing a collection while any page but the first is on screen would
+ * put the new one somewhere the user cannot see, and a sidebar that answers a create by showing
+ * nothing is worse than no paging at all. It costs nothing: the ids come from the one `readdir`
+ * the listing already does, so finding the index parses no files.
+ */
+export type Page = { offset?: number; limit?: number; around?: string };
+
+const windowOf = (
+  page: Page | undefined, ids: readonly string[],
+): { offset: number; limit: number } => {
+  const limit = Math.min(MAX_COLLECTIONS, Math.max(1, Math.floor(page?.limit ?? DEFAULT_PAGE)));
+  const found = page?.around === undefined ? -1 : ids.indexOf(page.around);
+  const asked = found === -1 ? Math.floor(page?.offset ?? 0) : Math.floor(found / limit) * limit;
+  return { offset: Math.min(Math.max(0, asked), Math.max(0, ids.length)), limit };
+};
 
 /* ------------------------------------------------------------------ collections */
 
-export async function listCollections(dir: string): Promise<Listing<CollectionSummary>> {
+/**
+ * One page of the collections on disk.
+ *
+ * The order is the filename order `readdir` gives, because that is the only order available
+ * before anything has been parsed, and parsing is what a page exists to bound. An id is
+ * `slugFor(name)` plus a nonce, so this is the name a collection was CREATED with, alphabetically;
+ * renaming one does not move it in the list, and README.md says so rather than leaving a user to
+ * wonder. Sorting by the current name would mean reading every file to place twenty of them,
+ * which is the cost this replaced.
+ */
+export async function listCollections(dir: string, page?: Page): Promise<Listing<CollectionSummary>> {
   const out: CollectionSummary[] = [];
   const ids = await idsIn(dir, COLLECTION.suffix);
-  for (const id of ids.slice(0, MAX_COLLECTIONS)) {
+  const { offset, limit } = windowOf(page, ids);
+  for (const id of ids.slice(offset, offset + limit)) {
     try {
       const { rev, value } = await readDoc(dir, id, COLLECTION);
       const folders: string[] = [];
@@ -654,8 +736,7 @@ export async function listCollections(dir: string): Promise<Listing<CollectionSu
       // `GET /v1/collections/:id` on that id still answers with the reason.
     }
   }
-  out.sort((a, b) => (a.name === b.name ? (a.id < b.id ? -1 : 1) : a.name < b.name ? -1 : 1));
-  return { entries: out, omitted: Math.max(0, ids.length - MAX_COLLECTIONS) };
+  return { entries: out, total: ids.length, offset, limit };
 }
 
 export async function readCollection(dir: string, id: string): Promise<StoredCollection> {
@@ -671,12 +752,173 @@ export const createCollection = (dir: string, c: Collection, nonce?: Nonce): Pro
 
 export const deleteCollection = (dir: string, id: string): Promise<boolean> => deleteDoc(dir, id, COLLECTION.suffix);
 
+/* ------------------------------------------------------------------ out of the app and back */
+
+/**
+ * The bytes of one collection file, for handing to somebody else.
+ *
+ * The BYTES, not a re-serialisation of what the parser read. A collection is a file that a person
+ * commits and diffs, which is the reason the format is YAML at all, so what leaves the app is the
+ * file as it stands: a comment somebody added by hand is in it, and what a colleague receives is
+ * byte for byte what `git show` would print.
+ *
+ * It is parsed all the same, and a file this app cannot read is refused rather than exported. A
+ * broken collection handed to a colleague is a broken collection they then have to debug.
+ *
+ * It carries no receipt, no run and no credential, because nothing of that kind is ever written
+ * into one of these files — see the note at the top of this module. What it CAN carry is whatever
+ * an ingest pulled out of a cluster, which is cluster data the user may not have read.
+ */
+export async function readCollectionBytes(dir: string, id: string): Promise<{ id: string; rev: string; bytes: string }> {
+  const bytes = await readBytes(fileFor(dir, id, COLLECTION.suffix), COLLECTION.max);
+  let doc: unknown;
+  try {
+    doc = parseYaml(bytes);
+  } catch {
+    throw new WorkspaceError('invalid', 'this file is not YAML this app can read');
+  }
+  const parsed = COLLECTION.parse(doc);
+  if ('error' in parsed) throw new WorkspaceError('invalid', parsed.error);
+  return { id, rev: revOf(bytes), bytes };
+}
+
+/** What an import landed, and whether the file had to be rewritten to land it. */
+export type Imported = { id: string; rev: string; name: string; requests: number; manifests: number; rewritten: boolean };
+
+/**
+ * Take a collection file from outside and make it one of this app's.
+ *
+ * The mirror image of `readCollectionBytes`, deliberately: an export hands over the file, an
+ * import writes what this module's own renderer produces from what the parser read. That is rule
+ * 2 of this module applied to the one path that takes a document nobody here wrote — a file that
+ * grew a `users:` block, an `exec:` entry or a field a newer version added does not get written
+ * into the collection directory, because the fields are simply not read.
+ *
+ * Which means an import can LOSE something, and `rewritten` is how it says so: true when the
+ * rendered document is not the bytes that arrived, which covers a comment, a key order and any
+ * field this version does not model. The page shows it. Silently normalising somebody's file and
+ * saying nothing is the behaviour this exists to avoid.
+ *
+ * `id` is optional and is the one place an id comes from outside this module. It is held to
+ * `isWorkspaceId` by `fileFor` and created with `wx`, so it can neither name a file elsewhere nor
+ * overwrite a collection that is already there: re-importing a file you already have is refused
+ * by id, and importing it again without one lands it as a second collection.
+ */
+export async function importCollection(
+  dir: string, bytes: string, opts: { id?: string } = {}, nonce?: Nonce,
+): Promise<Imported> {
+  if (bytes.length > MAX_COLLECTION_BYTES) {
+    throw new WorkspaceError(
+      'too-large',
+      `this file is ${String(bytes.length)} bytes; a collection holds ${String(MAX_COLLECTION_BYTES)}`,
+    );
+  }
+  let doc: unknown;
+  try {
+    doc = parseYaml(bytes);
+  } catch {
+    // Never the parser's own message: it carries a code frame of the file, which for a document
+    // somebody sent is their content quoted back into this app's error log.
+    throw new WorkspaceError('invalid', 'this file is not YAML this app can read');
+  }
+  const parsed = COLLECTION.parse(doc);
+  if ('error' in parsed) throw new WorkspaceError('invalid', parsed.error);
+  const value = parsed.value;
+  const written = opts.id === undefined
+    ? await createDoc(dir, slugFor(value.name), value, COLLECTION, nonce)
+    : await createDocAt(dir, opts.id, value, COLLECTION);
+  return {
+    ...written,
+    name: value.name,
+    requests: value.items.filter((i) => i.type === 'request').length,
+    manifests: value.items.filter((i) => i.type === 'manifest').length,
+    rewritten: COLLECTION.render(value) !== bytes,
+  };
+}
+
+/* ------------------------------------------------------------------ moving an item */
+
+/**
+ * A drop: which item, which folder it lands in, and which item it lands before.
+ *
+ * `before` is an item ID and not an index, which is what makes a drop safe against a second
+ * writer: an index means nothing in a document somebody else has inserted into, while "before
+ * r-7" still means the same thing. With no `before`, or with one that is no longer there, the
+ * item goes to the end of its folder.
+ */
+export type ItemMove = { itemId: string; folder?: string; before?: string };
+
+/** Apply a move to a list of items. Pure, so the ordering rule is one function and one test. */
+function applyMove(items: Item[], move: ItemMove): Item[] {
+  const at = items.findIndex((i) => i.id === move.itemId);
+  if (at === -1) throw new WorkspaceError('not-found', 'no item with that id is in this collection');
+  if (move.folder !== undefined && !isFolderLabel(move.folder)) {
+    throw new WorkspaceError('invalid', 'a folder is a label of up to four parts, not a path');
+  }
+  const rest = [...items];
+  const [moved] = rest.splice(at, 1);
+  const item = { ...moved!, ...(move.folder !== undefined && { folder: move.folder }) };
+  const anchor = move.before === undefined ? -1 : rest.findIndex((i) => i.id === move.before);
+  if (anchor !== -1) {
+    rest.splice(anchor, 0, item);
+    return rest;
+  }
+  // No anchor: after the last item already in this folder, so the file stays grouped by folder
+  // and the diff of a move is the one item that moved rather than a reshuffle. A folder with no
+  // other member goes at the END, not at the front, which is where `last + 1` would put it.
+  let last = -1;
+  rest.forEach((i, k) => { if (i.folder === item.folder) last = k; });
+  rest.splice(last === -1 ? rest.length : last + 1, 0, item);
+  return rest;
+}
+
+/**
+ * Move one item, compare-and-set style but never refusing.
+ *
+ * `writeCollection` MUST refuse a stale revision: it is handed a whole document and cannot tell
+ * which part of it the caller meant, so applying it would throw away whatever the other writer
+ * wrote. A move is different in kind. It is described — this item, before that one — so it can be
+ * applied to the document as it stands at the moment of the write without losing anything, and
+ * that is what it does. The caller's `rev` is read to report whether the file had changed under
+ * it (`reapplied`), not to decide whether the move happens.
+ *
+ * Two windows on one engine is the normal case here, and a drop that silently lost because the
+ * other window saved first is the outcome worth designing against. The read and the rename are
+ * inside `serialise` with nothing between them but the splice, so for two writers in this process
+ * there is no window at all; against an editor outside it the window is the same few milliseconds
+ * every other write here has.
+ */
+export async function moveItem(
+  dir: string, id: string, rev: string, move: ItemMove,
+): Promise<{ id: string; rev: string; reapplied: boolean }> {
+  const file = fileFor(dir, id, COLLECTION.suffix);
+  return serialise(file, async () => {
+    const bytes = await readBytes(file, COLLECTION.max);
+    let doc: unknown;
+    try {
+      doc = parseYaml(bytes);
+    } catch {
+      throw new WorkspaceError('invalid', 'this file is not YAML this app can read');
+    }
+    const parsed = COLLECTION.parse(doc);
+    if ('error' in parsed) throw new WorkspaceError('invalid', parsed.error);
+    const next = { ...parsed.value, items: applyMove(parsed.value.items, move) };
+    const data = COLLECTION.render(next);
+    if (data.length > COLLECTION.max) {
+      throw new WorkspaceError('too-large', `this would be ${String(data.length)} bytes; the limit is ${String(COLLECTION.max)}`);
+    }
+    await replace(file, data);
+    return { id, rev: revOf(data), reapplied: revOf(bytes) !== rev };
+  });
+}
+
 /* ------------------------------------------------------------------ environments */
 
-export async function listEnvironments(dir: string): Promise<Listing<EnvironmentSummary>> {
+export async function listEnvironments(dir: string, page?: Page): Promise<Listing<EnvironmentSummary>> {
   const out: EnvironmentSummary[] = [];
   const ids = await idsIn(dir, ENVIRONMENT.suffix);
-  for (const id of ids.slice(0, MAX_COLLECTIONS)) {
+  const { offset, limit } = windowOf(page, ids);
+  for (const id of ids.slice(offset, offset + limit)) {
     try {
       const { rev, value } = await readDoc(dir, id, ENVIRONMENT);
       // Names, not values: a listing is drawn in a sidebar, and a value is where somebody pastes
@@ -686,8 +928,7 @@ export async function listEnvironments(dir: string): Promise<Listing<Environment
       // As above: skipped here, explained by a read of that one id.
     }
   }
-  out.sort((a, b) => (a.name === b.name ? (a.id < b.id ? -1 : 1) : a.name < b.name ? -1 : 1));
-  return { entries: out, omitted: Math.max(0, ids.length - MAX_COLLECTIONS) };
+  return { entries: out, total: ids.length, offset, limit };
 }
 
 export async function readEnvironment(dir: string, id: string): Promise<StoredEnvironment> {

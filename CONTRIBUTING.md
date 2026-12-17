@@ -41,10 +41,26 @@ it:
   it came from, and nothing points the other way.
 - **A write is a temp file and a rename, and a create is `O_EXCL`.** The create path is the one
   that needed a seam to test: with real ids two creates never collide, so `createCollection` takes
-  an optional nonce and nothing in the product passes it.
+  an optional nonce and nothing in the product passes it. `createDocAt`, which import uses, takes
+  no nonce: the id comes from outside, so `wx` is the whole defence and a collision is a refusal
+  naming the id rather than an overwrite.
 - **A stored variable value is a value and nothing else.** `POST /v1/run` merges an environment in
   before `interpolate`, which is where the refusals live. Nothing downstream of the gate reads a
-  file.
+  file. An imported collection changes nothing here: import writes TEXT into a file, and running
+  that text goes through `POST /v1/run` like anything typed in the bar.
+- **Export hands over bytes; import hands back a rendering.**
+  `readCollectionBytes` returns the file as it stands, because the file is the artefact a person
+  commits and diffs, and an export that rewrote it would not match their repository.
+  `importCollection` writes `renderCollection(parseCollection(...))`, because it is the one path
+  that takes a document nobody here wrote and rule 2 of `workspace.ts` says no field this module
+  did not ask for ever reaches the directory. It reports `rewritten` when the two differ, so
+  normalising somebody's file is never silent.
+- **A move is described; a save is not.** `writeCollection` MUST refuse a stale `rev`: it is handed
+  a whole document and cannot tell which part the caller meant, so applying it would throw the
+  other writer's edit away. `moveItem` is handed an item id and an anchoring item id, so it is
+  applied to whatever is on disk at the moment of the write and never refuses; it reports
+  `reapplied` instead. An anchor expressed as an INDEX would lose that, which is why `before` is
+  an id.
 
 One page-side rule goes with them. The command bar's namespace field can hold `{{ns}}`, which is
 not a namespace, and two routes take a namespace as a question about the cluster rather than as
@@ -60,7 +76,7 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 
 ```
 npm install
-npm test          # 1328 tests, engine, CLI and app
+npm test          # 1443 tests, engine, CLI and app
 npm run typecheck
 npm run build     # emits packages/*/dist, which is what ships
 npm run smoke     # starts the BUILT service and checks it serves its own page
