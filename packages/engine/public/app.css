@@ -182,6 +182,21 @@ body {
           text-overflow: ellipsis; }
 .binary .flag { color: var(--warn); }
 
+/*
+  `hidden` means hidden, everywhere.
+
+  The attribute only carries `display: none` from the browser's own stylesheet, so ANY author rule
+  that sets `display` beats it. This page has been caught by that three times: `.tree[hidden]` and
+  `.unstored[hidden]` were patched one at a time, and the third was `.enhance`, which sets
+  `display: flex` -- so the Enhance panel was on screen from the moment the page loaded, empty,
+  taking a third of the editor pane, with two buttons that could not do anything until you pressed
+  Enhance. It looked like a broken feature rather than a panel that had not been opened.
+
+  `!important` is the point rather than a shortcut: it is what makes this win against whatever
+  `display` a rule further down sets, which is the entire failure being fixed.
+*/
+[hidden] { display: none !important; }
+
 /* ------------------------------------------------------------------ shell */
 
 /*
@@ -434,13 +449,11 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
            text-transform: inherit; color: var(--faint); cursor: pointer; border-bottom: 2px solid transparent; }
 .railtab:hover { color: var(--text); }
 .railtab.on { color: var(--text); border-bottom-color: var(--accent); }
-.tree[hidden] { display: none; }
 .hist-ok { color: var(--ok); font-size: 9px; }
 .hist-bad { color: var(--bad); font-size: 9px; }
 .hist-cmd { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
 .unstored { margin: .3rem 0 0 .2rem; padding: .35rem .5rem; border-left: 3px solid var(--bad);
            background: var(--bg2); color: var(--bad); font-size: 12px; }
-.unstored[hidden] { display: none; }
 input.unstored-field { outline: 1px solid var(--bad); }
 
 /* ------------------------------------------------------------------ preferences */
