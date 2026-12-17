@@ -56,8 +56,18 @@ service shutting down, and an hour-long ceiling. `POST /v1/stream` refuses anyth
 does not recognise, because `--request-timeout=0` on a `get pods` would be a kubectl with nothing
 bounding it.
 
-**A receipt for a stream holds no output.** `stdout` and `stderr` carry a marker, `redaction.<stream>.withheld`
-is `streamed`, and `stream` carries the reason it ended plus byte and line counts. The output was
+One of the five was not there until a stream needed it. Layer B piped the cluster's response to
+the child and `pipe` ends the destination on `end` and on nothing else, so an upstream that started
+a response and then stopped having anything behind it left the child holding an open response for as
+long as it cared to wait. For a run that was a lost socket under a deadline flag. For a follow with
+`--request-timeout=0` it was measured: SIGKILL layer A under one and the kubectl sat there until the
+hour was up. `proxy.ts` now destroys the client response when the upstream response aborts, which
+reaches the child as `unexpected EOF`, exit 1, 21 ms later. Destroyed rather than ended on purpose:
+ending writes the terminating chunk and says the body finished, and it had not.
+
+**A receipt for a stream holds no output.** `stdout` and `stderr` carry a marker,
+`redaction.<stream>.withheld` is `streamed`, and `stream` carries the reason it ended plus byte and
+line counts. The output was
 never collected, so there is nothing to put there: a 40 MB follow would otherwise be a 40 MB file in
 `runs/`.
 
@@ -121,7 +131,7 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 
 ```
 npm install
-npm test          # 1499 tests, engine, CLI and app
+npm test          # 1510 tests, engine, CLI and app
 npm run typecheck
 npm run build     # emits packages/*/dist, which is what ships
 npm run smoke     # starts the BUILT service and checks it serves its own page
@@ -180,7 +190,7 @@ the change that taught you them.
 Write for someone who has to use the thing. Concrete beats comprehensive: a command they can run,
 the actual output, the real file path.
 
-## Six traps that have already cost days here
+## Eight traps that have already cost days here
 
 Each of these produced a confident wrong answer first. They are in this file rather than a document
 of their own because the next person to hit them will be reading this one.
@@ -236,6 +246,12 @@ function does NOT contain something was green on macOS and red on windows-2025, 
 characters where 2,027 were meant. Cut a function with `functionNamed` in `service.test.ts`, which
 counts braces and so cares about neither the line endings nor the indentation. A negative assertion
 over a silently over-wide slice says nothing at all.
+
+**`pipe` does not end the destination when the source dies.** Layer B's `ures.pipe(res)` had been
+right for every short request, and it is still not wrong for those: a response that dies mid-body
+leaves one socket open until the client gives up, and a run has a deadline. Under `logs -f --request-timeout=0` nothing gives up. Whenever you pipe a response
+somewhere, the question to ask is what ends the destination when the source does not reach `end`,
+and `pipe` is not it.
 
 ## Commits
 

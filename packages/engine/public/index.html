@@ -135,6 +135,12 @@
         <select id="targetPick" class="env" title="Target: the cluster a run resolves against"></select>
         <select id="envPick" class="env" title="Environment: where the {{name}} values come from"></select>
         <button id="send" class="send">Send</button>
+        <!--
+          Only while a stream is running. `.danger` rather than a style of its own: stopping a
+          command that is acting on a live workload is the same kind of act as the other red
+          buttons in this window.
+        -->
+        <button id="stopFollow" class="danger" hidden>Stop</button>
       </div>
       <div class="unstored" id="unstored" role="alert" hidden></div>
 

@@ -79,7 +79,14 @@ looked at on the way in. It carries no run output, no receipt and no credential,
 those is ever written into these files, and run history is kept outside the collection directory
 entirely.
 
-The MCP endpoint and the testing surface do not exist yet.
+**`kubectl logs -f` follows.** Output reaches the page a line at a time, redacted on the way
+through, and the Send button reads Follow. A follow stops when you press Stop, when the page goes
+away, when the engine stops, when the command ends by itself, or after an hour, whichever is first.
+Nothing of a stream is stored: its receipt in run history carries the line and byte counts and why
+it ended, and none of the output.
+
+`port-forward`, `exec` and `attach` do not stream. The MCP endpoint and the testing surface do not
+exist yet.
 
 Three things will bite you.
 
@@ -98,7 +105,13 @@ and static tokens need nothing, which covers docker-desktop, kind and minikube.
 **A green CI badge does not mean it runs on your platform.** The Windows leg skips every test that
 spawns a child process, so no kubectl command has ever run there.
 
-**`kubectl exec` does not reach the cluster**, even non-interactively. Use your terminal.
+**`kubectl exec` does not reach the cluster**, even non-interactively, and neither does `attach`.
+Both are refused twice over: an interactive flag is rejected outright, and `kubectl proxy`'s own
+default rejects the `exec` and `attach` subresources besides. Use your terminal.
+
+**`port-forward` is not built.** It classifies as confirm-first and the proxy would carry it, but
+nothing in the app opens a listening socket yet. `kubectl get -w` does not stream either: only
+`logs -f` does.
 
 What has actually been checked by running it:
 
@@ -110,6 +123,7 @@ What has actually been checked by running it:
 | installers | built on all three; macOS installed from the DMG and used | the Windows and Linux installers have never been launched |
 | signing | nothing is signed | notarization, asar integrity and auto-update all need signing |
 | editor | completion, hover, local validation, cluster dry-run, on docker-desktop | any other cluster; never opened on Windows or Linux |
+| following a log | `logs -f` in a browser against docker-desktop: lines arriving, Stop, the tab closed mid-stream, the engine stopped mid-stream, the followed pod deleted, the proxy killed under it | the desktop window, where Electron quitting is what closes the page; a cluster that is slow rather than gone |
 | ingest | a ConfigMap and the coredns Deployment off docker-desktop | a cluster with CRDs, or where RBAC narrows what you may list |
 | collections | written, hand-edited, re-read and re-applied; a hand edit under the window was refused rather than overwritten | one machine's file opened on another; a network share |
 | export, import | bytes matched the file on disk; re-import refused by name, loaded as a copy when asked | any browser but Chromium; the desktop window, where Electron does the download |

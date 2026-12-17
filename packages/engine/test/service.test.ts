@@ -1549,6 +1549,98 @@ describe('the collection rail, against the real page source', () => {
   });
 });
 
+/**
+ * Following a log, against the real page source. The page has no build step, so these read the
+ * bytes the service serves. Each rule here is one that would be expensive to discover later: a page
+ * with its own idea of what streams, a stream that reaches the DOM as markup, a token in a URL, or
+ * a Stop button that leaves history saying the page vanished.
+ */
+describe('following a log, against the real page source', () => {
+  const pageDir = fileURLToPath(new URL('../public/', import.meta.url));
+  const read = (name: string) => fs.readFile(path.join(pageDir, name), 'utf8');
+
+  it('wires the Follow and Stop controls', async () => {
+    const html = await read('index.html');
+    const js = await read('app.js');
+    expect(html).toContain('id="stopFollow"');
+    expect(html).toContain('hidden');
+    expect(js).toContain("$('stopFollow').addEventListener('click'");
+    expect(functionNamed(js, 'setSendMode')).toContain("'Follow' : 'Send'");
+  });
+
+  /**
+   * The transport comes from `POST /v1/command`, and the page keeps no rule of its own. `-f` is a
+   * follow on `logs` and a filename on `get`, so a page deciding for itself would be a second
+   * authority on a question whose answer depends on the verb, and the quiet one would be wrong.
+   */
+  it('asks the engine which transport, rather than looking for a flag itself', async () => {
+    const js = await read('app.js');
+    expect(js).toContain('state.streams = view.streams === true;');
+    // One place decides, and it reads the engine's answer and nothing else.
+    expect(functionNamed(js, 'startFollow')).not.toMatch(/--follow|'-f'|"-f"/);
+    expect(js.match(/state\.streams = /g)).toHaveLength(1);
+  });
+
+  /**
+   * Rule 2 of this file, on a stream: output is untrusted text and reaches the DOM through
+   * `textContent`. Appended rather than assigned, because a stream arrives in pieces.
+   */
+  it('appends streamed output as text, never as markup', async () => {
+    const fn = functionNamed(await read('app.js'), 'readFrames');
+    expect(fn).toContain('$(frame.stream).textContent += frame.text;');
+    expect(fn).not.toContain('innerHTML');
+    expect(fn).not.toContain('insertAdjacentHTML');
+  });
+
+  /**
+   * Rule 1 of this file, on a stream: the token travels in the `Authorization` header. An
+   * `EventSource` cannot set one, which is why this is a `fetch` reading a chunked body -- the
+   * token would otherwise have gone in the query string, where an access log keeps it.
+   */
+  it('carries the bearer in a header and never in the stream URL', async () => {
+    const js = await read('app.js');
+    const fn = functionNamed(js, 'startFollow');
+    expect(fn).toContain("Authorization: 'Bearer ' + token");
+    expect(fn).toContain("fetch('/v1/stream'");
+    // Not `?token=`, not `#token=`, and not an EventSource anywhere in the page.
+    expect(fn).not.toMatch(/token=|token\s*\+\s*'/);
+    // The comment in the page says why it is not one; what must not exist is the thing itself.
+    expect(js).not.toContain('new EventSource');
+    expect(js).not.toContain('new WebSocket');
+  });
+
+  /**
+   * Stopping goes through the engine by id. Aborting the fetch would also end the stream -- the
+   * socket closing is what a closed page looks like -- but it would be recorded as
+   * `disconnected`, and "you stopped it" and "your page went away" are different things to read
+   * in run history a day later.
+   */
+  it('stops through the engine by id rather than by dropping the socket', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("api('POST', '/v1/streams/' + encodeURIComponent(live.id) + '/stop')");
+    // The AbortController exists for the page going away, not for the Stop button.
+    expect(js).not.toMatch(/stopFollow'\)\.addEventListener\('click', [\s\S]{0,400}?control\.abort/);
+  });
+
+  /** There is no verbatim copy of a stream, because none was ever kept. */
+  it('disables the retained/verbatim toggle while a stream is running', async () => {
+    const fn = functionNamed(await read('app.js'), 'startFollow');
+    expect(fn).toContain("for (const o of $('viewToggle').children) o.disabled = true;");
+    expect(functionNamed(await read('app.js'), 'readFrames'))
+      .toContain("for (const o of $('viewToggle').children) o.disabled = false;");
+  });
+
+  /** Every reason the engine can give has words here, so no row ever reads as a code. */
+  it('has plain words for every reason a stream can end with', async () => {
+    const js = await read('app.js');
+    for (const reason of ['completed', 'stopped', 'disconnected', 'service-stopped', 'deadline']) {
+      expect(js).toContain(`${reason.includes('-') ? `'${reason}'` : reason}:`);
+    }
+    // And for the receipt's own withheld reason, which is a fourth one.
+    expect(js).toContain("'streamed':");
+  });
+});
+
 describe('POST /v1/command says which transport a command needs', () => {
   beforeEach(async () => { await serve(); });
 

@@ -89,6 +89,23 @@ beforeEach(async () => {
     }
     if (req.url === '/notfound') { res.statusCode = 404; return void res.end('{"kind":"Status"}'); }
     if (req.url === '/text') return void res.end('plain text ' + PW);
+    if (req.url === '/garbage') {
+      // The socket is taken over and the chunk framing deliberately broken after one good chunk.
+      // A truncation is an `aborted`; a body the HTTP parser cannot read is an `error`, and the two
+      // arrive on different events.
+      const sock = res.socket!;
+      sock.write('HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked\r\n\r\n');
+      sock.write('4\r\none\n\r\n');
+      setTimeout(() => sock.write('NOTAHEXSIZE\r\n'), 20);
+      return;
+    }
+    if (req.url === '/dies') {
+      // A response that starts and then has its socket pulled, which is what layer A dying under a
+      // long-lived response looks like from layer B.
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.write('one\n');
+      return void setTimeout(() => res.socket?.destroy(), 20);
+    }
     if (req.url?.startsWith('/warn')) {
       // Two headers, the first carrying ", " inside its own quoted text -- the exact shape a real
       // PodSecurity admission warning has, and the one `headers.warning` cannot represent.
@@ -494,6 +511,71 @@ describe('readPort listener cleanup', () => {
     expect(counts(c)).toEqual([0, 0, 0, 1]); // the ending's own listener, while it waits
     await new Promise((r) => setTimeout(r, 1200));
     expect(c.signals).toEqual(['SIGTERM', 'SIGKILL']);
+  }, 10_000);
+});
+
+/**
+ * A long-lived response is the case layer B had never had: `logs -f` holds one open for as long as
+ * the user watches it. Measured against the real chain before this existed: SIGKILL layer A under a
+ * follow and `kubectl logs -f --request-timeout=0` sat there with its stdin, stdout and the pod all
+ * fine, waiting on a response that no longer had anything behind it, until the stream's one-hour
+ * ceiling. `ures.pipe(res)` does not end `res` when the source dies, and `ures` had no `error`
+ * listener at all, so an ECONNRESET there would have been an unhandled event on the server.
+ *
+ * Destroyed rather than ended: ending writes the terminating chunk, which tells the client the body
+ * finished, and it did not. kubectl reads the truncated connection as `unexpected EOF` and exits 1,
+ * which is the truth and what the stream then reports.
+ */
+describe.skipIf(!posixOnly)('an upstream that dies mid-response', () => {
+  /** Resolves with how the client's response ended, or 'hung' if it did not end at all. */
+  const howItEnds = (s: ProxySession, p: string) =>
+    new Promise<string>((resolve) => {
+      const timer = setTimeout(() => resolve('hung'), 2000);
+      const settle = (how: string) => { clearTimeout(timer); resolve(how); };
+      const req = http.request({ host: '127.0.0.1', port: s.capturePort, path: `/${s.sessionSecret}${p}`,
+        headers: { host: `127.0.0.1:${s.capturePort}` } }, (res) => {
+        res.on('data', () => {});
+        res.on('end', () => settle('ended'));
+        res.on('aborted', () => settle('aborted'));
+        res.on('error', (e: NodeJS.ErrnoException) => settle('error:' + String(e.code)));
+      });
+      req.on('error', (e: NodeJS.ErrnoException) => settle('request-error:' + String(e.code)));
+      req.end();
+    });
+
+  it('does not leave the client waiting on a response with nothing behind it', async () => {
+    const s = await start();
+    expect(await howItEnds(s, '/dies')).not.toBe('hung');
+  }, 10_000);
+
+  /** The other event: a body the HTTP parser cannot read, rather than one that stops arriving. */
+  it('does not leave the client waiting on a body that cannot be parsed either', async () => {
+    const s = await start();
+    expect(await howItEnds(s, '/garbage')).not.toBe('hung');
+  }, 10_000);
+
+  it('records the call it had already started', async () => {
+    const s = await start();
+    await howItEnds(s, '/dies');
+    expect(s.calls().map((c) => c.path)).toEqual(['/dies']);
+  }, 10_000);
+
+  it('does not append its own bytes to a response the cluster had already begun', async () => {
+    const s = await start();
+    const seenBytes: string[] = [];
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 2000);
+      const req = http.request({ host: '127.0.0.1', port: s.capturePort, path: `/${s.sessionSecret}/dies`,
+        headers: { host: `127.0.0.1:${s.capturePort}` } }, (res) => {
+        res.on('data', (c: Buffer) => seenBytes.push(c.toString()));
+        for (const ev of ['end', 'aborted', 'error']) res.on(ev, () => { clearTimeout(timer); resolve(); });
+      });
+      req.on('error', () => { clearTimeout(timer); resolve(); });
+      req.end();
+    });
+    // Whatever the client got, it is the cluster's own bytes. `upstream unavailable` is a body for
+    // a request that never started, not a sentence to splice into a log the user is reading.
+    expect(seenBytes.join('')).toBe('one\n');
   }, 10_000);
 });
 
