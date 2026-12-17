@@ -47,6 +47,20 @@ export type BinaryChoice =
   | { kind: 'version'; version: string }
   | { kind: 'path'; path: string };
 
+/** The bounds a stored divider position is held to. The page clamps too, for live feedback
+    while dragging; this is the side that decides what gets written. */
+export const PANEL_BOUNDS = {
+  rail: { min: 180, max: 560, default: 264 },
+  cluster: { min: 12, max: 88, default: 55 },
+} as const;
+
+export type Panels = {
+  /** Rail width in CSS pixels. */
+  rail: number;
+  /** The cluster panel's share of the rail's height, as a percentage. */
+  cluster: number;
+};
+
 export type Prefs = {
   /** Bumped if the shape changes; an unknown schema reads as "no preferences yet". */
   schema: 1;
@@ -55,6 +69,20 @@ export type Prefs = {
   keep: number;
   /** Per-target choice, keyed by `Target.id`. A target with no entry is on `latest`. */
   kubectl: Record<string, BinaryChoice>;
+  /**
+   * Where the two draggable dividers sit: the rail's width in CSS pixels, and the cluster panel's
+   * share of the rail's height as a percentage.
+   *
+   * Here rather than in the browser's localStorage because the page is forbidden from touching web
+   * storage at all -- `service.test.ts` asserts the served JS contains no `localStorage.`,
+   * `sessionStorage.`, `document.cookie` or `indexedDB`, so that the launch token cannot be
+   * persisted by anyone editing that file later. A sidebar width is not worth a hole in that, and
+   * this file is already per-machine, which is the only property the sizes needed.
+   *
+   * A percentage for the height on purpose: stored in pixels it would keep its absolute size as
+   * the window got shorter, until it pushed the collections tree off the bottom.
+   */
+  panels: Panels;
   /**
    * Which environment a request fills its `{{variables}}` from, or `null` for none.
    *
@@ -72,7 +100,10 @@ export const PREFS_FILE = 'prefs.json';
 
 /** What a fresh install behaves as, and what an unreadable file falls back to. */
 export function defaultPrefs(): Prefs {
-  return { schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null };
+  return {
+    schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null,
+    panels: { rail: PANEL_BOUNDS.rail.default, cluster: PANEL_BOUNDS.cluster.default },
+  };
 }
 
 const APPEARANCES: ReadonlySet<string> = new Set<Appearance>(['light', 'dark', 'system']);
@@ -137,6 +168,18 @@ export function parsePrefs(
   // merely to being a string. Anything else reads as "no environment", which is the default.
   if (typeof raw.environment === 'string' && isWorkspaceId(raw.environment)) {
     out.environment = raw.environment;
+  }
+  // Clamped rather than refused, the way `keep` is: a width outside the bounds is a stale or
+  // hand-edited file, and the nearest usable size is a better answer than discarding the rest of
+  // the preferences. A non-finite value (NaN, Infinity) falls through to the default.
+  if (isRecord(raw.panels)) {
+    for (const k of ['rail', 'cluster'] as const) {
+      const v = (raw.panels as Record<string, unknown>)[k];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        const b = PANEL_BOUNDS[k];
+        out.panels[k] = Math.min(Math.max(Math.round(v * 10) / 10, b.min), b.max);
+      }
+    }
   }
   if (isRecord(raw.kubectl)) {
     for (const [id, value] of Object.entries(raw.kubectl)) {

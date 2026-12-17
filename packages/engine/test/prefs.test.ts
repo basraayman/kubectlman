@@ -16,7 +16,10 @@ const write = (text: string) => fs.writeFile(file(), text);
 
 describe('defaultPrefs', () => {
   it('follows the system theme and keeps the store default', () => {
-    expect(defaultPrefs()).toEqual({ schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null });
+    expect(defaultPrefs()).toEqual({
+      schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null,
+      panels: { rail: 264, cluster: 55 },
+    });
   });
 });
 
@@ -88,10 +91,10 @@ describe('parsePrefs', () => {
   it('reads a whole document', () => {
     expect(parsePrefs({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c',
+      environment: 'prod-1a2b3c', panels: { rail: 412, cluster: 33.5 },
     })).toEqual({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c',
+      environment: 'prod-1a2b3c', panels: { rail: 412, cluster: 33.5 },
     });
   });
 
@@ -127,7 +130,29 @@ describe('parsePrefs', () => {
 
   it('copies no unknown top-level field', () => {
     const p = parsePrefs({ schema: 1, appearance: 'dark', telemetry: true, token: 'secret' }) as Record<string, unknown>;
-    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'keep', 'kubectl', 'schema']);
+    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'keep', 'kubectl', 'panels', 'schema']);
+  });
+
+  it('clamps a divider position into its bounds rather than discarding the file', () => {
+    const wide = parsePrefs({ schema: 1, appearance: 'dark', panels: { rail: 9000, cluster: 300 } });
+    expect(wide.panels).toEqual({ rail: 560, cluster: 88 });
+    // Still read the rest of the document: a bad width is not a reason to lose the theme.
+    expect(wide.appearance).toBe('dark');
+    const narrow = parsePrefs({ schema: 1, panels: { rail: -40, cluster: 0 } });
+    expect(narrow.panels).toEqual({ rail: 180, cluster: 12 });
+  });
+
+  it('falls back to the default for a divider position that is not a finite number', () => {
+    for (const bad of [NaN, Infinity, -Infinity, '264', null, undefined, {}]) {
+      const p = parsePrefs({ schema: 1, panels: { rail: bad, cluster: bad } });
+      expect(p.panels).toEqual({ rail: 264, cluster: 55 });
+    }
+    // A panels block that is not an object at all is ignored whole.
+    expect(parsePrefs({ schema: 1, panels: 'wide' }).panels).toEqual({ rail: 264, cluster: 55 });
+  });
+
+  it('keeps one divider when only the other is given', () => {
+    expect(parsePrefs({ schema: 1, panels: { rail: 400 } }).panels).toEqual({ rail: 400, cluster: 55 });
   });
 
   it('refuses a target key that is empty, a prototype name, or carries a NUL', () => {

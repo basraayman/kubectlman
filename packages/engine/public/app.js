@@ -1282,6 +1282,15 @@
       if (saved.status === 201) {
         state.expanded.add(saved.body.id);
         await loadCollections();
+        /*
+          Read the file too. `state.expanded` only says the row is open; the items come from
+          `state.open`, which `openCollectionFile` fills and which only `toggleCollection` used to
+          populate. Marking it expanded without reading it left the new collection showing
+          "Reading…" for as long as the page stayed up -- the one collection whose contents the
+          user had just watched arrive.
+        */
+        await openCollectionFile(saved.body.id);
+        renderCollections();
         showRail('collections');
       } else {
         // Said out loud, because the editor is about to open the manifest either way and a
@@ -2209,21 +2218,10 @@
     rail. A width is what the pointer gives you directly; a height stored in pixels would keep its
     absolute size when the window got shorter, until it pushed the collections tree off the bottom.
   */
-  const SPLITS = { rail: 'kubectlman.railWidth', cluster: 'kubectlman.clusterHeight' };
   const RAIL_MIN = 180, RAIL_MAX = 560, RAIL_DEFAULT = 264;
   const CLUSTER_MIN = 12, CLUSTER_MAX = 88, CLUSTER_DEFAULT = 55;
 
   const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
-
-  /** Read one stored size, ignoring anything that is not a number in range. */
-  function storedSize(key, lo, hi, fallback) {
-    try {
-      const n = Number(localStorage.getItem(key));
-      return Number.isFinite(n) && n >= lo && n <= hi ? n : fallback;
-    } catch {
-      return fallback; // Private mode, or storage disabled. A default is a fine answer.
-    }
-  }
 
   function setRailWidth(px) {
     const v = clamp(Math.round(px), RAIL_MIN, RAIL_MAX);
@@ -2241,9 +2239,29 @@
     return v;
   }
 
-  function save(key, value) {
-    try { localStorage.setItem(key, String(value)); } catch { /* not worth telling anyone about */ }
+  /**
+    Write the sizes back, at most once every 400 ms. A pointermove fires per frame, so saving on
+    each one would be ~60 PUTs a second for one drag. The trailing call is the one that counts:
+    whatever the last frame set is what lands.
+  */
+  let saveTimer = null;
+  function savePanels() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      saveTimer = null;
+      if (!pstate.prefs) return; // Preferences have not arrived; there is nothing to merge into.
+      const panels = { rail: currentRail(), cluster: currentCluster() };
+      await savePrefs({ ...pstate.prefs, panels });
+    }, 400);
   }
+
+  /** What the page is showing right now, read back from the custom properties. */
+  const readVar = (name, fallback) => {
+    const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const currentRail = () => readVar('--rail-w', RAIL_DEFAULT);
+  const currentCluster = () => readVar('--cluster-h', CLUSTER_DEFAULT);
 
   /**
     One divider. `setPointerCapture` is what makes a drag survive leaving the 7px handle: without
@@ -2295,11 +2313,20 @@
     });
   }
 
-  /** Put both dividers where they were left, and make them draggable. */
+  /**
+    Apply the stored sizes. Called when the preferences arrive rather than at boot, because the
+    page may not read web storage at all (see the note on `panels` in prefs.ts) and the engine is
+    the only thing that remembers. The dividers are draggable before this lands.
+  */
+  function applyPanels(prefs) {
+    if (!prefs || !prefs.panels) return;
+    setRailWidth(prefs.panels.rail);
+    setClusterHeight(prefs.panels.cluster);
+  }
+
+  /** Make both dividers draggable. The sizes themselves arrive with the preferences. */
   function restoreSplits() {
     const rail = $('splitShell'), railSec = document.querySelector('.rail');
-    setRailWidth(storedSize(SPLITS.rail, RAIL_MIN, RAIL_MAX, RAIL_DEFAULT));
-    setClusterHeight(storedSize(SPLITS.cluster, CLUSTER_MIN, CLUSTER_MAX, CLUSTER_DEFAULT));
 
     wireSplit('splitShell', (e, step) => {
       // A drag reads the pointer's absolute x, so the edge lands under the pointer and does not
@@ -2307,8 +2334,8 @@
       const next = e
         ? e.clientX - (rail ? rail.getBoundingClientRect().width / 2 : 0)
         : (railSec ? railSec.getBoundingClientRect().width : RAIL_DEFAULT) + step * 16;
-      save(SPLITS.rail, setRailWidth(next));
-    }, () => save(SPLITS.rail, setRailWidth(RAIL_DEFAULT)), 'col-resize');
+      setRailWidth(next); savePanels();
+    }, () => { setRailWidth(RAIL_DEFAULT); savePanels(); }, 'col-resize');
 
     wireSplit('splitRail', (e, step) => {
       if (!railSec) return;
@@ -2318,8 +2345,8 @@
       const next = e
         ? ((e.clientY - box.top) / box.height) * 100
         : ((cur + step * 24) / box.height) * 100;
-      save(SPLITS.cluster, setClusterHeight(next));
-    }, () => save(SPLITS.cluster, setClusterHeight(CLUSTER_DEFAULT)), 'row-resize');
+      setClusterHeight(next); savePanels();
+    }, () => { setClusterHeight(CLUSTER_DEFAULT); savePanels(); }, 'row-resize');
   }
 
   /**
@@ -2364,6 +2391,7 @@
     if (r.status === 200) {
       pstate.prefs = r.body;
       applyTheme(r.body.appearance);
+      applyPanels(r.body);
     } else {
       // No preferences on this service: the page still works, on the dark default.
       applyTheme('dark');
@@ -2620,8 +2648,8 @@
 
   /* ------------------------------------------------------------------ boot */
 
-  // First, and synchronously: this sets --rail-w and --cluster-h from localStorage. Anything
-  // that fetches before it runs would paint the rail at its default width and then jump.
+  // Makes the dividers draggable. The sizes themselves come from the preferences, which
+  // `loadPrefs` applies when they arrive: the page is not allowed to read web storage.
   restoreSplits();
 
   renderCollections();
