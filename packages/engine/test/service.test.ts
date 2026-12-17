@@ -23,6 +23,26 @@ import {
 const fixture = (name: string) =>
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
 
+/*
+ * One function out of the page source, by its signature.
+ *
+ * The page has no build step, so its behaviour is asserted by reading the bytes this service
+ * serves. Two things here are load-bearing. CRLF: a Windows checkout has it, which is why the
+ * source is normalised to LF before anything looks for `\n  }\n`. And the END is REQUIRED,
+ * rather than `slice(0, indexOf(...))` taking `-1` and quietly returning the whole rest of the
+ * file. That combination is how this helper came to exist: a test asserting a function does NOT
+ * contain a character class was handed every function below it as well, and so passed on macOS
+ * and failed on windows-2025. A negative assertion over a silently over-wide slice says nothing.
+ */
+const functionNamed = (src: string, signature: string) => {
+  const body = src.replace(/\r\n/g, '\n');
+  const from = body.indexOf(signature);
+  expect([signature, from]).not.toEqual([signature, -1]);
+  const end = body.indexOf('\n  }\n', from);
+  expect([signature, end]).not.toEqual([signature, -1]);
+  return body.slice(from, end);
+};
+
 const binaries: BinariesReport = {
   binaries: [
     { path: '/usr/local/bin/kubectl', version: 'v1.36.1', managed: false },
@@ -1154,8 +1174,7 @@ describe('the preferences window, against the real page source', () => {
    */
   it('caches a capability answer but never a capability failure', async () => {
     const js = await read('app.js');
-    const fn = js.slice(js.indexOf('async function askCapabilities'));
-    const body = fn.slice(0, fn.indexOf('\n  }\n'));
+    const body = functionNamed(js, 'async function askCapabilities');
     expect(body).toContain('state.caps[key] = r.body;');
     expect(body.match(/state\.caps\[key\] =/g)).toHaveLength(1);
   });
@@ -1473,8 +1492,7 @@ describe('the collection rail, against the real page source', () => {
   it('lets the engine judge an imported filename rather than testing it in the page', async () => {
     const js = await read('app.js');
     expect(js).toContain("r.body.error === 'bad-id'");
-    const body = js.slice(js.indexOf('async function importCollectionFile(file)'));
-    const fn = body.slice(0, body.indexOf('\n  }\n'));
+    const fn = functionNamed(js, 'async function importCollectionFile(file)');
     // The one pattern the import path may hold is the one that takes the extension off the
     // filename. A character class or a `.test(` in here would be this page deciding what an id
     // may be, which is the engine's answer and must stay the only one.
@@ -1501,8 +1519,7 @@ describe('the collection rail, against the real page source', () => {
    */
   it('re-reads the file after a move, not just the listing, on both paths out', async () => {
     const js = await read('app.js');
-    const body = js.slice(js.indexOf('async function moveItem(id, move)'));
-    const fn = body.slice(0, body.indexOf('\n  }\n'));
+    const fn = functionNamed(js, 'async function moveItem(id, move)');
     // BOTH paths: the one that moved the item and the one that failed. Asserting the string is
     // merely present passed when the success path was changed to a cached read, because the
     // failure path above it still carried the forced one. Counted, and the cached spelling

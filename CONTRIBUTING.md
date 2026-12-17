@@ -149,7 +149,7 @@ the change that taught you them.
 Write for someone who has to use the thing. Concrete beats comprehensive: a command they can run,
 the actual output, the real file path.
 
-## Four traps that have already cost days here
+## Five traps that have already cost days here
 
 Each of these produced a confident wrong answer first. They are in this file rather than a document
 of their own because the next person to hit them will be reading this one.
@@ -178,6 +178,16 @@ reading discovery out of it works on the machine it was written on and returns n
 **Node joins duplicate `Warning` headers with `", "`,** and a real PodSecurity message contains
 `", "` inside its own quoted text, so a parser reading `headers.warning` sees three warnings where
 the server sent two, two of them cut mid-sentence. Read `rawHeaders`.
+
+**A Windows checkout has CRLF, and `slice(0, indexOf(...))` takes `-1` without complaining.** The
+page has no build step, so its behaviour is asserted by reading the bytes the service serves and
+cutting one function out of them. Looking for `\n  }\n` in a CRLF file finds nothing, `indexOf`
+answers `-1`, and the slice hands back the whole rest of the file instead of the function. A
+`toContain` assertion still passes, which is why the idiom survived; the first assertion that a
+function does NOT contain something was green on macOS and red on windows-2025, with 82,608
+characters where 2,027 were meant. Use `functionNamed` in `service.test.ts`, which normalises the
+line endings and requires the closing brace. A negative assertion over a silently over-wide slice
+says nothing at all.
 
 ## Commits
 
