@@ -185,9 +185,9 @@ cutting one function out of them. Looking for `\n  }\n` in a CRLF file finds not
 answers `-1`, and the slice hands back the whole rest of the file instead of the function. A
 `toContain` assertion still passes, which is why the idiom survived; the first assertion that a
 function does NOT contain something was green on macOS and red on windows-2025, with 82,608
-characters where 2,027 were meant. Use `functionNamed` in `service.test.ts`, which normalises the
-line endings and requires the closing brace. A negative assertion over a silently over-wide slice
-says nothing at all.
+characters where 2,027 were meant. Cut a function with `functionNamed` in `service.test.ts`, which
+counts braces and so cares about neither the line endings nor the indentation. A negative assertion
+over a silently over-wide slice says nothing at all.
 
 ## Commits
 

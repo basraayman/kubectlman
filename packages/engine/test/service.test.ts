@@ -24,24 +24,29 @@ const fixture = (name: string) =>
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
 
 /*
- * One function out of the page source, by its signature.
+ * One function out of the page source, by name, counted to its matching brace.
  *
  * The page has no build step, so its behaviour is asserted by reading the bytes this service
- * serves. Two things here are load-bearing. CRLF: a Windows checkout has it, which is why the
- * source is normalised to LF before anything looks for `\n  }\n`. And the END is REQUIRED,
- * rather than `slice(0, indexOf(...))` taking `-1` and quietly returning the whole rest of the
- * file. That combination is how this helper came to exist: a test asserting a function does NOT
- * contain a character class was handed every function below it as well, and so passed on macOS
- * and failed on windows-2025. A negative assertion over a silently over-wide slice says nothing.
+ * serves and cutting one function out of them. It is counted rather than cut at the next
+ * `\n  }\n`, because a Windows checkout has CRLF: that string is not in such a file at all,
+ * `indexOf` answers -1, and `slice(0, -1)` hands back the whole rest of the file rather than
+ * nothing. Measured on a converted copy, 82,608 characters where 2,027 were meant.
+ *
+ * Every assertion over those slices was `toContain`, which passes whether the slice is the
+ * function or the file, so the idiom survived. The first NEGATIVE assertion over one is what
+ * found it, green on macOS and red on windows-2025. Counting braces cares about neither the line
+ * endings nor the indentation, and an unbalanced function raises rather than growing.
  */
-const functionNamed = (src: string, signature: string) => {
-  const body = src.replace(/\r\n/g, '\n');
-  const from = body.indexOf(signature);
-  expect([signature, from]).not.toEqual([signature, -1]);
-  const end = body.indexOf('\n  }\n', from);
-  expect([signature, end]).not.toEqual([signature, -1]);
-  return body.slice(from, end);
-};
+function functionNamed(source: string, name: string): string {
+  const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
+  expect([name, start]).not.toEqual([name, -1]);
+  let depth = 0;
+  for (let i = source.indexOf('{', start); i < source.length; i++) {
+    if (source[i] === '{') depth++;
+    else if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
+  }
+  throw new Error(`${name} is not brace-balanced`);
+}
 
 const binaries: BinariesReport = {
   binaries: [
@@ -979,21 +984,9 @@ describe('the preferences window, against the real page source', () => {
   const pageDir = fileURLToPath(new URL('../public/', import.meta.url));
   const read = (name: string) => fs.readFile(path.join(pageDir, name), 'utf8');
 
-  /** Pull a plain (non-async) function out of the IIFE by source text. */
-  function extractPlain(source: string, name: string): string {
-    const start = source.indexOf(`function ${name}(`);
-    expect([name, start]).not.toEqual([name, -1]);
-    let depth = 0;
-    for (let i = source.indexOf('{', start); i < source.length; i++) {
-      if (source[i] === '{') depth++;
-      else if (source[i] === '}' && --depth === 0) return source.slice(start, i + 1);
-    }
-    throw new Error(`${name} is not brace-balanced`);
-  }
-
   /** `applyTheme` with a stub document and matchMedia, so the resolution rule can be asserted. */
   const themeApplier = async (systemIsLight: boolean) => {
-    const src = extractPlain(await read('app.js'), 'applyTheme');
+    const src = functionNamed(await read('app.js'), 'applyTheme');
     const set: string[] = [];
     const doc = { documentElement: { setAttribute: (_k: string, v: string) => { set.push(v); } } };
     // `ed` is the editor module's state. The rule under test is the light/dark resolution, so
@@ -1174,7 +1167,7 @@ describe('the preferences window, against the real page source', () => {
    */
   it('caches a capability answer but never a capability failure', async () => {
     const js = await read('app.js');
-    const body = functionNamed(js, 'async function askCapabilities');
+    const body = functionNamed(js, 'askCapabilities');
     expect(body).toContain('state.caps[key] = r.body;');
     expect(body.match(/state\.caps\[key\] =/g)).toHaveLength(1);
   });
@@ -1492,7 +1485,7 @@ describe('the collection rail, against the real page source', () => {
   it('lets the engine judge an imported filename rather than testing it in the page', async () => {
     const js = await read('app.js');
     expect(js).toContain("r.body.error === 'bad-id'");
-    const fn = functionNamed(js, 'async function importCollectionFile(file)');
+    const fn = functionNamed(js, 'importCollectionFile');
     // The one pattern the import path may hold is the one that takes the extension off the
     // filename. A character class or a `.test(` in here would be this page deciding what an id
     // may be, which is the engine's answer and must stay the only one.
@@ -1519,7 +1512,7 @@ describe('the collection rail, against the real page source', () => {
    */
   it('re-reads the file after a move, not just the listing, on both paths out', async () => {
     const js = await read('app.js');
-    const fn = functionNamed(js, 'async function moveItem(id, move)');
+    const fn = functionNamed(js, 'moveItem');
     // BOTH paths: the one that moved the item and the one that failed. Asserting the string is
     // merely present passed when the success path was changed to a cached read, because the
     // failure path above it still carried the forced one. Counted, and the cached spelling
