@@ -243,11 +243,12 @@ keeps running while nothing can reach it. A relative value is refused rather tha
 Secret output withheld. It is still your cluster's data. It carries its own `.gitignore` so it
 cannot be committed by accident.
 
-`collections/` holds one YAML file per collection, and it is the one directory here meant to be
-committed. It carries no `.gitignore`, because a receipt holds cluster output and a collection is
+`collections/` holds one YAML file per collection, up to a megabyte and 500 items each, and it is
+the one directory here meant to be committed. It carries no `.gitignore`, because a receipt holds cluster output and a collection is
 something you send to someone. `git init` in `collections/` picks up collections and no receipt.
 Hand-editing a file is fine. Saving from the window rewrites it, so a comment you added by hand
-does not survive that.
+does not survive that. The sidebar reads 200 collections and says how many more are on disk, since
+drawing the list means parsing every file in it.
 
 `environments/` holds the variable values a request fills `{{name}}` from, one file per
 environment, at mode `0600`, and not in `collections/`: sharing a collection should not carry your

@@ -695,8 +695,15 @@
       banner($('collectionNote'), 'err', 'the collections could not be read', whyFailed(r));
       return;
     }
-    $('collectionNote').hidden = true;
     state.collections = r.body.collections || [];
+    // The engine reads a bounded number of files; whatever it left out is said, because a
+    // collection missing from this rail reads exactly like one that was deleted.
+    if (r.body.omitted > 0) {
+      banner($('collectionNote'), '', r.body.omitted + ' more collection file(s) are on disk',
+        'this list reads ' + state.collections.length + ' of them');
+    } else {
+      $('collectionNote').hidden = true;
+    }
     renderCollections();
   }
 
@@ -915,8 +922,13 @@
       banner($('environmentNote'), 'err', 'the environments could not be read', whyFailed(r));
       return;
     }
-    $('environmentNote').hidden = true;
     state.environments = r.body.environments || [];
+    if (r.body.omitted > 0) {
+      banner($('environmentNote'), '', r.body.omitted + ' more environment file(s) are on disk',
+        'this list reads ' + state.environments.length + ' of them');
+    } else {
+      $('environmentNote').hidden = true;
+    }
     // An environment deleted under the page must not stay selected: the run would 404.
     if (state.environmentId !== null && !state.environments.some((e) => e.id === state.environmentId)) {
       state.environmentId = null;

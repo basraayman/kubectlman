@@ -148,6 +148,16 @@ export const COLLECTION_FILE_SUFFIX = '.yaml';
 export const MAX_COLLECTION_BYTES = 1024 * 1024;
 export const MAX_ENVIRONMENT_BYTES = 64 * 1024;
 export const MAX_ITEMS = 500;
+/**
+ * How many collections one listing reads.
+ *
+ * A listing has to PARSE each file to say its name and what is in it, so it costs the whole
+ * directory in bytes, and the rail asks for one after every save. Two hundred at a megabyte each is
+ * the ceiling on that, and it is said out loud rather than being a silent truncation: past it the
+ * route reports how many were left out, because a collection that vanished from a sidebar is
+ * indistinguishable from one that was deleted.
+ */
+export const MAX_COLLECTIONS = 200;
 export const MAX_VARIABLES = 200;
 /** One variable value. Long enough for a selector or an image reference, short of a document. */
 export const MAX_VALUE_LENGTH = 4096;
@@ -615,11 +625,15 @@ async function idsIn(dir: string, suffix: string): Promise<string[]> {
     .sort();
 }
 
+/** A listing and how many files it did not read. See `MAX_COLLECTIONS`. */
+export type Listing<T> = { entries: T[]; omitted: number };
+
 /* ------------------------------------------------------------------ collections */
 
-export async function listCollections(dir: string): Promise<CollectionSummary[]> {
+export async function listCollections(dir: string): Promise<Listing<CollectionSummary>> {
   const out: CollectionSummary[] = [];
-  for (const id of await idsIn(dir, COLLECTION.suffix)) {
+  const ids = await idsIn(dir, COLLECTION.suffix);
+  for (const id of ids.slice(0, MAX_COLLECTIONS)) {
     try {
       const { rev, value } = await readDoc(dir, id, COLLECTION);
       const folders: string[] = [];
@@ -640,7 +654,8 @@ export async function listCollections(dir: string): Promise<CollectionSummary[]>
       // `GET /v1/collections/:id` on that id still answers with the reason.
     }
   }
-  return out.sort((a, b) => (a.name === b.name ? (a.id < b.id ? -1 : 1) : a.name < b.name ? -1 : 1));
+  out.sort((a, b) => (a.name === b.name ? (a.id < b.id ? -1 : 1) : a.name < b.name ? -1 : 1));
+  return { entries: out, omitted: Math.max(0, ids.length - MAX_COLLECTIONS) };
 }
 
 export async function readCollection(dir: string, id: string): Promise<StoredCollection> {
@@ -658,9 +673,10 @@ export const deleteCollection = (dir: string, id: string): Promise<boolean> => d
 
 /* ------------------------------------------------------------------ environments */
 
-export async function listEnvironments(dir: string): Promise<EnvironmentSummary[]> {
+export async function listEnvironments(dir: string): Promise<Listing<EnvironmentSummary>> {
   const out: EnvironmentSummary[] = [];
-  for (const id of await idsIn(dir, ENVIRONMENT.suffix)) {
+  const ids = await idsIn(dir, ENVIRONMENT.suffix);
+  for (const id of ids.slice(0, MAX_COLLECTIONS)) {
     try {
       const { rev, value } = await readDoc(dir, id, ENVIRONMENT);
       // Names, not values: a listing is drawn in a sidebar, and a value is where somebody pastes
@@ -670,7 +686,8 @@ export async function listEnvironments(dir: string): Promise<EnvironmentSummary[
       // As above: skipped here, explained by a read of that one id.
     }
   }
-  return out.sort((a, b) => (a.name === b.name ? (a.id < b.id ? -1 : 1) : a.name < b.name ? -1 : 1));
+  out.sort((a, b) => (a.name === b.name ? (a.id < b.id ? -1 : 1) : a.name < b.name ? -1 : 1));
+  return { entries: out, omitted: Math.max(0, ids.length - MAX_COLLECTIONS) };
 }
 
 export async function readEnvironment(dir: string, id: string): Promise<StoredEnvironment> {

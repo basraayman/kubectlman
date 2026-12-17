@@ -2533,7 +2533,12 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
   /** What is saved, with a count per kind. Not the items: a collection can be a megabyte. */
   app.get('/v1/collections', async (_req, reply) =>
-    workspaceReply(reply, async (where) => ({ collections: await listCollections(where.collectionsDir) })));
+    workspaceReply(reply, async (where) => {
+      const { entries, omitted } = await listCollections(where.collectionsDir);
+      // `omitted` is not padding: a collection missing from a sidebar reads as one that was
+      // deleted, so the number of files this listing did not read travels with the listing.
+      return { collections: entries, omitted };
+    }));
 
   /**
    * Create one. Either `{ name }` for an empty collection, or `{ collection }` for a whole one —
@@ -2581,7 +2586,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
   /** The environments, by name and variable NAMES. Never the values: see `listEnvironments`. */
   app.get('/v1/environments', async (_req, reply) =>
-    workspaceReply(reply, async (where) => ({ environments: await listEnvironments(where.environmentsDir) })));
+    workspaceReply(reply, async (where) => {
+      const { entries, omitted } = await listEnvironments(where.environmentsDir);
+      return { environments: entries, omitted };
+    }));
 
   app.post('/v1/environments', async (req, reply) => {
     const raw: unknown = req.body;

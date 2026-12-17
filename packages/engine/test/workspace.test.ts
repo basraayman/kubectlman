@@ -13,7 +13,8 @@ import { appendRun, listRuns } from '../src/store.js';
 import {
   COLLECTION_FILE_SUFFIX, createCollection, createEnvironment, deleteCollection, deleteEnvironment,
   isWorkspaceId, listCollections, listEnvironments, MAX_COLLECTION_BYTES, newItemId,
-  parseCollection, parseEnvironment, readCollection, readEnvironment, renderCollection,
+  MAX_COLLECTIONS, parseCollection, parseEnvironment, readCollection, readEnvironment,
+  renderCollection,
   slugFor, WorkspaceError, writeCollection, writeEnvironment, type Collection,
 } from '../src/workspace.js';
 
@@ -314,7 +315,7 @@ describe('writing a collection', () => {
     await expect(createCollection(dir(), collection({ name: 'Incident runbook' }), same))
       .rejects.toMatchObject({ kind: 'conflict' });
     expect((await readCollection(dir(), first.id)).rev).toBe(first.rev);
-    expect(await listCollections(dir())).toHaveLength(1);
+    expect((await listCollections(dir())).entries).toHaveLength(1);
   });
 
   it('picks another name when the first one is taken', async () => {
@@ -328,13 +329,13 @@ describe('writing a collection', () => {
     const first = await createCollection(dir(), collection());
     const second = await createCollection(dir(), collection());
     expect(second.id).not.toBe(first.id);
-    expect((await listCollections(dir())).length).toBe(2);
+    expect((await listCollections(dir())).entries).toHaveLength(2);
     expect((await readCollection(dir(), first.id)).collection.name).toBe('Incident runbook');
   });
 
   it('lists what is on disk with a count per kind, without reading every manifest into the answer', async () => {
     await createCollection(dir(), collection({ items: [collection().items[0]!, manifestItem] }));
-    const [only] = await listCollections(dir());
+    const [only] = (await listCollections(dir())).entries;
     expect(only).toMatchObject({ name: 'Incident runbook', requests: 1, manifests: 1, folders: ['Pulled'] });
     expect(JSON.stringify(only)).not.toContain('kind: ConfigMap');
   });
@@ -342,15 +343,32 @@ describe('writing a collection', () => {
   it('skips a file it cannot read instead of blanking the whole list', async () => {
     await createCollection(dir(), collection());
     await fs.writeFile(path.join(dir(), 'broken' + COLLECTION_FILE_SUFFIX), '{[not yaml');
-    const list = await listCollections(dir());
+    const list = (await listCollections(dir())).entries;
     expect(list.map((c) => c.name)).toEqual(['Incident runbook']);
+  });
+
+  /**
+   * The cap, reached on purpose. A listing parses every file it reads, so the number it will read
+   * is bounded; what must not happen is a file vanishing from the answer without a word about it.
+   */
+  it('says how many files a listing did not read, rather than hiding them', async () => {
+    await fs.mkdir(dir(), { recursive: true });
+    for (let i = 0; i < MAX_COLLECTIONS + 3; i++) {
+      await fs.writeFile(
+        path.join(dir(), `c${String(i).padStart(4, '0')}${COLLECTION_FILE_SUFFIX}`),
+        renderCollection(collection({ name: `Collection ${String(i)}` })),
+      );
+    }
+    const listed = await listCollections(dir());
+    expect(listed.entries).toHaveLength(MAX_COLLECTIONS);
+    expect(listed.omitted).toBe(3);
   });
 
   it('deletes one named file and nothing else', async () => {
     const { id } = await createCollection(dir(), collection());
     await createCollection(dir(), collection({ name: 'Other' }));
     expect(await deleteCollection(dir(), id)).toBe(true);
-    expect((await listCollections(dir())).map((c) => c.name)).toEqual(['Other']);
+    expect((await listCollections(dir())).entries.map((c) => c.name)).toEqual(['Other']);
     expect(await deleteCollection(dir(), id)).toBe(false);
   });
 
@@ -369,7 +387,7 @@ describe('environments', () => {
     expect((await readEnvironment(envDir(), id)).environment).toEqual({
       schema: 1, name: 'prod', values: { ns: 'kube-system' },
     });
-    expect((await listEnvironments(envDir()))[0]).toMatchObject({ name: 'prod', variables: ['ns'] });
+    expect((await listEnvironments(envDir())).entries[0]).toMatchObject({ name: 'prod', variables: ['ns'] });
   });
 
   it('lists the variable names but not the values, because a value is what a person pastes a token into', async () => {
@@ -400,7 +418,7 @@ describe('environments', () => {
   it('deletes one', async () => {
     const { id } = await createEnvironment(envDir(), { schema: 1, name: 'prod', values: {} });
     expect(await deleteEnvironment(envDir(), id)).toBe(true);
-    expect(await listEnvironments(envDir())).toEqual([]);
+    expect((await listEnvironments(envDir())).entries).toEqual([]);
   });
 
   it('is a WorkspaceError with a kind, so a route maps it to a status without reading its message', async () => {
