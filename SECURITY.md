@@ -58,12 +58,18 @@ In scope:
 Already known and documented, so not worth a report:
 
 - Layer A of the capture proxy has no authentication of its own. It listens on loopback for the
-  lifetime of one run and forwards to a `kubectl proxy` that does hold the session secret.
+  lifetime of one run and never holds the session secret: layer B, the capture listener, requires
+  it, and the secret is never forwarded to layer A.
 - Anyone who can read the `0600` token file can compute a valid approval.
 - Sigstore verification of downloaded kubectl binaries is unavailable upstream; installs are
   checksum-verified only, against a checksum served from the same origin as the binary.
-- `kubectl exec` and `attach` do not reach the cluster at all: the capture proxy refuses those
-  subresources.
+- `kubectl exec` reaches the cluster only as a gated one-shot: the gate confirms it, and an
+  interactive `-i`/`-t` form is refused. `kubectl attach` still does not reach the cluster:
+  `kubectl proxy`'s default reject list refuses that subresource before the apiserver sees it.
+- `kubectl port-forward` runs as a stream, and its listening socket is kubectl's own, bound to
+  loopback only: the gate refuses `--address` in any spelling before the confirm. The forward ends
+  with the stream: Stop, a closed page, a stopped engine, the command ending by itself, or the
+  one-hour ceiling, whichever is first.
 - Environment files hold variable values as plain text at mode `0600`. There is no secret store
   here and no encryption at rest: a token pasted into a variable is a token on your disk. The
   files are kept out of the collection directory so that sharing a collection does not carry them.

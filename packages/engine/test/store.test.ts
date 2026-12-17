@@ -139,6 +139,35 @@ describe('run history store', () => {
     expect(list.map((r) => r.command)).toEqual(['kubectl get c', 'kubectl get b', 'kubectl get a']);
   });
 
+  /**
+   * The stream block is all or nothing, `forwards` included: a hand-edited sidecar whose forwards
+   * is not an array of port records fails the whole block, the run is still listed from its run
+   * file, and the malformed value never reaches a listing.
+   */
+  it('keeps a hand-edited forwards list out of the listing', async () => {
+    const dir = path.join(tmp, 'runs');
+    const id = await appendRun(dir, receipt({
+      stream: { reason: 'stopped', stdoutBytes: 7, stderrBytes: 0, lines: 2, forwards: [{ local: 8080, remote: '53' }] },
+    }), new Date(1_700_000_000_001));
+    // A well-formed forwards reaches the listing through the sidecar.
+    expect((await listRuns(dir, 10))[0]!.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
+    const sidecar = path.join(dir, `${id}.summary`);
+    const edit = async (forwards: unknown): Promise<void> => {
+      const s = JSON.parse(await fs.readFile(sidecar, 'utf8')) as { stream: { forwards: unknown } };
+      s.stream.forwards = forwards;
+      await fs.writeFile(sidecar, JSON.stringify(s));
+    };
+    // Hand-edited: not an array at all.
+    await edit('not an array');
+    let list = await listRuns(dir, 10);
+    expect(list.map((r) => r.command)).toEqual(['kubectl get pods']);
+    expect(list[0]!.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
+    // Hand-edited: an array whose entry is not a port record.
+    await edit([{ local: 'nope', remote: '53' }]);
+    list = await listRuns(dir, 10);
+    expect(list[0]!.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
+  });
+
   it('removes the temp file of a failed write and sweeps stale ones, sidecars go with their run', async () => {
     const dir = path.join(tmp, 'runs');
     await appendRun(dir, receipt(), new Date(1_700_000_000_000));

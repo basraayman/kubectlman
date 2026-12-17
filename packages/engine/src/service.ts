@@ -2624,8 +2624,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       return reply.code(400).send({
         error: 'not-a-stream',
         reason: 'this command finishes, so it runs at POST /v1/run, which bounds it with a deadline.'
-          + ' Only a command whose output arrives over time (today: kubectl logs with --follow)'
-          + ' runs here.',
+          + ' Only commands whose output arrives over time run here -- today: kubectl logs --follow'
+          + ' and kubectl port-forward.',
       });
     }
 

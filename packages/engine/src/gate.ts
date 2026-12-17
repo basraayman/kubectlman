@@ -674,16 +674,35 @@ function verboseStderr(argv: readonly string[], verb?: string): boolean {
 }
 
 /**
+ * The first long flag named `name`, in any spelling, or undefined. The scan `attachFlag` and
+ * `addressFlag` share, kept in one place so the two cannot drift apart, for the same reason
+ * `interactiveRefusal` is kept in one. Stops at `--`, after which the words are not kubectl
+ * flags.
+ */
+function longFlagPresent(argv: readonly string[], name: string): string | undefined {
+  for (const word of argv) {
+    if (word === '--') return undefined;
+    if (isFlag(word) && word.startsWith('--') && longFlagName(word) === name) return name;
+  }
+  return undefined;
+}
+
+/**
  * `--attach` in any spelling, which only `run` defines. Presence decides, as with `terminalFlag`
  * and for the same reason: telling Go's `--attach=0`/`f`/`FALSE` from an enabled one is more
  * machinery than the case is worth. Stops at `--`, after which the words are the container's.
  */
 function attachFlag(argv: readonly string[], verb?: string): string | undefined {
-  for (const word of argv) {
-    if (word === '--') return undefined;
-    if (isFlag(word) && word.startsWith('--') && longFlagName(word) === '--attach') return '--attach';
-  }
-  return undefined;
+  return longFlagPresent(argv, '--attach');
+}
+
+/**
+ * `--address` in any spelling, which only `port-forward` defines. The same scan as `attachFlag`,
+ * for the same reasons: presence decides, and the scan stops at `--`, after which the words are
+ * not kubectl flags.
+ */
+function addressFlag(argv: readonly string[]): string | undefined {
+  return longFlagPresent(argv, '--address');
 }
 
 /**
@@ -836,6 +855,12 @@ function classifyVerb(
   if (SESSION_VERBS.has(verb)) {
     const tty = terminalFlag(argv, verb);
     if (tty !== undefined) return interactiveRefusal(tty);
+    // The listening socket is this app's to place, and it places it on loopback. `--address`
+    // would move it onto an interface the machine also serves the network from, which is not a
+    // forward a local workbench starts: refused, not confirmed.
+    if (verb === 'port-forward' && addressFlag(argv) !== undefined) {
+      return reject('port-forward is loopback-only; --address would bind it somewhere other than this machine');
+    }
     return confirm(`kubectl ${verb} acts directly on a live workload`);
   }
 

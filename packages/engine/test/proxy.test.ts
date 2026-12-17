@@ -321,13 +321,26 @@ describe.skipIf(!posixOnly)('startProxySession', () => {
     });
   });
 
-  it('narrows layer A past kubectl proxy’s defaults instead of switching its filter off', async () => {
+  it('passes no --reject-paths on an ordinary run, so kubectl’s default list stands', async () => {
     await start();
     const argv = await proxyArgv();
-    // `--reject-paths=` (empty) turned OFF kubectl's own exec/attach filter. It must not come back
-    // without the authentication above; an empty value is the one spelling that disables it.
+    // No `--reject-paths` at all: kubectl's own default list — which refuses the pod `exec` and
+    // `attach` subresources — applies untouched. `--reject-paths=` (empty) is the one spelling
+    // that switches the filter off; nothing here does that.
     expect(argv.filter((a) => a.startsWith('--reject-paths'))).toEqual([]);
     // And the accepted host set is narrowed to the single address layer B forwards with.
+    expect(argv).toContain('--accept-hosts=^127\\.0\\.0\\.1$');
+  });
+
+  it('re-opens exec for an exec-classified run, narrowed to attach-only', async () => {
+    session = await startProxySession(
+      target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }, kubercPath(),
+      { execSubresource: true },
+    );
+    const argv = await proxyArgv();
+    // Exactly the attach-only list — kubectl's own unescaped-dot spelling — and nothing else
+    // starting with `--reject-paths`. attach stays refused; the list is narrowed, never blanked.
+    expect(argv.filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/attach']);
     expect(argv).toContain('--accept-hosts=^127\\.0\\.0\\.1$');
   });
 

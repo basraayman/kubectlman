@@ -937,13 +937,24 @@ describe('streamsOutput', () => {
   });
 
   /*
+   * A port-forward is the stream itself: the verb IS the long-lived shape, so no flag asks for
+   * it. This is the verb-driven shape; `logs --follow` is the flag-driven one.
+   */
+  it('is a port-forward, whose verb is the stream', () => {
+    // The frozen form, as every caller passes it: `freeze` strips the `kubectl` word.
+    expect(streamsOutput(['port-forward', 'pod/x', '8080:80'])).toBe(true);
+    expect(streams('kubectl port-forward pod/web-1 8080:80')).toBe(true);
+  });
+
+  /*
    * A watch is not this. `get -w` streams too, and routing it here would be a second answer to
    * "what is a stream" built on a different flag; it is listed in the README as not built.
+   * `exec` and `attach` are session verbs the transport does not carry: they need a terminal
+   * the gate refuses.
    */
-  it('is not a watch, and not a session verb this milestone does not stream', () => {
+  it('is not a watch, and not exec or attach', () => {
     expect(streams('kubectl get pods -w')).toBe(false);
     expect(streams('kubectl get pods --watch')).toBe(false);
-    expect(streams('kubectl port-forward web-1 8080:80')).toBe(false);
     expect(streams('kubectl exec web-1 -- ls')).toBe(false);
     expect(streams('kubectl attach web-1')).toBe(false);
   });

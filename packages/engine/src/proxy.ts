@@ -330,24 +330,32 @@ export async function helperLiterals(env: NodeJS.ProcessEnv): Promise<string[]> 
  *   needs the managed policy, and an optional parameter let a call site run it with none and
  *   fall back to discovering the user's own `~/.kube/kuberc`. It travels in argv because KUBERC
  *   in the environment and `--kuberc` are mutually exclusive (see childenv.ts).
+ * @param opts.execSubresource true for the run the gate classified as `exec`: kubectl proxy's
+ *   default reject list is re-opened, narrowed to `attach` only. Omitted or false: no
+ *   `--reject-paths` argument at all, and kubectl's default list applies.
  */
 export async function startProxySession(
   target: Target,
   binary: Binary,
   env: NodeJS.ProcessEnv,
   kubercPath: string,
+  opts?: { execSubresource?: boolean },
 ): Promise<ProxySession> {
   const literals = await helperLiterals(env);
   const sessionSecret = crypto.randomBytes(SESSION_SECRET_BYTES).toString('hex');
   /**
    * Layer A, narrowed as far as it can be narrowed.
    *
-   * `--reject-paths=` (empty) used to be here, to relax kubectl proxy's own default reject list
-   * (which blocks the pod `exec` and `attach` subresources) ahead of milestone 4's streaming
-   * verbs. It is gone. Milestone 1 has no streaming verb — every interactive form is refused —
-   * so it bought nothing, while switching off the one path filter kubectl ships with. Whoever
-   * needs streaming later must re-open it deliberately, WITH the capture listener's
-   * authentication in place, and not by blanking the list.
+   * kubectl proxy ships a default reject list that refuses the pod `exec` and `attach`
+   * subresources. For the one run the gate classified as `exec`, that list is re-opened
+   * deliberately and narrowed to refuse only `attach` — the value below is kubectl's own
+   * unescaped-dot spelling — so `exec` becomes reachable and `attach` stays refused. Every
+   * other run passes no `--reject-paths` at all and kubectl's default applies, untouched.
+   *
+   * This is the re-open the list's removal once called for, done the way that ruling demanded:
+   * on purpose, only for an exec-classified run, narrowed rather than blanked
+   * (`--reject-paths=` empty is the one spelling that switches the filter off, and nothing here
+   * does that), and behind the capture listener's authentication, which is in place.
    *
    * `--accept-hosts` is narrowed from kubectl's default (`localhost`, `127.0.0.1`, `[::1]`) to the
    * single literal address layer B forwards with. Measured against v1.36.1: the pattern is matched
@@ -375,6 +383,8 @@ export async function startProxySession(
   const args = [
     'proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0',
     '--accept-hosts=^127\\.0\\.0\\.1$',
+    // The one re-open, narrowed: attach-only. See the comment above for why it is never blanked.
+    ...(opts?.execSubresource === true ? ['--reject-paths=^/api/.*/pods/.*/attach'] : []),
     ...kubercArgs(kubercPath),
   ];
   const child = spawn(binary.path, args, {

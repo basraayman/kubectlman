@@ -149,13 +149,24 @@ async function prune(dir: string, keep: number = MAX_KEEP): Promise<void> {
   }
 }
 
-/** A stream record out of a file: the four fields or nothing. Hand-edited files reach this. */
+/**
+ * A stream record out of a file: the four fields, an optional list of forwarded ports, or
+ * nothing. Hand-edited files reach this. The list is all or nothing like the rest: absent is
+ * valid (a stream that never printed a Forwarding line), present must be an array of
+ * `{ local: number, remote: string }`, and anything else fails the whole block.
+ */
 const isStream = (v: unknown): v is StreamRecord | undefined => {
   if (v === undefined) return true;
   const s = v as Record<string, unknown> | null;
-  return typeof s === 'object' && s !== null && !Array.isArray(s)
+  if (!(typeof s === 'object' && s !== null && !Array.isArray(s)
     && typeof s.reason === 'string' && typeof s.stdoutBytes === 'number'
-    && typeof s.stderrBytes === 'number' && typeof s.lines === 'number';
+    && typeof s.stderrBytes === 'number' && typeof s.lines === 'number')) return false;
+  if (s.forwards === undefined) return true;
+  return Array.isArray(s.forwards) && s.forwards.every((f) => {
+    const e = f as Record<string, unknown> | null;
+    return typeof e === 'object' && e !== null && !Array.isArray(e)
+      && typeof e.local === 'number' && typeof e.remote === 'string';
+  });
 };
 
 /** An origin out of a file: three optional strings, or nothing. Hand-edited files reach this. */

@@ -474,6 +474,32 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(upstreamSeen).toEqual(['/api/v1/namespaces/default/pods', '/version']);
   });
 
+  /**
+   * The argv layer A was started with. The stand-in's `proxy` branch does not log to the argv
+   * log — that log carries the command child only — so the proxy invocation is read from the
+   * spawn the harness recorded, the same place the stop() test below reads it from.
+   */
+  const proxySpawnArgs = (): string[] => {
+    const proxy = spawnCalls.find((c) => (c.args as string[])[0] === 'proxy');
+    expect(proxy).toBeDefined();
+    return proxy!.args as string[];
+  };
+
+  it('opens layer A with the exec subresource re-opened for an exec-classified run', async () => {
+    // exec is a confirm verb, so the run carries an approval, as every confirm-classified run
+    // here does. The stand-in prints the plan's output whatever the argv, so the command's own
+    // result is not what is checked: the flags the proxy child was started with are.
+    const argv = ['exec', 'pod', '--', 'echo', 'hi'];
+    await run({ stdout: 'hi\n' }, { argv, approval: approvalToken(argv, SECRET) });
+    expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths')))
+      .toEqual(['--reject-paths=^/api/.*/pods/.*/attach']);
+  });
+
+  it('leaves layer A on kubectl’s default reject list for every other run', async () => {
+    await run({}); // the harness's default argv is `get pods`, an ordinary read
+    expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual([]);
+  });
+
   it('says when it stopped a child that outgrew the output buffer, and does not call that a timeout', async () => {
     const r = await run({ fillBytes: 9 * 1024 * 1024 });
     expect(r.truncated).toBe(true);

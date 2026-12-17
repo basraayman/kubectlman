@@ -92,8 +92,8 @@ away, when the engine stops, when the command ends by itself, or after an hour, 
 Nothing of a stream is stored: its receipt in run history carries the line and byte counts and why
 it ended, and none of the output.
 
-`port-forward`, `exec` and `attach` do not stream. The MCP endpoint and the testing surface do not
-exist yet.
+`exec` runs as a bounded one-shot, not a stream. `port-forward` runs as a stream, described below.
+`attach` does not run, and the MCP endpoint and the testing surface do not exist yet.
 
 Three things will bite you.
 
@@ -112,14 +112,18 @@ and static tokens need nothing, which covers docker-desktop, kind and minikube.
 **A green CI badge does not mean it runs on your platform.** The Windows leg skips every test that
 spawns a child process, so no kubectl command has ever run there.
 
-**`kubectl exec` does not reach the cluster**, even non-interactively, and neither does `attach`.
-Both are refused twice over: an interactive flag is rejected outright, and `kubectl proxy`'s own
-default reject list answers both subresources with 403 before the apiserver sees them, measured on
-v1.36.1. Use your terminal.
+**`kubectl exec` reaches the cluster as a one-shot you confirm.** The gate asks first, and the
+frozen words you approved are the words that run. An interactive `-i`/`-t` form is still refused
+outright, and `attach` still does not reach the cluster: the proxy's reject list is narrowed to
+`attach` alone for an exec run and left at kubectl's default otherwise, so attach is answered with
+403 before the apiserver sees it, measured on v1.36.1. Use your terminal for an interactive
+session.
 
-**`port-forward` is not built.** It classifies as confirm-first and the proxy would carry it, but
-nothing in the app opens a listening socket yet. `kubectl get -w` does not stream either: only
-`logs -f` does.
+**`port-forward` runs as a stream.** The socket is kubectl's own, bound to loopback only
+(`--address` is refused before the confirm), and it lives and dies with the child: Stop, a closed
+page, a stopped engine, the command ending by itself, or the hour ceiling, whichever is first.
+The history row and the Receipt tab show the port kubectl printed, and claim none it did not.
+`kubectl get -w` still does not stream: `logs -f` and `port-forward` do.
 
 What has actually been checked by running it:
 
@@ -133,6 +137,8 @@ What has actually been checked by running it:
 | editor | completion, hover, local validation, cluster dry-run, on docker-desktop | any other cluster; never opened on Windows or Linux |
 | save, apply | saving an edit back to a collection file, on docker-desktop; apply asks first with the right warning and the right words | the apply itself: nothing has been written to a cluster from this button |
 | following a log | `logs -f` in a browser against docker-desktop: lines arriving, Stop, the tab closed mid-stream, the engine stopped mid-stream, the followed pod deleted, the proxy killed under it | the desktop window, where Electron quitting is what closes the page; a cluster that is slow rather than gone |
+| exec | a one-shot on docker-desktop, kubectl v1.36.1, through the CLI and the browser: gated and confirmed, output `hi`, exit 0, the upgrade recorded as 101 | the Windows leg, which skips child-process tests; any remote cluster; `kubectl cp`, still unreachable |
+| port-forward | a stream on docker-desktop, kubectl v1.36.1, in a browser: the Forward button, the confirm, curl 200 through 127.0.0.1:18080, a loopback-only bind, Stop, the port kubectl printed recorded in the receipt, shown in the ending line on either channel, and shown in the Receipt tab and the history row on Verbatim, the live line on Verbatim and the secret-context marker on the default Redacted channel; tab closed and engine SIGTERMed mid-forward, zero kubectl and zero layer A left in both | Windows; any remote cluster; a forward over an hour |
 | ingest | a ConfigMap and the coredns Deployment off docker-desktop | a cluster with CRDs, or where RBAC narrows what you may list |
 | collections | written, hand-edited, re-read and re-applied; a hand edit under the window was refused rather than overwritten | one machine's file opened on another; a network share |
 | export, import | bytes matched the file on disk; re-import refused by name, loaded as a copy when asked | any browser but Chromium; the desktop window, where Electron does the download |

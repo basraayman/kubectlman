@@ -46,7 +46,7 @@ import { execFile, type ChildProcess, type ExecFileOptionsWithStringEncoding } f
 import path from 'node:path';
 import type { Binary, ResolvedPath } from './binaries.js';
 import { childEnv, kubercArgs } from './childenv.js';
-import { freeze, insertFlags, quoteCommand } from './command.js';
+import { freeze, insertFlags, locateCommandName, quoteCommand } from './command.js';
 import { assertStillVerified } from './download.js';
 import {
   checkApproval, classify, documentationOutput, type Classification, type Grants,
@@ -538,8 +538,15 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[]):
   // the parent gave an empty list, and every exact-string removal of a helper path, an account
   // id or a static token/password silently did nothing.
   const helpers = await helperLiterals(proxyEnv);
+  // The word cobra dispatches on is the verb, and it is `locateCommandName` that finds it, not
+  // `locateVerb`: a flag before the verb moves the dispatched word (see command.ts). When that
+  // word is `exec`, layer A's reject list is re-opened narrowed to attach-only so the exec
+  // subresource is reachable; every other verb leaves kubectl's default list in place.
+  const at = locateCommandName(argv);
+  const execRun = at.kind === 'name' && argv[at.index] === 'exec';
   const ownSession = req.session === undefined;
-  const session = req.session ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath));
+  const session = req.session
+    ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath, { execSubresource: execRun }));
   try {
     return {
       decision,
