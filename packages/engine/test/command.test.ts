@@ -15,6 +15,7 @@ import {
   locateVerb,
   shortFlagTakesValue,
   shorthandLetters,
+  streamsOutput,
   InterpolationError,
   parseCommand,
   ParseError,
@@ -892,5 +893,72 @@ describe('local paths that no file flag names', () => {
     expect(values(['apply', '-Rfx.yaml'])).toEqual(['x.yaml']);
     expect(values(['-f', 'a.yaml', 'apply', '-f', 'b.yaml'])).toEqual(['a.yaml', 'b.yaml']);
     expect(values(['logs', '-f', 'web-1'])).toEqual([]);
+  });
+});
+
+/*
+ * Which argvs take the streaming transport. This picks a TRANSPORT and decides nothing about
+ * permission: every one of these is classified by the gate exactly as it would be without it, and
+ * the tests that say so are in gate.test.ts and service.test.ts.
+ */
+describe('streamsOutput', () => {
+  const streams = (text: string) => streamsOutput(freeze(text));
+
+  it('is a logs with a follow, in every spelling of the flag', () => {
+    expect(streams('kubectl logs -f web-1')).toBe(true);
+    expect(streams('kubectl logs --follow web-1')).toBe(true);
+    expect(streams('kubectl logs --follow=true web-1')).toBe(true);
+    // Clustered: `-f` is --follow and `-p` is --previous, both booleans on logs.
+    expect(streams('kubectl logs -fp web-1')).toBe(true);
+  });
+
+  it('is not a logs without one', () => {
+    expect(streams('kubectl logs web-1')).toBe(false);
+    expect(streams('kubectl logs --tail=20 web-1')).toBe(false);
+  });
+
+  /*
+   * `-f` is a filename on `get` and a boolean on `logs`, which is the same verb-aware read every
+   * other scan in this project needs. A transport chosen by looking for `-f` anywhere would send
+   * `get -f pod.yaml` down a path with no deadline on it.
+   */
+  it('reads -f with the dispatched command\'s own arity, not as a bare letter', () => {
+    expect(streams('kubectl get -f /tmp/pod.yaml')).toBe(false);
+    expect(streams('kubectl apply -f /tmp/pod.yaml')).toBe(false);
+  });
+
+  it('takes the word cobra dispatches on, so a flag before the verb does not hide it', () => {
+    expect(streams('kubectl -f web-1 logs')).toBe(true);
+  });
+
+  it('stops at `--`, after which the words belong to another program', () => {
+    expect(streams('kubectl exec web-1 -- tail -f /var/log/app')).toBe(false);
+    expect(streams('kubectl logs web-1 -- -f')).toBe(false);
+  });
+
+  /*
+   * A watch is not this. `get -w` streams too, and routing it here would be a second answer to
+   * "what is a stream" built on a different flag; it is listed in the README as not built.
+   */
+  it('is not a watch, and not a session verb this milestone does not stream', () => {
+    expect(streams('kubectl get pods -w')).toBe(false);
+    expect(streams('kubectl get pods --watch')).toBe(false);
+    expect(streams('kubectl port-forward web-1 8080:80')).toBe(false);
+    expect(streams('kubectl exec web-1 -- ls')).toBe(false);
+    expect(streams('kubectl attach web-1')).toBe(false);
+  });
+
+  /*
+   * Presence decides, as it does for the gate's own `--tty` read and for the same reason: telling
+   * Go's `--follow=0`/`f`/`FALSE` from an enabled one is more machinery than the case is worth.
+   * The cost is one odd spelling taking a transport that ends the moment kubectl exits.
+   */
+  it('reads a disabled follow as a follow, because presence is what it asks', () => {
+    expect(streams('kubectl logs --follow=false web-1')).toBe(true);
+  });
+
+  it('answers false for an argv with no command name at all', () => {
+    expect(streamsOutput([])).toBe(false);
+    expect(streamsOutput(['--follow'])).toBe(false);
   });
 });

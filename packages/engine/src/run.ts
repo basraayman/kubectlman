@@ -54,6 +54,7 @@ import {
 import type { Target } from './kubeconfig.js';
 import { helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
 import type { BinarySelection } from './skew.js';
+import type { StreamRecord } from './stream.js';
 import { redactArgv, redactText, type WithheldReason } from './trace.js';
 
 /** What a stream lost on its way into the receipt, and why nothing of it was kept. */
@@ -154,6 +155,12 @@ export type Receipt = {
   /** NOT for storage: see `Display`. */
   display: Display;
   calls: WireCall[];
+  /**
+   * Present only for a run whose output arrived over time: why it ended and how much came through.
+   * The output itself is NOT here and was never collected -- `stdout`/`stderr` carry a marker and
+   * `redaction.<stream>.withheld` is `streamed`. See `stream.ts`.
+   */
+  stream?: StreamRecord;
 };
 
 /**
@@ -193,6 +200,9 @@ export function storable(r: Receipt): Omit<Receipt, 'display'> {
     stderr: r.stderr,
     redaction: r.redaction,
     calls: r.calls,
+    // Why a long-lived run ended, and how much of it there was. No output, because there is none:
+    // what this replaces is the field a 40 MB follow would otherwise have filled.
+    ...(r.stream !== undefined && { stream: r.stream }),
   };
 }
 
@@ -281,6 +291,22 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 function requestTimeoutArg(timeoutMs: number): string {
   return `--request-timeout=${Math.max(1, Math.round(timeoutMs / 1000))}s`;
 }
+
+/**
+ * The one case where "no timeout" is the right answer: a command whose output arrives over time.
+ *
+ * Measured against kubectl v1.36.1 and a docker-desktop cluster: `logs -f --request-timeout=4s`
+ * follows for four seconds and then stops with `net/http: request canceled (Client.Timeout or
+ * context cancellation while reading body)` — the flag bounds the whole streamed response, not
+ * the time to first byte. So the derivation above, applied to a follow, would end every stream at
+ * the run deadline with an error that reads like a cluster fault.
+ *
+ * What bounds a stream instead is this process: the socket closing, an explicit stop, the service
+ * shutting down, or the ceiling in `stream.ts` — each of which ends in SIGTERM and then SIGKILL.
+ * A caller cannot reach this flag: the gate rejects `--request-timeout` for everybody, and this is
+ * spliced in after classification exactly as the bounded form is.
+ */
+export const NO_REQUEST_TIMEOUT = '--request-timeout=0';
 
 /**
  * Whether the approval presented authorises this exact argv. An absent, empty or malformed
@@ -455,11 +481,36 @@ export async function openSession(req: SessionRequest): Promise<ProxySession> {
 }
 
 /**
- * Run a classified command and return its receipt. Throws `RefusedError` instead of running when
- * the gate rejects the argv, when a command needing confirmation has no valid approval, or when
- * the binary no longer matches the digest recorded when it was installed.
+ * Everything that must happen before a child is spawned, with the argv it may be spawned with.
+ *
+ * Factored out so that a SECOND transport cannot be a second way to reach kubectl. `runCommand`
+ * and `startStream` both call this and neither owns a copy of the order, which is the property
+ * worth having: interpolate and freeze upstream, then classify, approve, re-verify the binary,
+ * open the proxy session, and only then splice the app's own flags into the words the gate read.
+ * A streaming route that re-implemented the prefix would be a route where one of those steps could
+ * go missing without anything failing.
  */
-export async function runCommand(req: RunRequest): Promise<Receipt> {
+export type Prepared = {
+  decision: Classification;
+  /** EXACTLY what is to be executed. Nothing re-resolves it after this point. */
+  executed: string[];
+  env: NodeJS.ProcessEnv;
+  session: ProxySession;
+  /** True when this call started the session, so the caller must stop it. */
+  ownSession: boolean;
+  /** Exact strings to remove from the child's own output: the helper paths and this session's. */
+  literals: string[];
+  /** Whether this argv's stdout is API schema documentation, asked of the gate and not of the bytes. */
+  documentation: boolean;
+};
+
+/**
+ * @param appFlags the flags this app adds AFTER classification, because the gate rejects both of
+ *   them for every caller and would refuse its own. The deadline flag differs between a bounded
+ *   run and a stream (see `NO_REQUEST_TIMEOUT`), which is the only thing the two transports do
+ *   differently before the spawn.
+ */
+export async function prepareExec(req: RunRequest, appFlags: readonly string[]): Promise<Prepared> {
   const argv = [...req.argv];
   const grants = req.grants ?? { plugins: [] };
   const decision: Classification = classify(argv, grants);
@@ -489,16 +540,49 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
   const helpers = await helperLiterals(proxyEnv);
   const ownSession = req.session === undefined;
   const session = req.session ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath));
-  // The capture listener's own secret goes in too. kubectl prints the URL it could not reach —
-  // `Get "http://127.0.0.1:1234/<secret>/api?timeout=5s": dial tcp ...` — and that stderr is
-  // stored. The secret dies with the session, so this is tidiness rather than a leak, but a
-  // stored trace should not carry a secret just because it expired a second later.
-  const literals = [...helpers, session.sessionSecret];
+  try {
+    return {
+      decision,
+      // Before the first `--`, or kubectl never sees them: see insertFlags.
+      executed: insertFlags(argv, appFlags),
+      env: childEnv(req.resolved, req.kubercPath, session.kubeconfigPath, parentEnv),
+      session,
+      ownSession,
+      // The capture listener's own secret goes in too. kubectl prints the URL it could not reach —
+      // `Get "http://127.0.0.1:1234/<secret>/api?timeout=5s": dial tcp ...` — and that stderr is
+      // stored. The secret dies with the session, so this is tidiness rather than a leak, but a
+      // stored trace should not carry a secret just because it expired a second later.
+      literals: [...helpers, session.sessionSecret],
+      // Stated from the argv, never recognised from the bytes: `kubectl explain` prints the schema
+      // of a resource type, so its output is documentation and is not reduced as a document.
+      //
+      // Asked of the gate rather than answered here. This read the VERB and nothing else, which
+      // made the one path that returns input rather than a marker rest on kubectl refusing
+      // `explain --raw` — see `documentationOutput`, which checks the flags against the generated
+      // table. The `allow` guard stays as well: a confirmed explain has something in it the gate
+      // wanted a human to look at, which is not a stream to pass through unreduced.
+      documentation: decision.decision === 'allow' && documentationOutput(argv),
+    };
+  } catch (e) {
+    // Nothing above throws today, and a session left running until the service exits is exactly
+    // the failure this guard costs nothing to prevent.
+    if (ownSession) await session.stop();
+    throw e;
+  }
+}
+
+/**
+ * Run a classified command and return its receipt. Throws `RefusedError` instead of running when
+ * the gate rejects the argv, when a command needing confirmation has no valid approval, or when
+ * the binary no longer matches the digest recorded when it was installed.
+ */
+export async function runCommand(req: RunRequest): Promise<Receipt> {
+  const argv = [...req.argv];
+  const {
+    decision, executed, env, session, ownSession, literals, documentation,
+  } = await prepareExec(req, [requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)]);
 
   try {
-    // Before the first `--`, or kubectl never sees them: see insertFlags.
-    const executed = insertFlags(argv, [requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)]);
-    const env = childEnv(req.resolved, req.kubercPath, session.kubeconfigPath, parentEnv);
     const started = performance.now();
     const child = await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS, req.stdin);
     const durationMs = Math.round(performance.now() - started);
@@ -507,15 +591,6 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       throw new Error(`could not run ${req.binary.path} (${child.startFailure})`);
     }
 
-    // Stated from the argv, never recognised from the bytes: `kubectl explain` prints the schema
-    // of a resource type, so its output is documentation and is not reduced as a document.
-    //
-    // Asked of the gate rather than answered here. This read the VERB and nothing else, which
-    // made the one path that returns input rather than a marker rest on kubectl refusing
-    // `explain --raw` — see `documentationOutput`, which checks the flags against the generated
-    // table. The `allow` guard stays as well: a confirmed explain has something in it the gate
-    // wanted a human to look at, which is not a stream to pass through unreduced.
-    const documentation = decision.decision === 'allow' && documentationOutput(argv);
     const out = redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation });
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
 

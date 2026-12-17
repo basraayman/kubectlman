@@ -26,9 +26,40 @@ most of why it is a separate package.
 Built so far: running a gated command and recording it truthfully, the cluster panel,
 credential-plugin grants, per-target kubectl selection, capability discovery, the manifest editor
 (schema-backed completion, hover and validation, a server dry run, ingest from the cluster, and
-enhance), and the workspace: collections and environments as files, with run history linked to a
-saved request by id. Not built: streaming and interactive, assertions, the MCP endpoint,
-extensions.
+enhance), the workspace (collections and environments as files, with run history linked to a saved
+request by id), and following a log. Not built: `port-forward`, `exec` and `attach`, assertions,
+the MCP endpoint, extensions.
+
+## Two transports, one path to kubectl
+
+`POST /v1/run` is execFile-and-wait. `POST /v1/stream` is the same command with its output pumped
+out as it arrives, for the one shape whose output does not all exist at once (`logs --follow`).
+
+They share two functions. Two copies would be two orderings to keep in step, and a step that went
+missing from one of them would fail nowhere.
+
+- **`resolveRun` in `service.ts`** does what both routes do before they diverge: validate the body,
+  merge the named environment under the request's own variables, interpolate, freeze, make relative
+  paths absolute, resolve the target and the kubectl. `interpolate` runs before `freeze` because
+  that is what stops a `{{variable}}` becoming a verb.
+- **`prepareExec` in `run.ts`** does the rest: classify, approve, re-verify the binary, open the
+  proxy session, and splice the app's own flags into the words the gate read. A `RefusedError` out
+  of the streaming route means exactly what it means out of `runCommand`, because it comes from the
+  same call.
+
+The one difference is the deadline flag. `--request-timeout` bounds the whole streamed response,
+not the time to first byte: measured on v1.36.1 against docker-desktop, `logs -f
+--request-timeout=4s` follows for four seconds and then stops with `net/http: request canceled`.
+So a stream gets `--request-timeout=0` and is bounded by this process instead, five ways, each with
+its own reason on the receipt: the child exiting, an explicit stop, the response socket closing, the
+service shutting down, and an hour-long ceiling. `POST /v1/stream` refuses anything `streamsOutput`
+does not recognise, because `--request-timeout=0` on a `get pods` would be a kubectl with nothing
+bounding it.
+
+**A receipt for a stream holds no output.** `stdout` and `stderr` carry a marker, `redaction.<stream>.withheld`
+is `streamed`, and `stream` carries the reason it ended plus byte and line counts. The output was
+never collected, so there is nothing to put there: a 40 MB follow would otherwise be a 40 MB file in
+`runs/`.
 
 The workspace lives in `workspace.ts` and the two directories are `collectionsDir()` and
 `environmentsDir()` in `paths.ts`. Which environment is selected is a durable per-user choice, so
@@ -90,7 +121,7 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 
 ```
 npm install
-npm test          # 1450 tests, engine, CLI and app
+npm test          # 1499 tests, engine, CLI and app
 npm run typecheck
 npm run build     # emits packages/*/dist, which is what ships
 npm run smoke     # starts the BUILT service and checks it serves its own page
@@ -149,7 +180,7 @@ the change that taught you them.
 Write for someone who has to use the thing. Concrete beats comprehensive: a command they can run,
 the actual output, the real file path.
 
-## Five traps that have already cost days here
+## Six traps that have already cost days here
 
 Each of these produced a confident wrong answer first. They are in this file rather than a document
 of their own because the next person to hit them will be reading this one.
@@ -178,6 +209,23 @@ reading discovery out of it works on the machine it was written on and returns n
 **Node joins duplicate `Warning` headers with `", "`,** and a real PodSecurity message contains
 `", "` inside its own quoted text, so a parser reading `headers.warning` sees three warnings where
 the server sent two, two of them cut mid-sentence. Read `rawHeaders`.
+
+**Redacting a stream per read redacts nothing.** A read boundary falls wherever the kernel put it,
+and half a token matches nothing, so `redactText` applied per chunk reports that scanning happened
+and does not scan. `createStreamRedactor` scans complete LINES and holds the rest. That is still not
+enough on its own: a PEM body line can be uppercase and digits only, `isOpaque` requires all three
+character classes so that ordinary words survive, and a key whose `-----BEGIN` was in one read and
+whose `-----END` is in another has no read holding both. So the redactor carries one bit of state
+across reads, which is whether it is inside a key. Reverting that bit leaves two tests red; reverting
+the line framing leaves five.
+
+**`fastify.close()` does not close this service by default.** Measured on fastify 5.12.9: one
+request the client abandoned in flight and `close()` never returns. An ordinary slow route is
+enough, with no streaming anywhere, and a browser reload abandons whatever the page had in flight.
+`main.ts` turns SIGTERM into `close()` and Electron's `before-quit` SIGTERMs the engine, so closing
+the window could leave the engine running and holding cluster access. `forceCloseConnections: true`
+is in `createService` for that reason, and long-lived responses are ended first by the `preClose`
+hook (NOT `onClose`, which runs after the wait that hangs).
 
 **A Windows checkout has CRLF, and `slice(0, indexOf(...))` takes `-1` without complaining.** The
 page has no build step, so its behaviour is asserted by reading the bytes the service serves and

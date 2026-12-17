@@ -1548,3 +1548,29 @@ describe('the collection rail, against the real page source', () => {
     expect(js).toContain('state.page = { offset: r.body.offset, limit: r.body.limit, total: r.body.total }');
   });
 });
+
+describe('POST /v1/command says which transport a command needs', () => {
+  beforeEach(async () => { await serve(); });
+
+  /*
+   * The page asks rather than deciding. There are two routes now, and a page with its own rule for
+   * which one to use would be a second answer to a question `streamsOutput` already answers -- on a
+   * flag whose meaning depends on the verb it is on.
+   */
+  it('marks a follow as a stream and everything else as not', async () => {
+    const view = async (text: string) => (await post('/v1/command', { text })).json() as { streams: boolean };
+    expect((await view('kubectl logs -f web-1')).streams).toBe(true);
+    expect((await view('kubectl logs --follow web-1')).streams).toBe(true);
+    expect((await view('kubectl logs web-1')).streams).toBe(false);
+    expect((await view('kubectl get pods')).streams).toBe(false);
+    // `-f` is a filename here, not a follow.
+    expect((await view('kubectl apply -f /tmp/x.yaml')).streams).toBe(false);
+  });
+
+  it('answers false rather than failing for text that is not a command line yet', async () => {
+    const r = await post('/v1/command', { text: 'kubectl logs -f "unclosed' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().streams).toBe(false);
+    expect(r.json().freezeError).toBeTruthy();
+  });
+});

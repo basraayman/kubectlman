@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
-import { MAX_TEXT_BYTES } from '../src/trace.js';
-import { credentialHelperPaths, redact, redactArgv, redactText, type RedactTextOptions } from '../src/trace.js';
+import { MAX_STREAM_LINE_BYTES, MAX_TEXT_BYTES } from '../src/trace.js';
+import {
+  createStreamRedactor, credentialHelperPaths, redact, redactArgv, redactText, type RedactTextOptions,
+} from '../src/trace.js';
 
 const rt = (t: string, o: Partial<RedactTextOptions> = {}) => redactText(t, { secretContext: false, ...o });
 const PW = 'aHVudGVyMg==';
@@ -571,5 +573,115 @@ describe('redactArgv', () => {
   it('is idempotent, so a receipt redacted twice is unchanged', () => {
     const once = redactArgv(['--from-literal=password=hunter2', '--docker-password', 'hunter2']);
     expect(redactArgv(once)).toEqual(once);
+  });
+});
+
+/*
+ * The streaming redactor. Everything here is about ONE property: a credential that arrives in
+ * pieces must not survive because no single piece matched. Each test names the piece boundary it
+ * puts the credential across.
+ */
+describe('createStreamRedactor', () => {
+  /** Everything the redactor let through, start to finish, as one string. */
+  const through = (chunks: readonly string[], o: Partial<RedactTextOptions> = {}): string => {
+    const r = createStreamRedactor({ secretContext: false, ...o });
+    return chunks.map((c) => r.push(c)).join('') + r.flush();
+  };
+
+  it('passes complete lines through, redacted', () => {
+    const r = createStreamRedactor({ secretContext: false });
+    expect(r.push('tick 1\ntick 2\n')).toBe('tick 1\ntick 2\n');
+    expect(r.flush()).toBe('');
+  });
+
+  it('holds a chunk back until it has a newline to scan to', () => {
+    const r = createStreamRedactor({ secretContext: false });
+    // Nothing goes out: the rest of this line has not arrived, so it cannot be scanned yet.
+    expect(r.push('tick ')).toBe('');
+    expect(r.push('1\n')).toBe('tick 1\n');
+  });
+
+  it('emits the tail on flush, so a last line with no newline is not lost', () => {
+    const r = createStreamRedactor({ secretContext: false });
+    expect(r.push('no newline here')).toBe('');
+    expect(r.flush()).toBe('no newline here');
+  });
+
+  it('catches an opaque token split across two reads', () => {
+    const token = 'AbCdEf0123456789AbCdEf0123456789xyz';
+    const out = through(['before ' + token.slice(0, 10), token.slice(10) + ' after\n']);
+    expect(out).not.toContain(token.slice(10));
+    expect(out).toContain('[redacted]');
+  });
+
+  /*
+   * The one that needs state across chunks rather than a wider buffer. A PEM body line can be
+   * uppercase and digits only, which `isOpaque` deliberately does not match (it needs all three
+   * cases, so that ordinary words survive) -- so the line-by-line scan would hand it straight
+   * through. The BEGIN is in one read and the END in another, and neither read contains both.
+   */
+  it('withholds a PEM body whose BEGIN and END arrive in different reads', () => {
+    const body = 'MIIBOGIBAAJBAKJQWERTYUIOPASDFGH1234567890';
+    // Stated, so this test cannot pass for the wrong reason: the body line alone is NOT caught by
+    // the opaque-token scrub, which is why the redactor has to remember it is inside a key.
+    expect(rt(body + '\n').text).toContain(body);
+    const out = through([
+      'starting up\n-----BEGIN RSA PRIVATE KEY-----\n',
+      body + '\n',
+      '-----END RSA PRIVATE KEY-----\nready\n',
+    ]);
+    expect(out).not.toContain(body);
+    expect(out).toContain('starting up');
+    expect(out).toContain('ready');
+  });
+
+  it('keeps withholding when the key never ends, rather than releasing it on flush', () => {
+    const body = 'MIIBOGIBAAJBAKJQWERTYUIOPASDFGH1234567890';
+    const out = through(['-----BEGIN RSA PRIVATE KEY-----\n', body + '\n', body]);
+    expect(out).not.toContain(body);
+  });
+
+  it('withholds a line longer than the scan cap instead of scanning half of it', () => {
+    const huge = 'A'.repeat(MAX_STREAM_LINE_BYTES + 1);
+    const r = createStreamRedactor({ secretContext: false });
+    const out = r.push(huge);
+    expect(out).not.toContain('AAAA');
+    expect(out).toContain('[redacted');
+    expect(r.categories()).toContain('unscannable');
+  });
+
+  it('stays inside a key across a dropped over-long line', () => {
+    const body = 'MIIBOGIBAAJBAKJQWERTYUIOPASDFGH1234567890';
+    // The BEGIN and a megabyte of body with no newline in it at all: the over-long line is
+    // dropped, and dropping it must not forget that what follows is still key material.
+    const out = through([
+      '-----BEGIN RSA PRIVATE KEY-----' + 'A'.repeat(MAX_STREAM_LINE_BYTES + 1),
+      body + '\n-----END RSA PRIVATE KEY-----\n',
+    ]);
+    expect(out).not.toContain(body);
+  });
+
+  it('says once that a Secret-reading command is not streamed, and sends none of it', () => {
+    const r = createStreamRedactor({ secretContext: true });
+    const first = r.push('password: hunter2\n');
+    expect(first).not.toContain('hunter2');
+    expect(first).toContain('[redacted');
+    // Said once. A marker per chunk would be the whole stream again, in markers.
+    expect(r.push('password: hunter2\n')).toBe('');
+    expect(r.flush()).toBe('');
+    expect(r.categories()).toContain('secret-context');
+  });
+
+  it('removes the literals it is given, across a chunk boundary', () => {
+    const out = through(['run ', '/Users/x/bin/aws-helper', ' done\n'], { literals: ['/Users/x/bin/aws-helper'] });
+    expect(out).not.toContain('aws-helper');
+    expect(out).toContain('[redacted]');
+  });
+
+  it('accumulates what it removed, so a receipt can say what was taken out', () => {
+    const r = createStreamRedactor({ secretContext: false });
+    r.push('-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\n');
+    r.push('token AbCdEf0123456789AbCdEf0123456789\n');
+    expect(r.categories()).toEqual(['pem', 'token']);
   });
 });

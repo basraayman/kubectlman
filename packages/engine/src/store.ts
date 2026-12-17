@@ -17,6 +17,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { storable, type Receipt } from './run.js';
+import type { StreamRecord } from './stream.js';
 
 /**
  * Which saved request a run came from, when it came from one.
@@ -42,6 +43,13 @@ export type RunSummary = {
   durationMs: number;
   callCount: number;
   origin?: RunOrigin;
+  /**
+   * Present only for a run whose output arrived over time: why it ended, and how much came
+   * through. In the SUMMARY and not only in the run, because the history list is what a person
+   * reads first and "exit 0 in 4 minutes" says nothing about a follow somebody stopped. No output
+   * and no counts of anything else -- see `StreamRecord`.
+   */
+  stream?: StreamRecord;
 };
 
 /** What a stored file holds: the storable receipt plus when it was recorded. */
@@ -89,6 +97,7 @@ export async function appendRun(
     id, at: stored.at, command: stored.command, targetId: stored.target.id, exitCode: stored.exitCode,
     timedOut: stored.timedOut, durationMs: stored.durationMs, callCount: stored.calls.length,
     ...(origin !== undefined && { origin }),
+    ...(stored.stream !== undefined && { stream: stored.stream }),
   };
   // Sidecar first, run second: a run file with no sidecar is a run still listed (see listRuns),
   // while a sidecar with no run would be a ghost.
@@ -140,6 +149,15 @@ async function prune(dir: string, keep: number = MAX_KEEP): Promise<void> {
   }
 }
 
+/** A stream record out of a file: the four fields or nothing. Hand-edited files reach this. */
+const isStream = (v: unknown): v is StreamRecord | undefined => {
+  if (v === undefined) return true;
+  const s = v as Record<string, unknown> | null;
+  return typeof s === 'object' && s !== null && !Array.isArray(s)
+    && typeof s.reason === 'string' && typeof s.stdoutBytes === 'number'
+    && typeof s.stderrBytes === 'number' && typeof s.lines === 'number';
+};
+
 /** An origin out of a file: three optional strings, or nothing. Hand-edited files reach this. */
 const isOrigin = (v: unknown): v is RunOrigin | undefined => {
   if (v === undefined) return true;
@@ -154,7 +172,7 @@ const isSummary = (v: unknown, id: string): v is RunSummary => {
     && typeof s.command === 'string' && typeof s.targetId === 'string' && typeof s.timedOut === 'boolean'
     && typeof s.durationMs === 'number' && typeof s.callCount === 'number'
     && (s.exitCode === null || typeof s.exitCode === 'number')
-    && isOrigin(s.origin);
+    && isOrigin(s.origin) && isStream(s.stream);
 };
 
 /**
@@ -203,6 +221,7 @@ export async function listRuns(dir: string, limit: number, where: RunFilter = {}
         id, at: r.at, command: r.command, targetId: r.target.id, exitCode: r.exitCode,
         timedOut: r.timedOut, durationMs: r.durationMs, callCount: r.calls.length,
         ...(isOrigin(r.origin) && r.origin !== undefined && { origin: r.origin }),
+        ...(isStream(r.stream) && r.stream !== undefined && { stream: r.stream }),
       };
       if (matches(rebuilt, where)) out.push(rebuilt);
     } catch {

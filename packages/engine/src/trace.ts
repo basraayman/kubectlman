@@ -42,8 +42,15 @@ export const WITHHELD = '[redacted]';
  */
 export const MAX_TEXT_BYTES = 4 * 1024 * 1024;
 
-/** Why a stream was not retained. Distinct reasons, because the caller treats them differently. */
-export type WithheldReason = 'secret-context' | 'oversize' | 'unscannable';
+/**
+ * Why a stream was not retained. Distinct reasons, because the caller treats them differently.
+ *
+ * `streamed` is not one `redactText` ever returns: it is the reason a receipt for a LONG-LIVED run
+ * carries, where the output went to the page line by line and no copy of it was kept. It is here
+ * rather than in `run.ts` so that the four reasons a receipt can give are one list, and a page
+ * rendering them has one place to read.
+ */
+export type WithheldReason = 'secret-context' | 'oversize' | 'unscannable' | 'streamed';
 export type RedactTextResult = { text: string; redacted: string[]; withheld?: WithheldReason };
 
 type Obj = Record<string, unknown>;
@@ -580,6 +587,143 @@ export function redactText(input: string, opts: RedactTextOptions): RedactTextRe
   } catch {
     return { text: '[redacted: output could not be scanned and was withheld]', redacted: ['unscannable'], withheld: 'unscannable' };
   }
+}
+
+/* ---------------------------------------------------------------- output arriving over time */
+
+/**
+ * Above this, a run of bytes with no newline in it is not scanned and not passed on. A log line is
+ * newline-terminated by definition, so anything this long is not one, and scanning half of it is
+ * the thing this whole file exists not to do.
+ */
+export const MAX_STREAM_LINE_BYTES = 256 * 1024;
+
+const OVERLONG = '[redacted: a line longer than the scan cap was withheld]\n';
+
+/** A redactor for output that arrives in pieces. See `createStreamRedactor`. */
+export type StreamRedactor = {
+  /**
+   * Scan what is complete and return what may be sent on. `''` means "nothing is complete enough
+   * to scan yet", which is the normal answer for a chunk that ends mid-line.
+   */
+  push(chunk: string): string;
+  /** The tail, scanned. Call once, when the child's stream has ended. */
+  flush(): string;
+  /** Every category removed so far, sorted. What a receipt reports. */
+  categories(): string[];
+};
+
+/**
+ * `-----BEGIN …-----` and its `-----END …-----`, which are the one piece of structure in this file
+ * that can span a read boundary and still has to be recognised.
+ */
+const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]+-----/g;
+const PEM_END = /-----END [A-Z0-9 ]+-----/;
+
+/** True when `text` leaves the reader inside a key: a BEGIN with no END after it. */
+function entersPem(text: string): boolean {
+  let last = -1;
+  PEM_BEGIN.lastIndex = 0;
+  for (let m = PEM_BEGIN.exec(text); m !== null; m = PEM_BEGIN.exec(text)) last = m.index;
+  return last !== -1 && !PEM_END.test(text.slice(last));
+}
+
+/**
+ * Redaction for output that arrives over time, for `logs -f` and anything else long-lived.
+ *
+ * **The unit of scanning is a complete line, not a read.** A read boundary falls wherever the
+ * kernel put it, so `redactText` applied per read would be asked about half a token — and half a
+ * token matches nothing, which is the failure mode that makes "redact each chunk" worse than
+ * useless: it reports that scanning happened. So a chunk that ends mid-line is held until the
+ * rest of the line arrives, and nothing of it goes out before then.
+ *
+ * Line framing alone is still not enough, and the gap is a measured one rather than a theoretical
+ * one. A PEM body line can be uppercase and digits only; `isOpaque` requires all three character
+ * classes, deliberately, so that ordinary words survive — so a key's middle line passes the
+ * free-text scrub untouched, and a key whose `-----BEGIN` was in one read and whose `-----END` is
+ * in another has no read that contains both. This therefore carries ONE bit of state across
+ * reads: whether the reader is inside a key. While it is, nothing goes out.
+ *
+ * Everything else is `redactText` itself, called on the complete-line prefix: the literals, the
+ * credential-helper shapes, the home paths, the document reducers and the opaque-token scrub, with
+ * its own fail-closed behaviour intact. There is deliberately no second redaction implementation
+ * here — the whole point of this file is that there is one.
+ *
+ * `secretContext` withholds the stream and says so ONCE. Repeating `redactText`'s marker per chunk
+ * would send the shape of the stream in markers, which is the one thing a withheld stream must
+ * not do.
+ */
+export function createStreamRedactor(opts: RedactTextOptions): StreamRedactor {
+  const removed = new Set<string>();
+  let carry = '';
+  let inPem = false;
+  let said = false;
+
+  /** Scan one or more complete lines, with the across-reads key state applied around them. */
+  const complete = (text: string): string => {
+    let block = text;
+    if (inPem) {
+      const end = PEM_END.exec(block);
+      removed.add('pem');
+      if (end === null) return '';
+      block = block.slice(end.index + end[0].length);
+      inPem = false;
+      // Whatever follows the END on its own line is ordinary output and is scanned below.
+      if (block === '' || block === '\n') return block;
+    }
+    const r = redactText(block, opts);
+    for (const c of r.redacted) removed.add(c);
+    // Asked of the input, not of the output: `redactText` has already replaced the tail of an
+    // unterminated key with the marker, so the answer is not in what it returned.
+    if (entersPem(block)) inPem = true;
+    return r.text;
+  };
+
+  /** A run of bytes with no newline that has outgrown the cap. Fails closed, key state included. */
+  const dropOverlong = (text: string): string => {
+    removed.add('unscannable');
+    if (entersPem(text)) inPem = true;
+    return OVERLONG;
+  };
+
+  return {
+    push(chunk) {
+      if (opts.secretContext) {
+        if (chunk === '' || said) return '';
+        said = true;
+        removed.add('secret-context');
+        return '[redacted: output of a command that reads Secrets is not streamed]\n';
+      }
+      carry += chunk;
+      const cut = carry.lastIndexOf('\n');
+      if (cut === -1) {
+        if (Buffer.byteLength(carry, 'utf8') <= MAX_STREAM_LINE_BYTES) return '';
+        const overlong = carry;
+        carry = '';
+        return dropOverlong(overlong);
+      }
+      const block = carry.slice(0, cut + 1);
+      carry = carry.slice(cut + 1);
+      // The complete lines first, then the verdict on a tail that cannot be one: order matters,
+      // because `complete` is what moves the key state that `dropOverlong` then reads.
+      const out = complete(block);
+      if (Buffer.byteLength(carry, 'utf8') <= MAX_STREAM_LINE_BYTES) return out;
+      const overlong = carry;
+      carry = '';
+      return out + dropOverlong(overlong);
+    },
+    flush() {
+      const tail = carry;
+      carry = '';
+      if (tail === '') {
+        // An unterminated key is still a key. Nothing of it was ever sent and nothing is now.
+        if (inPem) removed.add('pem');
+        return '';
+      }
+      return complete(tail);
+    },
+    categories: () => [...removed].sort(),
+  };
 }
 
 /* ---------------------------------------------------------------- the command line itself */

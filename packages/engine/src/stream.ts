@@ -1,0 +1,397 @@
+/**
+ * Commands whose output arrives over time: `kubectl logs -f` today, and the shape anything
+ * long-lived would use.
+ *
+ * `run.ts` is execFile-and-wait. It cannot express a follow at all — the command does not finish,
+ * so there is nothing to build a receipt from and nothing to show until there is. This file runs
+ * the SAME prepared command with its output pumped out line by line, and writes the receipt at the
+ * end instead of at the beginning.
+ *
+ * Three things it deliberately does not do.
+ *
+ * **It is not a second way to reach kubectl.** `prepareExec` is `run.ts`'s own prefix — classify,
+ * approve, re-verify the binary, open the proxy session, splice the app's flags into the words the
+ * gate read — and it is called here rather than copied. The one difference is the deadline flag
+ * (`NO_REQUEST_TIMEOUT`, which is measured and explained there), and it is spliced in by the same
+ * `insertFlags` at the same point. A `RefusedError` out of this module means exactly what it means
+ * out of `runCommand`.
+ *
+ * **It does not buffer the output.** Each read is handed to a `StreamRedactor`, which scans
+ * complete lines and holds the rest, and what comes back is what is sent on. Nothing accumulates:
+ * a four-hour follow of a chatty pod costs a line of memory, and the receipt gets counts. A
+ * version of this that collected the output and redacted it at the end would have held a Secret in
+ * memory for four hours and sent it to the page before deciding to withhold it, which is the
+ * failure mode redaction-at-capture exists to prevent.
+ *
+ * **It ends.** Five ways, each with its own reason on the receipt, and every one of them goes
+ * through `end()` once: see `StreamEndReason`. A kubectl left running after the page that started
+ * it has gone is the bug this file is mostly about.
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
+import { kubercArgs } from './childenv.js';
+import { quoteCommand } from './command.js';
+import { endProxyChild } from './proxy.js';
+import {
+  NO_REQUEST_TIMEOUT, prepareExec, provenanceOf, type Receipt, type RunRequest,
+} from './run.js';
+import { createStreamRedactor, redactArgv } from './trace.js';
+
+/**
+ * Why a stream ended. On the receipt, and in the last frame the page receives.
+ *
+ *   completed        kubectl exited by itself: the log ended, the pod was deleted, the cluster
+ *                    went away mid-stream. `exitCode` says which, as it does for any run.
+ *   stopped          somebody asked for it to stop.
+ *   disconnected     the response socket closed, which is what a closed page looks like from here.
+ *   service-stopped  the engine is shutting down.
+ *   deadline         `MAX_STREAM_MS` elapsed.
+ *
+ * The last three are not interchangeable with `stopped`: "you stopped it", "your page went away"
+ * and "the engine went away" are three different things to read in run history a day later, and a
+ * single reason would have made all of them look like a decision somebody made.
+ */
+export type StreamEndReason =
+  | 'completed' | 'stopped' | 'disconnected' | 'service-stopped' | 'deadline';
+
+/**
+ * What a receipt says about a stream, in place of the output it does not hold.
+ *
+ * Bytes as DECODED: the child's stdio is read as UTF-8, so a byte that was not part of a valid
+ * sequence is counted as the replacement character it became. For a log stream the two agree, and
+ * the number is here to answer "how much came through", not to be an accounting record.
+ */
+export type StreamRecord = {
+  reason: StreamEndReason;
+  stdoutBytes: number;
+  stderrBytes: number;
+  /** Complete lines sent on, across both streams. */
+  lines: number;
+};
+
+/**
+ * One message to whoever is watching. The transport is the caller's business: the HTTP route
+ * writes one of these per line as NDJSON, and the tests push them into an array.
+ *
+ * `out.text` is REDACTED, and it is the only copy of the output that exists anywhere in this
+ * process. That is a deliberate departure from the finished-run model, where the receipt carries
+ * the child's own bytes under `display` for the user's own screen and the redacted pair for
+ * storage: a stream has one channel, and the thing that must be true of it is that nothing
+ * unscanned ever leaves this file.
+ */
+export type StreamFrame =
+  | {
+    type: 'started';
+    id: string;
+    /** The command as the user wrote it. */
+    command: string;
+    /** What is being executed, credential flag values replaced. */
+    argv: string[];
+    pid?: number;
+    /** When this stream will end on its own, whatever else happens. */
+    ceilingMs: number;
+  }
+  | { type: 'out'; stream: 'stdout' | 'stderr'; text: string }
+  | {
+    type: 'ended';
+    id: string;
+    reason: StreamEndReason;
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+    durationMs: number;
+    stdoutBytes: number;
+    stderrBytes: number;
+    lines: number;
+    /** What the redactors removed, per stream, so the page can say so without the receipt. */
+    redacted: { stdout: string[]; stderr: string[] };
+  };
+
+/** A stream that is running. */
+export type LiveStream = {
+  id: string;
+  /** The command as the user wrote it, for a listing. */
+  command: string;
+  startedAt: string;
+  /** When this one ends on its own, in milliseconds from its start. */
+  ceilingMs: number;
+  /** Stop it. Resolves once the child is gone; the reason given is the one the receipt carries. */
+  stop(reason: StreamEndReason): Promise<void>;
+  /** The receipt, once it has ended. Resolves exactly once, however it ended. */
+  done: Promise<Receipt>;
+};
+
+/**
+ * A stream ends on its own after this long, whatever anybody does.
+ *
+ * It is a bound on ABANDONMENT, not on use. A closed page closes its socket and that ends the
+ * stream in milliseconds; what this covers is the case where the socket never closes because the
+ * peer vanished without a FIN — a laptop that slept, a browser that was killed — in which case
+ * nothing else in this file would ever fire. An hour is long enough that a person watching logs
+ * through an incident does not meet it, and the last frame says plainly that this is why it
+ * stopped, so starting again is one click.
+ */
+export const MAX_STREAM_MS = 60 * 60_000;
+
+/** How long the stdio streams get to finish arriving after the child has gone. */
+const DRAIN_MS = 500;
+
+export type StreamRequest = RunRequest & {
+  /**
+   * Shorten the ceiling. Clamped to `MAX_STREAM_MS`, so a caller can only ever ask for less: the
+   * route does not pass this at all, and a request body could not raise it if it did.
+   */
+  ceilingMs?: number;
+};
+
+/** The marker a receipt carries where the output would be. Says what happened to it. */
+const streamedMarker = (c: { bytes: number; lines: number }): string =>
+  `[streamed: ${c.bytes} bytes in ${c.lines} lines, sent to the page as they arrived and not stored]`;
+
+/**
+ * Start one. Resolves once the child is running and the `started` frame has been sent; rejects
+ * with `RefusedError` for everything the gate refuses, having spawned nothing.
+ *
+ * @param send called for every frame, in order, from the `started` frame to the `ended` one. It
+ *   must not throw: a transport that has gone away is the caller's business to notice (see
+ *   `stop('disconnected')`), not something this loop can recover from mid-stream.
+ * @param onEnd awaited as the LAST step of ending, after the child and layer A are gone, so that
+ *   `stop()` resolving means everything about this stream is finished -- the caller's own teardown
+ *   included. The HTTP route writes the run to history and closes the response here, and that
+ *   ordering is load-bearing: `preClose` awaits `stopAll`, and a service that stopped waiting
+ *   before the responses were closed would hang on the very connections it had just ended.
+ */
+export async function startStream(
+  req: StreamRequest,
+  send: (frame: StreamFrame) => void,
+  onEnd?: (receipt: Receipt) => Promise<void> | void,
+): Promise<LiveStream> {
+  const argv = [...req.argv];
+  const {
+    decision, executed, env, session, ownSession, literals, documentation,
+  } = await prepareExec(req, [NO_REQUEST_TIMEOUT, ...kubercArgs(req.kubercPath)]);
+
+  const id = crypto.randomUUID();
+  const ceilingMs = Math.min(req.ceilingMs ?? MAX_STREAM_MS, MAX_STREAM_MS);
+  const command = req.command ?? quoteCommand(argv);
+  const startedAt = new Date().toISOString();
+  const started = performance.now();
+
+  let child: ChildProcess;
+  try {
+    child = spawn(req.binary.path, executed, {
+      env,
+      // No stdin at all, rather than a pipe nobody writes to: a kubectl that decided to read one
+      // would otherwise wait for a deadline this transport deliberately does not set.
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    // Settled before anything else can happen to it. An ENOENT or EACCES on the binary arrives as
+    // an 'error' event with no pid, and a stream whose child never started is not a stream: the
+    // caller gets the failure instead of a receipt claiming a run that never happened.
+    await new Promise<void>((resolve, reject) => {
+      child.once('spawn', resolve);
+      child.once('error', reject);
+    });
+  } catch (e) {
+    if (ownSession) await session.stop();
+    throw new Error(`could not run ${req.binary.path} (${(e as NodeJS.ErrnoException).code ?? 'unknown'})`);
+  }
+  // From here on an 'error' event must not take the process down; the exit path settles everything.
+  child.on('error', () => {});
+
+  const redactors = {
+    stdout: createStreamRedactor({ literals, secretContext: decision.touchesSecrets.stdout, documentation }),
+    stderr: createStreamRedactor({ literals, secretContext: decision.touchesSecrets.stderr }),
+  };
+  /** Per stream, because each one's marker says how much of IT came through. */
+  const counts = { stdout: { bytes: 0, lines: 0 }, stderr: { bytes: 0, lines: 0 } };
+
+  for (const which of ['stdout', 'stderr'] as const) {
+    const pipe = child[which];
+    if (pipe === null) continue;
+    // UTF-8 decoding is the stream's own: Node's StringDecoder holds an incomplete sequence back
+    // until the rest of it arrives, so a multi-byte character split across two reads is not
+    // mangled here. What this file holds back on top of that is an incomplete LINE, which is a
+    // different boundary and the one redaction cares about.
+    pipe.setEncoding('utf8');
+    pipe.on('data', (chunk: string) => {
+      counts[which].bytes += Buffer.byteLength(chunk, 'utf8');
+      const text = redactors[which].push(chunk);
+      if (text === '') return;
+      counts[which].lines += countLines(text);
+      send({ type: 'out', stream: which, text });
+    });
+    pipe.on('error', () => {});
+  }
+
+  /** Resolves when the child has gone AND its stdio has finished arriving. */
+  const closed = new Promise<void>((resolve) => { child.once('close', () => resolve()); });
+
+  let ending: Promise<Receipt> | undefined;
+  /*
+   * `done` is a separate promise rather than `ending` itself, because `ending` does not exist
+   * until something ends the stream and a caller holds `done` from the moment it starts. Settled
+   * from inside `end`, so it resolves with whichever of the five reasons arrived first.
+   */
+  let settleDone!: (r: Receipt) => void;
+  let failDone!: (e: unknown) => void;
+  const done = new Promise<Receipt>((resolve, reject) => { settleDone = resolve; failDone = reject; });
+  const ceiling = setTimeout(() => { void end('deadline'); }, ceilingMs);
+
+  /**
+   * The one exit. Whichever of the five reasons arrives first wins and the rest are no-ops,
+   * including the child's own `close` — so a stop is recorded as a stop and not as the completion
+   * its own SIGTERM produced a moment later.
+   */
+  function end(reason: StreamEndReason): Promise<Receipt> {
+    if (ending !== undefined) return ending;
+    ending = (async (): Promise<Receipt> => {
+      clearTimeout(ceiling);
+      // SIGTERM, then SIGKILL after the grace, and does not return until the child is gone. The
+      // same function layer A is ended with, deliberately: "end a child and mean it" is a thing
+      // this project needs to do in exactly one way, and a second copy of it here would be a
+      // second answer to how long a hung kubectl gets.
+      await endProxyChild(child);
+      // Bounded: a pipe held open by something that outlived the child must not hold the receipt.
+      await Promise.race([closed, sleep(DRAIN_MS)]);
+      for (const which of ['stdout', 'stderr'] as const) {
+        const tail = redactors[which].flush();
+        if (tail !== '') {
+          counts[which].lines += countLines(tail);
+          send({ type: 'out', stream: which, text: tail });
+        }
+      }
+      const lines = counts.stdout.lines + counts.stderr.lines;
+      const durationMs = Math.round(performance.now() - started);
+      const redacted = { stdout: redactors.stdout.categories(), stderr: redactors.stderr.categories() };
+      send({
+        type: 'ended',
+        id,
+        reason,
+        exitCode: child.exitCode,
+        signal: child.signalCode,
+        durationMs,
+        stdoutBytes: counts.stdout.bytes,
+        stderrBytes: counts.stderr.bytes,
+        lines,
+        redacted,
+      });
+      const receipt: Receipt = {
+        command: quoteCommand(redactArgv(argv)),
+        argv: redactArgv(executed),
+        binary: req.binary,
+        provenance: provenanceOf(req.binary),
+        ...(req.selection !== undefined && { selection: req.selection }),
+        target: req.target,
+        path: [...req.resolved.path],
+        pathSource: req.resolved.source,
+        env: Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined)) as Record<string, string>,
+        ...(child.pid !== undefined && { pid: child.pid }),
+        exitCode: child.exitCode,
+        signal: child.signalCode,
+        // The ceiling is this transport's deadline, so meeting it is a timeout in the one sense
+        // the word has on a receipt: the app stopped the command rather than the command ending.
+        timedOut: reason === 'deadline',
+        // Nothing here has a maxBuffer to outgrow; the output was never collected.
+        truncated: false,
+        durationMs,
+        stdout: streamedMarker(counts.stdout),
+        stderr: streamedMarker(counts.stderr),
+        redaction: {
+          stdout: { redacted: redacted.stdout, withheld: 'streamed' },
+          stderr: { redacted: redacted.stderr, withheld: 'streamed' },
+        },
+        display: {
+          command,
+          argv: executed,
+          // No verbatim copy exists, because none was ever held. Saying so is the honest answer;
+          // an empty box would read as "the command printed nothing".
+          stdout: streamedMarker(counts.stdout),
+          stderr: streamedMarker(counts.stderr),
+        },
+        calls: session.calls(),
+        stream: { reason, stdoutBytes: counts.stdout.bytes, stderrBytes: counts.stderr.bytes, lines },
+      };
+      if (ownSession) await session.stop();
+      await onEnd?.(receipt);
+      return receipt;
+    })();
+    ending.then(settleDone, failDone);
+    return ending;
+  }
+
+  child.once('close', () => { void end('completed'); });
+
+  send({
+    type: 'started',
+    id,
+    command,
+    argv: redactArgv(executed),
+    ...(child.pid !== undefined && { pid: child.pid }),
+    ceilingMs,
+  });
+
+  return {
+    id,
+    command,
+    startedAt,
+    ceilingMs,
+    stop: async (reason) => { await end(reason); },
+    done,
+  };
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
+
+/** Complete lines in a block of text. A trailing fragment is not one yet. */
+function countLines(text: string): number {
+  let n = 0;
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) n++;
+  return n;
+}
+
+/* ------------------------------------------------------------------ what is live right now */
+
+export type StreamListing = { id: string; command: string; startedAt: string; ceilingMs: number };
+
+/**
+ * The streams one service has running.
+ *
+ * It exists for `stopAll`. Everything else a registry usually carries — looking one up to stop it,
+ * saying what is live — is a convenience; the reason there is a registry at all is that a service
+ * shutting down has to be able to find every child it started, and a stream whose page is still
+ * attached has nobody else to end it.
+ */
+export type StreamRegistry = {
+  add(stream: LiveStream): void;
+  get(id: string): LiveStream | undefined;
+  list(): StreamListing[];
+  /** Stop every live stream and wait for all of them. */
+  stopAll(reason: StreamEndReason): Promise<void>;
+};
+
+export function createStreamRegistry(): StreamRegistry {
+  const live = new Map<string, LiveStream>();
+  return {
+    add(stream) {
+      live.set(stream.id, stream);
+      // Removed when it ends, however it ended, so `list()` is what is running and not what has
+      // ever run. `catch` and not `finally`: a rejected `done` still means it is not live.
+      stream.done.then(() => live.delete(stream.id), () => live.delete(stream.id));
+    },
+    get: (id) => live.get(id),
+    list: () => [...live.values()].map(({ id, command, startedAt, ceilingMs }) =>
+      ({ id, command, startedAt, ceilingMs })),
+    async stopAll(reason) {
+      /*
+       * In parallel, over a snapshot. Stopping them one at a time also works — a Map iterator
+       * tolerates the deletion `add`'s handler performs, which was measured by reverting this to a
+       * serial loop and watching every test still pass — but each stop waits out a SIGTERM grace,
+       * so a shutdown with three hung children would take three graces instead of one.
+       */
+      const all = [...live.values()];
+      await Promise.all(all.map((s) => s.stop(reason)));
+    },
+  };
+}
