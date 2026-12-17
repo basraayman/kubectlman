@@ -41,10 +41,40 @@ it:
   it came from, and nothing points the other way.
 - **A write is a temp file and a rename, and a create is `O_EXCL`.** The create path is the one
   that needed a seam to test: with real ids two creates never collide, so `createCollection` takes
-  an optional nonce and nothing in the product passes it.
+  an optional nonce and nothing in the product passes it. `createDocAt`, which import uses, takes
+  no nonce: the id comes from outside, so `wx` is the whole defence and a collision is a refusal
+  naming the id rather than an overwrite.
 - **A stored variable value is a value and nothing else.** `POST /v1/run` merges an environment in
   before `interpolate`, which is where the refusals live. Nothing downstream of the gate reads a
-  file.
+  file. An imported collection changes nothing here: import writes TEXT into a file, and running
+  that text goes through `POST /v1/run` like anything typed in the bar.
+- **Export hands over bytes; import hands back a rendering.**
+  `readCollectionBytes` returns the file as it stands, because the file is the artefact a person
+  commits and diffs, and an export that rewrote it would not match their repository.
+  `importCollection` writes `renderCollection(parseCollection(...))`, because it is the one path
+  that takes a document nobody here wrote and rule 2 of `workspace.ts` says no field this module
+  did not ask for ever reaches the directory. It reports `rewritten` when the two differ, so
+  normalising somebody's file is never silent.
+- **A move is described; a save is not.** `writeCollection` MUST refuse a stale `rev`: it is handed
+  a whole document and cannot tell which part the caller meant, so applying it would throw the
+  other writer's edit away. `moveItem` is handed an item id and an anchoring item id, so it is
+  applied to whatever is on disk at the moment of the write and never refuses; it reports
+  `reapplied` instead. An anchor expressed as an INDEX would lose that, which is why `before` is
+  an id.
+
+Two splits in the page bite anyone who touches the rail.
+
+**`state.expanded` says a row is OPEN; `state.open` holds what is drawn inside it.** Changing the
+first without filling the second leaves a row reading "Reading…" until the page is reloaded. That
+shipped once, for an ingested collection, and was still there behind both refresh buttons when
+this listing was paged. Anything that changes a collection file re-reads it with
+`openCollectionFile(id, true)`; anything that empties the cache re-reads the open rows afterwards.
+`service.test.ts` asserts both against the page source.
+
+**The rail reads a WINDOW of the directory.** A collection created, imported or ingested while any
+page but the first is on screen is not on that page, so `showCollection(id)` asks the listing for
+the page holding it (`?around=`). Finding it costs nothing: the ids come from the one `readdir`
+the listing already does.
 
 One page-side rule goes with them. The command bar's namespace field can hold `{{ns}}`, which is
 not a namespace, and two routes take a namespace as a question about the cluster rather than as
@@ -60,7 +90,7 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 
 ```
 npm install
-npm test          # 1328 tests, engine, CLI and app
+npm test          # 1450 tests, engine, CLI and app
 npm run typecheck
 npm run build     # emits packages/*/dist, which is what ships
 npm run smoke     # starts the BUILT service and checks it serves its own page
@@ -119,7 +149,7 @@ the change that taught you them.
 Write for someone who has to use the thing. Concrete beats comprehensive: a command they can run,
 the actual output, the real file path.
 
-## Four traps that have already cost days here
+## Five traps that have already cost days here
 
 Each of these produced a confident wrong answer first. They are in this file rather than a document
 of their own because the next person to hit them will be reading this one.
@@ -148,6 +178,16 @@ reading discovery out of it works on the machine it was written on and returns n
 **Node joins duplicate `Warning` headers with `", "`,** and a real PodSecurity message contains
 `", "` inside its own quoted text, so a parser reading `headers.warning` sees three warnings where
 the server sent two, two of them cut mid-sentence. Read `rawHeaders`.
+
+**A Windows checkout has CRLF, and `slice(0, indexOf(...))` takes `-1` without complaining.** The
+page has no build step, so its behaviour is asserted by reading the bytes the service serves and
+cutting one function out of them. Looking for `\n  }\n` in a CRLF file finds nothing, `indexOf`
+answers `-1`, and the slice hands back the whole rest of the file instead of the function. A
+`toContain` assertion still passes, which is why the idiom survived; the first assertion that a
+function does NOT contain something was green on macOS and red on windows-2025, with 82,608
+characters where 2,027 were meant. Cut a function with `functionNamed` in `service.test.ts`, which
+counts braces and so cares about neither the line endings nor the indentation. A negative assertion
+over a silently over-wide slice says nothing at all.
 
 ## Commits
 

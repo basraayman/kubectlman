@@ -27,6 +27,11 @@
       <div class="tree" id="tree"></div>
       <div class="notes" id="treeNotes"></div>
     </section>
+    <!-- Dragging this changes how the rail's height is split. role=separator with aria-valuenow
+         is what a screen reader needs to say it is adjustable and where it sits. -->
+    <div class="split split-h" id="splitRail" role="separator" aria-orientation="horizontal"
+         aria-label="Resize the cluster panel" tabindex="0" aria-valuemin="12" aria-valuemax="88"
+         aria-valuenow="55" title="Drag to resize. Double-click to reset."></div>
     <section class="rail-sec collections">
       <h2>
         <span class="railtabs">
@@ -35,21 +40,38 @@
           <button class="railtab" id="tabCluster" data-rail="cluster">Cluster</button>
           <button class="railtab" id="tabHistory" data-rail="history">History</button>
         </span>
+        <!-- One re-read for the rail, acting on whichever tab is open, where the Cluster panel
+             above already puts its own. It used to be a glyph in each pane's bar; the rail can be
+             dragged to 180px and a bar of three controls does not fit there. -->
+        <button class="icon" id="refreshRail" title="Re-read what this tab shows">&#x27f3;</button>
       </h2>
       <div class="tree" id="collections">
         <div class="row clusterbar">
-          <button id="newCollection">New collection</button>
-          <button id="refreshCollections" title="Re-read the collection files">&#x27f3;</button>
+          <!-- "New", not "New collection": the heading above this bar already says Collections,
+               and the full label clipped to "New collec…" at a 180px rail. -->
+          <button id="newCollection" title="Create an empty collection">New</button>
+          <!-- Import reads a file the browser hands over; nothing here ever names a path. The
+               input is hidden because a file picker styled by the OS cannot be made to match the
+               rest of the bar, and it is a real input so the keyboard reaches it through the
+               button that clicks it. -->
+          <button id="importCollection" title="Load a collection file somebody sent you">Import</button>
+          <input type="file" id="importFile" accept=".yaml,.yml,application/yaml,text/yaml" hidden>
         </div>
         <div class="banner" id="collectionNote" hidden></div>
         <div id="collectionTree"></div>
+        <!-- Which page of the collection directory is on screen. Drawing the rail parses every
+             file it lists, so the page is taken in the listing and this is what moves it. -->
+        <div class="pager" id="collectionPager" hidden>
+          <button class="mini" id="collectionPrev" title="The previous page">&#x2039;</button>
+          <span class="pagecount" id="collectionCount"></span>
+          <button class="mini" id="collectionNext" title="The next page">&#x203a;</button>
+        </div>
       </div>
       <!-- Named sets of values for the {{name}} in a request. Their own files, outside the
            collection directory: see README.md for why. -->
       <div class="tree" id="environments" hidden>
         <div class="row clusterbar">
           <button id="newEnvironment">New environment</button>
-          <button id="refreshEnvironments" title="Re-read the environment files">&#x27f3;</button>
         </div>
         <div class="banner" id="environmentNote" hidden></div>
         <div id="environmentTree"></div>
@@ -58,7 +80,9 @@
            user may list, then the names in them, then the objects themselves on request. -->
       <div class="tree" id="cluster" hidden>
         <div class="row clusterbar">
-          <button id="clusterRefresh">Browse this cluster</button>
+          <!-- Short labels for the same reason as the collections bar: the rail goes down to
+               180px and "Browse this cluster" clipped mid-word there. -->
+          <button id="clusterRefresh" title="Read what this cluster is running">Browse</button>
           <button id="ingestSelected" disabled>Ingest <span id="ingestCount">0</span></button>
         </div>
         <div class="banner" id="clusterNote" hidden></div>
@@ -72,8 +96,15 @@
         <div id="historyList"></div>
       </div>
       <p class="hint" id="railHint">Collections and environments are files on this machine, one per collection, which you can read, diff and commit. Runs are kept under History and never written into a collection.</p>
+      <!-- Named by the grip on every item row, so a screen reader says what the arrow keys do
+           there rather than announcing an unlabelled button. -->
+      <p class="sr-only" id="moveHint">Arrow up and arrow down move this item through the collection and between its folders. Home and End send it to the top or the bottom.</p>
     </section>
   </aside>
+
+  <div class="split split-v" id="splitShell" role="separator" aria-orientation="vertical"
+       aria-label="Resize the sidebar" tabindex="0" aria-valuemin="180" aria-valuemax="560"
+       aria-valuenow="264" title="Drag to resize. Double-click to reset."></div>
 
   <section class="work">
 

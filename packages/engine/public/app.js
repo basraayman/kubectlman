@@ -87,9 +87,21 @@
      * was started without a collection directory, which is a different thing from having none.
      */
     collections: [],
+    /**
+     * Which slice of the collection directory is on screen, and how many files there are.
+     *
+     * The page is taken in the LISTING and not here: the engine parses every file it lists, so
+     * drawing fewer rows out of a listing that read a thousand files would save nothing. `total`
+     * comes back with every page and costs one readdir.
+     */
+    page: { offset: 0, limit: 50, total: 0 },
     /** The full file for each collection the rail has opened, keyed by id: `{ rev, collection }`. */
     open: {},
     expanded: new Set(),
+    /** The item being dragged, while one is: `{ collectionId, itemId }`. */
+    dragging: null,
+    /** The item whose grip should hold focus after a re-render, so a keyboard move can continue. */
+    focusGrip: null,
     /** Which saved request is in the bar, so a run can be recorded against it. */
     request: null,
     /** Environment summaries, the active one, and its values (for the placeholders). */
@@ -688,23 +700,144 @@
 
   const collUrl = (id) => '/v1/collections/' + encodeURIComponent(id);
 
+  /* ------------------------------------------------------------------ the overflow menu */
+
+  /*
+    One menu, for every row that has more than one thing you can do to it.
+
+    It is appended to the BODY and positioned from the anchor's own rectangle, not nested in the
+    row: the rail is a scrolling box with `overflow: auto`, and a menu inside one is clipped at its
+    edge -- which at a 180px rail is most of the menu. Positioned, it can also be wider than the
+    rail it came from, which is the point of having it at a narrow width at all.
+  */
+  let openMenuNode = null;
+
+  function closeMenu() {
+    if (!openMenuNode) return;
+    const { node, anchor } = openMenuNode;
+    openMenuNode = null;
+    node.remove();
+    if (anchor.isConnected) anchor.setAttribute('aria-expanded', 'false');
+  }
+
+  /**
+   * A `⋯` button that opens a menu of actions.
+   *
+   * `items` is `[label, run, cls?]`. Every entry is a real button in a `role="menu"`, so the
+   * keyboard reaches all of them: arrows move, Enter runs, Escape closes and puts focus back on
+   * the control that opened it. A menu of divs would look the same and be unreachable.
+   */
+  function overflow(label, items) {
+    const button = el('button', 'icon more', '⋯');
+    button.title = 'More';
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-haspopup', 'menu');
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const mine = openMenuNode && openMenuNode.anchor === button;
+      closeMenu();
+      if (mine) return;
+      const menu = el('div', 'menu');
+      menu.setAttribute('role', 'menu');
+      const buttons = items.map(([text, run, cls]) => {
+        const b = el('button', cls || null, text);
+        b.setAttribute('role', 'menuitem');
+        b.addEventListener('click', () => { closeMenu(); button.focus(); run(); });
+        menu.append(b);
+        return b;
+      });
+      menu.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') { ev.preventDefault(); closeMenu(); button.focus(); return; }
+        if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+        ev.preventDefault();
+        const at = buttons.indexOf(document.activeElement);
+        const next = ev.key === 'ArrowDown' ? at + 1 : at - 1;
+        buttons[(next + buttons.length) % buttons.length].focus();
+      });
+      /*
+        Measured, then placed. The menu's width is its content's, so computing a position from a
+        guess at it put the last 20px off the right edge; and a row near the bottom of a long
+        tree -- which is every row once the rail is scrolled -- opened a menu below the window.
+        So: append it, read what the browser made of it, and clamp both axes to the viewport.
+      */
+      menu.style.visibility = 'hidden';
+      document.body.append(menu);
+      const box = button.getBoundingClientRect();
+      const size = menu.getBoundingClientRect();
+      const below = box.bottom + 2;
+      menu.style.top = Math.round(below + size.height <= window.innerHeight - 4
+        ? below
+        : Math.max(4, box.top - size.height - 2)) + 'px';
+      menu.style.left = Math.round(
+        Math.min(Math.max(4, box.right - size.width), window.innerWidth - size.width - 4),
+      ) + 'px';
+      menu.style.visibility = '';
+      button.setAttribute('aria-expanded', 'true');
+      openMenuNode = { node: menu, anchor: button };
+      buttons[0].focus();
+    });
+    return button;
+  }
+
+  // Anywhere else, and any scroll or resize, closes it: a menu positioned from a rectangle is in
+  // the wrong place the moment that rectangle moves.
+  document.addEventListener('click', (e) => {
+    if (openMenuNode && !openMenuNode.node.contains(e.target)) closeMenu();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+  window.addEventListener('resize', closeMenu);
+  window.addEventListener('scroll', closeMenu, true);
+
   async function loadCollections() {
-    const r = await api('GET', '/v1/collections');
+    const { offset, limit, around } = state.page;
+    const r = await api('GET', '/v1/collections?offset=' + offset + '&limit=' + limit
+      + (around ? '&around=' + encodeURIComponent(around) : ''));
     if (r.status === 503) { state.collections = null; renderCollections(); return; }
     if (r.status !== 200) {
       banner($('collectionNote'), 'err', 'the collections could not be read', whyFailed(r));
       return;
     }
     state.collections = r.body.collections || [];
-    // The engine reads a bounded number of files; whatever it left out is said, because a
-    // collection missing from this rail reads exactly like one that was deleted.
-    if (r.body.omitted > 0) {
-      banner($('collectionNote'), '', r.body.omitted + ' more collection file(s) are on disk',
-        'this list reads ' + state.collections.length + ' of them');
-    } else {
-      $('collectionNote').hidden = true;
+    // What the engine ACTUALLY applied, not what was asked for: it clamps both, and a rail paging
+    // against numbers it only thinks it sent would skip or repeat a collection at every step.
+    state.page = { offset: r.body.offset, limit: r.body.limit, total: r.body.total };
+    // A page past the end answers empty, which happens when the last collection on it was
+    // deleted. Step back rather than showing nothing with files still on disk.
+    if (state.collections.length === 0 && state.page.offset > 0) {
+      state.page.offset = Math.max(0, state.page.offset - state.page.limit);
+      return loadCollections();
     }
+    $('collectionNote').hidden = true;
     renderCollections();
+  }
+
+  /** Move to another page of the directory. The rail's open rows are per id, so they survive. */
+  async function turnPage(by) {
+    const next = state.page.offset + by * state.page.limit;
+    if (next < 0 || next >= state.page.total) return;
+    state.page.offset = next;
+    await loadCollections();
+  }
+
+  /**
+    How much of the directory is on screen, and whether there is more.
+    
+    Always the count and never only the arrows: the whole reason this is a page is that the
+    directory can hold more than the rail has read, and a sidebar that silently shows the first
+    fifty of a thousand is the thing it replaced.
+  */
+  function renderPager() {
+    const pager = $('collectionPager');
+    const { offset, limit, total } = state.page;
+    const shown = (state.collections || []).length;
+    pager.hidden = state.collections === null || total <= shown;
+    if (pager.hidden) return;
+    $('collectionCount').textContent = shown === 0
+      ? '0 of ' + total
+      : (offset + 1) + '\u2013' + (offset + shown) + ' of ' + total;
+    $('collectionPrev').disabled = offset === 0;
+    $('collectionNext').disabled = offset + limit >= total;
   }
 
   /** The whole file, cached per id so expanding one twice does not re-read it. */
@@ -769,10 +902,27 @@
     }
     if (state.collections === null) {
       box.append(el('p', 'hint', 'This service was started without a collection directory, so nothing can be saved.'));
+      renderPager();
       return;
     }
     for (const c of state.collections) box.append(collectionGroup(c));
+    renderPager();
+    // A keyboard move rebuilds this subtree, so focus has to be put back on the grip that was
+    // driving it or the next arrow key goes nowhere. Last, after every row exists.
+    if (state.focusGrip) {
+      const grip = box.querySelector('[data-grip="' + cssEscape(state.focusGrip) + '"]');
+      state.focusGrip = null;
+      if (grip) grip.focus();
+    }
   }
+
+  /*
+    An item id in a selector. An id is looser than a filename id on purpose -- an ingested one is
+    `apiVersion/kind/namespace/name` -- so it carries slashes and dots, and a selector built by
+    concatenation would be a different selector. `CSS.escape` is the browser's own answer; the
+    fallback is for nothing in particular and costs one line.
+  */
+  const cssEscape = (v) => (window.CSS && CSS.escape ? CSS.escape(v) : String(v).replace(/[^\w-]/g, '\\$&'));
 
   function collectionGroup(summary) {
     const group = el('div', 'group');
@@ -791,13 +941,17 @@
       const file = await openCollectionFile(summary.id);
       if (file && value !== '') await saveCollection(summary.id, { ...file.collection, name: value }, 'the new name');
     });
-    const add = el('button', 'icon', '+');
-    add.title = 'Save the command in the bar into this collection';
-    add.addEventListener('click', () => addCurrentCommand(summary.id));
-    const del = el('button', 'icon rm', '×');
-    del.title = 'Delete this collection file';
-    del.addEventListener('click', () => removeCollection(summary));
-    row.append(arrow, name, add, del);
+    /*
+      One overflow, not a strip of glyphs. Everything in this menu acts on THIS collection, so it
+      belongs to its row; and the rail can be dragged to 180px, where four controls beside an
+      editable name do not fit. The twisty and the name stay, because they are the row.
+    */
+    const more = overflow('Actions for the collection ' + summary.name, [
+      ['Save the command in the bar', () => addCurrentCommand(summary.id)],
+      ['Export as a file', () => exportCollection(summary)],
+      ['Delete this collection', () => removeCollection(summary), 'rm'],
+    ]);
+    row.append(arrow, name, more);
     group.append(row);
     if (open) group.append(itemsOf(summary.id));
     return group;
@@ -809,7 +963,14 @@
     renderCollections();
   }
 
-  /** The items, grouped by their folder. An ingest puts each namespace in one of its own. */
+  /**
+   * The items, grouped by their folder. An ingest puts each namespace in one of its own.
+   *
+   * The folder headers are drop targets and so is every row, which is why the top level gets a
+   * header too: without one there is nowhere to drop an item that should leave a folder. The
+   * order within a folder is the order in the FILE, and the order of the folders themselves is
+   * alphabetical, so a move writes one line of diff rather than reshuffling the file.
+   */
   function itemsOf(id) {
     const box = el('div', 'objects');
     const file = state.open[id];
@@ -825,15 +986,47 @@
       if (!folders.has(key)) folders.set(key, []);
       folders.get(key).push(item);
     }
-    for (const key of [...folders.keys()].sort()) {
-      if (key !== '') box.append(el('div', 'folder', '▾ ' + key));
+    const keys = [...folders.keys()].sort();
+    for (const key of keys) {
+      if (key !== '' || keys.length > 1) box.append(folderRow(id, key));
       for (const item of folders.get(key)) box.append(itemRow(id, file, item));
     }
     return box;
   }
 
+  /** The items in the order the rail draws them: folders alphabetically, file order within one. */
+  function displayOrder(collection) {
+    const folders = new Map();
+    for (const item of collection.items) {
+      const key = item.folder || '';
+      if (!folders.has(key)) folders.set(key, []);
+      folders.get(key).push(item);
+    }
+    const out = [];
+    for (const key of [...folders.keys()].sort()) out.push(...folders.get(key));
+    return out;
+  }
+
+  /** A folder's own row. Dropping on it files the item there, at the end. */
+  function folderRow(id, key) {
+    const row = el('div', 'folder', '▾ ' + (key || 'top level'));
+    dropTarget(row, id, () => ({ folder: key }));
+    return row;
+  }
+
   function itemRow(id, file, item) {
     const row = el('div', 'row itemrow');
+    /*
+      The grip. A drag that can only be done with a pointer is a reorder a keyboard cannot do at
+      all, which is the same reason the panel dividers answer arrow keys. Both paths end in
+      `moveItem`, so what a drop does and what a keypress does cannot drift apart.
+    */
+    const grip = el('button', 'icon grip', '⠿');
+    grip.dataset.grip = item.id;
+    grip.setAttribute('aria-label', 'Move ' + item.name);
+    grip.setAttribute('aria-describedby', 'moveHint');
+    grip.title = 'Drag to move. Or focus and use the arrow keys.';
+    grip.addEventListener('keydown', (e) => stepItem(e, id, item));
     const b = el('button', 'node leaf');
     if (item.type === 'manifest') {
       b.append(el('span', 'kind', item.kind));
@@ -854,8 +1047,144 @@
       await saveCollection(id, { ...file.collection, items: kept }, 'the removal');
       renderCollections();
     });
-    row.append(b, del);
+    row.append(grip, b, del);
+
+    // The whole row drags, so the grip is an affordance rather than the only place that works.
+    row.draggable = true;
+    row.addEventListener('dragstart', (e) => {
+      state.dragging = { collectionId: id, itemId: item.id };
+      row.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      // Something has to be set or Firefox will not start a drag at all. It is the item's NAME
+      // and not its id: a drop reads `state.dragging`, never the transfer, so what lands in
+      // another window's text field is a label and not a key into this collection.
+      e.dataTransfer.setData('text/plain', item.name);
+    });
+    row.addEventListener('dragend', () => {
+      state.dragging = null;
+      for (const n of document.querySelectorAll('.dragover')) n.classList.remove('dragover');
+      row.classList.remove('dragging');
+    });
+    // Dropping on a row puts the item before it, in that row's folder.
+    dropTarget(row, id, () => ({ folder: item.folder || '', before: item.id }));
     return row;
+  }
+
+  /**
+   * Make a node accept a dropped item.
+   *
+   * `where()` is called at DROP time rather than at wiring time, so it reads the row as it is then
+   * rather than as it was when the tree was drawn. The collection has to match: a move between
+   * two collections is two file writes with nothing atomic between them, so one that half
+   * succeeded would leave the item in both files or in neither, and it is refused with a reason
+   * rather than offered and then regretted.
+   */
+  function dropTarget(node, id, where) {
+    node.addEventListener('dragover', (e) => {
+      if (!state.dragging) return;
+      e.preventDefault();
+      if (state.dragging.collectionId === id) {
+        e.dataTransfer.dropEffect = 'move';
+        node.classList.add('dragover');
+        return;
+      }
+      /*
+        A foreign collection. `dropEffect = 'none'` is the right pointer -- it says no before the
+        button comes up -- but a browser then fires no `drop` event at all, so the refusal below
+        never runs and the drag simply does nothing. Measured, by dragging between two open
+        collections and watching no banner appear. So the reason is said HERE, once per drag.
+      */
+      e.dataTransfer.dropEffect = 'none';
+      if (state.dragging.warned) return;
+      state.dragging.warned = true;
+      banner($('collectionNote'), 'err', 'an item cannot be dragged to another collection',
+        'that would be two file writes with nothing atomic between them, so a half-finished move would leave the item in both files or in neither. Save it there and remove it here.');
+    });
+    node.addEventListener('dragleave', () => node.classList.remove('dragover'));
+    node.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      node.classList.remove('dragover');
+      const held = state.dragging;
+      state.dragging = null;
+      if (!held) return;
+      if (held.collectionId !== id) {
+        banner($('collectionNote'), 'err', 'an item cannot be dragged to another collection',
+          'that would be two file writes with nothing atomic between them. Save it there and remove it here.');
+        return;
+      }
+      const target = where();
+      if (target.before === held.itemId) return; // Dropped on itself.
+      await moveItem(id, { itemId: held.itemId, ...target });
+    });
+  }
+
+  /**
+   * One step of a keyboard move: up, down, or to either end.
+   *
+   * Crossing into another folder lands at the near edge of it -- down puts the item at the top of
+   * the folder below, up puts it at the bottom of the one above -- so every folder is reachable by
+   * holding one key, which is the whole point of having this at all.
+   */
+  async function stepItem(e, id, item) {
+    const keys = ['ArrowUp', 'ArrowDown', 'Home', 'End'];
+    if (!keys.includes(e.key)) return;
+    e.preventDefault();
+    const file = state.open[id];
+    if (!file) return;
+    const list = displayOrder(file.collection);
+    const at = list.findIndex((i) => i.id === item.id);
+    if (at === -1) return;
+    const folder = item.folder || '';
+    let move = null;
+    if (e.key === 'Home') move = { folder: list[0].folder || '', before: list[0].id };
+    else if (e.key === 'End') move = { folder: list[list.length - 1].folder || '' };
+    else if (e.key === 'ArrowUp' && at > 0) {
+      const up = list[at - 1];
+      move = (up.folder || '') === folder ? { folder, before: up.id } : { folder: up.folder || '' };
+    } else if (e.key === 'ArrowDown' && at < list.length - 1) {
+      const down = list[at + 1];
+      const after = list[at + 2];
+      move = (down.folder || '') === folder
+        ? { folder, ...(after ? { before: after.id } : {}) }
+        : { folder: down.folder || '', before: down.id };
+    }
+    if (!move) return;
+    state.focusGrip = item.id;
+    await moveItem(id, { itemId: item.id, ...move });
+  }
+
+  /**
+   * Ask the engine to move an item, and show what came back.
+   *
+   * The move is DESCRIBED -- this item, before that one -- and the engine applies it to the file
+   * as it stands, so a stale revision is not a refusal: `reapplied` says the file had changed
+   * under this window and the move landed anyway. That is the whole reason this is not a `PUT` of
+   * the whole collection, which must refuse a stale revision because it cannot tell which part of
+   * the document the caller meant.
+   *
+   * The re-read is forced. `state.expanded` only says a row is open; the items come from
+   * `state.open`, and a move that updated the summary and not the file would redraw the tree from
+   * the order it had before -- the same split that left an ingested collection reading "Reading…".
+   */
+  async function moveItem(id, move) {
+    const file = state.open[id];
+    if (!file) return false;
+    const r = await api('POST', collUrl(id) + '/move', { rev: file.rev, ...move });
+    if (r.status !== 200) {
+      banner($('collectionNote'), 'err', 'this item was not moved', whyFailed(r));
+      await openCollectionFile(id, true);
+      renderCollections();
+      return false;
+    }
+    await openCollectionFile(id, true);
+    // This renders, which is where the grip gets focus back. Nothing may redraw the tree after it
+    // or a keyboard move loses its place after every step.
+    await loadCollections();
+    if (r.body.reapplied) {
+      banner($('collectionNote'), '', 'this collection had changed on disk',
+        'the move was applied to the file as it now stands, so nothing of the other edit was lost');
+    }
+    return true;
   }
 
   /** Put a saved request in the bar, and remember which one it is so its runs can be found. */
@@ -884,7 +1213,121 @@
       return;
     }
     state.expanded.add(r.body.id);
+    await showCollection(r.body.id);
+  }
+
+  /** Bring one collection onto the screen, whatever page of the directory it is on. */
+  async function showCollection(id) {
+    state.page.around = id;
     await loadCollections();
+    delete state.page.around;
+  }
+
+  /* ------------------------------------------------------------------ out of the app and back */
+
+  /*
+    Export and import, which are how a collection reaches somebody else.
+
+    The file goes OUT as the bytes on disk, so what a colleague receives is byte for byte the file
+    in your repository, comments and all. It comes back IN through the parser and is written in
+    this app's own format, so no field this version does not model ends up in the collection
+    directory. Neither direction touches run history: a receipt carries cluster output and is
+    never in one of these files. What an exported collection DOES carry is whatever an ingest
+    pulled out of a cluster, which is cluster data -- README.md says so where somebody will read
+    it before sending one.
+  */
+
+  /**
+   * Hand the file to the browser's downloader.
+   *
+   * A link with `download` and a `blob:` URL, not a navigation: every byte of this app is behind a
+   * bearer token that a browser cannot put on an `<a href>`, so the bytes are fetched here with
+   * the token and handed over as a blob. The page's CSP is `default-src 'none'`, which governs
+   * what the page may FETCH; a download started by a link the page created is not a fetch, and
+   * this was checked in a real browser rather than assumed.
+   */
+  async function exportCollection(summary) {
+    const r = await api('GET', collUrl(summary.id) + '/file');
+    if (r.status !== 200) {
+      banner($('collectionNote'), 'err', 'this collection could not be exported', whyFailed(r));
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([r.text], { type: 'application/yaml' }));
+    const a = el('a');
+    a.href = url;
+    // The ID, never the display name: an id has been through `isWorkspaceId`, and a name can hold
+    // a quote, a slash or a dot-dot. The engine sends the same filename in content-disposition.
+    a.download = summary.id + '.yaml';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    // Revoked on the next turn of the loop: the click has already handed the blob to the
+    // downloader by then, and holding the URL keeps the whole file in memory.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    banner($('collectionNote'), '', 'exported ' + summary.id + '.yaml',
+      'the file as it is on disk. It carries whatever this collection holds, which for an ingested one is objects pulled from a cluster.');
+  }
+
+  /**
+   * Take a collection file the browser handed over.
+   *
+   * The size is checked HERE as well as in the engine, because the engine's refusal for a body
+   * over its limit is the HTTP server's and arrives as a 413 with nothing in it to show. A file
+   * picked by mistake -- a 400 MB tarball renamed, a log -- should say what is wrong with it
+   * rather than failing at the socket.
+   *
+   * The filename's stem is offered as the id, so a file exported from this app comes back under
+   * the id it left with and a re-import of something you already have is a refusal by id rather
+   * than a second copy you cannot tell from the first. A stem that is not an id is not an error
+   * anybody can act on -- an operating system appended " (1)", or the file was renamed -- so the
+   * import is retried without one. What an id may be is the ENGINE's answer, never a second
+   * opinion in this file: the page reads `bad-id` off the refusal and does not test the stem.
+   */
+  const MAX_IMPORT_BYTES = 1024 * 1024;
+
+  async function importCollectionFile(file) {
+    if (!file) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      banner($('collectionNote'), 'err', 'this file is too large to be a collection',
+        file.size + ' bytes; a collection holds ' + MAX_IMPORT_BYTES);
+      return;
+    }
+    let text;
+    try {
+      text = await file.text();
+    } catch (e) {
+      banner($('collectionNote'), 'err', 'this file could not be read', String(e && e.message));
+      return;
+    }
+    const stem = file.name.replace(/\.ya?ml$/i, '');
+    let r = await api('POST', '/v1/collections/import', { text, id: stem });
+    if (r.status === 400 && r.body && r.body.error === 'bad-id') {
+      r = await api('POST', '/v1/collections/import', { text });
+    }
+    if (r.status === 409) {
+      /*
+        The one outcome that must not be an overwrite, and must not be a dead end either. Nothing
+        has been written at this point: the engine created the file with O_EXCL and it already
+        existed. Asking is the way forward, and the same prompt the delete button uses.
+      */
+      const copy = confirm('You already have a collection stored as ' + stem
+        + '. Nothing has been overwritten. Import this file as a second collection?');
+      if (!copy) { banner($('collectionNote'), '', 'nothing was imported', 'the collection you have was left as it is'); return; }
+      r = await api('POST', '/v1/collections/import', { text });
+    }
+    if (r.status !== 201) {
+      banner($('collectionNote'), 'err', 'this file was not imported', whyFailed(r));
+      return;
+    }
+    state.expanded.add(r.body.id);
+    await showCollection(r.body.id);
+    await openCollectionFile(r.body.id);
+    renderCollections();
+    banner($('collectionNote'), '', 'imported ' + r.body.name,
+      r.body.requests + ' request(s), ' + r.body.manifests + ' manifest(s)'
+      + (r.body.rewritten
+        ? '. This file was rewritten in this app\u2019s own format, so comments and any field this version does not model are not in it.'
+        : '.'));
   }
 
   async function removeCollection(summary) {
@@ -901,10 +1344,31 @@
   }
 
   $('newCollection').addEventListener('click', () => newCollection());
-  $('refreshCollections').addEventListener('click', () => {
-    state.open = {};
-    loadCollections();
+  $('importCollection').addEventListener('click', () => $('importFile').click());
+  $('importFile').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    // Cleared before the import, so choosing the same file twice fires `change` both times --
+    // which is exactly what somebody does after being told the id is taken.
+    e.target.value = '';
+    await importCollectionFile(file);
   });
+  $('collectionPrev').addEventListener('click', () => turnPage(-1));
+  $('collectionNext').addEventListener('click', () => turnPage(1));
+  /**
+   * Re-read every collection file, including the ones whose rows are open.
+   *
+   * Dropping `state.open` and listing again is not enough, and this is the third time that split
+   * has bitten: `state.expanded` says a row is OPEN and `state.open` holds what is drawn inside
+   * it, so a refresh that cleared the second and not the first left every expanded collection
+   * showing "Reading…" for as long as the page stayed up. Found by pressing the button.
+   */
+  async function reopenCollections() {
+    const open = [...state.expanded];
+    state.open = {};
+    await loadCollections();
+    for (const id of open) await openCollectionFile(id);
+    renderCollections();
+  }
 
   /* ------------------------------------------------------------------ environments */
 
@@ -916,16 +1380,19 @@
     if (state.environmentId === null && pstate.prefs && typeof pstate.prefs.environment === 'string') {
       state.environmentId = pstate.prefs.environment;
     }
-    const r = await api('GET', '/v1/environments');
+    const r = await api('GET', '/v1/environments?limit=200');
     if (r.status === 503) { state.environments = null; renderEnvironments(); renderEnvPicker(); return; }
     if (r.status !== 200) {
       banner($('environmentNote'), 'err', 'the environments could not be read', whyFailed(r));
       return;
     }
     state.environments = r.body.environments || [];
-    if (r.body.omitted > 0) {
-      banner($('environmentNote'), '', r.body.omitted + ' more environment file(s) are on disk',
-        'this list reads ' + state.environments.length + ' of them');
+    // The picker needs every environment, not a page of them, so this asks for the engine's whole
+    // ceiling in one go and says plainly when there are more files than that. A dropdown missing
+    // the environment somebody wants is not a dropdown.
+    if (r.body.total > state.environments.length) {
+      banner($('environmentNote'), '', r.body.total + ' environment file(s) are on disk',
+        'this list and the picker read ' + state.environments.length + ' of them');
     } else {
       $('environmentNote').hidden = true;
     }
@@ -1116,10 +1583,19 @@
     state.envExpanded.add(r.body.id);
     await loadEnvironments();
   });
-  $('refreshEnvironments').addEventListener('click', () => {
+  /**
+   * Re-read every environment file, open rows included.
+   *
+   * The same split as the collection rail: an open row draws from `envOpen`, so clearing it
+   * without re-reading leaves every expanded environment on "Reading…".
+   */
+  async function reopenEnvironments() {
+    const open = [...state.envExpanded];
     state.envOpen = {};
-    loadEnvironments();
-  });
+    await loadEnvironments();
+    for (const id of open) await openEnvironmentFile(id);
+    renderEnvironments();
+  }
 
   /** Put an ingested manifest in the editor, with the groups its ingest already worked out. */
   async function openManifest(item) {
@@ -1281,7 +1757,18 @@
       renderInventory();
       if (saved.status === 201) {
         state.expanded.add(saved.body.id);
-        await loadCollections();
+        // The page the new collection is ON, not whichever page the rail was showing: the rail
+        // reads a window of the directory and a create is invisible outside its own window.
+        await showCollection(saved.body.id);
+        /*
+          Read the file too. `state.expanded` only says the row is open; the items come from
+          `state.open`, which `openCollectionFile` fills and which only `toggleCollection` used to
+          populate. Marking it expanded without reading it left the new collection showing
+          "Reading…" for as long as the page stayed up -- the one collection whose contents the
+          user had just watched arrive.
+        */
+        await openCollectionFile(saved.body.id);
+        renderCollections();
         showRail('collections');
       } else {
         // Said out loud, because the editor is about to open the manifest either way and a
@@ -1346,6 +1833,22 @@
       box.append(b);
     }
   }
+
+  /**
+   * One re-read for the rail, acting on whichever tab is open.
+   *
+   * It was a glyph in each pane's own bar. The rail can now be dragged down to 180px, and a bar
+   * holding "New collection", "Import" and a refresh glyph does not fit there -- so the control
+   * that is not specific to a collection moved up to the rail's heading, which is where the
+   * Cluster panel above already keeps its own.
+   */
+  async function refreshRail() {
+    if (!$('collections').hidden) return reopenCollections();
+    if (!$('environments').hidden) return reopenEnvironments();
+    if (!$('cluster').hidden) return browseCluster();
+    if (!$('history').hidden) return loadHistory();
+  }
+  $('refreshRail').addEventListener('click', () => refreshRail());
 
   function showRail(which) {
     for (const t of document.querySelectorAll('.railtab')) t.classList.toggle('on', t.dataset.rail === which);
@@ -2198,6 +2701,150 @@
   /** The stored document, plus what the engine says is installed and available. */
   const pstate = { prefs: null, releases: null, binaries: null, storage: null, verdicts: {} };
 
+  /* ------------------------------------------------------------------- panel sizes */
+
+  /**
+    The two dividers. Sizes live in `prefs.json`, through `PUT /v1/prefs`, and in no browser-side
+    store: this page writes to none of the four the browser offers, and a test in `service.test.ts`
+    asserts that by searching these bytes for their names — which is why they are not spelled here
+    either. The engine is the only thing that remembers, which is also why `applyPanels` runs when
+    the preferences arrive rather than at boot.
+
+    The rail's width is stored in CSS pixels, the cluster panel's height as a percentage of the
+    rail. A width is what the pointer gives you directly; a height stored in pixels would keep its
+    absolute size when the window got shorter, until it pushed the collections tree off the bottom.
+  */
+  const RAIL_MIN = 180, RAIL_MAX = 560, RAIL_DEFAULT = 264;
+  const CLUSTER_MIN = 12, CLUSTER_MAX = 88, CLUSTER_DEFAULT = 55;
+
+  const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+  function setRailWidth(px) {
+    const v = clamp(Math.round(px), RAIL_MIN, RAIL_MAX);
+    document.documentElement.style.setProperty('--rail-w', v + 'px');
+    const h = $('splitShell');
+    if (h) h.setAttribute('aria-valuenow', String(v));
+    return v;
+  }
+
+  function setClusterHeight(pct) {
+    const v = clamp(Math.round(pct * 10) / 10, CLUSTER_MIN, CLUSTER_MAX);
+    document.documentElement.style.setProperty('--cluster-h', v + '%');
+    const h = $('splitRail');
+    if (h) h.setAttribute('aria-valuenow', String(Math.round(v)));
+    return v;
+  }
+
+  /**
+    Write the sizes back, at most once every 400 ms. A pointermove fires per frame, so saving on
+    each one would be ~60 PUTs a second for one drag. The trailing call is the one that counts:
+    whatever the last frame set is what lands.
+  */
+  let saveTimer = null;
+  function savePanels() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      saveTimer = null;
+      if (!pstate.prefs) return; // Preferences have not arrived; there is nothing to merge into.
+      const panels = { rail: currentRail(), cluster: currentCluster() };
+      await savePrefs({ ...pstate.prefs, panels });
+    }, 400);
+  }
+
+  /** What the page is showing right now, read back from the custom properties. */
+  const readVar = (name, fallback) => {
+    const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const currentRail = () => readVar('--rail-w', RAIL_DEFAULT);
+  const currentCluster = () => readVar('--cluster-h', CLUSTER_DEFAULT);
+
+  /**
+    One divider. `setPointerCapture` is what makes a drag survive leaving the 7px handle: without
+    it the first fast flick off the handle ends the drag, which is how hand-rolled splitters come
+    to feel broken. The captured element keeps receiving moves wherever the pointer goes, so there
+    is no window-level listener to add and remove.
+  */
+  function wireSplit(id, onMove, onReset, cursor) {
+    const handle = $(id);
+    if (!handle) return;
+    let active = false;
+
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return; // A right-click is not a drag.
+      active = true;
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add('dragging');
+      document.body.classList.add('resizing');
+      document.body.style.setProperty('--resize-cursor', cursor);
+      e.preventDefault();
+    });
+
+    handle.addEventListener('pointermove', (e) => { if (active) onMove(e); });
+
+    const end = (e) => {
+      if (!active) return;
+      active = false;
+      try { handle.releasePointerCapture(e.pointerId); } catch { /* already gone */ }
+      handle.classList.remove('dragging');
+      document.body.classList.remove('resizing');
+      document.body.style.removeProperty('--resize-cursor');
+    };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+
+    // Double-click puts it back. Cheaper to discover than any preference window.
+    handle.addEventListener('dblclick', onReset);
+
+    // The handle is focusable, so it has to be operable from the keyboard: a pointer-only
+    // splitter is one a person using a keyboard cannot move at all.
+    handle.addEventListener('keydown', (e) => {
+      const horizontal = handle.getAttribute('aria-orientation') === 'horizontal';
+      const less = horizontal ? 'ArrowUp' : 'ArrowLeft';
+      const more = horizontal ? 'ArrowDown' : 'ArrowRight';
+      if (e.key !== less && e.key !== more && e.key !== 'Home') return;
+      e.preventDefault();
+      if (e.key === 'Home') { onReset(); return; }
+      onMove(null, e.key === more ? 1 : -1);
+    });
+  }
+
+  /**
+    Apply the stored sizes. Called when the preferences arrive rather than at boot, because the
+    page may not read web storage at all (see the note on `panels` in prefs.ts) and the engine is
+    the only thing that remembers. The dividers are draggable before this lands.
+  */
+  function applyPanels(prefs) {
+    if (!prefs || !prefs.panels) return;
+    setRailWidth(prefs.panels.rail);
+    setClusterHeight(prefs.panels.cluster);
+  }
+
+  /** Make both dividers draggable. The sizes themselves arrive with the preferences. */
+  function restoreSplits() {
+    const rail = $('splitShell'), railSec = document.querySelector('.rail');
+
+    wireSplit('splitShell', (e, step) => {
+      // A drag reads the pointer's absolute x, so the edge lands under the pointer and does not
+      // drift. A keypress has no pointer, so it steps from where the rail is now.
+      const next = e
+        ? e.clientX - (rail ? rail.getBoundingClientRect().width / 2 : 0)
+        : (railSec ? railSec.getBoundingClientRect().width : RAIL_DEFAULT) + step * 16;
+      setRailWidth(next); savePanels();
+    }, () => { setRailWidth(RAIL_DEFAULT); savePanels(); }, 'col-resize');
+
+    wireSplit('splitRail', (e, step) => {
+      if (!railSec) return;
+      const box = railSec.getBoundingClientRect();
+      if (box.height === 0) return; // Hidden; a percentage of nothing is not a size.
+      const cur = (document.querySelector('.rail-sec.cluster')?.getBoundingClientRect().height || 0);
+      const next = e
+        ? ((e.clientY - box.top) / box.height) * 100
+        : ((cur + step * 24) / box.height) * 100;
+      setClusterHeight(next); savePanels();
+    }, () => { setClusterHeight(CLUSTER_DEFAULT); savePanels(); }, 'row-resize');
+  }
+
   /**
     `data-theme` always holds a CONCRETE light or dark. The stored preference may be `system`,
     which is resolved here and re-resolved when the OS flips, so the light palette lives in one
@@ -2240,6 +2887,7 @@
     if (r.status === 200) {
       pstate.prefs = r.body;
       applyTheme(r.body.appearance);
+      applyPanels(r.body);
     } else {
       // No preferences on this service: the page still works, on the dark default.
       applyTheme('dark');
@@ -2495,6 +3143,10 @@
   });
 
   /* ------------------------------------------------------------------ boot */
+
+  // Makes the dividers draggable. The sizes themselves come from the preferences, which
+  // `loadPrefs` applies when they arrive: the page is not allowed to read web storage.
+  restoreSplits();
 
   renderCollections();
   loadCollections();

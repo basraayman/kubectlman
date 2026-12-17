@@ -11,10 +11,12 @@ import type { Receipt } from '../src/run.js';
 import { createService, type RunDeps } from '../src/service.js';
 import { appendRun, listRuns } from '../src/store.js';
 import {
-  COLLECTION_FILE_SUFFIX, createCollection, createEnvironment, deleteCollection, deleteEnvironment,
-  isWorkspaceId, listCollections, listEnvironments, MAX_COLLECTION_BYTES, newItemId,
-  MAX_COLLECTIONS, parseCollection, parseEnvironment, readCollection, readEnvironment,
-  renderCollection,
+  COLLECTION_FILE_SUFFIX, createCollection, createEnvironment, DEFAULT_PAGE, deleteCollection,
+  deleteEnvironment,
+  importCollection, isWorkspaceId, listCollections, listEnvironments, MAX_COLLECTION_BYTES,
+  moveItem, newItemId,
+  MAX_COLLECTIONS, parseCollection, parseEnvironment, readCollection, readCollectionBytes,
+  readEnvironment, renderCollection,
   slugFor, WorkspaceError, writeCollection, writeEnvironment, type Collection,
 } from '../src/workspace.js';
 
@@ -350,8 +352,9 @@ describe('writing a collection', () => {
   /**
    * The cap, reached on purpose. A listing parses every file it reads, so the number it will read
    * is bounded; what must not happen is a file vanishing from the answer without a word about it.
+   * With no window asked for, that is one page and the count of everything there is.
    */
-  it('says how many files a listing did not read, rather than hiding them', async () => {
+  it('reads one page and says how many files the directory holds', async () => {
     await fs.mkdir(dir(), { recursive: true });
     for (let i = 0; i < MAX_COLLECTIONS + 3; i++) {
       await fs.writeFile(
@@ -360,8 +363,8 @@ describe('writing a collection', () => {
       );
     }
     const listed = await listCollections(dir());
-    expect(listed.entries).toHaveLength(MAX_COLLECTIONS);
-    expect(listed.omitted).toBe(3);
+    expect(listed.entries).toHaveLength(DEFAULT_PAGE);
+    expect(listed.total).toBe(MAX_COLLECTIONS + 3);
   });
 
   it('deletes one named file and nothing else', async () => {
@@ -546,12 +549,214 @@ describe('the workspace routes', () => {
     expect((await app.inject({ method: 'POST', url: '/v1/collections', headers: { host: host() }, payload: { name: 'x' } })).statusCode).toBe(401);
   });
 
+  /* ---------------------------------------------------------------- out of the app and back */
+
+  it('serves a collection file as a download, with the bytes that are on disk', async () => {
+    const made = (await post('/v1/collections', { name: 'Runbook' })).json();
+    const r = await app.inject({ method: 'GET', url: `/v1/collections/${made.id}/file`, headers: auth() });
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toBe(await fs.readFile(path.join(dir(), made.id + COLLECTION_FILE_SUFFIX), 'utf8'));
+    // The filename is the ID, which `isWorkspaceId` has already held to a character set with no
+    // quote, no separator and no newline in it. A display name is none of those things.
+    expect(r.headers['content-disposition']).toBe(`attachment; filename="${made.id as string}.yaml"`);
+    expect(String(r.headers['content-type'])).toContain('yaml');
+  });
+
+  it('will not serve a file for an id that could name one elsewhere', async () => {
+    for (const id of ['..%2f..%2fetc%2fpasswd', '..', '.hidden', 'nul']) {
+      const r = await app.inject({ method: 'GET', url: `/v1/collections/${id}/file`, headers: auth() });
+      expect([400, 404], id).toContain(r.statusCode);
+    }
+  });
+
+  it('imports a collection file and lists it', async () => {
+    const text = renderCollection(collection({ name: 'From a colleague' }));
+    const r = await post('/v1/collections/import', { text });
+    expect(r.statusCode).toBe(201);
+    expect(r.json()).toMatchObject({ name: 'From a colleague', requests: 1, manifests: 0, rewritten: false });
+    expect((await get('/v1/collections')).json().collections).toHaveLength(1);
+  });
+
+  it('round-trips a collection out of the app and back in', async () => {
+    const made = (await post('/v1/collections', { name: 'Runbook' })).json();
+    const out = await app.inject({ method: 'GET', url: `/v1/collections/${made.id}/file`, headers: auth() });
+    const back = await post('/v1/collections/import', { text: out.body });
+    expect(back.statusCode).toBe(201);
+    const again = await app.inject({ method: 'GET', url: `/v1/collections/${back.json().id as string}/file`, headers: auth() });
+    expect(again.body).toBe(out.body);
+  });
+
+  it('refuses an import that is not a collection this version reads, and keeps the directory as it was', async () => {
+    for (const text of ['schema: 2\nname: x\nitems: []\n', '{[not yaml', 'schema: 1\nitems: []\n']) {
+      const r = await post('/v1/collections/import', { text });
+      expect([400, 422], text).toContain(r.statusCode);
+    }
+    expect((await get('/v1/collections')).json().collections).toEqual([]);
+  });
+
+  /*
+   * The CODE and not only the status. The store refuses one of these ids anyway, so a route that
+   * forgot to check still answered 400 and this test passed either way — but as `bad-request`,
+   * which is the code a malformed body gets. The page offers the stem of the filename it was
+   * handed and reads `bad-id` to know it should import again without one, so the code is the
+   * contract and the status is not.
+   */
+  it('refuses an import whose id is not one this app would open, and says which refusal it is', async () => {
+    const text = renderCollection(collection());
+    for (const id of ['../../.ssh/id_rsa', '.hidden', 'a/b', 'nul', 'prod\n', 'COM1.yaml']) {
+      const r = await post('/v1/collections/import', { text, id });
+      expect([id, r.statusCode, r.json().error]).toEqual([id, 400, 'bad-id']);
+    }
+    expect((await get('/v1/collections')).json().collections).toEqual([]);
+  });
+
+  it('answers 409 rather than importing over a collection already stored under that id', async () => {
+    const text = renderCollection(collection({ name: 'Mine' }));
+    const first = await post('/v1/collections/import', { text, id: 'runbook-1a2b3c' });
+    expect(first.statusCode).toBe(201);
+    const again = await post('/v1/collections/import', { text: renderCollection(collection({ name: 'Theirs' })), id: 'runbook-1a2b3c' });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().reason).toContain('runbook-1a2b3c');
+    expect((await get('/v1/collections/runbook-1a2b3c')).json().collection.name).toBe('Mine');
+  });
+
+  /*
+   * Fastify caps a body at a megabyte and answers 413 before any route runs, so a route taking a
+   * whole collection file has to raise its own limit or a legal collection could be exported and
+   * never imported again. The 413 that is left is the engine's own, with a reason in it.
+   */
+  it('takes a collection file bigger than Fastify’s default body limit', async () => {
+    const big = collection({
+      items: Array.from({ length: 40 }, (_, i) => ({
+        type: 'request' as const, id: `r-${String(i)}`, name: `cmd ${String(i)}`, folder: '',
+        text: `kubectl get pods -l k=${'v'.repeat(20_000)}`,
+      })),
+    });
+    const text = renderCollection(big);
+    expect(text.length).toBeGreaterThan(1024 * 1024 * 0.75);
+    const r = await post('/v1/collections/import', { text });
+    expect(r.statusCode).toBe(201);
+    expect(r.json().requests).toBe(40);
+  });
+
+  it('says why a file too large for a collection was refused, rather than answering a bare 413', async () => {
+    const r = await post('/v1/collections/import', { text: 'schema: 1\nname: Big\nitems: []\n' + '#'.repeat(1024 * 1024) });
+    expect(r.statusCode).toBe(413);
+    expect(r.json().reason).toContain('bytes');
+  });
+
+  /* ---------------------------------------------------------------- moving an item */
+
+  it('moves an item between folders and reorders it, through one route', async () => {
+    const made = (await post('/v1/collections', { collection: collection({
+      items: [
+        { type: 'request', id: 'r-1', name: 'one', folder: '', text: 'kubectl get pods' },
+        { type: 'request', id: 'r-2', name: 'two', folder: '', text: 'kubectl get nodes' },
+      ],
+    }) })).json();
+    const moved = await post(`/v1/collections/${made.id as string}/move`, {
+      rev: made.rev, itemId: 'r-2', before: 'r-1',
+    });
+    expect(moved.statusCode).toBe(200);
+    expect(moved.json().reapplied).toBe(false);
+    const after = (await get(`/v1/collections/${made.id as string}`)).json().collection;
+    expect(after.items.map((i: { id: string }) => i.id)).toEqual(['r-2', 'r-1']);
+
+    const filed = await post(`/v1/collections/${made.id as string}/move`, {
+      rev: moved.json().rev, itemId: 'r-1', folder: 'Deep',
+    });
+    expect(filed.statusCode).toBe(200);
+    // A folder with no other member goes to the end of the file, so the one that moved is the
+    // only line a diff of this shows.
+    const refiled = (await get(`/v1/collections/${made.id as string}`)).json().collection.items;
+    expect(refiled.map((i: { id: string; folder: string }) => `${i.id}:${i.folder}`)).toEqual(['r-2:', 'r-1:Deep']);
+  });
+
+  /*
+   * The 409 a drop must survive. Two windows on one engine: the other one saved first, so this
+   * window's revision is stale. The drop LANDS and says the file had moved, because it is
+   * described as "this item, before that one" and can be applied to whatever is on disk.
+   */
+  it('lands a move whose revision is stale, and says the file had changed', async () => {
+    const made = (await post('/v1/collections', { collection: collection({
+      items: [
+        { type: 'request', id: 'r-1', name: 'one', folder: '', text: 'kubectl get pods' },
+        { type: 'request', id: 'r-2', name: 'two', folder: '', text: 'kubectl get nodes' },
+      ],
+    }) })).json();
+    const other = await app.inject({
+      method: 'PUT', url: `/v1/collections/${made.id as string}`, headers: auth(),
+      payload: { rev: made.rev, collection: collection({
+        name: 'The other window renamed it',
+        items: [
+          { type: 'request', id: 'r-1', name: 'one', folder: '', text: 'kubectl get pods' },
+          { type: 'request', id: 'r-2', name: 'two', folder: '', text: 'kubectl get nodes' },
+        ],
+      }) },
+    });
+    expect(other.statusCode).toBe(200);
+    const moved = await post(`/v1/collections/${made.id as string}/move`, {
+      rev: made.rev, itemId: 'r-2', before: 'r-1',
+    });
+    expect(moved.statusCode).toBe(200);
+    expect(moved.json().reapplied).toBe(true);
+    const after = (await get(`/v1/collections/${made.id as string}`)).json().collection;
+    expect(after.items.map((i: { id: string }) => i.id)).toEqual(['r-2', 'r-1']);
+    expect(after.name).toBe('The other window renamed it');
+  });
+
+  it('refuses a move whose folder is not a label, rather than writing one a save would reject', async () => {
+    const made = (await post('/v1/collections', { collection: collection() })).json();
+    for (const folder of ['../x', '/abs', 42, 'a\\b']) {
+      const r = await post(`/v1/collections/${made.id as string}/move`, {
+        rev: made.rev, itemId: 'r-0001', folder,
+      });
+      expect(r.statusCode, JSON.stringify(folder)).toBe(400);
+    }
+  });
+
+  it('answers 400 for a move naming an item id this app would not store', async () => {
+    const made = (await post('/v1/collections', { collection: collection() })).json();
+    for (const itemId of ['../x', '', 42, null, 'a\u0000b']) {
+      const r = await post(`/v1/collections/${made.id as string}/move`, { rev: made.rev, itemId });
+      expect(r.statusCode, JSON.stringify(itemId)).toBe(400);
+    }
+  });
+
+  it('answers 404 for a move of an item that is not in the collection', async () => {
+    const made = (await post('/v1/collections', { collection: collection() })).json();
+    const r = await post(`/v1/collections/${made.id as string}/move`, { rev: made.rev, itemId: 'r-nope' });
+    expect(r.statusCode).toBe(404);
+  });
+
+  /* ---------------------------------------------------------------- paging */
+
+  it('answers one page of collections and says how many there are', async () => {
+    for (let i = 0; i < 12; i++) await post('/v1/collections', { name: `Collection ${String(i)}` });
+    const page = (await get('/v1/collections?offset=0&limit=5')).json();
+    expect(page.collections).toHaveLength(5);
+    expect(page).toMatchObject({ total: 12, offset: 0, limit: 5 });
+    const next = (await get('/v1/collections?offset=5&limit=5')).json();
+    expect(next.collections.map((c: { id: string }) => c.id))
+      .not.toEqual(page.collections.map((c: { id: string }) => c.id));
+  });
+
+  it('clamps a page a caller asked too much of, and says what it used', async () => {
+    await post('/v1/collections', { name: 'One' });
+    expect((await get('/v1/collections?limit=10000')).json().limit).toBe(MAX_COLLECTIONS);
+    for (const q of ['offset=-1', 'limit=abc', 'offset=1e9', 'limit=-3', 'offset=nope&limit=nope']) {
+      const r = await get(`/v1/collections?${q}`);
+      expect(r.statusCode, q).toBe(200);
+      expect(r.json().limit, q).toBeGreaterThan(0);
+    }
+  });
+
   it('says where collections live, so the preferences window can show it', async () => {
     const bare = createService({
       tokenPath: path.join(tmp, 'token'),
       bindHost: '127.0.0.1',
       prefs: {
-        read: () => ({ schema: 1, appearance: 'system', keep: 500, kubectl: {}, environment: null }),
+        read: () => ({ schema: 1, appearance: 'system', keep: 500, kubectl: {}, environment: null, panels: { rail: 264, cluster: 55 } }),
         write: () => undefined,
         locations: () => ({ dataDir: tmp, historyDir: path.join(tmp, 'runs'), binariesDir: tmp }),
       },
@@ -783,5 +988,317 @@ describe('interpolate, with values out of a file', () => {
       .toEqual(['get', 'pods', '-l', 'app=x" --kubeconfig="/tmp/y']);
     expect(argvFor("kubectl get pods -l 'app={{v}}'", { v: "x' --kubeconfig='/tmp/y" }))
       .toEqual(['get', 'pods', '-l', "app=x' --kubeconfig='/tmp/y"]);
+  });
+});
+
+/* ------------------------------------------------------------------ out of the app and back */
+
+/**
+ * Export and import, which are the two halves of sending a collection to somebody.
+ *
+ * The asymmetry here is deliberate and is the whole design: an EXPORT hands over the bytes on
+ * disk, so what a colleague receives is byte for byte the file in your repository; an IMPORT
+ * writes what this app's own renderer produces from what the parser read, so no field this module
+ * did not ask for ever lands in the collection directory. Round-tripping a file this app wrote is
+ * therefore lossless, and round-tripping a hand-written one normalises it and says so.
+ */
+describe('exporting a collection', () => {
+  it('hands over the bytes on disk, not a re-serialisation of them', async () => {
+    const { id } = await createCollection(dir(), collection({ items: [manifestItem] }));
+    const onDisk = await fs.readFile(path.join(dir(), id + COLLECTION_FILE_SUFFIX), 'utf8');
+    const out = await readCollectionBytes(dir(), id);
+    expect(out.bytes).toBe(onDisk);
+    expect(out.rev).toBe((await readCollection(dir(), id)).rev);
+  });
+
+  /*
+   * A hand-edited file goes out as it was hand-edited, comments included. This is the property
+   * the YAML choice was made for: the file is the artefact, and an export that rewrote it would
+   * hand somebody a file that no longer matches the one they can see in git.
+   */
+  it('keeps a comment somebody added by hand, because the file is the artefact', async () => {
+    const { id } = await createCollection(dir(), collection());
+    const file = path.join(dir(), id + COLLECTION_FILE_SUFFIX);
+    const edited = (await fs.readFile(file, 'utf8')).replace('items:', '# why these commands\nitems:');
+    await fs.writeFile(file, edited);
+    expect((await readCollectionBytes(dir(), id)).bytes).toContain('# why these commands');
+  });
+
+  it('refuses to hand over a file this app cannot read, rather than exporting a broken one', async () => {
+    await fs.mkdir(dir(), { recursive: true });
+    await fs.writeFile(path.join(dir(), 'broken' + COLLECTION_FILE_SUFFIX), 'schema: 9\nname: x\n');
+    await expect(readCollectionBytes(dir(), 'broken')).rejects.toMatchObject({ kind: 'invalid' });
+  });
+
+  it('will not read a path out of the directory', async () => {
+    await expect(readCollectionBytes(dir(), '../../.ssh/id_rsa')).rejects.toMatchObject({ kind: 'bad-id' });
+  });
+});
+
+describe('importing a collection', () => {
+  const bytesOf = (over: Partial<Collection> = {}): string => renderCollection(collection(over));
+
+  it('lands a file a colleague sent as a collection of its own', async () => {
+    const got = await importCollection(dir(), bytesOf({ name: 'From a colleague' }));
+    expect(got.id.startsWith('from-a-colleague-')).toBe(true);
+    expect((await readCollection(dir(), got.id)).collection.name).toBe('From a colleague');
+    expect(got).toMatchObject({ requests: 1, manifests: 0, rewritten: false });
+  });
+
+  it('round-trips what this app wrote, byte for byte', async () => {
+    const { id } = await createCollection(dir(), collection({ items: [collection().items[0]!, manifestItem] }));
+    const exported = (await readCollectionBytes(dir(), id)).bytes;
+    const back = await importCollection(dir(), exported);
+    expect((await readCollectionBytes(dir(), back.id)).bytes).toBe(exported);
+    expect(back.rewritten).toBe(false);
+  });
+
+  /*
+   * The import path is the one place a document this app did not write becomes a file in the
+   * collection directory, so it says when it did not keep the file as it stood. A comment, a
+   * field a newer version added inside schema 1, a different key order: all of it is gone, and
+   * `rewritten` is what lets the page say so instead of the user finding out later.
+   */
+  it('says when it rewrote the file rather than keeping it as it stood', async () => {
+    const hand = 'schema: 1\nname: By hand\nitems:\n  - name: pods\n    text: kubectl get pods\n    colour: blue\n';
+    const got = await importCollection(dir(), hand);
+    expect(got.rewritten).toBe(true);
+    const back = await readCollectionBytes(dir(), got.id);
+    expect(back.bytes).not.toContain('colour');
+    expect((await readCollection(dir(), got.id)).collection.items[0]).toMatchObject({ type: 'request', name: 'pods' });
+  });
+
+  it('refuses a schema it does not read, because somebody’s saved work has no safe default', async () => {
+    await expect(importCollection(dir(), 'schema: 2\nname: Newer\nitems: []\n'))
+      .rejects.toMatchObject({ kind: 'invalid' });
+    await expect(importCollection(dir(), 'name: No schema\nitems: []\n'))
+      .rejects.toMatchObject({ kind: 'invalid' });
+    expect(await fs.readdir(dir()).catch(() => [])).toEqual([]);
+  });
+
+  it('refuses a file that is not YAML, without quoting the file back', async () => {
+    await expect(importCollection(dir(), '{[not yaml')).rejects.toMatchObject({ kind: 'invalid' });
+    await expect(importCollection(dir(), '{[not yaml')).rejects.not.toThrow(/not yaml/);
+  });
+
+  it('refuses a file larger than one collection may be, before parsing it', async () => {
+    const huge = 'schema: 1\nname: Big\nitems: []\n' + '#'.repeat(MAX_COLLECTION_BYTES);
+    await expect(importCollection(dir(), huge)).rejects.toMatchObject({ kind: 'too-large' });
+  });
+
+  /*
+   * An id in a file somebody sent is a filename, and this is the one path that takes one from
+   * outside. Every refusal `isWorkspaceId` makes is a refusal here, and the file is not written.
+   */
+  it('will not take a path for an id, whatever the file says', async () => {
+    for (const id of ['../../.ssh/id_rsa', '..', '.hidden', 'a/b', 'a\\b', 'nul', 'prod\n']) {
+      await expect(importCollection(dir(), bytesOf(), { id }), id).rejects.toMatchObject({ kind: 'bad-id' });
+    }
+    expect(await fs.readdir(dir()).catch(() => [])).toEqual([]);
+  });
+
+  it('keeps the id the file was exported under when that id is free', async () => {
+    const got = await importCollection(dir(), bytesOf(), { id: 'incident-runbook-1a2b3c' });
+    expect(got.id).toBe('incident-runbook-1a2b3c');
+  });
+
+  /*
+   * The outcome that must not happen. Re-importing a file you already have is the normal mistake,
+   * and overwriting the collection already stored under that id is the one unrecoverable answer:
+   * the refusal names the id, and the page's way forward is to import without one.
+   */
+  it('refuses to overwrite the collection already stored under that id', async () => {
+    const first = await importCollection(dir(), bytesOf({ name: 'Mine' }), { id: 'runbook-1a2b3c' });
+    await expect(importCollection(dir(), bytesOf({ name: 'Theirs' }), { id: 'runbook-1a2b3c' }))
+      .rejects.toMatchObject({ kind: 'conflict' });
+    expect((await readCollection(dir(), first.id)).collection.name).toBe('Mine');
+    const copy = await importCollection(dir(), bytesOf({ name: 'Theirs' }));
+    expect(copy.id).not.toBe(first.id);
+    expect((await listCollections(dir())).entries).toHaveLength(2);
+  });
+
+  it('writes nothing at all when the file is refused', async () => {
+    for (const bad of ['schema: 2\nname: x\nitems: []\n', '{[', 'schema: 1\nitems: []\n']) {
+      await expect(importCollection(dir(), bad)).rejects.toThrow();
+    }
+    expect(await fs.readdir(dir()).catch(() => [])).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------ moving an item */
+
+/**
+ * A move is a DESCRIBED operation, not a replacement of the file's contents, and that is what
+ * makes it safe against a second writer. `writeCollection` must refuse a stale revision, because
+ * it is handed a whole document and cannot tell which part of it the caller meant; `moveItem` is
+ * handed an item id and an anchor, so it can be applied to whatever is on disk at the moment of
+ * the write without losing anybody's edit. It therefore never answers conflict: it reports
+ * whether the file had changed under the caller, and the move lands either way.
+ */
+describe('moving an item inside a collection', () => {
+  const three = (): Collection => collection({
+    items: [
+      { type: 'request', id: 'r-1', name: 'one', folder: '', text: 'kubectl get pods' },
+      { type: 'request', id: 'r-2', name: 'two', folder: '', text: 'kubectl get nodes' },
+      { type: 'request', id: 'r-3', name: 'three', folder: 'Deep', text: 'kubectl get svc' },
+    ],
+  });
+  const order = async (id: string): Promise<string[]> =>
+    (await readCollection(dir(), id)).collection.items.map((i) => `${i.id}:${i.folder}`);
+
+  it('reorders within a folder, anchored to the item it was dropped before', async () => {
+    const { id, rev } = await createCollection(dir(), three());
+    await moveItem(dir(), id, rev, { itemId: 'r-2', before: 'r-1' });
+    expect(await order(id)).toEqual(['r-2:', 'r-1:', 'r-3:Deep']);
+  });
+
+  it('moves an item into another folder and keeps the file grouped by folder', async () => {
+    const { id, rev } = await createCollection(dir(), three());
+    await moveItem(dir(), id, rev, { itemId: 'r-1', folder: 'Deep' });
+    expect(await order(id)).toEqual(['r-2:', 'r-3:Deep', 'r-1:Deep']);
+  });
+
+  it('moves an item out to the top of the collection', async () => {
+    const { id, rev } = await createCollection(dir(), three());
+    await moveItem(dir(), id, rev, { itemId: 'r-3', folder: '' });
+    expect(await order(id)).toEqual(['r-1:', 'r-2:', 'r-3:']);
+  });
+
+  it('refuses a folder that is not a label, so a move cannot write one a save would reject', async () => {
+    const { id, rev } = await createCollection(dir(), three());
+    for (const folder of ['../x', '/abs', 'a\\b', 'a//b', 'x'.repeat(300), 'a/b/c/d/e']) {
+      await expect(moveItem(dir(), id, rev, { itemId: 'r-1', folder }), folder)
+        .rejects.toMatchObject({ kind: 'invalid' });
+    }
+    expect(await order(id)).toEqual(['r-1:', 'r-2:', 'r-3:Deep']);
+  });
+
+  it('says so rather than inventing an item that is not in the file', async () => {
+    const { id, rev } = await createCollection(dir(), three());
+    await expect(moveItem(dir(), id, rev, { itemId: 'r-9' })).rejects.toMatchObject({ kind: 'not-found' });
+  });
+
+  /*
+   * Two windows on one engine, which is the normal case. The second window's drop is applied to
+   * the file as it now stands instead of being refused, and it is told that the file had moved
+   * so it can re-read and say so. A drop that silently lost is the outcome this prevents.
+   */
+  it('lands against the file as it now stands when another writer got there first', async () => {
+    const { id, rev } = await createCollection(dir(), three());
+    const renamed = { ...three(), name: 'Renamed by the other window' };
+    await writeCollection(dir(), id, renamed, rev);
+    const got = await moveItem(dir(), id, rev, { itemId: 'r-2', before: 'r-1' });
+    expect(got.reapplied).toBe(true);
+    expect(await order(id)).toEqual(['r-2:', 'r-1:', 'r-3:Deep']);
+    // And the other window's edit is still there: the move did not replace the document.
+    expect((await readCollection(dir(), id)).collection.name).toBe('Renamed by the other window');
+  });
+
+  it('puts the item at the end of its folder when the anchor it was dropped before is gone', async () => {
+    const { id, rev } = await createCollection(dir(), three());
+    const without = { ...three(), items: three().items.filter((i) => i.id !== 'r-1') };
+    await writeCollection(dir(), id, without, rev);
+    const got = await moveItem(dir(), id, rev, { itemId: 'r-3', folder: '', before: 'r-1' });
+    expect(got.reapplied).toBe(true);
+    expect(await order(id)).toEqual(['r-2:', 'r-3:']);
+  });
+
+  it('writes by rename like every other write, leaving no temp file behind', async () => {
+    const { id, rev } = await createCollection(dir(), three());
+    await moveItem(dir(), id, rev, { itemId: 'r-2', before: 'r-1' });
+    expect((await fs.readdir(dir())).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+});
+
+/* ------------------------------------------------------------------ paging the listing */
+
+/**
+ * Where the cost is.
+ *
+ * A listing has to PARSE each file to say its name and what is in it, so the expensive half is the
+ * listing and not the drawing: paging what a sidebar draws out of a listing that already read a
+ * thousand files would save nothing at all. So the page is taken in the listing, and the order it
+ * pages in comes from the filenames, which `readdir` gives for free.
+ */
+describe('listing a page of collections', () => {
+  const many = async (n: number): Promise<void> => {
+    await fs.mkdir(dir(), { recursive: true });
+    for (let i = 0; i < n; i++) {
+      await fs.writeFile(
+        path.join(dir(), `c${String(i).padStart(4, '0')}${COLLECTION_FILE_SUFFIX}`),
+        renderCollection(collection({ name: `Collection ${String(i)}` })),
+      );
+    }
+  };
+
+  it('answers one page and says how many files there are in all', async () => {
+    await many(130);
+    const page = await listCollections(dir(), { offset: 0, limit: 50 });
+    expect(page.entries).toHaveLength(50);
+    expect(page).toMatchObject({ total: 130, offset: 0, limit: 50 });
+    expect(page.entries[0]!.name).toBe('Collection 0');
+  });
+
+  it('reads only the files on the page, which is the whole point of paging here', async () => {
+    await many(130);
+    // A file that cannot be parsed is invisible to a listing that did not read it, and shows up
+    // as a skipped entry in the page that does. That is what proves the read was bounded.
+    await fs.writeFile(path.join(dir(), `c0100${COLLECTION_FILE_SUFFIX}`), '{[not yaml');
+    expect((await listCollections(dir(), { offset: 0, limit: 50 })).entries).toHaveLength(50);
+    const later = await listCollections(dir(), { offset: 100, limit: 50 });
+    expect(later.entries).toHaveLength(29);
+    expect(later.total).toBe(130);
+  });
+
+  it('pages without repeating or skipping an entry', async () => {
+    await many(25);
+    const first = await listCollections(dir(), { offset: 0, limit: 10 });
+    const second = await listCollections(dir(), { offset: 10, limit: 10 });
+    const third = await listCollections(dir(), { offset: 20, limit: 10 });
+    const ids = [...first.entries, ...second.entries, ...third.entries].map((c) => c.id);
+    expect(ids).toHaveLength(25);
+    expect(new Set(ids).size).toBe(25);
+  });
+
+  it('holds one page to the ceiling, however much a caller asks for', async () => {
+    await many(5);
+    expect((await listCollections(dir(), { offset: 0, limit: 10_000 })).limit).toBe(MAX_COLLECTIONS);
+    expect((await listCollections(dir(), { offset: 0, limit: 0 })).limit).toBe(1);
+    expect((await listCollections(dir(), { offset: -5, limit: 10 })).offset).toBe(0);
+  });
+
+  /*
+   * Creating or importing a collection while any page but the first is on screen puts it where
+   * the rail is not looking, so a listing can be asked for the page that HOLDS an id. It costs
+   * nothing: the ids are the ones `readdir` already returned, so finding the index parses no
+   * files.
+   */
+  it('answers the page holding a named id, whichever page was asked for', async () => {
+    await many(130);
+    const ids = (await listCollections(dir(), { offset: 0, limit: MAX_COLLECTIONS })).entries.map((c) => c.id);
+    const wanted = ids[77]!;
+    const page = await listCollections(dir(), { offset: 0, limit: 20, around: wanted });
+    expect(page.offset).toBe(60);
+    expect(page.entries.map((c) => c.id)).toContain(wanted);
+    // An id that is not in the directory leaves the offset the caller asked for, rather than
+    // silently showing them page one.
+    const miss = await listCollections(dir(), { offset: 40, limit: 20, around: 'not-here' });
+    expect(miss.offset).toBe(40);
+  });
+
+  it('answers an empty page past the end rather than the last one again', async () => {
+    await many(5);
+    const past = await listCollections(dir(), { offset: 99, limit: 10 });
+    expect(past.entries).toEqual([]);
+    expect(past.total).toBe(5);
+  });
+
+  it('pages environments the same way', async () => {
+    for (let i = 0; i < 12; i++) {
+      await createEnvironment(envDir(), { schema: 1, name: `env ${String(i)}`, values: {} });
+    }
+    const page = await listEnvironments(envDir(), { offset: 0, limit: 5 });
+    expect(page.entries).toHaveLength(5);
+    expect(page.total).toBe(12);
   });
 });
