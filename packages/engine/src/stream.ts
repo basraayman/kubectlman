@@ -142,11 +142,29 @@ export type StreamRequest = RunRequest & {
    * route does not pass this at all, and a request body could not raise it if it did.
    */
   ceilingMs?: number;
+  /**
+   * Which channel the frames carry, and the stream's version of the split `run.ts` documents:
+   * redaction's boundaries are the stored trace and the MCP response, not the user's own screen.
+   *
+   *   verbatim   the child's own bytes, which is what the page shows a finished run in Verbatim.
+   *              Nothing of a stream is stored, so there is no stored copy for this to leak into.
+   *   redacted   scanned line by line, for a caller that is not a person reading their own screen.
+   *
+   * A run carries both at once under two names. A stream has one channel and cannot, so the
+   * caller picks, and the DEFAULT IS THE SAFE ONE: a future route that forgets to choose gets
+   * redacted rather than a model being handed a private key out of somebody's log.
+   *
+   * The receipt's redaction categories are filled either way. Verbatim means the bytes are not
+   * rewritten on their way to the page, not that nobody looked: a log that carried a private key
+   * still says so in the run history, which is the only record that it happened at all.
+   */
+  output?: 'verbatim' | 'redacted';
 };
 
 /** The marker a receipt carries where the output would be. Says what happened to it. */
-const streamedMarker = (c: { bytes: number; lines: number }): string =>
-  `[streamed: ${c.bytes} bytes in ${c.lines} lines, sent to the page as they arrived and not stored]`;
+const streamedMarker = (c: { bytes: number; lines: number }, verbatim: boolean): string =>
+  `[streamed: ${c.bytes} bytes in ${c.lines} lines, sent to the page ${verbatim ? 'verbatim' : 'redacted'}`
+  + ' as they arrived and not stored]';
 
 /**
  * Start one. Resolves once the child is running and the `started` frame has been sent; rejects
@@ -200,6 +218,9 @@ export async function startStream(
   // From here on an 'error' event must not take the process down; the exit path settles everything.
   child.on('error', () => {});
 
+  // Default redacted: see `output` on StreamRequest. A caller that says nothing gets the safe one.
+  const verbatim = req.output === 'verbatim';
+
   const redactors = {
     stdout: createStreamRedactor({ literals, secretContext: decision.touchesSecrets.stdout, documentation }),
     stderr: createStreamRedactor({ literals, secretContext: decision.touchesSecrets.stderr }),
@@ -217,10 +238,24 @@ export async function startStream(
     pipe.setEncoding('utf8');
     pipe.on('data', (chunk: string) => {
       counts[which].bytes += Buffer.byteLength(chunk, 'utf8');
-      const text = redactors[which].push(chunk);
-      if (text === '') return;
-      counts[which].lines += countLines(text);
-      send({ type: 'out', stream: which, text });
+      /*
+        Fed on both paths. On the redacted path its return value is what goes out. On the verbatim
+        path the return value is dropped and only `categories()` is kept, so the receipt can still
+        say a private key went past even though nothing rewrote it. Dropping the scan entirely
+        there would be cheaper and would lose the only record that it happened.
+      */
+      const scanned = redactors[which].push(chunk);
+      if (verbatim) {
+        // Sent as it arrives, with no wait for a line ending. The line framing exists so a
+        // redactor never scans half a secret; nothing is being scanned for output here, so
+        // holding a partial line back would only add latency to somebody watching a log.
+        counts[which].lines += countLines(chunk);
+        send({ type: 'out', stream: which, text: chunk });
+        return;
+      }
+      if (scanned === '') return;
+      counts[which].lines += countLines(scanned);
+      send({ type: 'out', stream: which, text: scanned });
     });
     pipe.on('error', () => {});
   }
@@ -256,8 +291,11 @@ export async function startStream(
       // Bounded: a pipe held open by something that outlived the child must not hold the receipt.
       await Promise.race([closed, sleep(DRAIN_MS)]);
       for (const which of ['stdout', 'stderr'] as const) {
+        // Always flushed, so the last partial line is scanned and its categories counted. Only
+        // SENT on the redacted path: the verbatim path already sent those bytes as they arrived,
+        // and sending the tail again would duplicate the end of every stream.
         const tail = redactors[which].flush();
-        if (tail !== '') {
+        if (tail !== '' && !verbatim) {
           counts[which].lines += countLines(tail);
           send({ type: 'out', stream: which, text: tail });
         }
@@ -296,8 +334,8 @@ export async function startStream(
         // Nothing here has a maxBuffer to outgrow; the output was never collected.
         truncated: false,
         durationMs,
-        stdout: streamedMarker(counts.stdout),
-        stderr: streamedMarker(counts.stderr),
+        stdout: streamedMarker(counts.stdout, verbatim),
+        stderr: streamedMarker(counts.stderr, verbatim),
         redaction: {
           stdout: { redacted: redacted.stdout, withheld: 'streamed' },
           stderr: { redacted: redacted.stderr, withheld: 'streamed' },
@@ -307,8 +345,8 @@ export async function startStream(
           argv: executed,
           // No verbatim copy exists, because none was ever held. Saying so is the honest answer;
           // an empty box would read as "the command printed nothing".
-          stdout: streamedMarker(counts.stdout),
-          stderr: streamedMarker(counts.stderr),
+          stdout: streamedMarker(counts.stdout, verbatim),
+          stderr: streamedMarker(counts.stderr, verbatim),
         },
         calls: session.calls(),
         stream: { reason, stdoutBytes: counts.stdout.bytes, stderrBytes: counts.stderr.bytes, lines },

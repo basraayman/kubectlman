@@ -1597,6 +1597,20 @@ describe('following a log, against the real page source', () => {
    * `EventSource` cannot set one, which is why this is a `fetch` reading a chunked body -- the
    * token would otherwise have gone in the query string, where an access log keeps it.
    */
+  /*
+    The toggle has to be read where the stream is STARTED. The first version of this put the line
+    in the run path instead, which posts to a route that ignores the field: the page looked right,
+    the toggle said Verbatim, and every follow came back redacted. Nothing failed, because nothing
+    asserted which function held it. Hence this test naming the function.
+  */
+  it('sends the display toggle with the stream, from the function that starts one', async () => {
+    const js = await read('app.js');
+    const fn = functionNamed(js, 'startFollow');
+    expect(fn).toContain("body.output = state.stream === 'verbatim' ? 'verbatim' : 'redacted';");
+    // And only there: the run path has no use for it, and a second copy is a second answer.
+    expect(js.match(/body\.output = /g)).toHaveLength(1);
+  });
+
   it('carries the bearer in a header and never in the stream URL', async () => {
     const js = await read('app.js');
     const fn = functionNamed(js, 'startFollow');
