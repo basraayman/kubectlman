@@ -39,6 +39,8 @@ type Plan = {
   exit?: number;
   /** Write these to stderr before the first tick. */
   stderr?: string;
+  /** Write these to stderr, one part per tick: a line split across reads. */
+  stderrParts?: string[];
   /** Ignore SIGTERM, which is what the SIGKILL backstop exists for. */
   ignoreTerm?: boolean;
   /** Write these exact chunks to stdout, with no newline added, one per tick. */
@@ -71,6 +73,7 @@ if (plan.stderr) process.stderr.write(plan.stderr);
 let n = 0;
 const tick = () => {
   n++;
+  if (plan.stderrParts && n <= plan.stderrParts.length) process.stderr.write(plan.stderrParts[n - 1]);
   if (plan.chunks) {
     if (n <= plan.chunks.length) process.stdout.write(plan.chunks[n - 1]);
   } else {
@@ -418,6 +421,60 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     expect(receipt.target.id).toBe('prod');
     expect(receipt.argv).toContain('--request-timeout=0');
     expect(Array.isArray(receipt.calls)).toBe(true);
+  });
+
+  /* ------------------------------------------------------------------ what kubectl forwarded */
+
+  it('records the port kubectl forwarded, from the line it printed', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({
+      lines: 1,
+      stderr: 'Forwarding from 127.0.0.1:8080 -> 53\n',
+    }), {}), s.send);
+    const receipt = await live.done;
+    expect(receipt.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
+  });
+
+  /*
+   * The port is in the argv and kubectl never printed its line: the receipt still claims no
+   * forward. kubectl's own line is the only source; argv is not one.
+   */
+  it('claims no port kubectl never printed, even one its own argv asked for', async () => {
+    const s = sink();
+    const argv = freeze('kubectl port-forward pod/web-1 8080:80');
+    const live = await startStream(request(await fakeKubectl({
+      lines: 1,
+      stderr: 'error: unexpected EOF\n',
+    }), { argv, approval: approvalToken(argv, SECRET) }), s.send);
+    const receipt = await live.done;
+    expect(receipt.stream?.forwards).toBeUndefined();
+  });
+
+  /*
+   * The verbatim channel. The redactor's return value is dropped there, so a parse living behind
+   * it would record nothing on the very channel a person watches a forward through -- and a
+   * stored fact is not the user's screen's business.
+   */
+  it('records the forwarded port on the verbatim channel too', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({
+      lines: 1,
+      stderr: 'Forwarding from 127.0.0.1:8080 -> 53\n',
+    }), { output: 'verbatim' }), s.send);
+    const receipt = await live.done;
+    expect(s.text('stderr')).toContain('Forwarding from 127.0.0.1:8080 -> 53');
+    expect(receipt.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
+  });
+
+  it('records a Forwarding line split across two reads', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({
+      lines: 2,
+      everyMs: 40,
+      stderrParts: ['Forwarding from 127.0.0.1:8', '080 -> 53\n'],
+    }), {}), s.send);
+    const receipt = await live.done;
+    expect(receipt.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
   });
 });
 

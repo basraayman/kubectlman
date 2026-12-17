@@ -1,6 +1,6 @@
 /**
- * Commands whose output arrives over time: `kubectl logs -f` today, and the shape anything
- * long-lived would use.
+ * Commands whose output arrives over time: `kubectl logs -f` and `kubectl port-forward` today,
+ * and the shape anything long-lived would use.
  *
  * `run.ts` is execFile-and-wait. It cannot express a follow at all — the command does not finish,
  * so there is nothing to build a receipt from and nothing to show until there is. This file runs
@@ -36,7 +36,7 @@ import { endProxyChild } from './proxy.js';
 import {
   NO_REQUEST_TIMEOUT, prepareExec, provenanceOf, type Receipt, type RunRequest,
 } from './run.js';
-import { createStreamRedactor, redactArgv } from './trace.js';
+import { createStreamRedactor, MAX_STREAM_LINE_BYTES, redactArgv } from './trace.js';
 
 /**
  * Why a stream ended. On the receipt, and in the last frame the page receives.
@@ -68,6 +68,13 @@ export type StreamRecord = {
   stderrBytes: number;
   /** Complete lines sent on, across both streams. */
   lines: number;
+  /**
+   * What kubectl said it forwarded, parsed from the `Forwarding from <host>:<local> -> <remote>`
+   * line it prints on stderr — the fact a port-forward's receipt carries that a finished run's
+   * does not: a local port the user did not choose. Absent unless kubectl printed the line.
+   * argv is not a source, and a receipt never claims a port the child did not name.
+   */
+  forwards?: Array<{ local: number; remote: string }>;
 };
 
 /**
@@ -227,6 +234,8 @@ export async function startStream(
   };
   /** Per stream, because each one's marker says how much of IT came through. */
   const counts = { stdout: { bytes: 0, lines: 0 }, stderr: { bytes: 0, lines: 0 } };
+  // Stderr only: the Forwarding line is kubectl's, and kubectl prints it there. See createForwardScan.
+  const forwards = createForwardScan();
 
   for (const which of ['stdout', 'stderr'] as const) {
     const pipe = child[which];
@@ -238,6 +247,9 @@ export async function startStream(
     pipe.setEncoding('utf8');
     pipe.on('data', (chunk: string) => {
       counts[which].bytes += Buffer.byteLength(chunk, 'utf8');
+      // Before the channel split, and on both paths: the toggle decides what the page sees, not
+      // what the receipt knows. See createForwardScan.
+      if (which === 'stderr') forwards.push(chunk);
       /*
         Fed on both paths. On the redacted path its return value is what goes out. On the verbatim
         path the return value is dropped and only `categories()` is kept, so the receipt can still
@@ -300,6 +312,9 @@ export async function startStream(
           send({ type: 'out', stream: which, text: tail });
         }
       }
+      // The scan's own tail, flushed for the same reason the redactors' are: the last line
+      // kubectl printed counts even when the stream ended before its newline.
+      forwards.flush();
       const lines = counts.stdout.lines + counts.stderr.lines;
       const durationMs = Math.round(performance.now() - started);
       const redacted = { stdout: redactors.stdout.categories(), stderr: redactors.stderr.categories() };
@@ -349,7 +364,15 @@ export async function startStream(
           stderr: streamedMarker(counts.stderr, verbatim),
         },
         calls: session.calls(),
-        stream: { reason, stdoutBytes: counts.stdout.bytes, stderrBytes: counts.stderr.bytes, lines },
+        stream: {
+          reason,
+          stdoutBytes: counts.stdout.bytes,
+          stderrBytes: counts.stderr.bytes,
+          lines,
+          // No line, no field: absence is honest absence. A copy, as `categories()` is: a pipe
+          // held open past the drain could still push, and the receipt is what it was at the end.
+          ...(forwards.found.length > 0 && { forwards: [...forwards.found] }),
+        },
       };
       if (ownSession) await session.stop();
       await onEnd?.(receipt);
@@ -381,6 +404,51 @@ export async function startStream(
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms); });
+
+/** The line kubectl prints when it has bound a local port. What `StreamRecord.forwards` is parsed from. */
+const FORWARDING_LINE = /^Forwarding from ([^\s:]+):(\d+) -> (\d+)$/;
+
+/**
+ * The receipt's source of forwarded ports: a line-framed scan of the RAW stderr.
+ *
+ * Deliberately not the redactors' output being parsed, and deliberately not their carry buffer.
+ * The verbatim path drops what the redactor returns, and the receipt's facts are filled either
+ * way -- a stored fact is not the user's screen's business -- so the parse cannot live behind
+ * the redacted path's return value. And the redactor's framing exists to keep half a secret off
+ * the page; this needs the same line discipline for a different reason: a `Forwarding from`
+ * line split across two reads is still one line, so the incomplete tail is held until the rest
+ * of it arrives.
+ *
+ * The carry is capped at the redactor's scan cap: a stderr that never ends a line cannot grow
+ * this without bound, and a line longer than the cap is not one this regex would read anyway.
+ * Dropping it is silent because there is no page to mark -- this scan never sends anything.
+ */
+function createForwardScan() {
+  const found: Array<{ local: number; remote: string }> = [];
+  let carry = '';
+  const line = (text: string): void => {
+    const m = FORWARDING_LINE.exec(text);
+    if (m !== null) found.push({ local: Number(m[2]), remote: m[3]! });
+  };
+  return {
+    found,
+    push(chunk: string): void {
+      carry += chunk;
+      for (;;) {
+        const cut = carry.indexOf('\n');
+        if (cut === -1) break;
+        line(carry.slice(0, cut));
+        carry = carry.slice(cut + 1);
+      }
+      if (Buffer.byteLength(carry, 'utf8') > MAX_STREAM_LINE_BYTES) carry = '';
+    },
+    /** The tail, as the redactors' flush does: the last line counts even if it never ended. */
+    flush(): void {
+      line(carry);
+      carry = '';
+    },
+  };
+}
 
 /** Complete lines in a block of text. A trailing fragment is not one yet. */
 function countLines(text: string): number {
