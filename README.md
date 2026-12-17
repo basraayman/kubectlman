@@ -67,8 +67,22 @@ Secrets are never offered and never ingested. `kubectl get` on a Secret needs a 
 reads do not carry, so the type is listed with that reason rather than hidden. Read one from the
 command bar, where you can confirm it.
 
-Collections are read-only examples, and what you ingest is kept in the page and lost when you close
-it. Environments, collections as files, the MCP endpoint and the testing surface do not exist yet.
+Collections are files. Each one is a YAML file holding commands and ingested manifests side by
+side in folders, in a directory you can `git init`. What you pull out of a cluster is written to one
+before the editor opens it, so closing the window does not lose it, and what comes back out is byte
+for byte what went in. The manifest in the file still applies.
+
+Environments are files too, each a named set of values for the `{{name}}` in a request, switchable
+from the bar beside the target. A value fills a variable and can never be anything else. One that
+reads `--kubeconfig=/tmp/x`, `delete` or `; rm -rf /` is either refused or handed to kubectl as a
+single argument. Variables are substituted before the command is frozen and classified, and one
+sitting in a verb or a flag name is refused outright.
+
+Run history stays out of your collections. A run records which saved request it came from, so a
+collection can show its own history, and nothing of a receipt is ever written into a collection
+file.
+
+The MCP endpoint and the testing surface do not exist yet.
 
 Three things will bite you, so they go here rather than in a footnote.
 
@@ -104,6 +118,7 @@ What has actually been checked by running it:
 | signing | nothing is signed | notarization, asar integrity and auto-update all depend on signing |
 | the editor | completion, hover, local validation and cluster dry-run, all run against docker-desktop | any cluster but that one; the editor has never been opened on Windows or Linux |
 | ingest | browsed and pulled a ConfigMap and the coredns Deployment off docker-desktop | a cluster with CRDs, or one where RBAC narrows what you may list |
+| collections | written, hand-edited, re-read and re-applied against docker-desktop; a hand edit under the window was refused rather than overwritten | a collection written by one machine and opened on another; a file on a network share |
 
 A kubectl found on your PATH is used as-is and the receipt says it was never verified. One this app
 downloaded is checked against a SHA-256 served from the same origin as the binary, which catches

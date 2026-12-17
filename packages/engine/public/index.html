@@ -31,11 +31,29 @@
       <h2>
         <span class="railtabs">
           <button class="railtab on" id="tabCollections" data-rail="collections">Collections</button>
+          <button class="railtab" id="tabEnvironments" data-rail="environments">Env</button>
           <button class="railtab" id="tabCluster" data-rail="cluster">Cluster</button>
           <button class="railtab" id="tabHistory" data-rail="history">History</button>
         </span>
       </h2>
-      <div class="tree" id="collections"></div>
+      <div class="tree" id="collections">
+        <div class="row clusterbar">
+          <button id="newCollection">New collection</button>
+          <button id="refreshCollections" title="Re-read the collection files">&#x27f3;</button>
+        </div>
+        <div class="banner" id="collectionNote" hidden></div>
+        <div id="collectionTree"></div>
+      </div>
+      <!-- Named sets of values for the {{name}} in a request. Their own files, outside the
+           collection directory: see README.md for why. -->
+      <div class="tree" id="environments" hidden>
+        <div class="row clusterbar">
+          <button id="newEnvironment">New environment</button>
+          <button id="refreshEnvironments" title="Re-read the environment files">&#x27f3;</button>
+        </div>
+        <div class="banner" id="environmentNote" hidden></div>
+        <div id="environmentTree"></div>
+      </div>
       <!-- What this cluster is running, from capability discovery: the types it serves and this
            user may list, then the names in them, then the objects themselves on request. -->
       <div class="tree" id="cluster" hidden>
@@ -46,8 +64,14 @@
         <div class="banner" id="clusterNote" hidden></div>
         <div id="clusterTypes"></div>
       </div>
-      <div class="tree" id="history" hidden></div>
-      <p class="hint" id="railHint">Collections are examples; what you ingest from a cluster is kept in this page only, until you close it. Runs you send are kept under History, on this machine.</p>
+      <div class="tree" id="history" hidden>
+        <label class="row pick" id="historyScope" hidden>
+          <input type="checkbox" id="historyThisRequest">
+          <span>this request only</span>
+        </label>
+        <div id="historyList"></div>
+      </div>
+      <p class="hint" id="railHint">Collections and environments are files on this machine, one per collection, which you can read, diff and commit. Runs are kept under History and never written into a collection.</p>
     </section>
   </aside>
 
@@ -77,7 +101,8 @@
 
       <div class="row literal">
         <input id="literal" class="cmd mono" spellcheck="false" autocomplete="off" autocapitalize="off">
-        <select id="env" class="env" title="Environment: the target a run resolves against"></select>
+        <select id="targetPick" class="env" title="Target: the cluster a run resolves against"></select>
+        <select id="envPick" class="env" title="Environment: where the {{name}} values come from"></select>
         <button id="send" class="send">Send</button>
       </div>
       <div class="unstored" id="unstored" role="alert" hidden></div>

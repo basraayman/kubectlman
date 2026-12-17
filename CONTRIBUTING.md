@@ -44,6 +44,14 @@ it:
   before `interpolate`, which is where the refusals live. Nothing downstream of the gate reads a
   file.
 
+One page-side rule goes with them. The command bar's namespace field can hold `{{ns}}`, which is
+not a namespace, and two routes take a namespace as a question about the cluster rather than as
+part of a command. `namespaceToAsk()` in `app.js` reads a single variable there through the active
+environment and sends nothing when the result is still not a DNS label. That is for a question and
+never for a command: what a run substitutes is `interpolate`'s business and the page does not touch
+it. Loading a saved request made this visible, since before it nobody typed a variable into that
+field by hand.
+
 ## Running it
 
 Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.

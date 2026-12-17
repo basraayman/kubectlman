@@ -399,6 +399,34 @@ input.unstored-field { outline: 1px solid var(--bad); }
                  border-left: 2px solid var(--line); }
 .diffhost { flex: 1; min-height: 9rem; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
 
+/* ------------------------------------------------------------------ collections and environments */
+
+/* A collection's own row: the twisty, its name as an editable field, and the two actions. */
+.collhead { align-items: center; gap: .15rem; }
+.collname {
+  flex: 1; min-width: 0; background: none; border: 1px solid transparent; border-radius: 4px;
+  color: var(--text); font: inherit; font-weight: 600; padding: .15rem .25rem;
+}
+.collname:hover { border-color: var(--line); }
+.collname:focus { background: var(--bg2); border-color: var(--accent); outline: none; }
+.itemrow { align-items: center; gap: .15rem; }
+.itemrow .node { flex: 1; min-width: 0; }
+.itemrow .icon { opacity: 0; flex: none; }
+.itemrow:hover .icon, .itemrow .icon:focus { opacity: 1; }
+.icon.rm:hover { color: var(--bad); }
+.folder { color: var(--faint); font-size: 10px; padding: .25rem .3rem .1rem 1rem; text-transform: uppercase; }
+#collections .objects, #environments .objects {
+  margin: .1rem 0 .3rem 1rem; border-left: 1px solid var(--line); padding-left: .4rem;
+}
+.varrow { align-items: center; gap: .25rem; }
+.varrow input {
+  min-width: 0; background: var(--bg2); border: 1px solid var(--line); border-radius: 4px;
+  color: var(--text); font: inherit; padding: .15rem .3rem;
+}
+.varname { flex: 2; font-family: var(--mono); font-size: 11px; }
+.varvalue { flex: 3; }
+#historyScope { align-items: center; gap: .35rem; color: var(--dim); margin-bottom: .3rem; cursor: pointer; }
+
 /* ------------------------------------------------------------------ the cluster browser */
 
 .clusterbar { display: flex; gap: .4rem; margin-bottom: .4rem; }
