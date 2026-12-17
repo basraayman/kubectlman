@@ -6,7 +6,7 @@
 #
 #   git tag -a v0.1.0 -m "kubectlman 0.1.0" && git push origin v0.1.0
 #
-# Nothing here signs anything. See docs/packaging.md § "Why your OS will warn you": unsigned is the
+# Nothing here signs anything. The README tells a user how to open an unsigned build: that is the
 # owner's decision for now, and the cost is paid in the install instructions rather than hidden.
 #
 # The release notes are a file in the repository, not a string in this workflow, so what a release

@@ -5,7 +5,7 @@
 
       node scripts/check-artifact.mjs
 
-  Windows and Linux builds are made by CI and opened by nobody — see docs/packaging.md. So the
+  Windows and Linux builds are made by CI and opened by nobody, which the README says. So the
   only thing standing between a broken Linux artifact and a user is a check that reads the file.
   This is that check. It fails the build; it does not warn.
 

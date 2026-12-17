@@ -40,9 +40,30 @@ describe('dataDir', () => {
       [{}, 'win32'],
       [{ XDG_DATA_HOME: '/x' }, 'linux'],
       [{}, 'linux'],
+      // Added after KUBECTLMAN_DATA shipped in the engine only. The three copies diverged for a
+      // day: the engine honoured it, the CLI and the window did not, so with it set they talked
+      // to different engines while the README promised one. The table had no case for it.
+      [{ KUBECTLMAN_DATA: '/scratch/km' }, 'darwin'],
+      [{ KUBECTLMAN_DATA: '/scratch/km' }, 'linux'],
+      [{ KUBECTLMAN_DATA: 'C:\\scratch' }, 'win32'],
+      [{ KUBECTLMAN_DATA: '/scratch', XDG_DATA_HOME: '/x' }, 'linux'],
+      [{ KUBECTLMAN_DATA: '' }, 'linux'],
     ] as const) {
       expect(dataDir(env, platform, '/h')).toBe(engineDataDir(env, platform, '/h'));
     }
+  });
+
+  // A relative value must not quietly fall back to the real directory: the window would then
+  // attach to the engine the caller was trying to stay out of. Comparing return values cannot
+  // catch this, because a copy that silently falls back returns the same string the engine would
+  // have returned had the variable been unset.
+  it('refuses a relative KUBECTLMAN_DATA, exactly as the engine does', () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      expect(() => dataDir({ KUBECTLMAN_DATA: 'scratch' }, platform, '/h')).toThrow();
+      expect(() => engineDataDir({ KUBECTLMAN_DATA: 'scratch' }, platform, '/h')).toThrow();
+    }
+    expect(() => dataDir({ KUBECTLMAN_DATA: '\\scratch' }, 'win32', '/h')).toThrow();
+    expect(() => engineDataDir({ KUBECTLMAN_DATA: '\\scratch' }, 'win32', '/h')).toThrow();
   });
 });
 

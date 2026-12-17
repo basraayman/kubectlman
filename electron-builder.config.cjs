@@ -1,7 +1,7 @@
 /*
   How kubectlman is packaged into something a stranger can download and run.
 
-  Read `docs/packaging.md` for what the artifacts are and what has and has not been launched.
+  The README's verified table says which artifacts have been launched and which have not.
   This file is the mechanism; that page is the claims.
 
   ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -24,7 +24,7 @@
     does the walk instead, from the two packages that actually ship.
 
   ──────────────────────────────────────────────────────────────────────────────────────────────
-  NOT SIGNED. Deliberately, and recorded: `docs/packaging.md` § "Why your OS will warn you".
+  NOT SIGNED. Deliberately, and recorded: the README tells a user how to open it anyway.
   No `mac.identity`, no notarization, no `win.certificateFile`. The owner's decision is that
   unsigned is fine to start; the price is paid in the install instructions, which have to tell a
   user what Gatekeeper and SmartScreen will say before they click the download.
@@ -44,7 +44,7 @@ const version = require('./package.json').version;
  * The CLI is NOT here. It is a Node program, and a Node program inside an asar cannot be run by
  * the `node` on your PATH — asar is an Electron filesystem shim. Shipping it would mean a second
  * copy outside the archive and a PATH entry to go with it; neither exists yet, so the CLI still
- * needs a clone. `docs/packaging.md` says so rather than leaving it to be discovered.
+ * needs a clone. The README says so rather than leaving it to be discovered.
  */
 const SHIPPED = ['app', 'engine'];
 
@@ -201,7 +201,7 @@ module.exports = {
   asar: true,
   /*
     The engine runs from INSIDE the asar, as a `utilityProcess` on Electron's own Node. Verified
-    rather than assumed — see docs/packaging.md § "The engine inside the archive".
+    rather than assumed: check-artifact.mjs asserts it on every build.
 
     Nothing is in `asarUnpack`, and that is worth stating: an unpacked file sits in
     `app.asar.unpacked/` and is NOT covered by the embedded asar integrity check the fuse below

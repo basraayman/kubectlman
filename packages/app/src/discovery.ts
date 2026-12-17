@@ -44,6 +44,19 @@ export function dataDir(
   platform: NodeJS.Platform = process.platform,
   home: string = os.homedir(),
 ): string {
+  const override = env.KUBECTLMAN_DATA?.trim();
+  if (override) {
+    const rooted =
+      platform === 'win32'
+        ? /^[A-Za-z]:[\\/]/.test(override) || /^[\\/][\\/][^\\/]/.test(override)
+        : path.posix.isAbsolute(override);
+    if (!rooted) {
+      throw new Error(
+        `KUBECTLMAN_DATA must be an absolute path naming one directory, not ${JSON.stringify(override)}.`,
+      );
+    }
+    return override;
+  }
   switch (platform) {
     case 'darwin': return path.join(home, 'Library', 'Application Support', 'kubectlman');
     case 'win32': return path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'kubectlman');

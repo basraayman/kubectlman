@@ -239,6 +239,28 @@ describe('pieces', () => {
       expect(dataDir(env, platform, '/h')).toBe(engineDataDir(env, platform, '/h'));
     }
   });
+
+  // Added after KUBECTLMAN_DATA shipped in the engine only. The three copies of dataDir diverged
+  // for a day: the engine honoured it and this one did not, so with it set the CLI talked to a
+  // different engine than the one it was pointed at, while the README promised it moved all of it.
+  // The case above cannot catch that, because it never sets the variable.
+  it('honours KUBECTLMAN_DATA exactly as the engine does, refusal included', () => {
+    for (const [env, platform] of [
+      [{ KUBECTLMAN_DATA: '/scratch/km' }, 'darwin'],
+      [{ KUBECTLMAN_DATA: '/scratch/km' }, 'linux'],
+      [{ KUBECTLMAN_DATA: 'C:\\scratch' }, 'win32'],
+      [{ KUBECTLMAN_DATA: '/scratch', XDG_DATA_HOME: '/x' }, 'linux'],
+      [{ KUBECTLMAN_DATA: '' }, 'linux'],
+    ] as const) {
+      expect(dataDir(env, platform, '/h')).toBe(engineDataDir(env, platform, '/h'));
+    }
+    // A relative value must not quietly fall back to the real directory in either copy.
+    for (const platform of ['darwin', 'linux'] as const) {
+      expect(() => dataDir({ KUBECTLMAN_DATA: 'scratch' }, platform, '/h')).toThrow();
+      expect(() => engineDataDir({ KUBECTLMAN_DATA: 'scratch' }, platform, '/h')).toThrow();
+    }
+    expect(() => dataDir({ KUBECTLMAN_DATA: '\\scratch' }, 'win32', '/h')).toThrow();
+  });
 });
 
 /* ------------------------------------------------------------------------- credential plugins */
