@@ -16,7 +16,7 @@ const write = (text: string) => fs.writeFile(file(), text);
 
 describe('defaultPrefs', () => {
   it('follows the system theme and keeps the store default', () => {
-    expect(defaultPrefs()).toEqual({ schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {} });
+    expect(defaultPrefs()).toEqual({ schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null });
   });
 });
 
@@ -88,7 +88,11 @@ describe('parsePrefs', () => {
   it('reads a whole document', () => {
     expect(parsePrefs({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-    })).toEqual({ schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } } });
+      environment: 'prod-1a2b3c',
+    })).toEqual({
+      schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
+      environment: 'prod-1a2b3c',
+    });
   });
 
   it('falls back to the defaults for a non-document or an unknown schema', () => {
@@ -123,7 +127,7 @@ describe('parsePrefs', () => {
 
   it('copies no unknown top-level field', () => {
     const p = parsePrefs({ schema: 1, appearance: 'dark', telemetry: true, token: 'secret' }) as Record<string, unknown>;
-    expect(Object.keys(p).sort()).toEqual(['appearance', 'keep', 'kubectl', 'schema']);
+    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'keep', 'kubectl', 'schema']);
   });
 
   it('refuses a target key that is empty, a prototype name, or carries a NUL', () => {

@@ -31,7 +31,9 @@ saved request by id. Not built: streaming and interactive, assertions, the MCP e
 extensions.
 
 The workspace lives in `workspace.ts` and the two directories are `collectionsDir()` and
-`environmentsDir()` in `paths.ts`. Three rules it keeps, each of which has a mutation test behind
+`environmentsDir()` in `paths.ts`. Which environment is selected is a durable per-user choice, so
+it lives in `prefs.json` beside the per-target kubectl rather than in a store of its own, and a
+`Target` stays derived from the kubeconfig on every request. Three rules it keeps, each of which has a mutation test behind
 it:
 
 - **A collection never holds a receipt, and `runs/` is never in the collection directory.** A

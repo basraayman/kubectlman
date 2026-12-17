@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
 import { freeze, interpolate, InterpolationError } from '../src/command.js';
 import { collectionsDir, environmentsDir, historyDir } from '../src/paths.js';
+import { defaultPrefs, parsePrefs, readPrefs, writePrefs } from '../src/prefs.js';
 import type { Receipt } from '../src/run.js';
 import { createService, type RunDeps } from '../src/service.js';
 import { appendRun, listRuns } from '../src/store.js';
@@ -516,7 +517,7 @@ describe('the workspace routes', () => {
       tokenPath: path.join(tmp, 'token'),
       bindHost: '127.0.0.1',
       prefs: {
-        read: () => ({ schema: 1, appearance: 'system', keep: 500, kubectl: {} }),
+        read: () => ({ schema: 1, appearance: 'system', keep: 500, kubectl: {}, environment: null }),
         write: () => undefined,
         locations: () => ({ dataDir: tmp, historyDir: path.join(tmp, 'runs'), binariesDir: tmp }),
       },
@@ -690,6 +691,26 @@ describe('the workspace routes', () => {
         }
       }
     });
+  });
+});
+
+/* ------------------------------------------------------------------ the remembered choice */
+
+describe('the environment a reload comes back to', () => {
+  it('is kept in preferences, which is where a durable per-user choice already lives', () => {
+    expect(defaultPrefs().environment).toBeNull();
+    expect(parsePrefs({ schema: 1, environment: 'prod-1a2b3c' }).environment).toBe('prod-1a2b3c');
+  });
+
+  it('refuses an id that could name a file elsewhere, since it is read back as one', () => {
+    for (const id of ['../../etc/passwd', '.hidden', 'a/b', '', 'x'.repeat(100), 42, null]) {
+      expect(parsePrefs({ schema: 1, environment: id }).environment, String(id)).toBeNull();
+    }
+  });
+
+  it('round-trips through the file', async () => {
+    await writePrefs(tmp, { ...defaultPrefs(), environment: 'prod-1a2b3c' });
+    expect((await readPrefs(tmp)).environment).toBe('prod-1a2b3c');
   });
 });
 

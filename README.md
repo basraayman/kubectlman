@@ -73,7 +73,7 @@ before the editor opens it, so closing the window does not lose it, and what com
 for byte what went in. The manifest in the file still applies.
 
 Environments are files too, each a named set of values for the `{{name}}` in a request, switchable
-from the bar beside the target. A value fills a variable and can never be anything else. One that
+from the bar beside the target and remembered across restarts. A value fills a variable and can never be anything else. One that
 reads `--kubeconfig=/tmp/x`, `delete` or `; rm -rf /` is either refused or handed to kubectl as a
 single argument. Variables are substituted before the command is frozen and classified, and one
 sitting in a verb or a flag name is refused outright.

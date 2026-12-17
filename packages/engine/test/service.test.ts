@@ -862,7 +862,7 @@ describe('the preferences routes', () => {
   });
 
   it('serve the stored document', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } }, environment: null });
     await serve({ view, prefs: s });
     expect((await get('/v1/prefs')).json()).toEqual(s.held);
   });
@@ -870,7 +870,10 @@ describe('the preferences routes', () => {
   it('store a replacement and answer with exactly what was stored', async () => {
     const s = store();
     await serve({ view, prefs: s });
-    const sent = { schema: 1, appearance: 'light', keep: 10, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } } };
+    const sent = {
+      schema: 1, appearance: 'light', keep: 10, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
+      environment: null,
+    };
     const r = await put('/v1/prefs', sent);
     expect(r.statusCode).toBe(200);
     expect(r.json()).toEqual(sent);
@@ -906,7 +909,7 @@ describe('the preferences routes', () => {
   });
 
   it('allow a per-target choice to be removed, which PATCH semantics could not express', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } }, environment: null });
     await serve({ view, prefs: s });
     await put('/v1/prefs', { ...s.held, kubectl: { prod: { kind: 'latest' } } });
     expect(Object.keys(s.held.kubectl)).toEqual(['prod']);

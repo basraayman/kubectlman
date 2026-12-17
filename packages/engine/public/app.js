@@ -904,6 +904,11 @@
   const envUrl = (id) => '/v1/environments/' + encodeURIComponent(id);
 
   async function loadEnvironments() {
+    // Which one was selected last time, from preferences. Read before the list so that a reload
+    // comes back to the environment the user was working in rather than to none.
+    if (state.environmentId === null && pstate.prefs && typeof pstate.prefs.environment === 'string') {
+      state.environmentId = pstate.prefs.environment;
+    }
     const r = await api('GET', '/v1/environments');
     if (r.status === 503) { state.environments = null; renderEnvironments(); renderEnvPicker(); return; }
     if (r.status !== 200) {
@@ -915,6 +920,10 @@
     // An environment deleted under the page must not stay selected: the run would 404.
     if (state.environmentId !== null && !state.environments.some((e) => e.id === state.environmentId)) {
       state.environmentId = null;
+      // And forget it, so the next reload does not come back to a file that is gone.
+      if (pstate.prefs && pstate.prefs.environment !== null) {
+        await savePrefs({ ...pstate.prefs, environment: null });
+      }
     }
     renderEnvironments();
     renderEnvPicker();
@@ -942,6 +951,7 @@
 
   $('envPick').addEventListener('change', async (e) => {
     state.environmentId = e.target.value === '' ? null : e.target.value;
+    if (pstate.prefs) await savePrefs({ ...pstate.prefs, environment: state.environmentId });
     await loadActiveEnvironment();
     // A different environment can mean a different namespace, and what this cluster lets you do
     // is answered per namespace, so the question is asked again rather than answered from before.
@@ -2476,8 +2486,8 @@
 
   renderCollections();
   loadCollections();
-  loadEnvironments();
-  loadPrefs();
+  // `loadEnvironments` reads the remembered selection out of the preferences, so it waits for them.
+  loadPrefs().then(loadEnvironments);
   loadHistory();
   load('kubectl get pods -n kube-system');
   loadTargets().then(() => { renderNamespaceList(); refreshCapabilities(); });
