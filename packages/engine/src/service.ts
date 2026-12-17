@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
@@ -256,6 +256,18 @@ const LIVE_VALUES_TTL_MS = 30_000;
  * route that performs a dry run without having said this first, and no preference that remembers
  * the answer.
  */
+export const APPLY_WARNING: Readonly<{ head: string; points: readonly string[] }> = Object.freeze({
+  head: 'This writes to the cluster. What the manifest describes is what the cluster will have.',
+  points: Object.freeze([
+    'An object that does not exist is created. One that does is updated to match this manifest,'
+      + ' and a field this manifest leaves out is removed from the live object.',
+    'The whole manifest goes to the API server, including anything sensitive in it.',
+    'Admission webhooks run, and they are arbitrary code written by whoever installed them.',
+    'There is no undo here. Reverting means applying the previous manifest, which you need to'
+      + ' still have.',
+  ]),
+});
+
 export const DRY_RUN_WARNING: Readonly<{ head: string; points: readonly string[] }> = Object.freeze({
   head: 'A server dry-run is not a read. It sends this manifest to the cluster and runs its'
     + ' admission webhooks, which can have side effects of their own.',
@@ -2179,7 +2191,32 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    *   409 a human must confirm, with the gate's reason and the warning below
    *   403 refused
    */
-  app.post('/v1/targets/:id/manifest/dry-run', async (req, reply) => {
+  /*
+    The two manifest routes. Everything below is identical for both except the three things in
+    this record, and the route picks which record applies: nothing a caller sends can select it.
+    That is the point of two routes rather than one with a mode. A flag that switches between
+    "ask the cluster what would happen" and "write to the cluster" is a flag that eventually gets
+    passed the wrong value, and the failure is not recoverable.
+  */
+  type ManifestAction = Readonly<{
+    argv: readonly string[];
+    command: string;
+    warning: Readonly<{ head: string; points: readonly string[] }>;
+  }>;
+  const DRY_RUN_ACTION: ManifestAction = Object.freeze({
+    // Built here, word by word. Not assembled from anything the caller sent, and `-f -` is why
+    // the manifest never becomes a file on this machine.
+    argv: Object.freeze(['apply', '--dry-run=server', '-f', '-']),
+    command: 'kubectl apply --dry-run=server -f -',
+    warning: DRY_RUN_WARNING,
+  });
+  const APPLY_ACTION: ManifestAction = Object.freeze({
+    argv: Object.freeze(['apply', '-f', '-']),
+    command: 'kubectl apply -f -',
+    warning: APPLY_WARNING,
+  });
+
+  const manifestRoute = (action: ManifestAction) => async (req: FastifyRequest, reply: FastifyReply) => {
     const deps = opts.run;
     if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const raw: unknown = req.body;
@@ -2202,9 +2239,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
     }
 
-    // Built here, word by word. Not assembled from anything the caller sent, and `-f -` is why
-    // the manifest never becomes a file on this machine.
-    const argv = ['apply', '--dry-run=server', '-f', '-'];
+    const argv = [...action.argv];
     let receipt: Receipt;
     try {
       receipt = await (deps.run ?? runCommand)({
@@ -2219,7 +2254,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         ...(typeof approval === 'string' && { approval }),
         grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
         timeoutMs: Math.min(DRY_RUN_TIMEOUT_MS, deps.timeoutMs),
-        command: 'kubectl apply --dry-run=server -f -',
+        command: action.command,
         stdin: text,
         ...(deps.env !== undefined && { env: deps.env() }),
       });
@@ -2228,7 +2263,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         return e.kind === 'confirmation-required'
           // The warning goes WITH the 409, which is the moment a person is asked. It is not a
           // field anybody can turn off, and there is no second route that skips it.
-          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], warning: DRY_RUN_WARNING })
+          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], warning: action.warning })
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }
       throw e;
@@ -2240,7 +2275,12 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       });
     }
     return reply.code(200).send(receipt);
-  });
+  };
+
+  app.post('/v1/targets/:id/manifest/dry-run', manifestRoute(DRY_RUN_ACTION));
+  // The write. Separate route, separate warning, and `apply` is a confirm-first verb at the gate,
+  // so reaching the cluster from here still costs a confirmation the caller cannot pre-set.
+  app.post('/v1/targets/:id/manifest/apply', manifestRoute(APPLY_ACTION));
 
   /**
    * Parse a command line into fields, or render fields into a command line — whichever the body

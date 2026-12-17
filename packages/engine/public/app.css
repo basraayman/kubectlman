@@ -197,6 +197,14 @@ body {
 */
 [hidden] { display: none !important; }
 
+/*
+  A button that changes the cluster. Outlined rather than filled: Send is the filled one and there
+  should be exactly one of those per screen, or neither reads as the primary thing. The colour is
+  carried on the border and the text, so it still reads as dangerous next to a disabled sibling.
+*/
+button.danger { border-color: var(--bad); color: var(--bad); }
+button.danger:hover:not(:disabled) { background: var(--bad); color: var(--bg0); }
+
 /* ------------------------------------------------------------------ shell */
 
 /*

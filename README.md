@@ -54,6 +54,13 @@ Where a field names another object, such as `configMapKeyRef.name` or a RoleBind
 completion offers the objects in that namespace. Which kind to look for comes out of the schema, so
 it works for a CRD this app has never heard of.
 
+**Save** writes the editor's text back to the collection item it came from, re-reading the file
+first so a change another window made is not lost. **Apply to the cluster** sends it to the cluster
+and asks first, saying what apply means: a field this manifest leaves out is removed from the live
+object, and there is no undo. It is a separate route from the dry run rather than a flag on it, and
+the approval is tied to the exact words being run, so a confirmation you gave to a dry run cannot
+become a write.
+
 **The cluster tab** browses what a cluster is running and pulls objects out of it as manifests,
 stripping `status`, `uid`, `resourceVersion`, `creationTimestamp` and `managedFields` so the result
 applies again. Enhance shows what else could change, one group per transform with a diff and a tick
@@ -110,6 +117,7 @@ What has actually been checked by running it:
 | installers | built on all three; macOS installed from the DMG and used | the Windows and Linux installers have never been launched |
 | signing | nothing is signed | notarization, asar integrity and auto-update all need signing |
 | editor | completion, hover, local validation, cluster dry-run, on docker-desktop | any other cluster; never opened on Windows or Linux |
+| save, apply | saving an edit back to a collection file, on docker-desktop; apply asks first with the right warning and the right words | the apply itself: nothing has been written to a cluster from this button |
 | ingest | a ConfigMap and the coredns Deployment off docker-desktop | a cluster with CRDs, or where RBAC narrows what you may list |
 | collections | written, hand-edited, re-read and re-applied; a hand edit under the window was refused rather than overwritten | one machine's file opened on another; a network share |
 | export, import | bytes matched the file on disk; re-import refused by name, loaded as a copy when asked | any browser but Chromium; the desktop window, where Electron does the download |

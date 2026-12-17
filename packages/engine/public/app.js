@@ -108,6 +108,8 @@
     structured: false,
     vars: {},
     receipt: null,
+    /** Which collection item the editor is holding, so Save knows where to write it back. */
+    editing: null,
     stream: 'retained',
     sending: false,
     /**
@@ -1069,7 +1071,7 @@
       b.title = item.apiVersion + ' ' + item.kind + ' ' + item.name
         + (file.collection.source ? '\nfrom ' + file.collection.source.context + ' at ' + file.collection.source.at : '')
         + (item.applied.length ? '\nenhanced: ' + item.applied.join(', ') : '');
-      b.addEventListener('click', () => openManifest(item));
+      b.addEventListener('click', () => openManifest(item, id));
     } else {
       b.append(el('span', null, item.name));
       b.title = item.text;
@@ -1632,11 +1634,17 @@
     renderEnvironments();
   }
 
-  /** Put an ingested manifest in the editor, with the groups its ingest already worked out. */
-  async function openManifest(item) {
+  /**
+    Put a manifest in the editor. `collectionId` is where Save writes it back to; without one the
+    editor holds a document that came from nowhere and Save is off, which is the case for a
+    manifest opened straight off an ingest before it was filed.
+  */
+  async function openManifest(item, collectionId) {
     showTab('editor');
     await openEditor();
     if (!ed.editor) return;
+    state.editing = collectionId ? { collectionId, itemId: item.id, name: item.name } : null;
+    updateSaveButton();
     ed.editor.getModel().setValue(item.text);
     ed.editor.setPosition({ lineNumber: 1, column: 1 });
     ed.editor.focus();
@@ -1810,7 +1818,9 @@
         // collection the user believes is saved and is not is the worst of the three outcomes.
         banner($('clusterNote'), 'err', 'these objects were pulled but not saved', whyFailed(saved));
       }
-      openManifest(r.body.items[0]);
+      // With the collection it was just filed under, so Save works straight away. The ingest
+      // response and the stored item share an id, which is what makes this the same item.
+      openManifest(r.body.items[0], saved.status === 201 ? saved.body.id : undefined);
     } finally {
       updatePicked();
     }
@@ -2054,6 +2064,7 @@
     if (!argv) return;
     const approval = await approvalFor(argv);
     if (kind === 'dry-run') dryRun(approval);
+    else if (kind === 'apply') applyManifest(approval);
     else send(approval);
   });
 
@@ -2703,6 +2714,76 @@
     }
   }
   $('dryRun').addEventListener('click', () => dryRun());
+
+  /**
+    Apply the editor's text to the cluster. Its own route, not a flag on the dry-run one, and the
+    gate asks before it runs: `apply` is a confirm-first verb and the approval is an HMAC over the
+    exact argv, so a confirmation given to a dry run cannot be replayed into a write.
+  */
+  async function applyManifest(approval) {
+    if (!ed.editor || state.targetId === null) return;
+    const btn = $('applyManifest');
+    btn.disabled = true;
+    try {
+      const url = '/v1/targets/' + encodeURIComponent(state.targetId) + '/manifest/apply';
+      const r = await api('POST', url, {
+        text: ed.editor.getModel().getValue(),
+        ...(approval ? { approval } : {}),
+      });
+      if (r.status === 409) { openConfirm(r.body, 'apply'); return; }
+      if (r.status !== 200) { showFailure(r); return; }
+      showTab('response');
+      showReceipt(r.body);
+      renderNamespaceList();
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $('applyManifest').addEventListener('click', () => applyManifest());
+
+  /** Save is only meaningful when the editor is holding something that came from a collection. */
+  function updateSaveButton() {
+    const b = $('saveItem');
+    if (!b) return;
+    b.disabled = !state.editing;
+    b.title = state.editing
+      ? 'Write this text back to ' + state.editing.name
+      : 'Open a manifest from a collection to save changes back to it';
+  }
+
+  /**
+    Write the editor's text back to the item it came from. Re-reads the collection first rather
+    than trusting the copy the rail holds, because another window may have written it since: the
+    store compares revisions and refuses a stale write, and losing somebody's edit to save yours
+    is the one outcome worth a round trip to avoid.
+  */
+  async function saveEditedItem() {
+    if (!state.editing || !ed.editor) return;
+    const { collectionId, itemId } = state.editing;
+    const btn = $('saveItem');
+    btn.disabled = true;
+    try {
+      const file = await openCollectionFile(collectionId, true);
+      if (!file) return;
+      const items = file.collection.items;
+      const found = items.find((i) => i.id === itemId);
+      if (!found) {
+        banner($('schemaNote'), 'err', 'that item is no longer in the collection',
+          'It was removed since you opened it. Nothing was written.');
+        return;
+      }
+      const text = ed.editor.getModel().getValue();
+      const next = items.map((i) => (i.id === itemId ? { ...i, text } : i));
+      const ok = await saveCollection(collectionId, { ...file.collection, items: next }, 'the change');
+      if (ok !== false) {
+        banner($('schemaNote'), '', 'saved to ' + state.editing.name, 'The collection file now holds this text.');
+        renderCollections();
+      }
+    } finally {
+      updateSaveButton();
+    }
+  }
+  $('saveItem').addEventListener('click', saveEditedItem);
 
   /* ------------------------------------------------------------------ tabs and boot */
 

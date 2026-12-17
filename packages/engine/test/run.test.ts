@@ -2343,6 +2343,85 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
    * exactly these words, and the 409 that asks for one carries the warning. There is no second
    * route and no flag that skips it.
    */
+  describe('POST /v1/targets/:id/manifest/apply', () => {
+    const POD = 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n';
+
+    let applyBinary!: Binary;
+    const serveApply = async (): Promise<void> => {
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: applyBinary, reason: 'r' }) });
+      applyBinary = await fakeKubectl({ readStdin: true, stdout: 'pod/web created\n' });
+    };
+
+    const post = (url: string, payload: unknown) => app.inject({
+      method: 'POST', url,
+      headers: { host: host(), authorization: `Bearer ${token}` },
+      payload: payload as object,
+    });
+    const apply = (payload: unknown, id: string = target.id) =>
+      post(`/v1/targets/${id}/manifest/apply`, payload);
+
+    it('asks first, and says what a write to the cluster means rather than borrowing the dry-run words', async () => {
+      await serveApply();
+      const r = await apply({ text: POD });
+      expect(r.statusCode).toBe(409);
+      const b = r.json();
+      expect(b.error).toBe('confirmation-required');
+      // No --dry-run anywhere: this is the real thing.
+      expect(b.argv).toEqual(['apply', '-f', '-']);
+      expect(b.warning.head).toContain('writes to the cluster');
+      const points = (b.warning.points as string[]).join(' ');
+      // The field-removal behaviour is the part of apply that surprises people.
+      expect(points).toContain('removed from the live object');
+      expect(points).toContain('no undo');
+      expect(await ranWith()).toEqual([]);
+    });
+
+    /*
+      The one that matters. The approval is an HMAC over the exact frozen argv, so a confirmation
+      a person gave to a dry run cannot be replayed to write to their cluster. If this ever passes
+      by accident, "validate against the cluster" becomes a way to apply without being asked.
+    */
+    it('refuses an approval that was issued for the dry run', async () => {
+      await serveApply();
+      const dryArgv = (await post(`/v1/targets/${target.id}/manifest/dry-run`, { text: POD })).json().argv as string[];
+      const r = await apply({ text: POD, approval: approvalToken(dryArgv, token) });
+      expect(r.statusCode).toBe(409);
+      expect(r.json().error).toBe('confirmation-required');
+      expect(await ranWith()).toEqual([]);
+    });
+
+    it('refuses an approval issued for a different manifest\'s command', async () => {
+      await serveApply();
+      const r = await apply({ text: POD, approval: approvalToken(['apply', '-f', '/tmp/x'], token) });
+      expect(r.statusCode).toBe(409);
+      expect(await ranWith()).toEqual([]);
+    });
+
+    it('runs it once an approval over exactly those words is presented', async () => {
+      await serveApply();
+      const argv = (await apply({ text: POD })).json().argv as string[];
+      const r = await apply({ text: POD, approval: approvalToken(argv, token) });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().exitCode).toBe(0);
+      const ran = await ranWith();
+      expect(ran[0]?.argv.filter((a) => !a.startsWith('--kuberc=') && !a.startsWith('--request-timeout=')))
+        .toEqual(['apply', '-f', '-']);
+    });
+
+    it('sends the manifest on standard input, so it never becomes a file', async () => {
+      await serveApply();
+      const argv = (await apply({ text: POD })).json().argv as string[];
+      await apply({ text: POD, approval: approvalToken(argv, token) });
+      expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe(POD);
+    });
+
+    it('refuses an empty manifest and an unknown target', async () => {
+      await serveApply();
+      expect((await apply({ text: '   ' })).statusCode).toBe(400);
+      expect((await apply({ text: POD }, 'nope')).statusCode).toBe(404);
+    });
+  });
+
   describe('POST /v1/targets/:id/manifest/dry-run', () => {
     const POD = 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n';
 
