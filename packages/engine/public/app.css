@@ -21,6 +21,19 @@
   /* Text on an accent or selected background. A variable, because #fff is right on the orange
      accent in both themes but wrong on a light theme's selected row. */
   --sel-text: #fff;
+  /*
+    Depth, as four tokens rather than four shadows written out at every button.
+
+    A shadow has to be tuned per palette or it does the wrong thing: the dark one needs a black
+    that reads against #202227 and a hairline of light along the top edge to look raised at all,
+    and that same pair on white is a grey smudge with a white line through it. `--edge` is the top
+    highlight; on the light palette it is nearly invisible and the shadow carries the depth
+    instead.
+  */
+  --rest: 0 1px 1px rgba(0, 0, 0, .28);
+  --lift: 0 2px 3px rgba(0, 0, 0, .3), 0 4px 10px rgba(0, 0, 0, .25);
+  --press: inset 0 2px 3px rgba(0, 0, 0, .4);
+  --edge: rgba(255, 255, 255, .07);
   color-scheme: dark;
 }
 
@@ -44,10 +57,95 @@
   --warn: #8a5a00;
   --bad: #c0392b;
   --sel-text: #ffffff;
+  --rest: 0 1px 1px rgba(16, 22, 32, .1);
+  --lift: 0 2px 3px rgba(16, 22, 32, .12), 0 4px 10px rgba(16, 22, 32, .1);
+  --press: inset 0 2px 3px rgba(16, 22, 32, .16);
+  --edge: rgba(255, 255, 255, .85);
   color-scheme: light;
 }
 
 * { box-sizing: border-box; }
+
+/*
+  Buttons, as one family.
+
+  Every pushable control in the page goes through this block rather than each one carrying its own
+  shadow, so what gets added later matches instead of becoming a second button style. Three states:
+  at rest a hairline of shadow under it and `--edge` along the top; hovered it lifts a pixel with a
+  softer shadow under it; pressed it moves a pixel DOWN and the shadow turns inward, which is what
+  makes a press read as a press rather than as a colour change.
+
+  90ms is mechanical. Anything that eases over a quarter of a second reads as the page being slow,
+  not as the button being lively, and a sidebar of them easing at once reads as broken.
+
+  The bar buttons were browser-default buttons until now: no background, no radius, no shadow, the
+  platform's own chrome. That is why they looked flat beside everything else.
+*/
+.clusterbar button, .ghost, .danger, .send, .mini {
+  transition: transform 90ms ease, box-shadow 90ms ease, background-color 90ms ease,
+              border-color 90ms ease, color 90ms ease;
+  box-shadow: var(--rest);
+}
+.clusterbar button:hover:not(:disabled), .ghost:hover:not(:disabled),
+.danger:hover:not(:disabled), .send:hover:not(:disabled), .mini:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--lift);
+}
+.clusterbar button:active:not(:disabled), .ghost:active:not(:disabled),
+.danger:active:not(:disabled), .send:active:not(:disabled), .mini:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: var(--press);
+}
+.clusterbar button:disabled, .mini:disabled { box-shadow: none; }
+
+/*
+  The bar buttons' own look, which they did not have.
+
+  `border-top-color: var(--edge)` is the lit top edge. It is one declaration and it is most of why
+  these read as objects rather than as rectangles.
+*/
+.clusterbar button {
+  background: var(--bg2); color: var(--text); border: 1px solid var(--line);
+  border-top-color: var(--edge);
+  border-radius: 5px; padding: .3rem .5rem; font: inherit; cursor: pointer;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.clusterbar button:hover:not(:disabled) { background: var(--bg3); }
+.clusterbar button:disabled { opacity: .5; cursor: default; }
+
+/*
+  The glyph buttons in dense rows. A press, and no hover lift: a row of six grips rising as the
+  pointer crosses them is noise, and these sit one line apart.
+*/
+.icon { transition: background-color 90ms ease, color 90ms ease, transform 90ms ease; }
+.icon:active:not(:disabled) { transform: translateY(1px); }
+
+/*
+  Keyboard users have to see where they are: one ring, on every button and on the dividers. The
+  text fields keep the focus styles they already had -- a border that turns accent -- because a
+  ring around a field that is already outlined by its own border reads as two boxes.
+*/
+button:focus-visible, .split:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.split:focus-visible { outline-offset: -2px; }
+
+/*
+  Someone who has asked their system not to animate things gets the colour and the shadow and no
+  movement at all. The state is still legible: hover and press differ by shadow, which is not
+  motion.
+*/
+@media (prefers-reduced-motion: reduce) {
+  .clusterbar button, .ghost, .danger, .send, .mini, .icon {
+    transition-property: box-shadow, background-color, border-color, color;
+  }
+  .clusterbar button:hover, .ghost:hover, .danger:hover, .send:hover, .mini:hover,
+  .clusterbar button:active, .ghost:active, .danger:active, .send:active, .mini:active,
+  .icon:active {
+    transform: none;
+  }
+}
 
 body {
   margin: 0;
@@ -325,7 +423,13 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .danger:hover { filter: brightness(1.08); }
 
 /* ------------------------------------------------------------------ rail tabs and history */
-.railtabs { display: flex; gap: .6rem; }
+/*
+  The four tabs WRAP. At the 180px the sidebar divider allows, one line of them is 253px wide in a
+  161px box, so they ran out past the edge of the rail and took the re-read glyph with them —
+  measured, at that width, with the glyph's left edge at x=261 in a 180px panel. Two short lines
+  is the honest answer; at the default width they still sit on one.
+*/
+.railtabs { display: flex; gap: .6rem; flex-wrap: wrap; row-gap: .15rem; min-width: 0; }
 .railtab { background: none; border: none; padding: 0 0 .15rem; font: inherit; letter-spacing: inherit;
            text-transform: inherit; color: var(--faint); cursor: pointer; border-bottom: 2px solid transparent; }
 .railtab:hover { color: var(--text); }
@@ -454,6 +558,70 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .itemrow:hover .icon, .itemrow .icon:focus { opacity: 1; }
 .icon.rm:hover { color: var(--bad); }
 .folder { color: var(--faint); font-size: 10px; padding: .25rem .3rem .1rem 1rem; text-transform: uppercase; }
+
+/*
+ * Moving an item.
+ *
+ * The grip is always visible rather than appearing on hover like the delete button, because it is
+ * also the keyboard's way in: a control that only exists once a pointer is over the row is one a
+ * keyboard cannot find. `cursor: grab` says it drags; the row itself is what is draggable.
+ */
+.itemrow .icon.grip { opacity: .45; cursor: grab; letter-spacing: -1px; }
+.itemrow:hover .icon.grip, .itemrow .icon.grip:focus { opacity: 1; }
+.itemrow.dragging { opacity: .4; }
+/* Where it would land: a line at the top edge for a row, a filled label for a folder. */
+.itemrow.dragover { box-shadow: inset 0 2px 0 var(--accent); }
+.folder.dragover { background: var(--bg3); color: var(--accent); }
+
+/*
+ * Which page of the collection directory is on screen. Drawing the rail parses every file it
+ * lists, so the rail reads a window of the directory; this says which window, because a sidebar
+ * silently showing the first fifty of a thousand is what it replaced.
+ */
+.pager {
+  /*
+    Stuck to the BOTTOM of the scroll box, for the reason the bar above is stuck to the top: with
+    fifty rows between them, a pager at the end of the list is one you have to scroll past the
+    whole page to reach, which is the opposite of what it is for.
+  */
+  position: sticky; bottom: 0; z-index: 2; background: var(--bg1);
+  display: flex; align-items: center; gap: .4rem; justify-content: center;
+  padding: .35rem .3rem; border-top: 1px solid var(--line); margin-top: .35rem;
+}
+.pager .mini { background: var(--bg2); color: var(--text); border: 1px solid var(--line);
+               border-radius: 5px; padding: .05rem .45rem; font: inherit; cursor: pointer; }
+.pager .mini:hover:not(:disabled) { background: var(--bg3); }
+.pager .mini:disabled { opacity: .4; cursor: default; }
+.pagecount { color: var(--faint); font-size: 10.5px; }
+
+/*
+ * The overflow menu.
+ *
+ * `position: fixed` and a child of <body>, because the rail is a scrolling box and a menu nested
+ * inside one is clipped at its edge — which at a 180px rail is most of the menu. Fixed, it can
+ * also be wider than the rail it came from, which is the reason a 180px rail can carry a row of
+ * actions at all.
+ */
+.menu {
+  position: fixed; z-index: 50; min-width: 11rem;
+  background: var(--bg2); border: 1px solid var(--line); border-top-color: var(--edge);
+  border-radius: 6px; box-shadow: var(--lift); padding: .2rem; display: flex;
+  flex-direction: column; gap: .05rem;
+}
+.menu button {
+  background: none; border: none; color: var(--text); font: inherit; text-align: left;
+  padding: .3rem .5rem; border-radius: 4px; cursor: pointer; white-space: nowrap;
+  transition: background-color 90ms ease;
+}
+.menu button:hover { background: var(--bg3); }
+.menu button.rm { color: var(--bad); }
+.icon.more { font-weight: 700; letter-spacing: 0; }
+
+/* Named by `aria-describedby` on every grip: read aloud, never drawn. */
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
 #collections .objects, #environments .objects {
   margin: .1rem 0 .3rem 1rem; border-left: 1px solid var(--line); padding-left: .4rem;
 }
@@ -469,7 +637,13 @@ input.unstored-field { outline: 1px solid var(--bad); }
 /* ------------------------------------------------------------------ the cluster browser */
 
 .clusterbar { display: flex; gap: .4rem; margin-bottom: .4rem; }
-.clusterbar button { flex: 1; }
+/*
+  `1 1 auto`, not `1`. `flex: 1` is `1 1 0%`, which gives every button an equal share whatever its
+  label: at a 180px rail that clipped "New collection" to "New collec…" while "Import" sat in the
+  same 70px with room to spare. From `auto` they shrink in proportion to the text they hold, so
+  the long one keeps the space it needs and the short one gives some up.
+*/
+.clusterbar button { flex: 1 1 auto; }
 #cluster .objects { margin: .1rem 0 .3rem 1rem; border-left: 1px solid var(--line); padding-left: .4rem; }
 #cluster .node.pick { display: flex; gap: .4rem; align-items: baseline; cursor: pointer; }
 #cluster .withheld { margin-left: auto; color: var(--warn); }

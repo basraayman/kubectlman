@@ -72,6 +72,25 @@ side in folders, in a directory you can `git init`. What you pull out of a clust
 before the editor opens it, so closing the window does not lose it, and what comes back out is byte
 for byte what went in. The manifest in the file still applies.
 
+Drag an item to another folder or to another place in the list, and the file is rewritten. The grip
+on each row works from the keyboard too: focus it and the arrow keys move the item, Home and End
+send it to either end. If another window saved the file first, the move is applied to the file as it
+now stands rather than refused, and the rail says so. An item cannot be dragged between
+collections: that would be two file writes with nothing atomic between them.
+
+**Export sends a collection to somebody; import takes one.** Export hands over the file as it is on
+disk, comments included, so what they receive is byte for byte what `git show` would print in your
+repository. Import reads a file back and writes it in this app's own format, so only the fields
+this version models reach your collection directory. The rail says when a file was rewritten that
+way. Importing a file you already have is refused by filename rather than overwriting it, and you
+are asked whether to load it as a second collection.
+
+**An exported collection carries what the collection carries.** For one you typed, that is commands.
+For one you ingested, that is whole objects out of a cluster, stripped of `status` and `uid` but
+otherwise complete, including fields nobody looked at on the way in. It carries no run output, no
+receipt and no credential, because none of those is ever written into one of these files. Read it
+before you send it.
+
 Environments are files too, each a named set of values for the `{{name}}` in a request, switchable
 from the bar beside the target and remembered across restarts. A value fills a variable and can never be anything else. One that
 reads `--kubeconfig=/tmp/x`, `delete` or `; rm -rf /` is either refused or handed to kubectl as a
@@ -119,6 +138,8 @@ What has actually been checked by running it:
 | the editor | completion, hover, local validation and cluster dry-run, all run against docker-desktop | any cluster but that one; the editor has never been opened on Windows or Linux |
 | ingest | browsed and pulled a ConfigMap and the coredns Deployment off docker-desktop | a cluster with CRDs, or one where RBAC narrows what you may list |
 | collections | written, hand-edited, re-read and re-applied against docker-desktop; a hand edit under the window was refused rather than overwritten | a collection written by one machine and opened on another; a file on a network share |
+| export and import | exported from the window and the bytes matched the file on disk; re-imported, refused by filename, and loaded as a copy when asked | any browser but Chromium; the desktop window, where a download goes through Electron rather than the browser's own downloader |
+| dragging an item | dragged between folders and reordered against docker-desktop, and moved with the arrow keys from the grip; a move over a revision another window had already written landed and said so | a touch screen, where there is no drag event of this kind at all |
 
 A kubectl found on your PATH is used as-is and the receipt says it was never verified. One this app
 downloaded is checked against a SHA-256 served from the same origin as the binary, which catches
@@ -247,8 +268,13 @@ cannot be committed by accident.
 the one directory here meant to be committed. It carries no `.gitignore`, because a receipt holds cluster output and a collection is
 something you send to someone. `git init` in `collections/` picks up collections and no receipt.
 Hand-editing a file is fine. Saving from the window rewrites it, so a comment you added by hand
-does not survive that. The sidebar reads 200 collections and says how many more are on disk, since
-drawing the list means parsing every file in it.
+does not survive that; exporting does not rewrite it, so a comment does survive being sent to
+somebody.
+
+The sidebar reads 50 collections at a time and says how many there are in all, because listing them
+means parsing each file: 50 files took 10 ms on this machine and 134 took 24 ms, so a directory of a
+thousand would cost about 200 ms on every save if the list were not paged. It pages in filename
+order, which is the name a collection was created with. Renaming one does not move it in the list.
 
 `environments/` holds the variable values a request fills `{{name}}` from, one file per
 environment, at mode `0600`, and not in `collections/`: sharing a collection should not carry your

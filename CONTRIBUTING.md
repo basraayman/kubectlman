@@ -62,6 +62,20 @@ it:
   `reapplied` instead. An anchor expressed as an INDEX would lose that, which is why `before` is
   an id.
 
+Two splits in the page bite anyone who touches the rail.
+
+**`state.expanded` says a row is OPEN; `state.open` holds what is drawn inside it.** Changing the
+first without filling the second leaves a row reading "Reading…" until the page is reloaded. That
+shipped once, for an ingested collection, and was still there behind both refresh buttons when
+this listing was paged. Anything that changes a collection file re-reads it with
+`openCollectionFile(id, true)`; anything that empties the cache re-reads the open rows afterwards.
+`service.test.ts` asserts both against the page source.
+
+**The rail reads a WINDOW of the directory.** A collection created, imported or ingested while any
+page but the first is on screen is not on that page, so `showCollection(id)` asks the listing for
+the page holding it (`?around=`). Finding it costs nothing: the ids come from the one `readdir`
+the listing already does.
+
 One page-side rule goes with them. The command bar's namespace field can hold `{{ns}}`, which is
 not a namespace, and two routes take a namespace as a question about the cluster rather than as
 part of a command. `namespaceToAsk()` in `app.js` reads a single variable there through the active
@@ -76,7 +90,7 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 
 ```
 npm install
-npm test          # 1443 tests, engine, CLI and app
+npm test          # 1450 tests, engine, CLI and app
 npm run typecheck
 npm run build     # emits packages/*/dist, which is what ships
 npm run smoke     # starts the BUILT service and checks it serves its own page

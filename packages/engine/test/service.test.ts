@@ -1420,3 +1420,121 @@ describe('vendor-monaco.mjs', () => {
     expect(licence).toContain('Microsoft');
   });
 });
+
+/**
+ * The collection rail, against the real page source.
+ *
+ * Same reasoning as the two suites above: this is page code with no build step, so what is
+ * asserted is the file that ships. The rules here are the ones that would be expensive to
+ * discover later — a download that puts the bearer in a URL, a drag a keyboard cannot do, a
+ * second opinion in the page about what an id may be, or a move that redraws the rail from the
+ * order it had before the move.
+ */
+describe('the collection rail, against the real page source', () => {
+  const pageDir = fileURLToPath(new URL('../public/', import.meta.url));
+  const read = (name: string) => fs.readFile(path.join(pageDir, name), 'utf8');
+
+  it('wires every control import, export and paging reach for', async () => {
+    const html = await read('index.html');
+    const js = await read('app.js');
+    const ids = ['importCollection', 'importFile', 'collectionPager', 'collectionPrev',
+      'collectionNext', 'collectionCount'];
+    for (const id of ids) {
+      expect([id, js.includes(`$('${id}')`)]).toEqual([id, true]);
+      expect([id, html.includes(`id="${id}"`)]).toEqual([id, true]);
+    }
+    // The grip's spoken description is a real element, or `aria-describedby` names nothing.
+    expect(html).toContain('id="moveHint"');
+    expect(js).toContain("'aria-describedby', 'moveHint'");
+  });
+
+  /**
+   * Rule 1 of the page: the token lives in the closure and never in a URL. A download is the one
+   * place that is easy to get wrong, because the obvious implementation is an `<a>` pointing at
+   * the route — which a browser fetches with no Authorization header at all, so the only way to
+   * make it work would be to put the token in the query string.
+   */
+  it('downloads an export through the bearer and never through a link to the route', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("api('GET', collUrl(summary.id) + '/file')");
+    expect(js).toContain('URL.createObjectURL');
+    expect(js).toContain("a.download = summary.id + '.yaml'");
+    // No token in a URL, anywhere in the page.
+    expect(js).not.toMatch(/[?&]token=/);
+    // And no link whose href is the route itself.
+    expect(js).not.toMatch(/\.href\s*=\s*collUrl/);
+  });
+
+  /**
+   * What an id may be is the engine's answer and must not be re-decided here. The page offers the
+   * filename's stem and reads `bad-id` off the refusal; a regex in this file testing the stem
+   * would be a second authority, and the quiet one would be the wrong one.
+   */
+  it('lets the engine judge an imported filename rather than testing it in the page', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("r.body.error === 'bad-id'");
+    const body = js.slice(js.indexOf('async function importCollectionFile(file)'));
+    const fn = body.slice(0, body.indexOf('\n  }\n'));
+    // The one pattern the import path may hold is the one that takes the extension off the
+    // filename. A character class or a `.test(` in here would be this page deciding what an id
+    // may be, which is the engine's answer and must stay the only one.
+    expect(fn).toContain('/\\.ya?ml$/i');
+    expect(fn).not.toMatch(/\[A-Za-z|\[a-z|\[0-9|\.test\(/);
+  });
+
+  /** A drag a keyboard cannot do is a reorder a keyboard cannot do. Both end in one function. */
+  it('moves an item from a drop and from the arrow keys, through one function', async () => {
+    const js = await read('app.js');
+    const calls = [...js.matchAll(/await moveItem\(id, \{ itemId/g)];
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(js).toContain("grip.addEventListener('keydown'");
+    expect(js).toContain("'ArrowUp', 'ArrowDown', 'Home', 'End'");
+    // The grip is a real control with a name, not a styled span.
+    expect(js).toContain("'aria-label', 'Move ' + item.name");
+  });
+
+  /**
+   * The split that already shipped a bug once: `state.expanded` says a row is OPEN and
+   * `state.open` holds what is drawn in it. Marking a collection expanded without reading the
+   * file left an ingested collection showing "Reading…" for as long as the page stayed up. A move
+   * changes the file and not the summary, so it has to force the same re-read.
+   */
+  it('re-reads the file after a move, not just the listing, on both paths out', async () => {
+    const js = await read('app.js');
+    const body = js.slice(js.indexOf('async function moveItem(id, move)'));
+    const fn = body.slice(0, body.indexOf('\n  }\n'));
+    // BOTH paths: the one that moved the item and the one that failed. Asserting the string is
+    // merely present passed when the success path was changed to a cached read, because the
+    // failure path above it still carried the forced one. Counted, and the cached spelling
+    // refused outright.
+    expect([...fn.matchAll(/openCollectionFile\(id, true\)/g)]).toHaveLength(2);
+    expect(fn).not.toMatch(/openCollectionFile\(id,\s*(?:false|\))/);
+    expect(fn).toContain('loadCollections()');
+    expect(fn).toContain('r.body.reapplied');
+  });
+
+  /**
+   * The same split, in the two places that drop the cache. `state.expanded` says a row is open and
+   * `state.open` holds what is drawn in it, so emptying the second without re-reading leaves every
+   * open row on "Reading…" until the page is reloaded. That shipped once for ingest and was still
+   * there behind both refresh buttons.
+   */
+  it('re-reads the open rows when a refresh drops the cached files', async () => {
+    const js = await read('app.js');
+    const pairs = [['state.open = {}', 'openCollectionFile(id)'],
+      ['state.envOpen = {}', 'openEnvironmentFile(id)']] as const;
+    for (const [cache, reopen] of pairs) {
+      const at = js.indexOf(cache);
+      expect([cache, at]).not.toEqual([cache, -1]);
+      // The re-read is within a few lines of the clear, in the same handler.
+      expect([cache, js.slice(at, at + 400).includes(reopen)]).toEqual([cache, true]);
+    }
+  });
+
+  /** A page of the directory, asked for as one, with what came back believed over what was sent. */
+  it('asks for a window of the listing and pages by what the engine applied', async () => {
+    const js = await read('app.js');
+    expect(js).toContain("'/v1/collections?offset=' + offset + '&limit=' + limit");
+    expect(js).toContain('state.page = { offset: r.body.offset, limit: r.body.limit, total: r.body.total }');
+  });
+});
