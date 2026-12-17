@@ -18,6 +18,20 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { storable, type Receipt } from './run.js';
 
+/**
+ * Which saved request a run came from, when it came from one.
+ *
+ * The link points THIS way on purpose. A collection is meant to be shared and a receipt carries
+ * cluster output, so a receipt may name a collection and a collection may never hold a receipt.
+ * Three ids and nothing else: no command text, no values, nothing that is not already in the run.
+ */
+export type RunOrigin = {
+  collectionId?: string;
+  requestId?: string;
+  /** Which environment filled the `{{variables}}`. The id, never the values. */
+  environmentId?: string;
+};
+
 export type RunSummary = {
   id: string;
   at: string;
@@ -27,10 +41,11 @@ export type RunSummary = {
   timedOut: boolean;
   durationMs: number;
   callCount: number;
+  origin?: RunOrigin;
 };
 
 /** What a stored file holds: the storable receipt plus when it was recorded. */
-export type StoredRun = Omit<Receipt, 'display'> & { id: string; at: string };
+export type StoredRun = Omit<Receipt, 'display'> & { id: string; at: string; origin?: RunOrigin };
 
 /** Hard ceiling on one listing, whatever a caller asks for. */
 export const MAX_LIST = 200;
@@ -62,13 +77,18 @@ export async function appendRun(
   r: Receipt,
   now: Date = new Date(),
   keep: number = MAX_KEEP,
+  origin?: RunOrigin,
 ): Promise<string> {
   await ensureDir(dir);
   const id = `${String(now.getTime()).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
-  const stored: StoredRun = { id, at: now.toISOString(), ...storable(r) };
+  const stored: StoredRun = {
+    id, at: now.toISOString(), ...storable(r),
+    ...(origin !== undefined && { origin }),
+  };
   const summary: RunSummary = {
     id, at: stored.at, command: stored.command, targetId: stored.target.id, exitCode: stored.exitCode,
     timedOut: stored.timedOut, durationMs: stored.durationMs, callCount: stored.calls.length,
+    ...(origin !== undefined && { origin }),
   };
   // Sidecar first, run second: a run file with no sidecar is a run still listed (see listRuns),
   // while a sidecar with no run would be a ghost.
@@ -120,15 +140,37 @@ async function prune(dir: string, keep: number = MAX_KEEP): Promise<void> {
   }
 }
 
+/** An origin out of a file: three optional strings, or nothing. Hand-edited files reach this. */
+const isOrigin = (v: unknown): v is RunOrigin | undefined => {
+  if (v === undefined) return true;
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  return Object.entries(v).every(([k, value]) =>
+    ['collectionId', 'requestId', 'environmentId'].includes(k) && typeof value === 'string');
+};
+
 const isSummary = (v: unknown, id: string): v is RunSummary => {
   const s = v as Record<string, unknown> | null;
   return typeof s === 'object' && s !== null && s.id === id && typeof s.at === 'string'
     && typeof s.command === 'string' && typeof s.targetId === 'string' && typeof s.timedOut === 'boolean'
     && typeof s.durationMs === 'number' && typeof s.callCount === 'number'
-    && (s.exitCode === null || typeof s.exitCode === 'number');
+    && (s.exitCode === null || typeof s.exitCode === 'number')
+    && isOrigin(s.origin);
 };
 
-export async function listRuns(dir: string, limit: number): Promise<RunSummary[]> {
+/**
+ * Which runs a listing is about: all of them, or the ones one saved request produced.
+ *
+ * This is how history is navigable from a collection WITHOUT history moving into one. The receipt
+ * stays in `runs/`, gitignored, with its output and its env; the collection stays a file somebody
+ * can commit; and the only thing that crosses between them is an id.
+ */
+export type RunFilter = { collectionId?: string; requestId?: string };
+
+const matches = (s: RunSummary, where: RunFilter): boolean =>
+  (where.collectionId === undefined || s.origin?.collectionId === where.collectionId)
+  && (where.requestId === undefined || s.origin?.requestId === where.requestId);
+
+export async function listRuns(dir: string, limit: number, where: RunFilter = {}): Promise<RunSummary[]> {
   const n = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 0), MAX_LIST) : DEFAULT_LIST;
   if (n === 0) return [];
   let names: string[];
@@ -153,14 +195,16 @@ export async function listRuns(dir: string, limit: number): Promise<RunSummary[]
         summary = undefined;
       }
       if (isSummary(summary, id)) {
-        out.push(summary);
+        if (matches(summary, where)) out.push(summary);
         continue;
       }
       const r = await readRun(dir, id);
-      out.push({
+      const rebuilt: RunSummary = {
         id, at: r.at, command: r.command, targetId: r.target.id, exitCode: r.exitCode,
         timedOut: r.timedOut, durationMs: r.durationMs, callCount: r.calls.length,
-      });
+        ...(isOrigin(r.origin) && r.origin !== undefined && { origin: r.origin }),
+      };
+      if (matches(rebuilt, where)) out.push(rebuilt);
     } catch {
       // A torn or hand-edited file is skipped, not allowed to blank the whole list.
     }

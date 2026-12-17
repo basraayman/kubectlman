@@ -228,6 +228,17 @@ keeps running while nothing can reach it. A relative value is refused rather tha
 Secret output withheld. It is still your cluster's data. It carries its own `.gitignore` so it
 cannot be committed by accident.
 
+`collections/` holds one YAML file per collection, and it is the one directory here meant to be
+committed. It carries no `.gitignore`, because a receipt holds cluster output and a collection is
+something you send to someone. `git init` in `collections/` picks up collections and no receipt.
+Hand-editing a file is fine. Saving from the window rewrites it, so a comment you added by hand
+does not survive that.
+
+`environments/` holds the variable values a request fills `{{name}}` from, one file per
+environment, at mode `0600`, and not in `collections/`: sharing a collection should not carry your
+values with it. They are plain text and this is not a secret store. Put a namespace or an image tag
+in one, not a token.
+
 `credential-plugins.json` holds the plugins you have granted, at mode `0600`, beside the launch
 token. Each entry is one absolute path. Editing it by hand is fine. An entry that is not an
 absolute, normalised path gets ignored with a warning rather than passed to kubectl, which would

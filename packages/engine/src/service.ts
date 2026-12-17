@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
@@ -38,8 +38,15 @@ import {
   type SchemaSet,
 } from './schema.js';
 import {
-  appendRun, clearRuns, DEFAULT_LIST, listRuns, MAX_KEEP, MAX_LIST, readRun,
+  appendRun, clearRuns, DEFAULT_LIST, listRuns, MAX_KEEP, MAX_LIST, readRun, type RunFilter,
+  type RunOrigin,
 } from './store.js';
+import {
+  createCollection, createEnvironment, deleteCollection, deleteEnvironment, isItemId, isWorkspaceId,
+  listCollections, listEnvironments, MAX_COLLECTION_BYTES, parseCollection, parseEnvironment,
+  readCollection, readEnvironment, WorkspaceError, writeCollection, writeEnvironment,
+  type WorkspaceErrorKind,
+} from './workspace.js';
 
 /**
  * What `POST /v1/run` needs in order to run anything. Supplied by whoever starts the service, so
@@ -495,6 +502,16 @@ export interface ServiceOptions {
    * this module chose.
    */
   historyDir?: string;
+  /**
+   * Where the user's saved work is kept. Omit and the collection and environment routes answer
+   * 503 — the same shape as `historyDir`, and for the same reason: a default here would be a
+   * directory this module chose to write the user's files into.
+   *
+   * Two directories rather than one because they are shared differently. A collection is made to
+   * be committed; an environment holds the values somebody pastes a token into. See
+   * `collectionsDir()` and `environmentsDir()`.
+   */
+  workspace?: { collectionsDir: string; environmentsDir: string };
 }
 
 type Body = {
@@ -504,6 +521,15 @@ type Body = {
   targetId?: string;
   approval?: string;
   timeoutMs?: number;
+  /**
+   * A stored environment to fill the `{{variables}}` from. Resolved HERE rather than by the
+   * caller, for two reasons: the receipt then records which environment a run used, and the CLI
+   * gets environments without a second copy of the merge. `vars` wins over it, so a value typed
+   * in the request bar overrides the stored one.
+   */
+  environment?: string;
+  /** Which saved request this run came from, recorded on the receipt. See `RunOrigin`. */
+  origin?: RunOrigin;
   /**
    * The caller's own working directory, for resolving the relative file paths it wrote. Only a
    * caller that HAS one sends it; a browser has none, and the gate refuses a relative path rather
@@ -561,6 +587,13 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   // means its paths to be resolved, and resolving them against the wrong base is the failure this
   // whole seam exists to prevent. See `isUsableCwd` for why the predicate is what it is.
   if (cwd !== undefined && !isUsableCwd(cwd)) return { error: CWD_REFUSAL };
+  const { environment, origin } = raw;
+  // The id names a FILE, so it is checked against the one predicate that decides that question.
+  if (environment !== undefined && (typeof environment !== 'string' || !isWorkspaceId(environment))) {
+    return { error: 'environment must be the id of a stored environment' };
+  }
+  const read = readOrigin(origin);
+  if ('error' in read) return { error: read.error };
   return {
     body: {
       text,
@@ -569,8 +602,29 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
       ...(approval !== undefined && { approval }),
       ...(timeoutMs !== undefined && { timeoutMs }),
       ...(cwd !== undefined && { cwd }),
+      ...(environment !== undefined && { environment }),
+      ...(read.value !== undefined && { origin: read.value }),
     },
   };
+}
+
+/**
+ * Where a run came from, as a caller states it.
+ *
+ * `collectionId` names a file and is held to `isWorkspaceId`; `requestId` is a key inside one and
+ * is held to `isItemId`, which is looser because an ingest id is `apiVersion/kind/namespace/name`.
+ * Both are refused rather than dropped: a caller that asked for its run to be findable and was
+ * silently given a run that is not would have nothing to show for it.
+ */
+function readOrigin(raw: unknown): { value?: RunOrigin } | { error: string } {
+  if (raw === undefined) return {};
+  if (!isRecord(raw)) return { error: 'origin must be an object naming a collection and a request' };
+  const { collectionId, requestId } = raw;
+  if (typeof collectionId !== 'string' || !isWorkspaceId(collectionId)) {
+    return { error: 'origin.collectionId must be the id of a stored collection' };
+  }
+  if (!isItemId(requestId)) return { error: 'origin.requestId must be the id of an item in it' };
+  return { value: { collectionId, requestId } };
 }
 
 /* -------------------------------------------------------------------------- the served page */
@@ -2220,11 +2274,43 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
     const parsed = readBody(req.body);
     if ('error' in parsed) return reply.code(400).send({ error: 'bad-request', reason: parsed.error });
-    const { text, vars, targetId, approval, cwd } = parsed.body;
+    const { text, vars, targetId, approval, cwd, environment } = parsed.body;
+
+    /*
+     * The environment is read BEFORE interpolation and merged UNDER the request's own variables,
+     * and that is the whole of what an environment does to a run. Everything after this line is
+     * the pipeline that already existed: interpolate, freeze, classify, approve, execute that
+     * exact array. A stored value is a VALUE — `interpolate` refuses one that would land in the
+     * binary, the verb, the word cobra dispatches on or a flag name, and quotes the rest so it
+     * stays one word — so a file on disk cannot change what command runs or which flags it
+     * carries. That property is asserted end to end in workspace.test.ts.
+     *
+     * A named environment that is not there is a 404 rather than an empty set of values: running
+     * with `{{ns}}` left standing would send kubectl a literal `{{ns}}` as a namespace, which is
+     * a confusing failure for a request whose environment was renamed.
+     */
+    let stored: Record<string, string> = {};
+    if (environment !== undefined) {
+      const where = opts.workspace;
+      if (where === undefined) return reply.code(503).send({ error: 'workspace-not-configured' });
+      try {
+        stored = (await readEnvironment(where.environmentsDir, environment)).environment.values;
+      } catch (e) {
+        if (!(e instanceof WorkspaceError)) throw e;
+        return reply.code(e.kind === 'not-found' ? 404 : 400).send({
+          error: e.kind === 'not-found' ? 'unknown-environment' : 'bad-environment',
+          reason: e.message,
+        });
+      }
+    }
+    const resolvedVars = { ...stored, ...vars };
+    const origin: RunOrigin | undefined = parsed.body.origin === undefined && environment === undefined
+      ? undefined
+      : { ...parsed.body.origin, ...(environment !== undefined && { environmentId: environment }) };
 
     let resolvedText: string;
     try {
-      resolvedText = interpolate(text, vars);
+      resolvedText = interpolate(text, resolvedVars);
     } catch (e) {
       // InterpolationError is a refusal (a variable in a verb or flag-name position); a
       // ParseError is text that is not a command line at all, which is a malformed request.
@@ -2329,19 +2415,40 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       // The user's own `keep`, read now rather than at startup, so lowering it in the preferences
       // window prunes on the next run. A service with no prefs configured keeps the store default.
       const keep = opts.prefs === undefined ? undefined : (await opts.prefs.read()).keep;
-      await appendRun(opts.historyDir, receipt, new Date(), keep).catch((e: unknown) => {
+      await appendRun(opts.historyDir, receipt, new Date(), keep, origin).catch((e: unknown) => {
         app.log.warn({ err: e }, 'run history could not be written');
       });
     }
     return reply.code(200).send(receipt);
   });
 
-  /** Recent runs, newest first. Summaries only: no env, no PATH, no output. */
+  /**
+   * Recent runs, newest first. Summaries only: no env, no PATH, no output.
+   *
+   * `?collection=` and `?request=` narrow it to the runs one saved request produced, which is how
+   * a collection shows its own history without a receipt ever being written into one. An id that
+   * is not an id is a 400 rather than an empty list: "no runs" and "you asked wrongly" are
+   * different answers and a page can act on each.
+   */
   app.get('/v1/runs', async (req, reply) => {
     if (opts.historyDir === undefined) return reply.code(503).send({ error: 'history-not-configured' });
-    const raw = Number((req.query as { limit?: string }).limit);
+    const query = req.query as { limit?: string; collection?: string; request?: string };
+    const raw = Number(query.limit);
     const limit = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_LIST;
-    return reply.code(200).send({ runs: await listRuns(opts.historyDir, limit) });
+    const where: RunFilter = {};
+    if (query.collection !== undefined) {
+      if (!isWorkspaceId(query.collection)) {
+        return reply.code(400).send({ error: 'bad-request', reason: 'collection must be the id of a stored collection' });
+      }
+      where.collectionId = query.collection;
+    }
+    if (query.request !== undefined) {
+      if (!isItemId(query.request)) {
+        return reply.code(400).send({ error: 'bad-request', reason: 'request must be the id of an item in a collection' });
+      }
+      where.requestId = query.request;
+    }
+    return reply.code(200).send({ runs: await listRuns(opts.historyDir, limit, where) });
   });
 
   /**
@@ -2355,6 +2462,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const { keep } = await prefs.read();
     return reply.code(200).send({
       ...prefs.locations(),
+      // Where the user's own files are. Null rather than absent when the service was started
+      // without a workspace, so the pane says "nowhere" instead of showing a stale path.
+      collectionsDir: opts.workspace?.collectionsDir ?? null,
+      environmentsDir: opts.workspace?.environmentsDir ?? null,
       keep,
       maxKeep: MAX_KEEP,
       runs: opts.historyDir === undefined ? null : (await listRuns(opts.historyDir, MAX_LIST)).length,
@@ -2370,6 +2481,137 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (opts.historyDir === undefined) return reply.code(503).send({ error: 'history-not-configured' });
     return reply.code(200).send({ cleared: await clearRuns(opts.historyDir) });
   });
+
+  /* ------------------------------------------------------------------ the workspace */
+
+  /**
+   * One place that turns a `WorkspaceError` into a status, so eleven routes cannot disagree about
+   * what a conflict is. The `kind` is read; the message is passed through for a person and is
+   * never parsed.
+   *
+   * `invalid` is 422 rather than 400 on purpose: for these routes it only ever means **the file on
+   * disk cannot be read**, since a request body is validated before the store is called. A 400
+   * would tell the page the request was wrong when the thing that is wrong is a file somebody
+   * hand-edited, and the page would show the wrong sentence.
+   */
+  const STATUS: Readonly<Record<WorkspaceErrorKind, { code: number; error: string }>> = {
+    'bad-id': { code: 400, error: 'bad-request' },
+    'not-found': { code: 404, error: 'not-found' },
+    invalid: { code: 422, error: 'unreadable-file' },
+    'too-large': { code: 413, error: 'too-large' },
+    conflict: { code: 409, error: 'stale-revision' },
+  };
+
+  /** Run `fn`, answering a `WorkspaceError` with its status. Anything else is still a 500. */
+  async function workspaceReply<T>(
+    reply: FastifyReply,
+    fn: (where: { collectionsDir: string; environmentsDir: string }) => Promise<T>,
+    success = 200,
+  ): Promise<unknown> {
+    const where = opts.workspace;
+    if (where === undefined) return reply.code(503).send({ error: 'workspace-not-configured' });
+    try {
+      return reply.code(success).send(await fn(where));
+    } catch (e) {
+      if (!(e instanceof WorkspaceError)) throw e;
+      const { code, error } = STATUS[e.kind];
+      return reply.code(code).send({ error, reason: e.message });
+    }
+  }
+
+  /**
+   * How much JSON one collection may arrive as.
+   *
+   * Three times the file cap because a manifest's newlines each become two characters as JSON, and
+   * a collection that fits on disk has to fit through the wire or it could be read and never saved
+   * again. Fastify's default is one megabyte and applies before any handler runs, so without this
+   * the answer to saving a full collection would be a 413 with no reason in it.
+   */
+  const COLLECTION_BODY_LIMIT = 3 * MAX_COLLECTION_BYTES;
+
+  const idOf = (req: { params: unknown }): string => (req.params as { id: string }).id;
+
+  /** What is saved, with a count per kind. Not the items: a collection can be a megabyte. */
+  app.get('/v1/collections', async (_req, reply) =>
+    workspaceReply(reply, async (where) => ({ collections: await listCollections(where.collectionsDir) })));
+
+  /**
+   * Create one. Either `{ name }` for an empty collection, or `{ collection }` for a whole one —
+   * which is what the page sends after an ingest, so what the cluster produced lands on disk in
+   * one step instead of being created and then immediately replaced.
+   *
+   * The id is this service's, derived from the name and never taken from the caller: it becomes a
+   * filename. A create cannot overwrite an existing collection (see `createCollection`).
+   */
+  app.post('/v1/collections', { bodyLimit: COLLECTION_BODY_LIMIT }, async (req, reply) => {
+    const raw: unknown = req.body;
+    if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    const parsed = parseCollection(
+      raw.collection ?? { schema: 1, name: raw.name, items: [] },
+    );
+    if ('error' in parsed) return reply.code(400).send({ error: 'bad-collection', reason: parsed.error });
+    return workspaceReply(reply, (where) => createCollection(where.collectionsDir, parsed.value), 201);
+  });
+
+  app.get('/v1/collections/:id', async (req, reply) =>
+    workspaceReply(reply, (where) => readCollection(where.collectionsDir, idOf(req))));
+
+  /**
+   * Replace one. The body carries the `rev` the caller last read, and a stale one is refused with
+   * 409 rather than overwriting — so an edit made in a text editor while the page held an older
+   * copy is not lost. The caller reloads and applies its change again.
+   */
+  app.put('/v1/collections/:id', { bodyLimit: COLLECTION_BODY_LIMIT }, async (req, reply) => {
+    const raw: unknown = req.body;
+    if (!isRecord(raw) || typeof raw.rev !== 'string') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'the body must hold rev and collection' });
+    }
+    const parsed = parseCollection(raw.collection);
+    if ('error' in parsed) return reply.code(400).send({ error: 'bad-collection', reason: parsed.error });
+    return workspaceReply(reply, (where) =>
+      writeCollection(where.collectionsDir, idOf(req), parsed.value, raw.rev as string));
+  });
+
+  app.delete('/v1/collections/:id', async (req, reply) =>
+    workspaceReply(reply, async (where) => {
+      const gone = await deleteCollection(where.collectionsDir, idOf(req));
+      if (!gone) throw new WorkspaceError('not-found', 'no collection with that id');
+      return { deleted: idOf(req) };
+    }));
+
+  /** The environments, by name and variable NAMES. Never the values: see `listEnvironments`. */
+  app.get('/v1/environments', async (_req, reply) =>
+    workspaceReply(reply, async (where) => ({ environments: await listEnvironments(where.environmentsDir) })));
+
+  app.post('/v1/environments', async (req, reply) => {
+    const raw: unknown = req.body;
+    if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
+    const parsed = parseEnvironment(raw.environment ?? { schema: 1, name: raw.name, values: {} });
+    if ('error' in parsed) return reply.code(400).send({ error: 'bad-environment', reason: parsed.error });
+    return workspaceReply(reply, (where) => createEnvironment(where.environmentsDir, parsed.value), 201);
+  });
+
+  /** One environment, values included. Local UI only, behind the bearer, like a receipt's env. */
+  app.get('/v1/environments/:id', async (req, reply) =>
+    workspaceReply(reply, (where) => readEnvironment(where.environmentsDir, idOf(req))));
+
+  app.put('/v1/environments/:id', async (req, reply) => {
+    const raw: unknown = req.body;
+    if (!isRecord(raw) || typeof raw.rev !== 'string') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'the body must hold rev and environment' });
+    }
+    const parsed = parseEnvironment(raw.environment);
+    if ('error' in parsed) return reply.code(400).send({ error: 'bad-environment', reason: parsed.error });
+    return workspaceReply(reply, (where) =>
+      writeEnvironment(where.environmentsDir, idOf(req), parsed.value, raw.rev as string));
+  });
+
+  app.delete('/v1/environments/:id', async (req, reply) =>
+    workspaceReply(reply, async (where) => {
+      const gone = await deleteEnvironment(where.environmentsDir, idOf(req));
+      if (!gone) throw new WorkspaceError('not-found', 'no environment with that id');
+      return { deleted: idOf(req) };
+    }));
 
   /** One stored run. It carries the receipt's env and PATH (home paths): local UI only. */
   app.get('/v1/runs/:id', async (req, reply) => {

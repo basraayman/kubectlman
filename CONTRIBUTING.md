@@ -23,11 +23,26 @@ most of why it is a separate package.
 - `packages/cli`: the CLI.
 - `packages/app`: the Electron window, service discovery, the navigation lockdown and the fuses.
 
-Built so far: running a gated command and recording it truthfully, collections as read-only
-examples, the cluster panel, credential-plugin grants, per-target kubectl selection, capability
-discovery, and the manifest editor: schema-backed completion, hover and validation, a server dry
-run, ingest from the cluster, and enhance. Not built: environments, collections as files, streaming
-and interactive, assertions, the MCP endpoint, extensions.
+Built so far: running a gated command and recording it truthfully, the cluster panel,
+credential-plugin grants, per-target kubectl selection, capability discovery, the manifest editor
+(schema-backed completion, hover and validation, a server dry run, ingest from the cluster, and
+enhance), and the workspace: collections and environments as files, with run history linked to a
+saved request by id. Not built: streaming and interactive, assertions, the MCP endpoint,
+extensions.
+
+The workspace lives in `workspace.ts` and the two directories are `collectionsDir()` and
+`environmentsDir()` in `paths.ts`. Three rules it keeps, each of which has a mutation test behind
+it:
+
+- **A collection never holds a receipt, and `runs/` is never in the collection directory.** A
+  receipt carries cluster output; a collection is made to be committed. A run names the collection
+  it came from, and nothing points the other way.
+- **A write is a temp file and a rename, and a create is `O_EXCL`.** The create path is the one
+  that needed a seam to test: with real ids two creates never collide, so `createCollection` takes
+  an optional nonce and nothing in the product passes it.
+- **A stored variable value is a value and nothing else.** `POST /v1/run` merges an environment in
+  before `interpolate`, which is where the refusals live. Nothing downstream of the gate reads a
+  file.
 
 ## Running it
 
