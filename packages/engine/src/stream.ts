@@ -433,9 +433,12 @@ const FORWARDING_LINE = /^Forwarding from ([^\s:]+):(\d+) -> (\d+)$/;
  * line split across two reads is still one line, so the incomplete tail is held until the rest
  * of it arrives.
  *
- * The carry is capped at the redactor's scan cap: a stderr that never ends a line cannot grow
- * this without bound, and a line longer than the cap is not one this regex would read anyway.
- * Dropping it is silent because there is no page to mark -- this scan never sends anything.
+ * The carry is capped at the redactor's scan cap, a memory policy: a pipe that never ends a line
+ * cannot grow this without bound, and an unterminated line that crosses the cap is discarded
+ * unread. A `Forwarding from` line split across reads is only lost if it is still incomplete when
+ * its partial crosses the cap, and kubectl's line is tens of bytes, so the policy never fires in
+ * practice. Dropping it is silent because there is no page to mark -- this scan never sends
+ * anything.
  */
 function createForwardScan() {
   const found: Array<{ local: number; remote: string }> = [];

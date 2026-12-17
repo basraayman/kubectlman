@@ -58,7 +58,8 @@ In scope:
 Already known and documented, so not worth a report:
 
 - Layer A of the capture proxy has no authentication of its own. It listens on loopback for the
-  lifetime of one run and forwards to a `kubectl proxy` that does hold the session secret.
+  lifetime of one run and never holds the session secret: layer B, the capture listener, requires
+  it, and the secret is never forwarded to layer A.
 - Anyone who can read the `0600` token file can compute a valid approval.
 - Sigstore verification of downloaded kubectl binaries is unavailable upstream; installs are
   checksum-verified only, against a checksum served from the same origin as the binary.

@@ -39,8 +39,6 @@ type Plan = {
   exit?: number;
   /** Write these to stderr before the first tick. */
   stderr?: string;
-  /** Write these to stderr, one part per tick: a line split across reads. */
-  stderrParts?: string[];
   /** Ignore SIGTERM, which is what the SIGKILL backstop exists for. */
   ignoreTerm?: boolean;
   /** Write these exact chunks to stdout, with no newline added, one per tick. */
@@ -73,7 +71,6 @@ if (plan.stderr) process.stderr.write(plan.stderr);
 let n = 0;
 const tick = () => {
   n++;
-  if (plan.stderrParts && n <= plan.stderrParts.length) process.stderr.write(plan.stderrParts[n - 1]);
   if (plan.chunks) {
     if (n <= plan.chunks.length) process.stdout.write(plan.chunks[n - 1]);
   } else {
