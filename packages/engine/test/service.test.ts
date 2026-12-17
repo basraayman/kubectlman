@@ -1663,10 +1663,12 @@ describe('POST /v1/command says which transport a command needs', () => {
    * which one to use would be a second answer to a question `streamsOutput` already answers -- on a
    * flag whose meaning depends on the verb it is on.
    */
-  it('marks a follow as a stream and everything else as not', async () => {
+  it('marks the shapes that stream, and everything else as not', async () => {
     const view = async (text: string) => (await post('/v1/command', { text })).json() as { streams: boolean };
     expect((await view('kubectl logs -f web-1')).streams).toBe(true);
     expect((await view('kubectl logs --follow web-1')).streams).toBe(true);
+    // The verb-driven shape: a forward is the stream, no flag asked for it.
+    expect((await view('kubectl port-forward pod/web-1 8080:80')).streams).toBe(true);
     expect((await view('kubectl logs web-1')).streams).toBe(false);
     expect((await view('kubectl get pods')).streams).toBe(false);
     // `-f` is a filename here, not a follow.

@@ -687,6 +687,19 @@ function attachFlag(argv: readonly string[], verb?: string): string | undefined 
 }
 
 /**
+ * `--address` in any spelling, which only `port-forward` defines. The same scan as `attachFlag`,
+ * for the same reasons: presence decides, and the scan stops at `--`, after which the words are
+ * not kubectl flags.
+ */
+function addressFlag(argv: readonly string[]): string | undefined {
+  for (const word of argv) {
+    if (word === '--') return undefined;
+    if (isFlag(word) && word.startsWith('--') && longFlagName(word) === '--address') return '--address';
+  }
+  return undefined;
+}
+
+/**
  * The refusal an interactive flag earns, in one place so the two sites that issue it cannot drift
  * apart: `exec`/`attach`/`debug`/`port-forward` with `-i`/`-t`, and `run` with either of those or
  * `--attach`. The hazard is identical — the child waits forever on a pipe nothing is attached to —
@@ -836,6 +849,12 @@ function classifyVerb(
   if (SESSION_VERBS.has(verb)) {
     const tty = terminalFlag(argv, verb);
     if (tty !== undefined) return interactiveRefusal(tty);
+    // The listening socket is this app's to place, and it places it on loopback. `--address`
+    // would move it onto an interface the machine also serves the network from, which is not a
+    // forward a local workbench starts: refused, not confirmed.
+    if (verb === 'port-forward' && addressFlag(argv) !== undefined) {
+      return reject('port-forward is loopback-only; --address would bind it somewhere other than this machine');
+    }
     return confirm(`kubectl ${verb} acts directly on a live workload`);
   }
 

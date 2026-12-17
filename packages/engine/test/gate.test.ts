@@ -642,6 +642,24 @@ describe('interactive sessions', () => {
 
   it('confirms a non-interactive port-forward', () =>
     expect(decisionOf(['port-forward', 'pod/web-1', '8080:80'])).toBe('confirm'));
+
+  /*
+   * A forward binds where kubectl says, and this app says loopback. `--address` moves the
+   * listening socket onto an interface the machine also serves the network from, which is not a
+   * forward a local workbench starts; the flag is refused rather than confirmed.
+   */
+  it.each([
+    [['port-forward', '--address', '0.0.0.0', 'pod/web-1', '8080:80']],
+    [['port-forward', '--address=0.0.0.0', 'pod/web-1', '8080:80']],
+  ])('rejects a port-forward that would bind somewhere other than loopback: %s', (argv) => {
+    expect(decisionOf(argv)).toBe('reject');
+    expect(reasonOf(argv)).toMatch(/loopback-only/);
+    expect(reasonOf(argv)).toMatch(/somewhere other than this machine/);
+  });
+
+  it('does not carry the address refusal to the other session verbs', () =>
+    // The scan is port-forward's alone: exec with the same word keeps the confirm it always had.
+    expect(decisionOf(['exec', '--address', '0.0.0.0', 'web-1', '--', 'ls'])).toBe('confirm'));
 });
 
 describe('the verb cobra will dispatch on', () => {

@@ -561,7 +561,29 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     const body = await res.json() as { error: string; reason: string };
     expect(body.error).toBe('not-a-stream');
     expect(body.reason).toContain('/v1/run');
+    // The refusal names the shapes that DO run here, so the answer is not a dead end.
+    expect(body.reason).toContain('logs --follow');
+    expect(body.reason).toContain('port-forward');
   });
+
+  /*
+   * A port-forward is a stream: it passes the streamsOutput check and reaches the gate, which
+   * confirms it like any other session verb. With an approval it starts, on the fake kubectl.
+   */
+  it('streams a port-forward once it is confirmed', async () => {
+    await serve({ lines: 1 });
+    const asked = await open({ text: 'kubectl port-forward pod/web-1 8080:80' });
+    expect(asked.status).toBe(409);
+    const { argv } = await asked.json() as { error: string; argv: string[] };
+    const ok = await open({
+      text: 'kubectl port-forward pod/web-1 8080:80', approval: approvalToken(argv, token),
+    });
+    expect(ok.status).toBe(200);
+    const w = watch(ok);
+    expect(await w.until((f) => f.some((x) => x.type === 'out'))).toBe(true);
+    await w.finished();
+    expect(w.got.at(-1)).toMatchObject({ type: 'ended', reason: 'completed', exitCode: 0 });
+  }, 20000);
 
   it('is the gate, unchanged: rejects, confirms, and runs with an approval', async () => {
     await serve({ lines: 1 });

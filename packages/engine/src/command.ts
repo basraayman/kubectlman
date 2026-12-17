@@ -1054,14 +1054,16 @@ export function resolveLocalPaths(argv: readonly string[], cwd: string): string[
 /* ------------------------------------------------------------ output that arrives over time */
 
 /**
- * The verbs whose output arrives over time rather than all at once, and the flag that asks for it.
+ * The flag-driven half of "output that arrives over time": the verbs whose output streams because
+ * a flag asks for it, and the flag itself.
  *
- * One entry, because one is what is built. `port-forward`, `exec` and `attach` are long-lived too
- * and are NOT here: they need a transport this milestone does not have (a listening socket, and a
- * terminal the gate refuses), so routing them here would claim a capability that does not exist.
- * `get -w` is absent for a different reason — a watch is a stream, but it is a different flag on a
- * verb whose output the page renders as a document, and a second answer to "what is a stream"
- * built on a second flag is the kind of thing that drifts.
+ * Two shapes reach the streaming transport. This map is the flag-driven one — `logs --follow`.
+ * The verb-driven one needs no entry: `port-forward` IS the stream, and `streamsOutput` answers
+ * true for it before this map is consulted. `exec` and `attach` are long-lived too and are NOT
+ * here: they need a terminal the gate refuses, so routing them here would claim a capability that
+ * does not exist. `get -w` is absent for a different reason — a watch is a stream, but it is a
+ * different flag on a verb whose output the page renders as a document, and a second answer to
+ * "what is a stream" built on a second flag is the kind of thing that drifts.
  */
 const FOLLOW_FLAG: ReadonlyMap<string, { long: string; short: string }> = new Map([
   ['logs', { long: '--follow', short: 'f' }],
@@ -1089,6 +1091,9 @@ export function streamsOutput(argv: readonly string[]): boolean {
   const at = locateCommandName(argv);
   if (at.kind === 'none') return false;
   const verb = argv[at.index]!;
+  // The verb-driven shape: a forward IS the stream, so no flag asks for it and the scan below,
+  // which stays logs-specific, is never consulted.
+  if (verb === 'port-forward') return true;
   const flag = FOLLOW_FLAG.get(verb);
   if (flag === undefined) return false;
   for (const word of argv) {
