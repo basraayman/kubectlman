@@ -27,6 +27,11 @@
       <div class="tree" id="tree"></div>
       <div class="notes" id="treeNotes"></div>
     </section>
+    <!-- Dragging this changes how the rail's height is split. role=separator with aria-valuenow
+         is what a screen reader needs to say it is adjustable and where it sits. -->
+    <div class="split split-h" id="splitRail" role="separator" aria-orientation="horizontal"
+         aria-label="Resize the cluster panel" tabindex="0" aria-valuemin="12" aria-valuemax="88"
+         aria-valuenow="55" title="Drag to resize. Double-click to reset."></div>
     <section class="rail-sec collections">
       <h2>
         <span class="railtabs">
@@ -74,6 +79,10 @@
       <p class="hint" id="railHint">Collections and environments are files on this machine, one per collection, which you can read, diff and commit. Runs are kept under History and never written into a collection.</p>
     </section>
   </aside>
+
+  <div class="split split-v" id="splitShell" role="separator" aria-orientation="vertical"
+       aria-label="Resize the sidebar" tabindex="0" aria-valuemin="180" aria-valuemax="560"
+       aria-valuenow="264" title="Drag to resize. Double-click to reset."></div>
 
   <section class="work">
 

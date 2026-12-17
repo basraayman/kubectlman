@@ -86,7 +86,30 @@ body {
 
 /* ------------------------------------------------------------------ shell */
 
-.shell { flex: 1; display: grid; grid-template-columns: 264px 1fr; min-height: 0; }
+/*
+ * Three columns, not two: the middle one is the drag handle. Its width is the handle's own, so
+ * the rail's width is the only thing a drag changes. --rail-w and --cluster-h are set on <html>
+ * by restoreSplits() before first paint, so a resized rail does not flash at its default width.
+ */
+.shell { flex: 1; display: grid; grid-template-columns: var(--rail-w, 264px) auto 1fr; min-height: 0; }
+
+/*
+ * A divider wide enough to hit. The visible line stays 1px (the ::after), while the hit area is
+ * 7px, because a 1px drag target is a 1px drag target however good your mouse is. Pointer events
+ * rather than mouse events, so a trackpad, a touchscreen and a pen all work from one path.
+ */
+.split { position: relative; background: none; border: none; padding: 0; touch-action: none; }
+.split::after { content: ''; position: absolute; background: var(--line); transition: background .12s; }
+.split-v { width: 7px; margin: 0 -3px; cursor: col-resize; z-index: 3; }
+.split-v::after { inset: 0 3px; }
+.split-h { height: 7px; margin: -3px 0; cursor: row-resize; z-index: 3; flex: none; }
+.split-h::after { inset: 3px 0; }
+.split:hover::after, .split:focus-visible::after, .split.dragging::after { background: var(--accent); }
+.split:focus-visible { outline: none; }
+/* While a drag is live the pointer is captured, so the cursor must not change over whatever it
+   crosses, and a drag across the output pane must not select its text. */
+body.resizing { cursor: var(--resize-cursor, col-resize); user-select: none; }
+body.resizing * { cursor: inherit !important; }
 
 .rail {
   display: flex;
@@ -96,8 +119,10 @@ body {
   border-right: 1px solid var(--line);
 }
 .rail-sec { display: flex; flex-direction: column; min-height: 0; padding: .5rem .55rem .6rem; }
-.rail-sec.cluster { flex: 1 1 55%; border-bottom: 1px solid var(--line); }
-.rail-sec.collections { flex: 1 1 45%; }
+/* The cluster panel's height is what the drag sets; collections takes the rest. The border moved
+   to the separator, which is now the thing between them. */
+.rail-sec.cluster { flex: 0 0 var(--cluster-h, 55%); min-height: 3.2rem; }
+.rail-sec.collections { flex: 1 1 auto; min-height: 3.2rem; }
 .rail-sec h2 {
   margin: .1rem 0 .4rem;
   font-size: 10px;
@@ -115,6 +140,20 @@ body {
 .icon:hover { color: var(--accent); background: var(--bg2); }
 
 .tree { overflow: auto; min-height: 0; flex: 1; }
+/*
+ * The bar carrying "Browse this cluster" and "Ingest N" is inside the scrolling tree, so it used
+ * to leave with the scroll: you would pick objects far down a long list and have to scroll back up
+ * to the button that acts on them. Sticky keeps it against the top of its own scroll box. It needs
+ * an opaque background of its own, or the rows pass behind it, and padding that matches the tree's
+ * so the rows do not appear to slide out from under a floating element.
+ */
+.tree > .clusterbar, .tree > .pick {
+  position: sticky; top: 0; z-index: 2;
+  background: var(--bg1);
+  padding-bottom: .35rem;
+  margin-bottom: .1rem;
+  box-shadow: 0 1px 0 var(--line);
+}
 .node {
   display: flex; align-items: center; gap: .35rem; width: 100%; text-align: left;
   background: none; border: none; color: var(--text); font: inherit; cursor: pointer;
