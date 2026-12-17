@@ -38,91 +38,65 @@ coredns-589f44dc88-bbksl   1/1     Running   3          33d
 
 ## What works today
 
-The command bar, the gate, receipts, history, the cluster panel and credential-plugin grants all
-work. The verb and resource lists come from the cluster in front of you and what RBAC permits you
-there, so a custom resource shows up without anyone having written it down. You can download a
-kubectl from the app and pin one per target.
+**The command bar** runs kubectl through a gate, writes a receipt for every run, and keeps the
+history. Verbs and resources come from the cluster in front of you and from what RBAC permits you
+there, so your CRDs appear without anyone writing them down. You can download a kubectl from the
+app and pin one per target.
 
-There is a YAML editor with completion, hover and validation. Schemas come from the cluster's own
-`/openapi/v3`, so what it offers you is what the server in front of you actually accepts, including
-your CRDs, and not what some bundled copy of Kubernetes 1.36 thinks. Validation runs locally with
-no cluster at all; validating against the cluster is a server dry-run you ask for per use, because
-it is a write path with `--dry-run` on it rather than a read.
+**The editor** does completion, hover and validation against schemas from the cluster's own
+`/openapi/v3`, so it offers what your server accepts, CRDs included, rather than what a bundled
+copy of Kubernetes thinks. Validation runs locally with no cluster at all, and catches more than
+the server does: a broken Deployment produced four diagnostics locally where
+`kubectl apply --dry-run=server` reported one and stopped. Validating against the cluster is a
+server dry-run you ask for each time, because it is a write path with `--dry-run` on it.
 
-Validating locally first is worth more than it sounds: a broken Deployment produced four
-diagnostics locally where `kubectl apply --dry-run=server` reported one and stopped.
+Where a field names another object, such as `configMapKeyRef.name` or a RoleBinding's `roleRef`,
+completion offers the objects in that namespace. Which kind to look for comes out of the schema, so
+it works for a CRD this app has never heard of.
 
-Where a field names another object, such as `configMapKeyRef.name`, `serviceAccountName` or a
-RoleBinding's `roleRef`, the suggestions are the objects in that namespace. Which kind to look for
-is read out of the schema rather than a list in this app, so it works for a CRD nobody here has
-heard of, and the names are read when the editor asks for a completion rather than as you type.
+**The cluster tab** browses what a cluster is running and pulls objects out of it as manifests,
+stripping `status`, `uid`, `resourceVersion`, `creationTimestamp` and `managedFields` so the result
+applies again. Enhance shows what else could change, one group per transform with a diff and a tick
+box each; formatting is its own group and starts off, so a real change cannot hide inside a
+reindent. Secrets are never offered and never ingested, and the type is listed with that reason
+rather than hidden. Read one from the command bar, where you can confirm it.
 
-The cluster tab in the sidebar browses what the cluster is running and pulls objects out of it as
-manifests. `status`, `uid`, `resourceVersion`, `creationTimestamp` and `managedFields` come off on
-the way in, which is what makes an object applicable again. Enhance shows what else can be changed,
-one group per transform, with the whole-file diff underneath and a tick box per group. Formatting is
-a group of its own and starts off, so a real change cannot hide inside a reindent.
+**Collections are files.** One YAML file each, holding commands and ingested manifests in folders,
+in a directory you can `git init`. Export hands over the file exactly as it sits on disk, comments
+included; import writes a file back in this app's own format and says so when it rewrote one.
+Importing a file you already have is refused by name rather than overwriting it. Drag an item
+between folders, or move it with the arrow keys from the grip on its row. A move that lands after
+another window saved the file is applied to the file as it now stands, and the rail says so.
 
-Secrets are never offered and never ingested. `kubectl get` on a Secret needs a confirmation these
-reads do not carry, so the type is listed with that reason rather than hidden. Read one from the
-command bar, where you can confirm it.
+**Environments are files too**, each a named set of values for the `{{name}}` in a request. A value
+fills a variable and can never be anything else: one reading `--kubeconfig=/tmp/x`, `delete` or
+`; rm -rf /` is either refused or handed to kubectl as a single argument. Variables are substituted
+before the command is frozen and classified, and one sitting in a verb or a flag name is refused.
 
-Collections are files. Each one is a YAML file holding commands and ingested manifests side by
-side in folders, in a directory you can `git init`. What you pull out of a cluster is written to one
-before the editor opens it, so closing the window does not lose it, and what comes back out is byte
-for byte what went in. The manifest in the file still applies.
-
-Drag an item to another folder or to another place in the list, and the file is rewritten. The grip
-on each row works from the keyboard too: focus it and the arrow keys move the item, Home and End
-send it to either end. If another window saved the file first, the move is applied to the file as it
-now stands rather than refused, and the rail says so. An item cannot be dragged between
-collections: that would be two file writes with nothing atomic between them.
-
-**Export sends a collection to somebody; import takes one.** Export hands over the file as it is on
-disk, comments included, so what they receive is byte for byte what `git show` would print in your
-repository. Import reads a file back and writes it in this app's own format, so only the fields
-this version models reach your collection directory. The rail says when a file was rewritten that
-way. Importing a file you already have is refused by filename rather than overwriting it, and you
-are asked whether to load it as a second collection.
-
-**An exported collection carries what the collection carries.** For one you typed, that is commands.
-For one you ingested, that is whole objects out of a cluster, stripped of `status` and `uid` but
-otherwise complete, including fields nobody looked at on the way in. It carries no run output, no
-receipt and no credential, because none of those is ever written into one of these files. Read it
-before you send it.
-
-Environments are files too, each a named set of values for the `{{name}}` in a request, switchable
-from the bar beside the target and remembered across restarts. A value fills a variable and can never be anything else. One that
-reads `--kubeconfig=/tmp/x`, `delete` or `; rm -rf /` is either refused or handed to kubectl as a
-single argument. Variables are substituted before the command is frozen and classified, and one
-sitting in a verb or a flag name is refused outright.
-
-Run history stays out of your collections. A run records which saved request it came from, so a
-collection can show its own history, and nothing of a receipt is ever written into a collection
-file.
+**Before you send someone a collection, read it.** One you typed carries commands. One you ingested
+carries whole objects out of a cluster, complete but for `status` and `uid`, including fields nobody
+looked at on the way in. It carries no run output, no receipt and no credential, because none of
+those is ever written into these files, and run history is kept outside the collection directory
+entirely.
 
 The MCP endpoint and the testing surface do not exist yet.
 
-Three things will bite you, so they go here rather than in a footnote.
+Three things will bite you.
 
-**Cloud clusters need one command before they work.** If your kubeconfig authenticates with
-`exec`, which covers EKS, GKE, AKS and anything calling `aws eks get-token`,
-`gke-gcloud-auth-plugin` or `kubelogin`, no credential plugin runs until you grant it:
+**Cloud clusters need one command first.** A kubeconfig that authenticates with `exec`, which
+covers EKS, GKE, AKS and anything calling `aws eks get-token`, `gke-gcloud-auth-plugin` or
+`kubelogin`, runs no credential plugin until you grant it:
 
 ```sh
-kubectlman plugins                  # what your kubeconfig needs, and what granting it means
+kubectlman plugins                  # what yours needs, and what granting it means
 kubectlman plugins grant aws        # then type yes
 ```
 
-Until you do, those contexts fail with kubectl's own `policy set to "DenyAll"`. Client certificates
-and static tokens need nothing, which covers docker-desktop, kind and minikube. This has never run
-against a real EKS, GKE or AKS cluster, only against a stand-in plugin and a local API server, so
-the first thing to break will be something nobody has seen.
+Until then those contexts fail with kubectl's own `policy set to "DenyAll"`. Client certificates
+and static tokens need nothing, which covers docker-desktop, kind and minikube.
 
-**A green CI badge does not mean it runs on your platform.** CI is green on macOS, Ubuntu and
-Windows, and the built service starts and serves its page on all three. But the Windows leg skips
-every test that spawns a child process, so no kubectl command has ever run on Windows, and the
-desktop window has only ever been opened on macOS.
+**A green CI badge does not mean it runs on your platform.** The Windows leg skips every test that
+spawns a child process, so no kubectl command has ever run there.
 
 **`kubectl exec` does not reach the cluster**, even non-interactively. Use your terminal.
 
@@ -130,16 +104,16 @@ What has actually been checked by running it:
 
 | | verified | not verified |
 |---|---|---|
-| platforms | macOS by hand; CI green on all three | no kubectl command has ever run on Windows; no window has opened on Windows or Linux |
+| platforms | macOS by hand; CI green on all three | no kubectl has run on Windows; no window has opened on Windows or Linux |
 | clusters | docker-desktop v1.36.1 | any remote cluster; any server older than 1.30 |
-| cloud auth | a stand-in plugin on loopback | real EKS, GKE or AKS: no STS, OIDC or device-code prompt has ever run |
-| installers | built on all three; macOS installed from the published DMG and used | the Windows and Linux installers have never been launched by anyone |
-| signing | nothing is signed | notarization, asar integrity and auto-update all depend on signing |
-| the editor | completion, hover, local validation and cluster dry-run, all run against docker-desktop | any cluster but that one; the editor has never been opened on Windows or Linux |
-| ingest | browsed and pulled a ConfigMap and the coredns Deployment off docker-desktop | a cluster with CRDs, or one where RBAC narrows what you may list |
-| collections | written, hand-edited, re-read and re-applied against docker-desktop; a hand edit under the window was refused rather than overwritten | a collection written by one machine and opened on another; a file on a network share |
-| export and import | exported from the window and the bytes matched the file on disk; re-imported, refused by filename, and loaded as a copy when asked | any browser but Chromium; the desktop window, where a download goes through Electron rather than the browser's own downloader |
-| dragging an item | dragged between folders and reordered against docker-desktop, and moved with the arrow keys from the grip; a move over a revision another window had already written landed and said so | a touch screen, where there is no drag event of this kind at all |
+| cloud auth | a stand-in plugin on loopback | real EKS, GKE or AKS: no STS, OIDC or device-code prompt has run |
+| installers | built on all three; macOS installed from the DMG and used | the Windows and Linux installers have never been launched |
+| signing | nothing is signed | notarization, asar integrity and auto-update all need signing |
+| editor | completion, hover, local validation, cluster dry-run, on docker-desktop | any other cluster; never opened on Windows or Linux |
+| ingest | a ConfigMap and the coredns Deployment off docker-desktop | a cluster with CRDs, or where RBAC narrows what you may list |
+| collections | written, hand-edited, re-read and re-applied; a hand edit under the window was refused rather than overwritten | one machine's file opened on another; a network share |
+| export, import | bytes matched the file on disk; re-import refused by name, loaded as a copy when asked | any browser but Chromium; the desktop window, where Electron does the download |
+| dragging | between folders, reordered, and moved by arrow keys; a move over another window's write landed and said so | a touch screen, which has no drag event of this kind |
 
 A kubectl found on your PATH is used as-is and the receipt says it was never verified. One this app
 downloaded is checked against a SHA-256 served from the same origin as the binary, which catches
@@ -150,51 +124,34 @@ says which applies.
 
 You need a `kubectl` on your PATH and a kubeconfig. For the app, that is all.
 
-### Download a build
+**[Latest release](https://github.com/basraayman/kubectlman/releases/latest)**: macOS (Apple
+Silicon and Intel), a Windows installer, AppImage, deb and rpm.
 
-**[Latest release](https://github.com/basraayman/kubectlman/releases/latest)** has macOS (Apple
-Silicon and Intel), a Windows installer, and AppImage, deb and rpm for Linux.
-
-Nothing is signed, so your operating system will get in the way first. On macOS you will either be
-told the app "is damaged", which it is not, that being what Gatekeeper says about anything it
-cannot check, or it will open from a hidden read-only copy without telling you. One command after
-dragging it to Applications avoids both:
+Nothing is signed, so your OS will get in the way first. On macOS you are told the app "is damaged",
+which it is not: that is what Gatekeeper says about anything it cannot check. One command after
+dragging it to Applications:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/kubectlman.app
 ```
 
-On Windows, SmartScreen shows "Windows protected your PC" and hides the Run anyway button behind
-the **More info** link. There is no publisher to show, because nothing signed it.
+On Windows, SmartScreen hides the Run anyway button behind **More info**. There is no publisher to
+show, because nothing signed it. [CONTRIBUTING.md](CONTRIBUTING.md) has the per-platform detail,
+the checksums, and which artifacts have ever been launched.
 
-[CONTRIBUTING.md](CONTRIBUTING.md) has the per-platform detail, which artifact is yours, the
-checksums, and which of these has ever actually been launched.
-
-### Or run from a clone
-
-Node 22 or newer. This is also the only way to get the CLI, which the installers do not include.
+**Or run from a clone**, which is also the only way to get the CLI. Node 22 or newer:
 
 ```sh
-git clone https://github.com/basraayman/kubectlman
-cd kubectlman
-npm install
-npm run build
-```
-
-Then start either front end:
-
-```sh
+git clone https://github.com/basraayman/kubectlman && cd kubectlman
+npm install && npm run build
 npm run serve      # browser: prints one URL with a launch token in the fragment
 npm run app        # desktop window
 ```
 
-`npm run serve` prints something like `open http://127.0.0.1:60133/#token=...`. The token stays in
-the fragment, so no server ever receives it and no log records it. Each launch issues a new one
-into a `0600` file.
-
-Both front ends talk to the same service, so whichever you start second attaches to the one already
-running. Quitting the window stops only a service it started itself, never one you started with
-`npm run serve`.
+The token stays in the URL fragment, so no server receives it and no log records it; each launch
+issues a new one into a `0600` file. Both front ends talk to the same service, so whichever you
+start second attaches to the one already running. Quitting the window stops only a service it
+started itself.
 
 ## The CLI
 
@@ -255,36 +212,26 @@ and does not protect.
 | Linux | `$XDG_DATA_HOME/kubectlman`, else `~/.local/share/kubectlman` |
 | Windows | `%LOCALAPPDATA%\kubectlman` |
 
-Set `KUBECTLMAN_DATA` to an absolute path to move all of it, which is how you run a scratch
-instance beside your real one. Without it, a second engine overwrites the first's `port` and
-`token`, and since those are how the CLI and the desktop app find a running engine, the first one
-keeps running while nothing can reach it. A relative value is refused rather than ignored.
+`KUBECTLMAN_DATA`, an absolute path, moves all of it: that is how you run a scratch instance beside
+your real one. A relative value is refused rather than ignored.
 
-`runs/` holds the newest 500 receipts at mode `0700`, with credential-shaped values removed and
-Secret output withheld. It is still your cluster's data. It carries its own `.gitignore` so it
-cannot be committed by accident.
+`runs/` keeps the newest 500 receipts at `0700`, with credential-shaped values removed and Secret
+output withheld. It is still your cluster's data, and it carries its own `.gitignore`.
 
-`collections/` holds one YAML file per collection, up to a megabyte and 500 items each, and it is
-the one directory here meant to be committed. It carries no `.gitignore`, because a receipt holds cluster output and a collection is
-something you send to someone. `git init` in `collections/` picks up collections and no receipt.
-Hand-editing a file is fine. Saving from the window rewrites it, so a comment you added by hand
-does not survive that; exporting does not rewrite it, so a comment does survive being sent to
-somebody.
+`collections/` is the one directory meant to be committed, one YAML file per collection, up to a
+megabyte and 500 items each. It carries no `.gitignore`, so `git init` there picks up collections
+and no receipts. Hand-editing is fine; saving from the window rewrites the file and a hand-written
+comment will not survive that, while exporting does not rewrite it and a comment does. The sidebar
+pages 50 at a time in filename order, because listing means parsing each file (134 files, 24 ms
+here), so renaming a collection does not move it in the list.
 
-The sidebar reads 50 collections at a time and says how many there are in all, because listing them
-means parsing each file: 50 files took 10 ms on this machine and 134 took 24 ms, so a directory of a
-thousand would cost about 200 ms on every save if the list were not paged. It pages in filename
-order, which is the name a collection was created with. Renaming one does not move it in the list.
+`environments/` holds the values a request fills `{{name}}` from, at `0600`, deliberately not in
+`collections/`: sharing a collection should not carry your values with it. They are plain text and
+this is not a secret store. Put a namespace or an image tag in one, not a token.
 
-`environments/` holds the variable values a request fills `{{name}}` from, one file per
-environment, at mode `0600`, and not in `collections/`: sharing a collection should not carry your
-values with it. They are plain text and this is not a secret store. Put a namespace or an image tag
-in one, not a token.
-
-`credential-plugins.json` holds the plugins you have granted, at mode `0600`, beside the launch
-token. Each entry is one absolute path. Editing it by hand is fine. An entry that is not an
-absolute, normalised path gets ignored with a warning rather than passed to kubectl, which would
-reject the whole kuberc over one bad line and then fail every command you ran.
+`credential-plugins.json` lists the plugins you have granted, at `0600`, one absolute path each.
+An entry that is not an absolute, normalised path is ignored with a warning rather than passed to
+kubectl, which would reject the whole kuberc over one bad line and fail every command after it.
 
 ## Relationship to Postman
 
