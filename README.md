@@ -107,7 +107,8 @@ spawns a child process, so no kubectl command has ever run there.
 
 **`kubectl exec` does not reach the cluster**, even non-interactively, and neither does `attach`.
 Both are refused twice over: an interactive flag is rejected outright, and `kubectl proxy`'s own
-default rejects the `exec` and `attach` subresources besides. Use your terminal.
+default reject list answers both subresources with 403 before the apiserver sees them, measured on
+v1.36.1. Use your terminal.
 
 **`port-forward` is not built.** It classifies as confirm-first and the proxy would carry it, but
 nothing in the app opens a listening socket yet. `kubectl get -w` does not stream either: only
