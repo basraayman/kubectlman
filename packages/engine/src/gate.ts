@@ -674,16 +674,26 @@ function verboseStderr(argv: readonly string[], verb?: string): boolean {
 }
 
 /**
+ * The first long flag named `name`, in any spelling, or undefined. The scan `attachFlag` and
+ * `addressFlag` share, kept in one place so the two cannot drift apart, for the same reason
+ * `interactiveRefusal` is kept in one. Stops at `--`, after which the words are not kubectl
+ * flags.
+ */
+function longFlagPresent(argv: readonly string[], name: string): string | undefined {
+  for (const word of argv) {
+    if (word === '--') return undefined;
+    if (isFlag(word) && word.startsWith('--') && longFlagName(word) === name) return name;
+  }
+  return undefined;
+}
+
+/**
  * `--attach` in any spelling, which only `run` defines. Presence decides, as with `terminalFlag`
  * and for the same reason: telling Go's `--attach=0`/`f`/`FALSE` from an enabled one is more
  * machinery than the case is worth. Stops at `--`, after which the words are the container's.
  */
 function attachFlag(argv: readonly string[], verb?: string): string | undefined {
-  for (const word of argv) {
-    if (word === '--') return undefined;
-    if (isFlag(word) && word.startsWith('--') && longFlagName(word) === '--attach') return '--attach';
-  }
-  return undefined;
+  return longFlagPresent(argv, '--attach');
 }
 
 /**
@@ -692,11 +702,7 @@ function attachFlag(argv: readonly string[], verb?: string): string | undefined 
  * not kubectl flags.
  */
 function addressFlag(argv: readonly string[]): string | undefined {
-  for (const word of argv) {
-    if (word === '--') return undefined;
-    if (isFlag(word) && word.startsWith('--') && longFlagName(word) === '--address') return '--address';
-  }
-  return undefined;
+  return longFlagPresent(argv, '--address');
 }
 
 /**
