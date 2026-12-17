@@ -342,6 +342,25 @@ function readTransforms(apply: unknown): { value: TransformId[] } | { error: str
 
 /* ------------------------------------------------------------------ ingest */
 
+/**
+ * The date and time, for the NAME a person reads on an ingested collection.
+ *
+ * Two ingests of one cluster in one day used to come back as the same name down to the character,
+ * which put three identical rows in the sidebar: the id in the filename told them apart and
+ * nothing on the screen did. The clock is what makes the later one obvious at a glance, and the
+ * second is in it because two ingests a minute apart are what somebody filling a collection
+ * actually does.
+ *
+ * The LOCAL clock, not UTC, and not `toISOString`. This is a label beside a context name, read on
+ * the machine that wrote it; a date thirteen hours off the one on the user's wall is not a
+ * disambiguator. `source.at` stays ISO and UTC, because that is a timestamp rather than a label.
+ */
+function localStamp(now: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${String(now.getFullYear())}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+    + ` ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+}
+
 /** One object the inventory found, as the page lists it. */
 type ObjectEntry = {
   resource: string;
@@ -2128,7 +2147,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     });
 
     return reply.code(200).send({
-      name: `${target.context} · ${new Date().toISOString().slice(0, 10)}`,
+      name: `${target.context} · ${localStamp(new Date())}`,
       source: {
         targetId: id,
         context: target.context,

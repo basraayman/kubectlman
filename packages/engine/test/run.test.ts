@@ -2188,6 +2188,22 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         expect(b.items[0]).toMatchObject({ apiVersion: 'apps/v1', kind: 'Deployment', name: 'web', namespace: 'shop' });
       });
 
+      /*
+       * Two ingests in one day used to come back as the same name, down to the character:
+       * `docker-desktop · 2026-12-17` and `docker-desktop · 2026-12-17`. The id in the filename
+       * told them apart and nothing on the screen did, so three of them in a sidebar were three
+       * identical rows. The clock time is what a person reads to know which is the later one.
+       */
+      it('names two ingests of one cluster apart, down to the second', async () => {
+        await serveInv();
+        const first = (await post('ingest', { objects: [ref] })).json().name as string;
+        expect(first.startsWith(`${target.context} · `)).toBe(true);
+        expect(first).toMatch(/ \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+        await new Promise((done) => setTimeout(done, 1100));
+        const second = (await post('ingest', { objects: [ref] })).json().name as string;
+        expect(second).not.toBe(first);
+      });
+
       it('reads every object of one namespace in one command', async () => {
         await serveInv();
         await post('ingest', {
