@@ -2210,9 +2210,11 @@
   /* ------------------------------------------------------------------- panel sizes */
 
   /**
-    The two dividers. Sizes live in localStorage rather than prefs.json: they are a property of
-    this screen, not of the account, and a 13" laptop and a 32" monitor on the same engine want
-    different ones. Nothing here is a secret -- a column width in localStorage is a column width.
+    The two dividers. Sizes live in `prefs.json`, through `PUT /v1/prefs`, and in no browser-side
+    store: this page writes to none of the four the browser offers, and a test in `service.test.ts`
+    asserts that by searching these bytes for their names — which is why they are not spelled here
+    either. The engine is the only thing that remembers, which is also why `applyPanels` runs when
+    the preferences arrive rather than at boot.
 
     The rail's width is stored in CSS pixels, the cluster panel's height as a percentage of the
     rail. A width is what the pointer gives you directly; a height stored in pixels would keep its
