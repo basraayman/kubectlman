@@ -83,10 +83,24 @@
     /** The capabilities of the kind currently in the bar, or null when none are known. */
     verbs: null,
     /**
-     * Collections pulled out of a cluster, newest first. IN MEMORY ONLY: nothing on disk holds a
-     * collection yet, so these live for as long as the page does and the rail says so.
+     * The collection files, as `GET /v1/collections` summarises them. `null` means this service
+     * was started without a collection directory, which is a different thing from having none.
      */
-    ingested: [],
+    collections: [],
+    /** The full file for each collection the rail has opened, keyed by id: `{ rev, collection }`. */
+    open: {},
+    expanded: new Set(),
+    /** Which saved request is in the bar, so a run can be recorded against it. */
+    request: null,
+    /** Environment summaries, the active one, and its values (for the placeholders). */
+    environments: [],
+    environmentId: null,
+    envValues: {},
+    /** The environment files the Env tab has opened for editing, keyed by id. */
+    envOpen: {},
+    envExpanded: new Set(),
+    /** The `{{names}}` the last parse found, so the environment can refill the row. */
+    variables: [],
     /** The inventory the rail is showing, and which object names are ticked for ingest. */
     inventory: null,
     picked: new Map(),
@@ -324,7 +338,33 @@
     capWhy.textContent = why;
   }
 
-  const capsKey = (kind) => [state.targetId, fNamespace.value || '', kind].join('\u0000');
+  /** A namespace Kubernetes would accept, which is what the two cluster questions may carry. */
+  const NS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
+  const ONE_VARIABLE = /^\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}$/;
+
+  /**
+   * The namespace to ASK this cluster about, which is not always the one in the field.
+   *
+   * A saved request carries `{{ns}}`, and a template is not a namespace: sent as one it is a 400
+   * that reads "namespace must be a DNS label" over a request that is perfectly good. So a field
+   * holding one variable is read through the active environment, and anything still not a DNS
+   * label sends no namespace at all, which the engine answers for the target's own.
+   *
+   * This resolves for a QUESTION and never for a command. What a run interpolates is the engine's
+   * own `interpolate`, and nothing here touches it: both routes this feeds revalidate the
+   * namespace, and every command either of them builds goes through the gate like any other.
+   */
+  function namespaceToAsk() {
+    const raw = fNamespace.value.trim();
+    if (NS_LABEL.test(raw)) return raw;
+    const named = ONE_VARIABLE.exec(raw);
+    const value = named === null ? undefined : state.envValues[named[1]];
+    return value !== undefined && NS_LABEL.test(value) ? value : '';
+  }
+
+  // Keyed by what is ASKED, not by what is typed: with an environment selected, `{{ns}}` and the
+  // namespace it resolves to are one question and must not be cached as two.
+  const capsKey = (kind) => [state.targetId, namespaceToAsk(), kind].join('\u0000');
 
   /**
    * Ask the engine what is possible here. `type` empty asks only for the catalogue, which is what
@@ -337,7 +377,8 @@
     if (state.targetId === null) return null;
     const key = capsKey(kind);
     if (state.caps[key] !== undefined) return state.caps[key];
-    const body = { ...(fNamespace.value ? { namespace: fNamespace.value } : {}), ...(kind ? { type: kind } : {}) };
+    const ns = namespaceToAsk();
+    const body = { ...(ns ? { namespace: ns } : {}), ...(kind ? { type: kind } : {}) };
     const r = await api('POST', `/v1/targets/${encodeURIComponent(state.targetId)}/capabilities`, body);
     if (r.status !== 200) {
       // A reason, never a blank. 503 is the ordinary "no kubectl yet" case and says so.
@@ -465,7 +506,17 @@
 
   /* ------------------------------------------------------------------ variables */
 
+  /**
+   * One input per `{{name}}` in the command.
+   *
+   * A name the active environment supplies shows that value as the PLACEHOLDER and leaves the box
+   * empty, because an empty box means "use the environment's" and a filled one overrides it for
+   * this run. That is the same precedence `POST /v1/run` applies, and it applies it there rather
+   * than here: the page sends the overrides and the environment's id, never a merged set, so what
+   * the receipt says the run used cannot drift from what filled it.
+   */
   function renderVars(names) {
+    state.variables = names;
     const row = $('varsRow');
     clear(row);
     row.hidden = names.length === 0;
@@ -475,10 +526,32 @@
       const input = el('input');
       input.value = state.vars[name] || '';
       input.spellcheck = false;
-      input.addEventListener('input', () => { state.vars[name] = input.value; });
+      if (Object.hasOwn(state.envValues, name)) {
+        input.placeholder = state.envValues[name];
+        input.title = 'from the ' + activeEnvironmentName() + ' environment; type to override it for this run';
+      } else if (state.environmentId !== null) {
+        input.placeholder = 'not in ' + activeEnvironmentName();
+      }
+      input.addEventListener('input', () => {
+        // An emptied box is not an empty value: it is "no override", so the stored one applies.
+        if (input.value === '') delete state.vars[name];
+        else state.vars[name] = input.value;
+      });
       wrap.append(input);
       row.append(wrap);
     }
+  }
+
+  const activeEnvironmentName = () => {
+    const found = (state.environments || []).find((e) => e.id === state.environmentId);
+    return found ? found.name : 'the selected';
+  };
+
+  /** Save on Enter, and on leaving the box if the text changed. Used for every rename here. */
+  function commitOn(input, save) {
+    const was = input.value;
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
+    input.addEventListener('blur', () => { if (input.value !== was) save(input.value.trim()); });
   }
 
   /* ------------------------------------------------------------------ left rail */
@@ -495,7 +568,7 @@
     state.targets = r.body.targets || [];
     if (state.targetId === null && state.targets.length > 0) state.targetId = state.targets[0].id;
     renderTree();
-    renderEnv();
+    renderTargetPicker();
     for (const w of r.body.warnings || []) notes.append(note('warn', w.context, w.kind + ': ' + w.detail));
     for (const f of r.body.fileErrors || []) notes.append(note('bad', f.file, f.reason));
   }
@@ -581,7 +654,7 @@
   function selectTarget(id) {
     const changed = state.targetId !== id;
     state.targetId = id;
-    $('env').value = id;
+    $('targetPick').value = id;
     renderTree();
     // A different cluster serves different types and answers can-i differently, so nothing the
     // page learned about the last one carries over. The engine's own cache is keyed by target
@@ -589,55 +662,464 @@
     if (changed) { state.caps = {}; state.verbs = null; refreshCapabilities(); }
   }
 
-  function renderEnv() {
-    const env = $('env');
-    clear(env);
+  function renderTargetPicker() {
+    const pick = $('targetPick');
+    clear(pick);
     for (const t of state.targets) {
-      env.append(new Option(t.context + ' · ' + t.namespace, t.id));
+      pick.append(new Option(t.context + ' · ' + t.namespace, t.id));
     }
-    if (state.targetId !== null) env.value = state.targetId;
+    if (state.targetId !== null) pick.value = state.targetId;
   }
 
-  $('env').addEventListener('change', (e) => selectTarget(e.target.value));
+  $('targetPick').addEventListener('change', (e) => selectTarget(e.target.value));
   $('refreshTargets').addEventListener('click', loadTargets);
 
+  /* ------------------------------------------------------------------ collections, on disk */
+
+  /*
+    The rail reads the collection FILES. Every field in one is untrusted text, the same as command
+    output: a collection can be downloaded from anywhere, and the engine admits a wider set of
+    characters in a name than anything this page should hand to a parser. So every field reaches
+    the DOM through textContent, an input's value or `title`, and nothing here builds markup.
+
+    Two examples stay in the page, unsaved and labelled as such, so a fresh install has something
+    to click. Everything else is a file.
+  */
+
+  const collUrl = (id) => '/v1/collections/' + encodeURIComponent(id);
+
+  async function loadCollections() {
+    const r = await api('GET', '/v1/collections');
+    if (r.status === 503) { state.collections = null; renderCollections(); return; }
+    if (r.status !== 200) {
+      banner($('collectionNote'), 'err', 'the collections could not be read', whyFailed(r));
+      return;
+    }
+    state.collections = r.body.collections || [];
+    // The engine reads a bounded number of files; whatever it left out is said, because a
+    // collection missing from this rail reads exactly like one that was deleted.
+    if (r.body.omitted > 0) {
+      banner($('collectionNote'), '', r.body.omitted + ' more collection file(s) are on disk',
+        'this list reads ' + state.collections.length + ' of them');
+    } else {
+      $('collectionNote').hidden = true;
+    }
+    renderCollections();
+  }
+
+  /** The whole file, cached per id so expanding one twice does not re-read it. */
+  async function openCollectionFile(id, force) {
+    if (state.open[id] && !force) return state.open[id];
+    const r = await api('GET', collUrl(id));
+    if (r.status !== 200) {
+      banner($('collectionNote'), 'err', 'this collection could not be read', whyFailed(r));
+      return null;
+    }
+    state.open[id] = { rev: r.body.rev, collection: r.body.collection };
+    return state.open[id];
+  }
+
+  /**
+   * Replace a collection file, carrying the revision it was read at.
+   *
+   * A 409 means somebody edited the file while this page held an older copy. The page re-reads
+   * rather than retrying: retrying with the new revision is exactly the overwrite the revision
+   * exists to prevent. It says so and leaves the edit to be made again.
+   *
+   * On success it re-reads too, because the engine generates the id of an item that arrived
+   * without one, and the page needs those ids to record a run against a request.
+   */
+  async function saveCollection(id, collection, what) {
+    const known = state.open[id] || (state.collections || []).find((c) => c.id === id);
+    const r = await api('PUT', collUrl(id), { rev: known ? known.rev : '', collection });
+    if (r.status === 409) {
+      await openCollectionFile(id, true);
+      await loadCollections();
+      // AFTER the reload, not before: `loadCollections` clears this banner on success, so saying
+      // it first said nothing at all. Found by editing a collection in an editor and then saving
+      // from the page, which is the one case the revision exists for.
+      banner($('collectionNote'), 'err', 'this collection changed on disk',
+        'it has been re-read, so ' + what + ' was not saved. Make the change again.');
+      return false;
+    }
+    if (r.status !== 200) {
+      banner($('collectionNote'), 'err', what + ' was not saved', whyFailed(r));
+      return false;
+    }
+    $('collectionNote').hidden = true;
+    await openCollectionFile(id, true);
+    await loadCollections();
+    return true;
+  }
+
   function renderCollections() {
-    const box = $('collections');
+    const box = $('collectionTree');
     clear(box);
     for (const c of COLLECTIONS) {
       const group = el('div', 'group');
-      group.append(el('div', 'label', '▾ ' + c.name));
+      group.append(el('div', 'label', '▾ ' + c.name + ' · examples, not saved'));
       for (const item of c.items) {
         const b = el('button', 'node leaf');
         b.append(el('span', null, item.label));
         b.title = item.text;
-        b.addEventListener('click', () => load(item.text));
+        b.addEventListener('click', () => { state.request = null; renderRequestScope(); load(item.text); });
         group.append(b);
       }
       box.append(group);
     }
-    /*
-      Collections pulled out of a cluster, under the examples. They hold MANIFESTS rather than
-      commands, so a click opens the editor instead of filling the command bar -- and every one
-      carries where it came from, because a manifest with no provenance is a file somebody will
-      apply to the wrong cluster.
-    */
-    for (const c of state.ingested) {
-      const group = el('div', 'group');
-      group.append(el('div', 'label', '▾ ' + c.name));
-      for (const item of c.items) {
-        const b = el('button', 'node leaf');
-        b.append(el('span', 'kind', item.kind));
-        b.append(el('span', null, item.namespace ? item.namespace + '/' + item.name : item.name));
-        b.title = item.apiVersion + ' ' + item.kind + ' ' + item.name
-          + '\nfrom ' + c.source.context + ' at ' + c.source.at
-          + (item.applied.length ? '\nenhanced: ' + item.applied.join(', ') : '');
-        b.addEventListener('click', () => openManifest(item));
-        group.append(b);
-      }
-      box.append(group);
+    if (state.collections === null) {
+      box.append(el('p', 'hint', 'This service was started without a collection directory, so nothing can be saved.'));
+      return;
     }
+    for (const c of state.collections) box.append(collectionGroup(c));
   }
+
+  function collectionGroup(summary) {
+    const group = el('div', 'group');
+    const row = el('div', 'row collhead');
+    const open = state.expanded.has(summary.id);
+    const arrow = el('button', 'icon', open ? '▾' : '▸');
+    arrow.title = summary.requests + ' request(s), ' + summary.manifests + ' manifest(s)';
+    arrow.addEventListener('click', () => toggleCollection(summary.id));
+    const name = el('input', 'collname');
+    name.value = summary.name;
+    name.spellcheck = false;
+    name.title = summary.source
+      ? 'pulled from ' + summary.source.context + ' at ' + summary.source.at
+      : 'click to rename this collection';
+    commitOn(name, async (value) => {
+      const file = await openCollectionFile(summary.id);
+      if (file && value !== '') await saveCollection(summary.id, { ...file.collection, name: value }, 'the new name');
+    });
+    const add = el('button', 'icon', '+');
+    add.title = 'Save the command in the bar into this collection';
+    add.addEventListener('click', () => addCurrentCommand(summary.id));
+    const del = el('button', 'icon rm', '×');
+    del.title = 'Delete this collection file';
+    del.addEventListener('click', () => removeCollection(summary));
+    row.append(arrow, name, add, del);
+    group.append(row);
+    if (open) group.append(itemsOf(summary.id));
+    return group;
+  }
+
+  async function toggleCollection(id) {
+    if (state.expanded.has(id)) state.expanded.delete(id);
+    else { state.expanded.add(id); await openCollectionFile(id); }
+    renderCollections();
+  }
+
+  /** The items, grouped by their folder. An ingest puts each namespace in one of its own. */
+  function itemsOf(id) {
+    const box = el('div', 'objects');
+    const file = state.open[id];
+    if (!file) { box.append(el('p', 'hint', 'Reading…')); return box; }
+    const items = file.collection.items;
+    if (items.length === 0) {
+      box.append(el('p', 'hint', 'Empty. Press + to save the command in the bar.'));
+      return box;
+    }
+    const folders = new Map();
+    for (const item of items) {
+      const key = item.folder || '';
+      if (!folders.has(key)) folders.set(key, []);
+      folders.get(key).push(item);
+    }
+    for (const key of [...folders.keys()].sort()) {
+      if (key !== '') box.append(el('div', 'folder', '▾ ' + key));
+      for (const item of folders.get(key)) box.append(itemRow(id, file, item));
+    }
+    return box;
+  }
+
+  function itemRow(id, file, item) {
+    const row = el('div', 'row itemrow');
+    const b = el('button', 'node leaf');
+    if (item.type === 'manifest') {
+      b.append(el('span', 'kind', item.kind));
+      b.append(el('span', null, item.namespace ? item.namespace + '/' + item.name : item.name));
+      b.title = item.apiVersion + ' ' + item.kind + ' ' + item.name
+        + (file.collection.source ? '\nfrom ' + file.collection.source.context + ' at ' + file.collection.source.at : '')
+        + (item.applied.length ? '\nenhanced: ' + item.applied.join(', ') : '');
+      b.addEventListener('click', () => openManifest(item));
+    } else {
+      b.append(el('span', null, item.name));
+      b.title = item.text;
+      b.addEventListener('click', () => loadRequest(id, item));
+    }
+    const del = el('button', 'icon rm', '×');
+    del.title = 'Remove this from the collection';
+    del.addEventListener('click', async () => {
+      const kept = file.collection.items.filter((i) => i.id !== item.id);
+      await saveCollection(id, { ...file.collection, items: kept }, 'the removal');
+      renderCollections();
+    });
+    row.append(b, del);
+    return row;
+  }
+
+  /** Put a saved request in the bar, and remember which one it is so its runs can be found. */
+  function loadRequest(collectionId, item) {
+    state.request = { collectionId, requestId: item.id };
+    renderRequestScope();
+    load(item.text);
+  }
+
+  async function addCurrentCommand(id) {
+    const text = literal.value.trim();
+    if (text === '') return;
+    const file = await openCollectionFile(id);
+    if (!file) return;
+    const name = text.replace(/^kubectl\s+/, '').slice(0, 80) || text;
+    const items = [...file.collection.items, { type: 'request', name, text, folder: '' }];
+    state.expanded.add(id);
+    await saveCollection(id, { ...file.collection, items }, 'this command');
+    renderCollections();
+  }
+
+  async function newCollection() {
+    const r = await api('POST', '/v1/collections', { name: 'Collection ' + new Date().toISOString().slice(0, 10) });
+    if (r.status !== 201) {
+      banner($('collectionNote'), 'err', 'the collection could not be created', whyFailed(r));
+      return;
+    }
+    state.expanded.add(r.body.id);
+    await loadCollections();
+  }
+
+  async function removeCollection(summary) {
+    if (!confirm('Delete the collection "' + summary.name + '"? Its file is removed from disk.')) return;
+    const r = await api('DELETE', collUrl(summary.id));
+    if (r.status !== 200) {
+      banner($('collectionNote'), 'err', 'this collection was not deleted', whyFailed(r));
+      return;
+    }
+    delete state.open[summary.id];
+    state.expanded.delete(summary.id);
+    if (state.request && state.request.collectionId === summary.id) { state.request = null; renderRequestScope(); }
+    await loadCollections();
+  }
+
+  $('newCollection').addEventListener('click', () => newCollection());
+  $('refreshCollections').addEventListener('click', () => {
+    state.open = {};
+    loadCollections();
+  });
+
+  /* ------------------------------------------------------------------ environments */
+
+  const envUrl = (id) => '/v1/environments/' + encodeURIComponent(id);
+
+  async function loadEnvironments() {
+    // Which one was selected last time, from preferences. Read before the list so that a reload
+    // comes back to the environment the user was working in rather than to none.
+    if (state.environmentId === null && pstate.prefs && typeof pstate.prefs.environment === 'string') {
+      state.environmentId = pstate.prefs.environment;
+    }
+    const r = await api('GET', '/v1/environments');
+    if (r.status === 503) { state.environments = null; renderEnvironments(); renderEnvPicker(); return; }
+    if (r.status !== 200) {
+      banner($('environmentNote'), 'err', 'the environments could not be read', whyFailed(r));
+      return;
+    }
+    state.environments = r.body.environments || [];
+    if (r.body.omitted > 0) {
+      banner($('environmentNote'), '', r.body.omitted + ' more environment file(s) are on disk',
+        'this list reads ' + state.environments.length + ' of them');
+    } else {
+      $('environmentNote').hidden = true;
+    }
+    // An environment deleted under the page must not stay selected: the run would 404.
+    if (state.environmentId !== null && !state.environments.some((e) => e.id === state.environmentId)) {
+      state.environmentId = null;
+      // And forget it, so the next reload does not come back to a file that is gone.
+      if (pstate.prefs && pstate.prefs.environment !== null) {
+        await savePrefs({ ...pstate.prefs, environment: null });
+      }
+    }
+    renderEnvironments();
+    renderEnvPicker();
+    await loadActiveEnvironment();
+  }
+
+  /** The active environment's values, for the placeholders. Never merged into what is sent. */
+  async function loadActiveEnvironment() {
+    state.envValues = {};
+    if (state.environmentId !== null) {
+      const r = await api('GET', envUrl(state.environmentId));
+      if (r.status === 200) state.envValues = r.body.environment.values || {};
+    }
+    renderVars(state.variables);
+  }
+
+  function renderEnvPicker() {
+    const pick = $('envPick');
+    clear(pick);
+    pick.append(new Option('no environment', ''));
+    for (const e of state.environments || []) pick.append(new Option(e.name, e.id));
+    pick.value = state.environmentId === null ? '' : state.environmentId;
+    pick.disabled = state.environments === null;
+  }
+
+  $('envPick').addEventListener('change', async (e) => {
+    state.environmentId = e.target.value === '' ? null : e.target.value;
+    if (pstate.prefs) await savePrefs({ ...pstate.prefs, environment: state.environmentId });
+    await loadActiveEnvironment();
+    // A different environment can mean a different namespace, and what this cluster lets you do
+    // is answered per namespace, so the question is asked again rather than answered from before.
+    refreshCapabilities();
+  });
+
+  function renderEnvironments() {
+    const box = $('environmentTree');
+    clear(box);
+    if (state.environments === null) {
+      box.append(el('p', 'hint', 'This service was started without an environment directory.'));
+      return;
+    }
+    if (state.environments.length === 0) {
+      box.append(el('p', 'hint', 'No environments yet. One holds the values the {{name}} in a request resolve to.'));
+    }
+    for (const e of state.environments) box.append(environmentGroup(e));
+  }
+
+  function environmentGroup(summary) {
+    const group = el('div', 'group');
+    const row = el('div', 'row collhead');
+    const open = state.envExpanded.has(summary.id);
+    const arrow = el('button', 'icon', open ? '▾' : '▸');
+    arrow.title = summary.variables.length + ' variable(s): ' + (summary.variables.join(', ') || 'none');
+    arrow.addEventListener('click', () => toggleEnvironment(summary.id));
+    const name = el('input', 'collname');
+    name.value = summary.name;
+    name.spellcheck = false;
+    commitOn(name, async (value) => {
+      const file = await openEnvironmentFile(summary.id);
+      if (file && value !== '') await saveEnvironment(summary.id, { ...file.environment, name: value }, 'the new name');
+    });
+    const del = el('button', 'icon rm', '×');
+    del.title = 'Delete this environment file';
+    del.addEventListener('click', () => removeEnvironment(summary));
+    row.append(arrow, name, del);
+    group.append(row);
+    if (open) group.append(valuesOf(summary.id));
+    return group;
+  }
+
+  async function openEnvironmentFile(id, force) {
+    if (state.envOpen[id] && !force) return state.envOpen[id];
+    const r = await api('GET', envUrl(id));
+    if (r.status !== 200) {
+      banner($('environmentNote'), 'err', 'this environment could not be read', whyFailed(r));
+      return null;
+    }
+    state.envOpen[id] = { rev: r.body.rev, environment: r.body.environment };
+    return state.envOpen[id];
+  }
+
+  /**
+   * The variable rows.
+   *
+   * Edited as a LIST of pairs rather than an object, so a half-typed name does not collide with
+   * another and a blank row can exist while it is being filled. The list becomes an object on
+   * save, and a row with no name is dropped there rather than sent as an empty one.
+   */
+  function valuesOf(id) {
+    const box = el('div', 'objects');
+    const file = state.envOpen[id];
+    if (!file) { box.append(el('p', 'hint', 'Reading…')); return box; }
+    const pairs = Object.entries(file.environment.values);
+    const draft = pairs.map(([k, v]) => [k, v]);
+    const rows = el('div');
+    const paint = () => {
+      clear(rows);
+      draft.forEach((pair, i) => {
+        const row = el('div', 'row varrow');
+        const k = el('input', 'varname');
+        k.value = pair[0];
+        k.placeholder = 'name';
+        k.spellcheck = false;
+        k.addEventListener('input', () => { draft[i][0] = k.value.trim(); });
+        const v = el('input', 'varvalue');
+        v.value = pair[1];
+        v.placeholder = 'value';
+        v.spellcheck = false;
+        v.addEventListener('input', () => { draft[i][1] = v.value; });
+        const del = el('button', 'icon rm', '×');
+        del.addEventListener('click', () => { draft.splice(i, 1); paint(); });
+        row.append(k, v, del);
+        rows.append(row);
+      });
+    };
+    paint();
+    box.append(rows);
+    const bar = el('div', 'row clusterbar');
+    const add = el('button', null, 'Add a variable');
+    add.addEventListener('click', () => { draft.push(['', '']); paint(); });
+    const save = el('button', null, 'Save');
+    save.addEventListener('click', async () => {
+      const values = {};
+      for (const [k, v] of draft) if (k !== '') values[k] = v;
+      const ok = await saveEnvironment(id, { ...file.environment, values }, 'these values');
+      if (ok && state.environmentId === id) await loadActiveEnvironment();
+    });
+    bar.append(add, save);
+    box.append(bar);
+    return box;
+  }
+
+  async function saveEnvironment(id, environment, what) {
+    const known = state.envOpen[id] || (state.environments || []).find((e) => e.id === id);
+    const r = await api('PUT', envUrl(id), { rev: known ? known.rev : '', environment });
+    if (r.status === 409) {
+      await openEnvironmentFile(id, true);
+      await loadEnvironments();
+      // After the reload: see the same branch in `saveCollection`.
+      banner($('environmentNote'), 'err', 'this environment changed on disk',
+        'it has been re-read, so ' + what + ' was not saved. Make the change again.');
+      return false;
+    }
+    if (r.status !== 200) {
+      banner($('environmentNote'), 'err', what + ' was not saved', whyFailed(r));
+      return false;
+    }
+    $('environmentNote').hidden = true;
+    await openEnvironmentFile(id, true);
+    await loadEnvironments();
+    return true;
+  }
+
+  async function toggleEnvironment(id) {
+    if (state.envExpanded.has(id)) state.envExpanded.delete(id);
+    else { state.envExpanded.add(id); await openEnvironmentFile(id); }
+    renderEnvironments();
+  }
+
+  async function removeEnvironment(summary) {
+    if (!confirm('Delete the environment "' + summary.name + '"? Its file is removed from disk.')) return;
+    const r = await api('DELETE', envUrl(summary.id));
+    if (r.status !== 200) {
+      banner($('environmentNote'), 'err', 'this environment was not deleted', whyFailed(r));
+      return;
+    }
+    delete state.envOpen[summary.id];
+    state.envExpanded.delete(summary.id);
+    await loadEnvironments();
+  }
+
+  $('newEnvironment').addEventListener('click', async () => {
+    const r = await api('POST', '/v1/environments', { name: 'Environment ' + new Date().toISOString().slice(0, 10) });
+    if (r.status !== 201) {
+      banner($('environmentNote'), 'err', 'the environment could not be created', whyFailed(r));
+      return;
+    }
+    state.envExpanded.add(r.body.id);
+    await loadEnvironments();
+  });
+  $('refreshEnvironments').addEventListener('click', () => {
+    state.envOpen = {};
+    loadEnvironments();
+  });
 
   /** Put an ingested manifest in the editor, with the groups its ingest already worked out. */
   async function openManifest(item) {
@@ -670,9 +1152,10 @@
       return null;
     }
     // The namespace the command bar is working in, so the rail browses where the user is rather
-    // than only the target's default. The engine checks it again; this keeps a half-typed one out.
-    const ns = fNamespace.value.trim();
-    const where = /^[a-z0-9-]{1,63}$/.test(ns) ? { namespace: ns } : {};
+    // than only the target's default. The engine checks it again; this keeps a half-typed one out,
+    // and reads a `{{variable}}` through the active environment -- see `namespaceToAsk`.
+    const ns = namespaceToAsk();
+    const where = ns ? { namespace: ns } : {};
     const r = await api('POST', clusterUrl('inventory'), { ...where, ...(types ? { types } : {}) });
     if (r.status !== 200) {
       const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
@@ -769,11 +1252,42 @@
       if (r.body.notes.length > 0) banner($('clusterNote'), '', 'about this ingest', r.body.notes.join(' · '));
       else $('clusterNote').hidden = true;
       if (r.body.items.length === 0) return;
-      state.ingested.unshift(r.body);
+      /*
+        Straight to a file. The whole collection goes in one POST rather than being created and
+        then replaced, so what the cluster answered is on disk before the editor opens -- and the
+        folder of each item is the namespace it came from, which is the grouping the ingest
+        already worked out.
+      */
+      const collection = {
+        schema: 1,
+        name: r.body.name,
+        source: r.body.source,
+        items: r.body.items.map((i) => ({
+          type: 'manifest',
+          id: i.id,
+          name: i.name,
+          folder: i.namespace || '',
+          apiVersion: i.apiVersion,
+          kind: i.kind,
+          namespace: i.namespace,
+          applied: i.applied,
+          reformatted: i.reformatted,
+          notes: i.notes,
+          text: i.text,
+        })),
+      };
+      const saved = await api('POST', '/v1/collections', { collection });
       state.picked = new Map();
       renderInventory();
-      renderCollections();
-      showRail('collections');
+      if (saved.status === 201) {
+        state.expanded.add(saved.body.id);
+        await loadCollections();
+        showRail('collections');
+      } else {
+        // Said out loud, because the editor is about to open the manifest either way and a
+        // collection the user believes is saved and is not is the worst of the three outcomes.
+        banner($('clusterNote'), 'err', 'these objects were pulled but not saved', whyFailed(saved));
+      }
       openManifest(r.body.items[0]);
     } finally {
       updatePicked();
@@ -790,23 +1304,44 @@
    * DOM through textContent and `title` only. Clicking loads the stored command into the bar; it
    * does not run it.
    */
+  /** Show the "this request only" box when a saved request is in the bar, and reload the list. */
+  function renderRequestScope() {
+    const scope = $('historyScope');
+    scope.hidden = state.request === null;
+    if (state.request === null) $('historyThisRequest').checked = false;
+    if (!$('history').hidden) loadHistory();
+  }
+
+  $('historyThisRequest').addEventListener('change', () => loadHistory());
+
   async function loadHistory() {
-    const box = $('history');
-    const r = await api('GET', '/v1/runs?limit=100');
+    const box = $('historyList');
+    const only = state.request !== null && $('historyThisRequest').checked;
+    const url = '/v1/runs?limit=100' + (only
+      ? '&collection=' + encodeURIComponent(state.request.collectionId)
+        + '&request=' + encodeURIComponent(state.request.requestId)
+      : '');
+    const r = await api('GET', url);
     clear(box);
     if (r.status !== 200) {
       box.append(el('p', 'hint', r.status === 503 ? 'History is not enabled on this service.' : 'History: the service answered ' + r.status));
       return;
     }
     const runs = r.body.runs || [];
-    if (runs.length === 0) box.append(el('p', 'hint', 'Nothing yet. Send a command and it appears here.'));
+    if (runs.length === 0) {
+      box.append(el('p', 'hint', only
+        ? 'This request has not been run yet.'
+        : 'Nothing yet. Send a command and it appears here.'));
+    }
     for (const run of runs) {
       const b = el('button', 'node leaf');
       const ok = run.exitCode === 0 && !run.timedOut;
       b.append(el('span', ok ? 'hist-ok' : 'hist-bad', ok ? '●' : '✕'));
       b.append(el('span', 'hist-cmd', run.command.replace(/^kubectl\s+/, '')));
       b.append(el('span', 'kind', new Date(run.at).toLocaleTimeString()));
-      b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at;
+      b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at
+        + (run.origin && run.origin.environmentId ? '\nenvironment ' + run.origin.environmentId : '');
+      if (run.origin && run.origin.requestId) b.append(el('span', 'kind', 'saved'));
       b.addEventListener('click', () => load(run.command));
       box.append(b);
     }
@@ -815,6 +1350,7 @@
   function showRail(which) {
     for (const t of document.querySelectorAll('.railtab')) t.classList.toggle('on', t.dataset.rail === which);
     $('collections').hidden = which !== 'collections';
+    $('environments').hidden = which !== 'environments';
     $('cluster').hidden = which !== 'cluster';
     $('history').hidden = which !== 'history';
     if (which === 'history') loadHistory();
@@ -855,6 +1391,12 @@
     setStatus('running…', null);
     const body = { text: literal.value, vars: state.vars };
     if (state.targetId !== null) body.targetId = state.targetId;
+    // The environment's ID, never its values: the engine merges them under `vars` just before
+    // interpolation, which is the one place a variable is checked for what it may become.
+    if (state.environmentId !== null) body.environment = state.environmentId;
+    // Which saved request this is, so the run is findable from the collection. Nothing of the run
+    // is written back into the collection file.
+    if (state.request !== null) body.origin = state.request;
     if (approval) body.approval = approval;
     const r = await api('POST', '/v1/run', body);
     state.sending = false;
@@ -1872,6 +2414,8 @@
       return;
     }
     for (const [label, value] of [['Application data', st.dataDir], ['Run history', st.historyDir],
+      ['Collections', st.collectionsDir || 'not enabled on this service'],
+      ['Environments', st.environmentsDir || 'not enabled on this service'],
       ['Downloaded kubectl', st.binariesDir]]) {
       paths.append(prow(label, value));
     }
@@ -1953,7 +2497,9 @@
   /* ------------------------------------------------------------------ boot */
 
   renderCollections();
-  loadPrefs();
+  loadCollections();
+  // `loadEnvironments` reads the remembered selection out of the preferences, so it waits for them.
+  loadPrefs().then(loadEnvironments);
   loadHistory();
   load('kubectl get pods -n kube-system');
   loadTargets().then(() => { renderNamespaceList(); refreshCapabilities(); });

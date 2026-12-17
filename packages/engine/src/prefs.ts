@@ -24,6 +24,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { namesOneFile } from './paths.js';
+import { isWorkspaceId } from './workspace.js';
 import { MAX_KEEP } from './store.js';
 
 export type Appearance = 'light' | 'dark' | 'system';
@@ -54,13 +55,24 @@ export type Prefs = {
   keep: number;
   /** Per-target choice, keyed by `Target.id`. A target with no entry is on `latest`. */
   kubectl: Record<string, BinaryChoice>;
+  /**
+   * Which environment a request fills its `{{variables}}` from, or `null` for none.
+   *
+   * Here and not on a target, for the reason the whole file exists: this is a durable per-user
+   * choice and a target is derived from a kubeconfig that changes under the app. One choice rather
+   * than one per target, because that is how the control reads to someone who has used Postman: a
+   * picker beside the target, not a property of it. If an environment that was selected has since
+   * been deleted, `POST /v1/run` answers 404 and the page drops the selection, so a dangling id is
+   * a visible state and not a silent one.
+   */
+  environment: string | null;
 };
 
 export const PREFS_FILE = 'prefs.json';
 
 /** What a fresh install behaves as, and what an unreadable file falls back to. */
 export function defaultPrefs(): Prefs {
-  return { schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {} };
+  return { schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null };
 }
 
 const APPEARANCES: ReadonlySet<string> = new Set<Appearance>(['light', 'dark', 'system']);
@@ -120,6 +132,11 @@ export function parsePrefs(
   }
   if (typeof raw.keep === 'number' && Number.isFinite(raw.keep)) {
     out.keep = Math.min(Math.max(Math.trunc(raw.keep), 1), MAX_KEEP);
+  }
+  // An id that names a FILE, so it is held to the predicate that decides that question and not
+  // merely to being a string. Anything else reads as "no environment", which is the default.
+  if (typeof raw.environment === 'string' && isWorkspaceId(raw.environment)) {
+    out.environment = raw.environment;
   }
   if (isRecord(raw.kubectl)) {
     for (const [id, value] of Object.entries(raw.kubectl)) {

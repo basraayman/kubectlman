@@ -29,7 +29,11 @@ The design that boundary rests on:
 - **The loopback service is authenticated.** A 256-bit bearer token per launch in a `0600` file,
   `Host` and `Origin` both validated, bound to `127.0.0.1` only.
 - **The gate fails closed.** argv is interpolated, classified, frozen and then executed as that
-  exact array, never re-resolved after approval. Flags that would redirect the connection or the
+  exact array, never re-resolved after approval. A `{{variable}}` is a value and can be nothing
+  else. One landing in the command name, the verb, the word kubectl dispatches on or a flag name is
+  refused before anything is substituted. A value that would become a flag, or split into two words,
+  is refused as well. So a collection or an environment file, including one you were sent, cannot
+  change which command runs or which flags it carries. Flags that would redirect the connection or the
   identity are denied outright for every caller, `--server`, `--kubeconfig`, `--token`, `--as` and
   `--insecure-skip-tls-verify` among them. A flag the named command does not define has no arity,
   and the gate asks rather than guesses.
@@ -48,6 +52,8 @@ In scope:
   the bearer token.
 - Output containing Secret material that redaction should have withheld.
 - The flag denylist being bypassed, so a command redirects the connection or the identity.
+- A value in a collection or environment file reaching a verb or a flag name, or otherwise changing
+  the argv beyond the single argument it was written into.
 
 Already known and documented, so not worth a report:
 
@@ -58,6 +64,10 @@ Already known and documented, so not worth a report:
   checksum-verified only, against a checksum served from the same origin as the binary.
 - `kubectl exec` and `attach` do not reach the cluster at all: the capture proxy refuses those
   subresources.
+- Environment files hold variable values as plain text at mode `0600`. There is no secret store
+  here and no encryption at rest: a token pasted into a variable is a token on your disk. The
+  files are kept out of the collection directory so that sharing a collection does not carry them.
+  That is the only protection they get.
 
 ## Supported versions
 

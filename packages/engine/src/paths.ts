@@ -115,6 +115,38 @@ export function historyDir(
   return path.join(dataDir(env, platform, home), 'runs');
 }
 
+/**
+ * Collections: the user's own work, as files meant to be read, diffed and committed.
+ *
+ * Under `dataDir()` and beside `runs/` rather than inside it. Beside, because a receipt carries
+ * cluster output and a collection is made to be shared, so `git init` here picks up collections
+ * and nothing else. Under, because `KUBECTLMAN_DATA` is documented as moving all of it, and a
+ * second location that the override did not move would make that sentence false.
+ */
+export function collectionsDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = os.homedir(),
+): string {
+  return path.join(dataDir(env, platform, home), 'collections');
+}
+
+/**
+ * Environments: named sets of variable values.
+ *
+ * NOT in the collection directory, and that is the point. A collection is the thing a person
+ * commits and sends to somebody; a variable value is the one place in this feature where a person
+ * will paste a token however often they are told not to. Keeping them apart means sharing a
+ * collection cannot carry the values with it.
+ */
+export function environmentsDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = os.homedir(),
+): string {
+  return path.join(dataDir(env, platform, home), 'environments');
+}
+
 /** The port the running service chose, written at launch so the CLI can find it. */
 export function defaultPortPath(
   env: NodeJS.ProcessEnv = process.env,

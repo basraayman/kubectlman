@@ -24,7 +24,9 @@ import {
 import { readTargets, type Target } from './kubeconfig.js';
 import { defaultPrefs, readPrefs, writePrefs, type BinaryChoice } from './prefs.js';
 import { resolveBinary, type BinarySelection } from './skew.js';
-import { dataDir, defaultPortPath, defaultTokenPath, historyDir } from './paths.js';
+import {
+  collectionsDir, dataDir, defaultPortPath, defaultTokenPath, environmentsDir, historyDir,
+} from './paths.js';
 import {
   start, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
 } from './service.js';
@@ -165,6 +167,12 @@ async function main(): Promise<void> {
     binaries: binaryDeps,
     prefs,
     historyDir: historyDir(),
+    /*
+     * The user's saved work. Two directories, both under `dataDir()`: collections are made to be
+     * committed, so `git init` in that one picks up collections and no receipt, and environment
+     * values are kept out of it because they are the one thing here somebody pastes a token into.
+     */
+    workspace: { collectionsDir: collectionsDir(), environmentsDir: environmentsDir() },
     /*
      * Always configured, even with no kubectl on the machine. `binaryFor` answers `undefined`
      * then and the route says so with a reason -- and it stops answering `undefined` the moment
