@@ -62,8 +62,9 @@ Already known and documented, so not worth a report:
 - Anyone who can read the `0600` token file can compute a valid approval.
 - Sigstore verification of downloaded kubectl binaries is unavailable upstream; installs are
   checksum-verified only, against a checksum served from the same origin as the binary.
-- `kubectl exec` and `attach` do not reach the cluster at all: the capture proxy refuses those
-  subresources.
+- `kubectl exec` reaches the cluster only as a gated one-shot: the gate confirms it, and an
+  interactive `-i`/`-t` form is refused. `kubectl attach` still does not reach the cluster: the
+  capture proxy refuses that subresource.
 - Environment files hold variable values as plain text at mode `0600`. There is no secret store
   here and no encryption at rest: a token pasted into a variable is a token on your disk. The
   files are kept out of the collection directory so that sharing a collection does not carry them.

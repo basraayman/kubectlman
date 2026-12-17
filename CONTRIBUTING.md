@@ -27,8 +27,8 @@ Built so far: running a gated command and recording it truthfully, the cluster p
 credential-plugin grants, per-target kubectl selection, capability discovery, the manifest editor
 (schema-backed completion, hover and validation, a server dry run, ingest from the cluster, and
 enhance), the workspace (collections and environments as files, with run history linked to a saved
-request by id), and following a log. Not built: `port-forward`, `exec` and `attach`, assertions,
-the MCP endpoint, extensions.
+request by id), following a log, and a one-shot `exec`. Not built: `port-forward` and `attach`,
+assertions, the MCP endpoint, extensions.
 
 ## Two transports, one path to kubectl
 
