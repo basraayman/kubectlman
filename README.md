@@ -66,6 +66,8 @@ stripping `status`, `uid`, `resourceVersion`, `creationTimestamp` and `managedFi
 applies again. A namespace field scopes what the tab browses; empty follows the command bar.
 Select all works per group and across the whole browse. Beside Ingest, a readout shows the effective
 limit and how many selected objects it would leave out.
+The limit is a preference: `all` by default, a ceiling of 2000, set in Preferences under
+Storage & history.
 Enhance shows what else could change, one group per transform with a diff and a tick
 box each; formatting is its own group and starts off, so a real change cannot hide inside a
 reindent. Secrets are never offered and never ingested, and the type is listed with that reason

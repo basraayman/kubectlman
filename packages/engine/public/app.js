@@ -3357,6 +3357,8 @@
     }
     pstate.prefs = r.body;
     applyTheme(r.body.appearance);
+    // The readout beside Ingest derives from the stored prefs, and a write can change it.
+    updatePicked();
     prefsStatus('saved');
     setTimeout(() => prefsStatus(''), 1500);
     return true;
@@ -3368,6 +3370,8 @@
       pstate.prefs = r.body;
       applyTheme(r.body.appearance);
       applyPanels(r.body);
+      // The same readout at boot and every time the dialog opens: it must not wait for a tick.
+      updatePicked();
     } else {
       // No preferences on this service: the page still works, on the dark default.
       applyTheme('dark');
@@ -3533,10 +3537,57 @@
     return c ? c.version : null;
   }
 
+  /**
+   * The ingest-limit row of the Storage pane. Built here rather than shipped in the HTML because
+   * it reads `pstate.prefs`, which arrives after the dialog opens -- the kubectl pane rebuilds
+   * the same way. A service with no prefs leaves `pstate.prefs` null, and the control then shows
+   * the default: 'all' checked, the number input disabled, there being no document to read.
+   */
+  let ingestRow = null;
+  function ingestLimitRow() {
+    if (ingestRow) return ingestRow;
+    const head = el('h3', undefined, 'Ingest limit');
+    const row = prow('How many objects one ingest pulls',
+      "'all' means every object, up to the ceiling of 2000.");
+    const box = el('label');
+    const all = el('input');
+    all.type = 'checkbox';
+    all.id = 'prefIngestAll';
+    box.append(all, el('span', undefined, ' all'));
+    const num = el('input');
+    num.type = 'number';
+    num.id = 'prefIngestLimit';
+    num.min = '1';
+    num.step = '1';
+    const save = async () => {
+      num.disabled = all.checked;
+      if (all.checked) {
+        if (await savePrefs({ ...pstate.prefs, ingestLimit: 'all' })) await refreshPrefsPanes();
+        return;
+      }
+      const n = Number(num.value);
+      if (!Number.isInteger(n) || n < 1) {
+        return prefsStatus('the ingest limit must be a whole number of at least 1', true);
+      }
+      if (await savePrefs({ ...pstate.prefs, ingestLimit: n })) await refreshPrefsPanes();
+    };
+    all.addEventListener('change', save);
+    num.addEventListener('change', save);
+    row.append(box, num);
+    $('prefPaths').after(head, row);
+    ingestRow = { all, num };
+    return ingestRow;
+  }
+
   function renderStoragePane() {
     const st = pstate.storage;
     const paths = $('prefPaths');
     clear(paths);
+    const { all, num } = ingestLimitRow();
+    const limit = pstate.prefs ? pstate.prefs.ingestLimit : 'all';
+    all.checked = limit === 'all';
+    num.disabled = all.checked;
+    if (typeof limit === 'number') num.value = String(limit);
     if (st === null) {
       paths.append(el('p', 'hint', 'Loading…'));
       return;

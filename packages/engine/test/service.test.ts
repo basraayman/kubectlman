@@ -1059,6 +1059,17 @@ describe('the preferences window, against the real page source', () => {
     }
   });
 
+  /**
+   * The ingest limit is set in the Storage pane, the way the kubectl choice is: a row the pane
+   * builds from `pstate.prefs`, saved through `savePrefs` on change, so the readout beside
+   * Ingest refreshes without a reload.
+   */
+  it('gives the storage pane an ingest-limit control', async () => {
+    const js = await read('app.js');
+    expect(js).toContain('prefIngestAll');
+    expect(js).toContain('prefIngestLimit');
+  });
+
   /* ------------------------------------------------- what the cluster offers */
 
   it('wires every control the capability code reaches for', async () => {
