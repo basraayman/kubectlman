@@ -1742,6 +1742,19 @@
     renderInventory();
   }
 
+  /**
+   * The one place a picked object becomes the key `state.picked` holds and the value ingest sends.
+   * The individual tick, the group button and the global button all go through here, so the three
+   * paths cannot drift into three spellings of the same object.
+   */
+  function pickedEntry(type, o) {
+    const spelled = type.group ? type.name + '.' + type.group : type.name;
+    return {
+      key: (o.group ? o.resource + '.' + o.group : o.resource) + '/' + o.namespace + '/' + o.name,
+      value: { resource: spelled, name: o.name, ...(o.namespace ? { namespace: o.namespace } : {}) },
+    };
+  }
+
   function renderInventory() {
     const box = $('clusterTypes');
     clear(box);
@@ -1749,6 +1762,9 @@
     if (!state.inventory) return;
     for (const t of state.inventory.types) {
       const group = el('div', 'group');
+      group.type = t;
+      // A header cannot hold a button inside a button, so the row holds both controls as siblings.
+      const headRow = el('div', 'group-head');
       const head = el('button', 'node');
       head.append(el('span', null, '▸ ' + t.name));
       head.append(el('span', 'kind', t.kind));
@@ -1759,7 +1775,16 @@
       }
       head.title = t.reason;
       head.addEventListener('click', () => expandType(t, group, head));
-      group.append(head);
+      const all = el('button', 'mini');
+      all.textContent = 'Select all';
+      all.title = 'select or unselect every name in this group';
+      all.disabled = !t.ingestable;
+      all.addEventListener('click', (e) => {
+        e.stopPropagation();
+        selectAllGroup(t, group, head);
+      });
+      headRow.append(head, all);
+      group.append(headRow);
       box.append(group);
     }
   }
@@ -1777,10 +1802,11 @@
       const row = el('label', 'node leaf pick');
       const tick = el('input');
       tick.type = 'checkbox';
-      const key = (o.group ? o.resource + '.' + o.group : o.resource) + '/' + o.namespace + '/' + o.name;
+      row.obj = o;
+      const { key, value } = pickedEntry(type, o);
       tick.checked = state.picked.has(key);
       tick.addEventListener('change', () => {
-        if (tick.checked) state.picked.set(key, { resource: spelled, name: o.name, ...(o.namespace ? { namespace: o.namespace } : {}) });
+        if (tick.checked) state.picked.set(key, value);
         else state.picked.delete(key);
         updatePicked();
       });
@@ -1792,9 +1818,87 @@
     group.append(list);
   }
 
+  async function selectAllGroup(type, group, head) {
+    if (!group.querySelector('.objects')) await expandType(type, group, head);
+    const rows = [...group.querySelectorAll('.objects .pick')];
+    const allChecked = rows.every((row) => row.querySelector('input').checked);
+    for (const row of rows) {
+      const tick = row.querySelector('input');
+      tick.checked = !allChecked;
+      const { key, value } = pickedEntry(type, row.obj);
+      if (tick.checked) state.picked.set(key, value);
+      else state.picked.delete(key);
+    }
+    updatePicked();
+  }
+
+  /** Every name currently rendered, in the groups the browse has expanded. */
+  function loadedRows() {
+    const rows = [];
+    for (const group of $('clusterTypes').children) {
+      const list = group.querySelector('.objects');
+      if (!list) continue;
+      rows.push(...list.querySelectorAll('.pick'));
+    }
+    return rows;
+  }
+
+  function allLoadedPicked() {
+    const rows = loadedRows();
+    if (rows.length === 0) return false;
+    return rows.every((row) => {
+      const group = row.closest('.group');
+      return state.picked.has(pickedEntry(group.type, row.obj).key);
+    });
+  }
+
+  async function selectAllNames() {
+    if (!state.inventory) return;
+    if (allLoadedPicked()) {
+      state.picked.clear();
+      renderInventory();
+      updatePicked();
+      return;
+    }
+    const box = $('clusterTypes');
+    const loading = [];
+    state.inventory.types.forEach((type, i) => {
+      if (!type.ingestable) return;
+      const group = box.children[i];
+      const head = group.querySelector('.group-head .node');
+      if (!group.querySelector('.objects')) loading.push(expandType(type, group, head));
+    });
+    await Promise.all(loading);
+    for (const [i, type] of state.inventory.types.entries()) {
+      if (!type.ingestable) continue;
+      const group = box.children[i];
+      for (const row of group.querySelectorAll('.objects .pick')) {
+        const tick = row.querySelector('input');
+        tick.checked = true;
+        const { key, value } = pickedEntry(type, row.obj);
+        state.picked.set(key, value);
+      }
+    }
+    updatePicked();
+  }
+
   function updatePicked() {
     $('ingestCount').textContent = String(state.picked.size);
     $('ingestSelected').disabled = state.picked.size === 0;
+    const limit = pstate.prefs && typeof pstate.prefs.ingestLimitEffective === 'number' ? pstate.prefs.ingestLimitEffective : null;
+    const hint = $('ingestLimitHint');
+    if (limit === null) {
+      hint.hidden = true;
+      hint.textContent = '';
+    } else {
+      hint.textContent = state.picked.size > limit
+        ? `${String(state.picked.size - limit)} will be left out: the ingest limit is ${String(limit)}`
+        : `limit ${String(limit)}`;
+      hint.hidden = false;
+    }
+    const all = $('selectAllBtn');
+    all.textContent = allLoadedPicked() ? 'Untick all' : 'Select all';
+    all.disabled = !state.inventory;
   }
 
   /**
@@ -1875,6 +1979,7 @@
   }
 
   $('clusterRefresh').addEventListener('click', () => browseCluster());
+  $('selectAllBtn').addEventListener('click', () => selectAllNames());
   $('ingestSelected').addEventListener('click', () => ingestPicked());
 
   /* ------------------------------------------------------------------ history */

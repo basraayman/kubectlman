@@ -1107,13 +1107,15 @@ describe('the preferences window, against the real page source', () => {
     const js = await read('app.js');
     const ids = ['enhance', 'enhancePanel', 'enhanceGroups', 'enhanceSummary', 'enhanceNote',
       'enhanceApply', 'enhanceClose', 'diffHost', 'fBrowseNamespace', 'clusterRefresh',
-      'clusterNote', 'clusterTypes', 'ingestSelected', 'ingestCount'];
+      'clusterNote', 'clusterTypes', 'ingestSelected', 'ingestCount', 'selectAllBtn', 'ingestLimitHint'];
     for (const id of ids) {
       expect([id, js.includes(`$('${id}')`)]).toEqual([id, true]);
       expect([id, html.includes(`id="${id}"`)]).toEqual([id, true]);
     }
     expect(html).toContain('data-rail="cluster"');
-    expect(await read('app.js')).toContain('function browseScope');
+    expect(js).toContain('function browseScope');
+    expect(js).toContain('function selectAllGroup');
+    expect(js).toContain('function selectAllNames');
   });
 
   /**
