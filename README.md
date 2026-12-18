@@ -63,7 +63,11 @@ become a write.
 
 **The cluster tab** browses what a cluster is running and pulls objects out of it as manifests,
 stripping `status`, `uid`, `resourceVersion`, `creationTimestamp` and `managedFields` so the result
-applies again. Enhance shows what else could change, one group per transform with a diff and a tick
+applies again. A namespace field scopes what the tab browses; empty follows the command bar. Select
+all works per group and across the whole browse, and beside Ingest a readout shows the limit and
+how many selected objects it would leave out. The limit is a preference: `all` by default, a
+ceiling of 2000, set in Preferences under Storage & history.
+Enhance shows what else could change, one group per transform with a diff and a tick
 box each; formatting is its own group and starts off, so a real change cannot hide inside a
 reindent. Secrets are never offered and never ingested, and the type is listed with that reason
 rather than hidden. Read one from the command bar, where you can confirm it.
@@ -95,7 +99,7 @@ it ended, and none of the output.
 `exec` runs as a bounded one-shot, not a stream. `port-forward` runs as a stream, described below.
 `attach` does not run, and the MCP endpoint and the testing surface do not exist yet.
 
-Three things will bite you.
+Four things will bite you.
 
 **Cloud clusters need one command first.** A kubeconfig that authenticates with `exec`, which
 covers EKS, GKE, AKS and anything calling `aws eks get-token`, `gke-gcloud-auth-plugin` or
@@ -139,7 +143,7 @@ What has actually been checked by running it:
 | following a log | `logs -f` in a browser against docker-desktop: lines arriving, Stop, the tab closed mid-stream, the engine stopped mid-stream, the followed pod deleted, the proxy killed under it | the desktop window, where Electron quitting is what closes the page; a cluster that is slow rather than gone |
 | exec | a one-shot on docker-desktop, kubectl v1.36.1, through the CLI and the browser: gated and confirmed, output `hi`, exit 0, the upgrade recorded as 101 | the Windows leg, which skips child-process tests; any remote cluster; `kubectl cp`, still unreachable |
 | port-forward | a stream on docker-desktop, kubectl v1.36.1, in a browser: the Forward button, the confirm, curl 200 through 127.0.0.1:18080, a loopback-only bind, Stop, the port kubectl printed recorded in the receipt, shown in the ending line on either channel, and shown in the Receipt tab and the history row on Verbatim, the live line on Verbatim and the secret-context marker on the default Redacted channel; tab closed and engine SIGTERMed mid-forward, zero kubectl and zero layer A left in both | Windows; any remote cluster; a forward over an hour |
-| ingest | a ConfigMap and the coredns Deployment off docker-desktop | a cluster with CRDs, or where RBAC narrows what you may list |
+| ingest | a ConfigMap and the coredns Deployment off docker-desktop; in a browser there: the namespace field, select all per group and across the browse, the limit readout and its over-limit hint, and the limit preference across a reload | a cluster with CRDs, or where RBAC narrows what you may list; a truncated ingest end to end, the engine's note exercised only against a stub kubectl |
 | collections | written, hand-edited, re-read and re-applied; a hand edit under the window was refused rather than overwritten | one machine's file opened on another; a network share |
 | export, import | bytes matched the file on disk; re-import refused by name, loaded as a copy when asked | any browser but Chromium; the desktop window, where Electron does the download |
 | dragging | between folders, reordered, and moved by arrow keys; a move over another window's write landed and said so | a touch screen, which has no drag event of this kind |

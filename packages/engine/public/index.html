@@ -80,10 +80,16 @@
            user may list, then the names in them, then the objects themselves on request. -->
       <div class="tree" id="cluster" hidden>
         <div class="row clusterbar">
+          <!-- What Browse looks in: this field if it names a namespace, else the command bar's,
+               else the target's own. -->
+          <input id="fBrowseNamespace" class="fld" placeholder="namespace — empty follows the command bar"
+                 spellcheck="false" autocomplete="off" title="namespace the cluster tab browses">
           <!-- Short labels for the same reason as the collections bar: the rail goes down to
                180px and "Browse this cluster" clipped mid-word there. -->
           <button id="clusterRefresh" title="Read what this cluster is running">Browse</button>
+          <button id="selectAllBtn" disabled>Select all</button>
           <button id="ingestSelected" disabled>Ingest <span id="ingestCount">0</span></button>
+          <span id="ingestLimitHint" hidden></span>
         </div>
         <div class="banner" id="clusterNote" hidden></div>
         <div id="clusterTypes"></div>

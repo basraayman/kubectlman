@@ -142,10 +142,12 @@ export const COLLECTION_FILE_SUFFIX = '.yaml';
 /**
  * How large one collection file may be.
  *
- * One ingest pulls up to 50 objects and a Pod is 13 KiB of YAML on docker-desktop, so a collection
- * filled twice over from a cluster is a few hundred kilobytes. A megabyte is past that and still a
- * file a person can open. The HTTP routes that carry one set their own body limit above this,
- * because JSON escaping of a manifest's newlines nearly doubles it on the wire.
+ * How much one ingest pulls is a preference: `ingestLimit` in prefs.ts, 'all' by default or a
+ * number clamped to [1, MAX_INGEST_CEILING], which is 2000. A Pod is 13 KiB of YAML on
+ * docker-desktop, so a ceiling-sized select-all runs to ~26 MB: past this cap and past MAX_ITEMS =
+ * 500, and the save fails loudly with the byte count or the item count rather than silently. A
+ * megabyte is a file a person can open. The HTTP routes that carry one set their own body limit
+ * above this, because JSON escaping of a manifest's newlines nearly doubles it on the wire.
  */
 export const MAX_COLLECTION_BYTES = 1024 * 1024;
 export const MAX_ENVIRONMENT_BYTES = 64 * 1024;

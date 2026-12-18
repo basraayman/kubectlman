@@ -61,12 +61,24 @@ export type Panels = {
   cluster: number;
 };
 
+/**
+ * How many objects one ingest may pull, and the most the preference can ask for.
+ *
+ * The ingest response carries every pulled object's full text. Measured on docker-desktop, a Pod
+ * is 13 KiB of YAML, so 2000 objects is a ~26 MB answer — heavy but survivable — and 20,000 would
+ * be ~260 MB, which is not. The ceiling is the guard that keeps a runaway select-all from asking
+ * for an unbounded List; the preference can lower it, never raise it.
+ */
+export const MAX_INGEST_CEILING = 2000;
+
 export type Prefs = {
   /** Bumped if the shape changes; an unknown schema reads as "no preferences yet". */
   schema: 1;
   appearance: Appearance;
   /** Runs kept on disk, within `[1, MAX_KEEP]`. */
   keep: number;
+  /** How many objects one ingest pulls: a number within `[1, MAX_INGEST_CEILING]`, or `'all'`. */
+  ingestLimit: number | 'all';
   /** Per-target choice, keyed by `Target.id`. A target with no entry is on `latest`. */
   kubectl: Record<string, BinaryChoice>;
   /**
@@ -102,7 +114,7 @@ export const PREFS_FILE = 'prefs.json';
 export function defaultPrefs(): Prefs {
   return {
     schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null,
-    panels: { rail: PANEL_BOUNDS.rail.default, cluster: PANEL_BOUNDS.cluster.default },
+    ingestLimit: 'all', panels: { rail: PANEL_BOUNDS.rail.default, cluster: PANEL_BOUNDS.cluster.default },
   };
 }
 
@@ -164,6 +176,15 @@ export function parsePrefs(
   if (typeof raw.keep === 'number' && Number.isFinite(raw.keep)) {
     out.keep = Math.min(Math.max(Math.trunc(raw.keep), 1), MAX_KEEP);
   }
+  // Clamped the way `keep` is, with one difference: a limit below 1 is not a limit but an absent
+  // one, so it falls to the default 'all' rather than to the bound. The ceiling caps it; the
+  // preference can lower it, never raise it.
+  if (raw.ingestLimit === 'all') {
+    out.ingestLimit = 'all';
+  } else if (typeof raw.ingestLimit === 'number' && Number.isFinite(raw.ingestLimit)) {
+    const n = Math.trunc(raw.ingestLimit);
+    if (n >= 1) out.ingestLimit = Math.min(n, MAX_INGEST_CEILING);
+  }
   // An id that names a FILE, so it is held to the predicate that decides that question and not
   // merely to being a string. Anything else reads as "no environment", which is the default.
   if (typeof raw.environment === 'string' && isWorkspaceId(raw.environment)) {
@@ -191,6 +212,11 @@ export function parsePrefs(
     }
   }
   return out;
+}
+
+/** The number one ingest will pull for these preferences: the ceiling for `'all'`, the number itself otherwise. */
+export function effectiveIngestLimit(p: Prefs): number {
+  return p.ingestLimit === 'all' ? MAX_INGEST_CEILING : p.ingestLimit;
 }
 
 /** The preferences on disk, or the defaults. Never throws: see the module comment. */

@@ -14,8 +14,9 @@ import { parseCatalogue } from '../src/capabilities.js';
 import { parseSchemaSet } from '../src/schema.js';
 import type { Target } from '../src/kubeconfig.js';
 import { sha256Hex } from '../src/verify.js';
+import { defaultPrefs, type Prefs } from '../src/prefs.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
-import { createService, CWD_REFUSAL, type RunDeps } from '../src/service.js';
+import { createService, CWD_REFUSAL, type PrefsDeps, type RunDeps } from '../src/service.js';
 
 /**
  * Every `execFile` and `spawn` this module makes, so the tests can assert that a shell is never
@@ -857,7 +858,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       payload: payload as object,
     });
 
-  async function serve(over: Partial<RunDeps> = {}): Promise<void> {
+  async function serve(over: Partial<RunDeps> = {}, prefs?: PrefsDeps): Promise<void> {
     const binary = await fakeKubectl({ stdout: 'NAME   READY\nweb-1  1/1\n' });
     const tokenPath = path.join(dir, 'token');
     token = await issueToken(tokenPath);
@@ -871,7 +872,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       timeoutMs: 5000,
       ...over,
     };
-    app = createService({ tokenPath, bindHost: '127.0.0.1', run: deps });
+    app = createService({ tokenPath, bindHost: '127.0.0.1', run: deps, ...(prefs !== undefined && { prefs }) });
     await app.listen({ host: '127.0.0.1', port: 0 });
   }
 
@@ -2103,10 +2104,17 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     ];
 
     let invBinary!: Binary;
-    const serveInv = async (answers = ANSWERS): Promise<void> => {
-      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: invBinary, reason: 'r' }) });
+    const serveInv = async (answers = ANSWERS, prefs?: PrefsDeps): Promise<void> => {
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: invBinary, reason: 'r' }) }, prefs);
       invBinary = await fakeKubectl({ answers, stdout: '' });
     };
+
+    /** Preferences as these tests need them: everything default except the ingest limit. */
+    const prefsAt = (ingestLimit: Prefs['ingestLimit']): PrefsDeps => ({
+      read: () => ({ ...defaultPrefs(), ingestLimit }),
+      write: () => undefined,
+      locations: () => ({ dataDir: dir, historyDir: dir, binariesDir: dir }),
+    });
 
     const post = (path: string, payload: unknown, id: string = target.id) => app.inject({
       method: 'POST',
@@ -2276,12 +2284,55 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         }
       });
 
-      it('is bounded: a request for more objects than it will fetch is refused', async () => {
+      /**
+       * The old 50-cap answered 400 here. The cap is a preference now, and with no preference set
+       * it is 'all' — the ceiling — so fifty-one refs are honoured, not refused.
+       */
+      it('honours fifty-one refs with no preference set, which the old 50-cap refused', async () => {
         await serveInv();
-        const many = Array.from({ length: 200 }, (_, i) => ({ resource: 'configmaps', name: `c${String(i)}`, namespace: 'shop' }));
+        const many = Array.from({ length: 51 }, (_, i) => ({ resource: 'configmaps', name: `c${String(i)}`, namespace: 'shop' }));
         const r = await post('ingest', { objects: many });
-        expect(r.statusCode).toBe(400);
-        expect(r.json().reason).toContain('at a time');
+        expect(r.statusCode).toBe(200);
+        // And all fifty-one were asked for, in the one command per namespace. The `startsWith`
+        // is the existing filter's: `api-resources -o json` is a discovery read, not this fetch.
+        const gets = (await ranWith()).map((e) => e.argv.join(' '))
+          .filter((a) => a.startsWith('get ') && a.includes('-o json'));
+        expect(gets).toHaveLength(1);
+        expect(gets[0]).toContain('configmaps/c50');
+      });
+
+      /**
+       * The preference can lower the ceiling, never raise it. Truncation is honest: the answer
+       * carries the limit that was applied and the number of objects it left out, in numbers.
+       */
+      it('truncates to the preference and says what it left out', async () => {
+        const TWO = JSON.stringify({
+          apiVersion: 'v1',
+          kind: 'List',
+          items: [
+            { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'c0', namespace: 'shop' }, data: { a: '1' } },
+            { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'c1', namespace: 'shop' }, data: { b: '2' } },
+          ],
+        });
+        await serveInv(
+          [['api-resources', CATALOGUE], ['--raw /apis', APIS], ['can-i', ADMIN], ['-o json', TWO]],
+          prefsAt(2),
+        );
+        const r = await post('ingest', {
+          objects: [
+            { resource: 'configmaps', name: 'c0', namespace: 'shop' },
+            { resource: 'configmaps', name: 'c1', namespace: 'shop' },
+            { resource: 'configmaps', name: 'c2', namespace: 'shop' },
+          ],
+        });
+        expect(r.statusCode).toBe(200);
+        expect(r.json().items).toHaveLength(2);
+        expect(r.json().notes).toContain('1 of 3 objects were left out: the ingest limit is 2');
+        // The third ref was never asked of the cluster: the limit bounds the request itself.
+        const gets = (await ranWith()).map((e) => e.argv.join(' '))
+          .filter((a) => a.startsWith('get ') && a.includes('-o json'));
+        expect(gets).toHaveLength(1);
+        expect(gets[0]).not.toContain('configmaps/c2');
       });
 
       /**
