@@ -63,7 +63,8 @@ become a write.
 
 **The cluster tab** browses what a cluster is running and pulls objects out of it as manifests,
 stripping `status`, `uid`, `resourceVersion`, `creationTimestamp` and `managedFields` so the result
-applies again. Enhance shows what else could change, one group per transform with a diff and a tick
+applies again. A namespace field scopes what the tab browses; empty follows the command bar.
+Enhance shows what else could change, one group per transform with a diff and a tick
 box each; formatting is its own group and starts off, so a real change cannot hide inside a
 reindent. Secrets are never offered and never ingested, and the type is listed with that reason
 rather than hidden. Read one from the command bar, where you can confirm it.

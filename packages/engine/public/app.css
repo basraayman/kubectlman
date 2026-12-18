@@ -682,6 +682,13 @@ input.unstored-field { outline: 1px solid var(--bad); }
   the long one keeps the space it needs and the short one gives some up.
 */
 .clusterbar button { flex: 1 1 auto; }
+/*
+  The scope field shares this bar with two buttons that grow too. On the fields' `flex: 1 1 0`
+  the free space splits three ways and at the rail's default width the field is a 50px sliver --
+  its placeholder, its only label, unreadable. A basis of its own keeps it readable and leaves
+  the buttons enough to hold their labels.
+*/
+#fBrowseNamespace { flex: 1 1 6rem; }
 #cluster .objects { margin: .1rem 0 .3rem 1rem; border-left: 1px solid var(--line); padding-left: .4rem; }
 #cluster .node.pick { display: flex; gap: .4rem; align-items: baseline; cursor: pointer; }
 #cluster .withheld { margin-left: auto; color: var(--warn); }

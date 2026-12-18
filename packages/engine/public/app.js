@@ -1703,15 +1703,25 @@
 
   const clusterUrl = (what) => '/v1/targets/' + encodeURIComponent(state.targetId) + '/' + what;
 
+  /**
+   * Where the rail browses: the cluster tab's own field if it names a namespace -- literal, no
+   * `{{variable}}` -- else whatever the command bar resolves to. See `loadInventory`.
+   */
+  function browseScope() {
+    const raw = $('fBrowseNamespace').value.trim();
+    return raw || namespaceToAsk();
+  }
+
   async function loadInventory(types) {
     if (state.targetId === null) {
       banner($('clusterNote'), '', 'no cluster selected', 'pick a context in the Cluster panel above');
       return null;
     }
-    // The namespace the command bar is working in, so the rail browses where the user is rather
-    // than only the target's default. The engine checks it again; this keeps a half-typed one out,
-    // and reads a `{{variable}}` through the active environment -- see `namespaceToAsk`.
-    const ns = namespaceToAsk();
+    // Where the rail browses, in order: the cluster tab's own field if it names one (literal, no
+    // `{{variable}}`), else the command bar's field (which reads a `{{variable}}` through the
+    // active environment -- see `namespaceToAsk`), else nothing, and the engine answers with the
+    // target's own namespace. The engine revalidates whatever it is sent.
+    const ns = browseScope();
     const where = ns ? { namespace: ns } : {};
     const r = await api('POST', clusterUrl('inventory'), { ...where, ...(types ? { types } : {}) });
     if (r.status !== 200) {
