@@ -13,7 +13,7 @@ import { approvalToken, checkApproval } from '../src/gate.js';
 import { pluginReport } from '../src/grants.js';
 import { readTargets } from '../src/kubeconfig.js';
 import { resolvePublicDir } from '../src/paths.js';
-import { defaultPrefs, type Prefs } from '../src/prefs.js';
+import { defaultPrefs, MAX_INGEST_CEILING, type Prefs } from '../src/prefs.js';
 import { MAX_KEEP } from '../src/store.js';
 import { provenanceOf } from '../src/run.js';
 import {
@@ -887,9 +887,27 @@ describe('the preferences routes', () => {
   });
 
   it('serve the stored document', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } }, environment: null, panels: { rail: 264, cluster: 55 } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } }, environment: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
     await serve({ view, prefs: s });
-    expect((await get('/v1/prefs')).json()).toEqual(s.held);
+    expect((await get('/v1/prefs')).json()).toEqual({ ...s.held, ingestLimitEffective: MAX_INGEST_CEILING });
+  });
+
+  /** The page stores the PUT response into its prefs state, so both routes carry the derived field. */
+  it('answer with the derived ingest limit, on GET and on PUT alike', async () => {
+    const s = store();
+    await serve({ view, prefs: s });
+    // A fresh service: 'all' means the ceiling itself.
+    expect((await get('/v1/prefs')).json()).toMatchObject({ ingestLimit: 'all', ingestLimitEffective: MAX_INGEST_CEILING });
+    const r = await put('/v1/prefs', { schema: 1, ingestLimit: 2, ingestLimitEffective: 99_999 });
+    expect(r.statusCode).toBe(200);
+    // A derived key a client sends is not echoed: the answer computes it.
+    expect(r.json().ingestLimit).toBe(2);
+    expect(r.json().ingestLimitEffective).toBe(2);
+    // And the following GET agrees.
+    expect((await get('/v1/prefs')).json()).toEqual(r.json());
+    // The derived key never lands in the file: parsePrefs strips it.
+    expect(s.held).not.toHaveProperty('ingestLimitEffective');
+    expect(s.held.ingestLimit).toBe(2);
   });
 
   it('store a replacement and answer with exactly what was stored', async () => {
@@ -901,8 +919,8 @@ describe('the preferences routes', () => {
     };
     const r = await put('/v1/prefs', sent);
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toEqual(sent);
-    expect(s.held).toEqual(sent);
+    expect(r.json()).toEqual({ ...sent, ingestLimit: 'all', ingestLimitEffective: MAX_INGEST_CEILING });
+    expect(s.held).toEqual({ ...sent, ingestLimit: 'all' });
   });
 
   /** The answer is what was stored, so a client cannot end up believing something the file denies. */
@@ -921,7 +939,9 @@ describe('the preferences routes', () => {
     expect(r.json().keep).toBe(MAX_KEEP);
     expect(r.json()).not.toHaveProperty('telemetry');
     expect(Object.keys(r.json().kubectl)).toEqual(['good']);
-    expect(s.held).toEqual(r.json());
+    expect(r.json().ingestLimitEffective).toBe(MAX_INGEST_CEILING);
+    // What was stored is the answer minus the derived field, which parsePrefs never copies.
+    expect(s.held).toEqual({ ...r.json(), ingestLimitEffective: undefined });
   });
 
   it('refuse a body that is not an object', async () => {
@@ -934,7 +954,7 @@ describe('the preferences routes', () => {
   });
 
   it('allow a per-target choice to be removed, which PATCH semantics could not express', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } }, environment: null, panels: { rail: 264, cluster: 55 } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } }, environment: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
     await serve({ view, prefs: s });
     await put('/v1/prefs', { ...s.held, kubectl: { prod: { kind: 'latest' } } });
     expect(Object.keys(s.held.kubectl)).toEqual(['prod']);

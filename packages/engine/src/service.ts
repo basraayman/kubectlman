@@ -15,7 +15,7 @@ import {
 } from './grants.js';
 import type { Target, TargetsReport } from './kubeconfig.js';
 import { namesOneFile, resolvePublicDir } from './paths.js';
-import { parsePrefs, type Prefs } from './prefs.js';
+import { defaultPrefs, effectiveIngestLimit, parsePrefs, type Prefs } from './prefs.js';
 import type { ProxySession } from './proxy.js';
 import {
   openSession, provenanceOf, RefusedError, runCommand, type Receipt, type SessionRequest,
@@ -225,17 +225,6 @@ const MAX_SCHEMA_FETCHES = 4;
 /** How many namespaces a caller may offer for the live completion tier. */
 const MAX_LIVE_VALUES = 500;
 
-/**
- * How many objects one ingest will fetch.
- *
- * Bounded by the editor at the far end rather than by politeness: each object comes back as its
- * own manifest, the page sends a manifest to `POST /v1/manifest` to be checked, and that route
- * refuses anything over `MAX_MANIFEST_BYTES`. Measured on docker-desktop: a Pod is 13 KiB of YAML
- * and a Node 5 KiB, so fifty is a few hundred kilobytes of answer and no single item anywhere near
- * the cap. It is also the number past which picking objects one at a time stops being a choice.
- */
-const MAX_INGEST_OBJECTS = 50;
-
 /** How many object names one inventory read will model, and how many types it will ask about. */
 const MAX_INVENTORY_TYPES = 20;
 
@@ -422,15 +411,15 @@ function readTypeList(types: unknown): { value: string[] } | { error: string } {
  * catalogue, so the word in the argv is the catalogue's and not the caller's. A name that is not a
  * name is a 400 rather than a quietly dropped entry: a page that asked for five objects and got
  * four would have nothing to tell the user.
+ *
+ * SIZE is not checked here: the cap moved to the ingest route, which truncates to the preference
+ * and reports what it left out. Malformed refs are still refused, for the reason above.
  */
 function readObjectRefs(
   objects: unknown, fallbackNamespace: string,
 ): { value: { resource: string; name: string; namespace: string }[] } | { error: string } {
   if (!Array.isArray(objects) || objects.length === 0) {
     return { error: 'objects must be a non-empty array of {resource, name, namespace}' };
-  }
-  if (objects.length > MAX_INGEST_OBJECTS) {
-    return { error: `${String(MAX_INGEST_OBJECTS)} objects at a time; this asked for ${String(objects.length)}` };
   }
   const out: { resource: string; name: string; namespace: string }[] = [];
   for (const o of objects) {
@@ -473,7 +462,7 @@ function objectsIn(stdout: string): PulledObject[] | undefined {
     ? doc.items
     : [doc];
   const out: PulledObject[] = [];
-  for (const object of list.slice(0, MAX_INGEST_OBJECTS)) {
+  for (const object of list) {
     if (!isRecord(object)) continue;
     const metadata = isRecord(object.metadata) ? object.metadata : {};
     out.push({
@@ -1100,11 +1089,15 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
   /* ------------------------------------------------------------------ preferences */
 
-  /** The stored preferences. Holds no credential; it is served to the page like the rest. */
+  /**
+   * The stored preferences, plus the derived `ingestLimitEffective` the page reads back. Holds no
+   * credential; it is served to the page like the rest.
+   */
   app.get('/v1/prefs', async (_req, reply) => {
     const prefs = opts.prefs;
     if (prefs === undefined) return reply.code(503).send({ error: 'prefs-not-configured' });
-    return reply.code(200).send(await prefs.read());
+    const stored = await prefs.read();
+    return reply.code(200).send({ ...stored, ingestLimitEffective: effectiveIngestLimit(stored) });
   });
 
   /**
@@ -1116,6 +1109,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    *
    * PUT rather than PATCH deliberately: a per-target choice can be REMOVED (back to `latest`),
    * and a merge semantics would make deletion unexpressible without a sentinel.
+   *
+   * The answer carries the derived `ingestLimitEffective` on the same terms as GET, because the
+   * page stores this response into its prefs state. `parsePrefs` strips a derived key a client
+   * sends, so it never lands in the file.
    */
   app.put('/v1/prefs', async (req, reply) => {
     const prefs = opts.prefs;
@@ -1125,7 +1122,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
     const stored = parsePrefs(req.body);
     await prefs.write(stored);
-    return reply.code(200).send(stored);
+    return reply.code(200).send({ ...stored, ingestLimitEffective: effectiveIngestLimit(stored) });
   });
 
   /**
@@ -2115,9 +2112,17 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const browsable = inventoryTypes(snapshot.catalogue, snapshot.permissions);
     const notes: string[] = [];
 
+    /* The preference decides how much of the request is honoured, and the note says what was left out. */
+    const stored = opts.prefs === undefined ? defaultPrefs() : await opts.prefs.read();
+    const limit = effectiveIngestLimit(stored);
+    const kept = wanted.value.slice(0, limit);
+    if (wanted.value.length > kept.length) {
+      notes.push(`${String(wanted.value.length - kept.length)} of ${String(wanted.value.length)} objects were left out: the ingest limit is ${String(limit)}`);
+    }
+
     /* Resolved through the catalogue, grouped by namespace, and refused where the filter says so. */
     const byNamespace = new Map<string, { type: ResourceType; name: string }[]>();
-    for (const ref of wanted.value) {
+    for (const ref of kept) {
       const type = findType(snapshot.catalogue, ref.resource);
       const entry = type === undefined
         ? undefined

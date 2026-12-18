@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  defaultPrefs, parseChoice, parsePrefs, PREFS_FILE, readPrefs, writePrefs,
+  defaultPrefs, effectiveIngestLimit, MAX_INGEST_CEILING, parseChoice, parsePrefs, PREFS_FILE,
+  readPrefs, writePrefs,
 } from '../src/prefs.js';
 import { MAX_KEEP } from '../src/store.js';
 
@@ -18,7 +19,7 @@ describe('defaultPrefs', () => {
   it('follows the system theme and keeps the store default', () => {
     expect(defaultPrefs()).toEqual({
       schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null,
-      panels: { rail: 264, cluster: 55 },
+      ingestLimit: 'all', panels: { rail: 264, cluster: 55 },
     });
   });
 });
@@ -94,7 +95,7 @@ describe('parsePrefs', () => {
       environment: 'prod-1a2b3c', panels: { rail: 412, cluster: 33.5 },
     })).toEqual({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c', panels: { rail: 412, cluster: 33.5 },
+      environment: 'prod-1a2b3c', panels: { rail: 412, cluster: 33.5 }, ingestLimit: 'all',
     });
   });
 
@@ -130,7 +131,23 @@ describe('parsePrefs', () => {
 
   it('copies no unknown top-level field', () => {
     const p = parsePrefs({ schema: 1, appearance: 'dark', telemetry: true, token: 'secret' }) as Record<string, unknown>;
-    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'keep', 'kubectl', 'panels', 'schema']);
+    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'ingestLimit', 'keep', 'kubectl', 'panels', 'schema']);
+  });
+
+  /**
+   * The ingest limit is clamped the way `keep` is, with one difference: a limit below 1 is not a
+   * limit but an absent one, so it falls to the default 'all' rather than to the bound of 1.
+   */
+  it('clamps the ingest limit into [1, MAX_INGEST_CEILING] and falls to the default when it cannot', () => {
+    expect(parsePrefs({ schema: 1, ingestLimit: 'all' }).ingestLimit).toBe('all');
+    expect(parsePrefs({ schema: 1, ingestLimit: 7 }).ingestLimit).toBe(7);
+    expect(parsePrefs({ schema: 1, ingestLimit: 99_999 }).ingestLimit).toBe(MAX_INGEST_CEILING);
+    expect(parsePrefs({ schema: 1, ingestLimit: 0 }).ingestLimit).toBe('all');
+    expect(parsePrefs({ schema: 1, ingestLimit: 'lots' }).ingestLimit).toBe('all');
+  });
+
+  it('keeps every other default when only the ingest limit is given', () => {
+    expect(parsePrefs({ schema: 1, ingestLimit: 5 })).toEqual({ ...defaultPrefs(), ingestLimit: 5 });
   });
 
   it('clamps a divider position into its bounds rather than discarding the file', () => {
@@ -162,6 +179,13 @@ describe('parsePrefs', () => {
     });
     expect(Object.keys(p.kubectl)).toEqual(['ok']);
     expect(Object.getPrototypeOf(p.kubectl)).toBe(Object.prototype);
+  });
+});
+
+describe('effectiveIngestLimit', () => {
+  it('is the ceiling for \'all\' and the stored number itself otherwise', () => {
+    expect(effectiveIngestLimit(defaultPrefs())).toBe(MAX_INGEST_CEILING);
+    expect(effectiveIngestLimit({ ...defaultPrefs(), ingestLimit: 7 })).toBe(7);
   });
 });
 
