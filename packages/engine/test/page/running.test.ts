@@ -13,8 +13,7 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     await w.type('kubectl describe pod web');
     await w.send();
     await w.sees('#runStatus', /running.*[1-9] s/);
-    // Not before kubectl has started and said something, or there is nothing to keep.
-    await expect.poll(() => w.ran(), { timeout: 20_000 }).toContain('describe pod web');
+    await w.asked('describe pod web');
     await w.page.click('#stopFollow');
     await w.sees('#runStatus', /stopped after/);
     await w.sees('#stdout', /Name: web/);
@@ -50,7 +49,8 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     await w.sees('#runStatus', /running/);
     await w.page.press('#literal', 'Enter');
     await w.sees('#runStatus', /still running/);
-    await expect.poll(() => w.ran()).toEqual(['describe pod web']);
+    await w.asked('describe pod web');
+    expect(w.ran()).toEqual(['describe pod web']);
   });
 
   it('says a stopped change may still be happening', async () => {
@@ -58,6 +58,7 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     await w.type('kubectl delete pod web');
     await w.send();
     await w.page.click('#confirmRun');
+    await w.asked('delete pod web');
     await w.page.click('#stopFollow');
     await w.sees('#stdoutNote', /not undone/);
   });

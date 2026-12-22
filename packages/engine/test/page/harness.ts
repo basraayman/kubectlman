@@ -75,6 +75,8 @@ export type Workbench = {
   send(): Promise<void>;
   /** Wait until an element's text matches. Fails with what it said instead. */
   sees(selector: string, text: RegExp): Promise<void>;
+  /** Wait until kubectl has been started with this. Before then, stopping it stops nothing. */
+  asked(command: string): Promise<void>;
   /** Load the page again, as a person pressing reload would. */
   reload(): Promise<void>;
   close(): Promise<void>;
@@ -270,17 +272,26 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
     await answered;
   };
 
+  const ran = (): string[] => {
+    try {
+      return fs.readFileSync(path.join(bin, 'ran.log'), 'utf8').split('\n').filter(Boolean)
+        .map((l) => JSON.parse(l) as string).filter((t) => !DISCOVERY_COMMANDS.test(t));
+    } catch {
+      return [];
+    }
+  };
+
   return {
     page,
     rules,
     dir,
     dataFile: (name) => path.join(data, name),
-    ran: () => {
-      try {
-        return fs.readFileSync(path.join(bin, 'ran.log'), 'utf8').split('\n').filter(Boolean)
-          .map((l) => JSON.parse(l) as string).filter((t) => !DISCOVERY_COMMANDS.test(t));
-      } catch {
-        return [];
+    ran,
+    asked: async (command) => {
+      const until = Date.now() + PATIENCE;
+      while (!ran().includes(command)) {
+        if (Date.now() > until) throw new Error(`kubectl was never given "${command}"; it was given: ${ran().join(' | ')}`);
+        await new Promise((r) => { setTimeout(r, 25); });
       }
     },
     type,

@@ -90,6 +90,7 @@ describe.skipIf(!can)('a row of history', PAGE, () => {
     await open({ rules: [{ match: '^describe', hang: true }] });
     await w.type('kubectl describe pod web');
     await w.send();
+    await w.asked('describe pod web');
     await w.page.click('#stopFollow');
     await w.sees('#runStatus', /stopped/);
     await w.page.click('[data-rail=history]');
