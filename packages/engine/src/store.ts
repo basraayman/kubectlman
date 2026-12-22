@@ -164,6 +164,7 @@ const isStream = (v: unknown): v is StreamRecord | undefined => {
   if (!(typeof s === 'object' && s !== null && !Array.isArray(s)
     && typeof s.reason === 'string' && typeof s.stdoutBytes === 'number'
     && typeof s.stderrBytes === 'number' && typeof s.lines === 'number')) return false;
+  if (s.terminal !== undefined && s.terminal !== true) return false;
   if (s.forwards === undefined) return true;
   return Array.isArray(s.forwards) && s.forwards.every((f) => {
     const e = f as Record<string, unknown> | null;

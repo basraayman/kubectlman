@@ -10,7 +10,7 @@ import {
   type Flag, type Parsed, type Structured, withKubectl,
 } from './command.js';
 import type { ReleaseList } from './download.js';
-import { classify, type Grants } from './gate.js';
+import { asksForTerminal, classify, type Grants } from './gate.js';
 import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
@@ -53,6 +53,7 @@ import {
   writeCollection, writeEnvironment,
   type ItemMove, type Page, type WorkspaceErrorKind,
 } from './workspace.js';
+import { readSize } from './pty.js';
 import type { Update } from './updates.js';
 
 /**
@@ -792,6 +793,8 @@ type CommandView = {
    * `streamsOutput` is the one answer, and both routes read it.
    */
   streams: boolean;
+  /** Whether it wants a terminal with somebody at it, so the page has to bring one: see `asksForTerminal`. */
+  terminal: boolean;
   /** What the command is still missing, in words, when that can be told: see `stillNeeds`. */
   needs?: string;
 };
@@ -850,6 +853,7 @@ function viewOf(as: string): CommandView {
         ? { kind: 'name', index: name.index, word: words[name.index]! }
         : { kind: 'none' },
     streams: streamsOutput(words),
+    terminal: asksForTerminal(words),
     ...(needs !== undefined && { needs }),
   };
 }
@@ -2773,13 +2777,15 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       that has not been taught about this yet.
     */
     const output = (isRecord(req.body) && req.body.output === 'verbatim') ? 'verbatim' : 'redacted';
+    const size = isRecord(req.body) ? readSize(req.body.terminal) : null;
 
-    if (!streamsOutput(argv)) {
+    const interactive = asksForTerminal(argv);
+    if (!interactive && !streamsOutput(argv)) {
       return reply.code(400).send({
         error: 'not-a-stream',
         reason: 'this command finishes, so it runs at POST /v1/run, which bounds it with a deadline.'
           + ' Only commands whose output arrives over time run here: logs --follow, get and events'
-          + ' --watch, wait, rollout status, drain and port-forward.',
+          + ' --watch, wait, rollout status, drain, attach and port-forward, and shells.',
       });
     }
 
@@ -2793,7 +2799,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     let finished = false;
     const write = (frame: StreamFrame): void => {
       if (pending !== null) { pending.push(frame); return; }
-      if (!finished) reply.raw.write(`${JSON.stringify(frame)}\n`);
+      if (finished || reply.raw.write(`${JSON.stringify(frame)}\n`) || reply.raw.listenerCount('drain') > 0) return;
+      // The page is behind, so kubectl waits, and not a queue in here that grows until memory runs out.
+      live.pause();
+      reply.raw.once('drain', () => live.resume());
     };
 
     let live: LiveStream;
@@ -2814,6 +2823,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         timeoutMs,
         command: resolvedText,
         output,
+        ...(size !== null && { terminal: size }),
         ...(deps.env !== undefined && { env: deps.env() }),
       }, write, async (receipt) => {
         /*
@@ -2884,6 +2894,33 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     await live.stop('stopped');
     return reply.code(200).send({ stopped: id });
   });
+
+  /** What somebody typed. Neither logged nor kept: the next thing typed may be a password. */
+  app.post('/v1/streams/:id/input', async (req, reply) => {
+    const terminal = terminalOf(req, reply);
+    if (terminal === undefined) return reply;
+    const data = isRecord(req.body) ? req.body.data : undefined;
+    if (typeof data !== 'string') return reply.code(400).send({ error: 'bad-request', reason: 'data must be the text that was typed' });
+    terminal.write(data);
+    return reply.code(204).send();
+  });
+
+  app.post('/v1/streams/:id/size', async (req, reply) => {
+    const terminal = terminalOf(req, reply);
+    if (terminal === undefined) return reply;
+    const size = readSize(req.body);
+    if (size === null) return reply.code(400).send({ error: 'bad-request', reason: 'cols and rows must be whole numbers from 1 to 1000' });
+    terminal.resize(size);
+    return reply.code(204).send();
+  });
+
+  /** The terminal of the stream a request names, or undefined with the answer already sent. */
+  function terminalOf(req: FastifyRequest, reply: FastifyReply): LiveStream['terminal'] {
+    const live = streams.get((req.params as { id: string }).id);
+    if (live === undefined) void reply.code(404).send({ error: 'not-found', reason: 'no stream with that id is running' });
+    else if (live.terminal === undefined) void reply.code(409).send({ error: 'no-terminal', reason: 'this command does not read what is typed' });
+    return live?.terminal;
+  }
 
   /** What is running right now. The command and when it started; never any of its output. */
   app.get('/v1/streams', async (_req, reply) => reply.code(200).send({ streams: streams.list() }));

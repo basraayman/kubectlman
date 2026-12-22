@@ -35,6 +35,7 @@ import type { Binary } from './binaries.js';
 import { kubercArgs } from './childenv.js';
 import type { Target } from './kubeconfig.js';
 import { credentialHelperPaths, redact, redactText } from './trace.js';
+import type { Child } from './pty.js';
 
 export { redact } from './trace.js';
 
@@ -254,7 +255,7 @@ export function guardLateErrors(child: ChildProcess): void {
   child.on('error', () => {});
 }
 
-const children = new Set<ChildProcess>();
+const children = new Set<Child>();
 let watching = false;
 
 /**
@@ -266,7 +267,7 @@ let watching = false;
  * because an `exit` handler gets no second look. Only an engine that is itself killed with SIGKILL
  * gets past this.
  */
-export function endWithEngine(child: ChildProcess): void {
+export function endWithEngine(child: Child): void {
   if (!watching) {
     watching = true;
     process.on('exit', () => { for (const c of children) c.kill('SIGKILL'); });
@@ -282,7 +283,7 @@ export function endWithEngine(child: ChildProcess): void {
  */
 const STOP_GRACE_MS = 1000;
 
-const hasExited = (child: ChildProcess): boolean =>
+const hasExited = (child: Child): boolean =>
   typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
 
 /**
@@ -300,7 +301,7 @@ const hasExited = (child: ChildProcess): boolean =>
  * Returns once the child is gone, or once both signals have been sent and waited out, which is
  * everything a process can do about another one.
  */
-export async function endProxyChild(child: ChildProcess): Promise<void> {
+export async function endProxyChild(child: Child): Promise<void> {
   if (hasExited(child)) return;
   // Attached once, before the first signal: a child that goes on the TERM must not be missed
   // between the two waits. Removed on the way out, so nothing of this outlives the call.
@@ -351,16 +352,16 @@ export async function helperLiterals(env: NodeJS.ProcessEnv): Promise<string[]> 
  *   needs the managed policy, and an optional parameter let a call site run it with none and
  *   fall back to discovering the user's own `~/.kube/kuberc`. It travels in argv because KUBERC
  *   in the environment and `--kuberc` are mutually exclusive (see childenv.ts).
- * @param opts.execSubresource true for the run the gate classified as `exec`: kubectl proxy's
- *   default reject list is re-opened, narrowed to `attach` only. Omitted or false: no
- *   `--reject-paths` argument at all, and kubectl's default list applies.
+ * @param opts.subresource the one this run needs, of the two kubectl proxy refuses by default. The
+ *   list is re-opened for it and still refuses the other. Omitted: no `--reject-paths` argument at
+ *   all, and kubectl's default list applies.
  */
 export async function startProxySession(
   target: Target,
   binary: Binary,
   env: NodeJS.ProcessEnv,
   kubercPath: string,
-  opts?: { execSubresource?: boolean },
+  opts?: { subresource?: 'exec' | 'attach' },
 ): Promise<ProxySession> {
   const literals = await helperLiterals(env);
   const sessionSecret = crypto.randomBytes(SESSION_SECRET_BYTES).toString('hex');
@@ -368,13 +369,11 @@ export async function startProxySession(
    * Layer A, narrowed as far as it can be narrowed.
    *
    * kubectl proxy ships a default reject list that refuses the pod `exec` and `attach`
-   * subresources. For the one run the gate classified as `exec`, that list is re-opened
-   * deliberately and narrowed to refuse only `attach` — the value below is kubectl's own
-   * unescaped-dot spelling — so `exec` becomes reachable and `attach` stays refused. Every
+   * subresources. A run that needs one of them, and was confirmed, re-opens the list for that one
+   * and keeps the other refused; the value below is kubectl's own unescaped-dot spelling. Every
    * other run passes no `--reject-paths` at all and kubectl's default applies, untouched.
    *
-   * This is the re-open the list's removal once called for, done the way that ruling demanded:
-   * on purpose, only for an exec-classified run, narrowed rather than blanked
+   * On purpose, only for such a run, and narrowed rather than blanked
    * (`--reject-paths=` empty is the one spelling that switches the filter off, and nothing here
    * does that), and behind the capture listener's authentication, which is in place.
    *
@@ -404,8 +403,8 @@ export async function startProxySession(
   const args = [
     'proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0',
     '--accept-hosts=^127\\.0\\.0\\.1$',
-    // The one re-open, narrowed: attach-only. See the comment above for why it is never blanked.
-    ...(opts?.execSubresource === true ? ['--reject-paths=^/api/.*/pods/.*/attach'] : []),
+    // The one re-open, narrowed to refuse the other. See the comment above for why it is never blanked.
+    ...(opts?.subresource === undefined ? [] : [`--reject-paths=^/api/.*/pods/.*/${opts.subresource === 'exec' ? 'attach' : 'exec'}`]),
     ...kubercArgs(kubercPath),
   ];
   const child = spawn(binary.path, args, {

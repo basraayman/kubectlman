@@ -49,7 +49,7 @@ import { childEnv, kubercArgs } from './childenv.js';
 import { freeze, insertFlags, locateCommandName, quoteCommand } from './command.js';
 import { assertStillVerified } from './download.js';
 import {
-  checkApproval, classify, documentationOutput, type Classification, type Grants,
+  asksForTerminal, checkApproval, classify, documentationOutput, type Classification, type Grants,
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
 import { endWithEngine, helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
@@ -300,6 +300,9 @@ function requestTimeoutArg(timeoutMs: number): string {
   return `--request-timeout=${Math.max(1, Math.round(timeoutMs / 1000))}s`;
 }
 
+export const NEEDS_TERMINAL = 'this needs a terminal, and only the app’s own window has one.'
+  + ' Leave out -i and -t to run a single command, or use it there.';
+
 /**
  * The one case where "no timeout" is the right answer: a command whose output arrives over time.
  *
@@ -529,8 +532,10 @@ export type Prepared = {
  *   them for every caller and would refuse its own. The deadline flag differs between a bounded
  *   run and a stream (see `NO_REQUEST_TIMEOUT`), which is the only thing the two transports do
  *   differently before the spawn.
+ * @param terminal the caller has one, with somebody at it. No, unless it says so: `runCommand` never
+ *   does, so nothing that goes through it can open a shell.
  */
-export async function prepareExec(req: RunRequest, appFlags: readonly string[]): Promise<Prepared> {
+export async function prepareExec(req: RunRequest, appFlags: readonly string[], terminal = false): Promise<Prepared> {
   const argv = [...req.argv];
   const grants = req.grants ?? { plugins: [] };
   const decision: Classification = classify(argv, grants);
@@ -538,6 +543,9 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[]):
   if (decision.decision === 'reject') {
     throw new RefusedError('rejected', decision.reason, argv);
   }
+  // The gate says whether it may run. Whether anybody is there to type is not in the argv.
+  const interactive = asksForTerminal(argv);
+  if (interactive && !terminal) throw new RefusedError('rejected', NEEDS_TERMINAL, argv);
   if (decision.decision === 'confirm' && !approved(argv, req.approval, req.secret)) {
     throw new RefusedError('confirmation-required', decision.reason, argv);
   }
@@ -559,14 +567,13 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[]):
   // id or a static token/password silently did nothing.
   const helpers = await helperLiterals(proxyEnv);
   // The word cobra dispatches on is the verb, and it is `locateCommandName` that finds it, not
-  // `locateVerb`: a flag before the verb moves the dispatched word (see command.ts). When that
-  // word is `exec`, layer A's reject list is re-opened narrowed to attach-only so the exec
-  // subresource is reachable; every other verb leaves kubectl's default list in place.
+  // `locateVerb`: a flag before the verb moves the dispatched word (see command.ts).
   const at = locateCommandName(argv);
-  const execRun = at.kind === 'name' && argv[at.index] === 'exec';
+  const verb = at.kind === 'name' ? argv[at.index] : undefined;
+  const subresource = verb === 'exec' ? 'exec' as const : verb === 'attach' || interactive ? 'attach' as const : undefined;
   const ownSession = req.session === undefined;
   const session = req.session
-    ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath, { execSubresource: execRun }));
+    ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath, { ...(subresource && { subresource }) }));
   try {
     return {
       decision,

@@ -43,6 +43,8 @@ type Plan = {
   ignoreTerm?: boolean;
   /** Write these exact chunks to stdout, with no newline added, one per tick. */
   chunks?: string[];
+  /** Be a shell instead: say what terminal it has, answer each line, `exit N` to leave. */
+  shell?: boolean;
 };
 
 const controlPath = () => path.join(dir, 'plan.json');
@@ -66,6 +68,16 @@ if (argv[0] === 'proxy') {
   return;
 }
 fs.appendFileSync(${JSON.stringify(path.join(dir, 'argv.log'))}, JSON.stringify({ argv, env: process.env }) + '\\n');
+if (plan.shell) {
+  const size = () => process.stdout.isTTY ? process.stdout.columns + 'x' + process.stdout.rows : 'no terminal';
+  console.log('size ' + size() + ' stdin ' + Boolean(process.stdin.isTTY) + ' TERM ' + process.env.TERM);
+  process.stdout.on('resize', () => console.log('now ' + size()));
+  require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => {
+    if (l.startsWith('exit ')) process.exit(Number(l.slice(5)));
+    console.log('got <' + l + '>');
+  });
+  return;
+}
 if (plan.ignoreTerm) process.on('SIGTERM', () => {});
 if (plan.stderr) process.stderr.write(plan.stderr);
 let n = 0;
@@ -498,6 +510,78 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
   });
 });
 
+describe.skipIf(process.platform === 'win32')('a command that asks for a terminal', () => {
+  const argv = freeze('kubectl exec -it web-1 -- sh');
+  const approval = approvalToken(argv, SECRET);
+  const shell = async (over: Partial<StreamRequest> = {}) => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ shell: true }), {
+      argv, approval, output: 'verbatim', terminal: { cols: 90, rows: 20 }, ...over,
+    }), s.send);
+    return { s, live };
+  };
+
+  it('gets a real one, of the size of the page’s, and follows it', async () => {
+    const { s, live } = await shell();
+    expect(await waitFor(() => /size 90x20 stdin true TERM xterm-256color/.test(s.text('stdout')))).toBe(true);
+    live.terminal!.resize({ cols: 120, rows: 33 });
+    expect(await waitFor(() => s.text('stdout').includes('now 120x33'))).toBe(true);
+    await live.stop('stopped');
+  });
+
+  it('reads what is typed, and ends with the exit code of the shell', async () => {
+    const { s, live } = await shell();
+    await waitFor(() => s.text('stdout').includes('size'));
+    live.terminal!.write('héllo\r');
+    expect(await waitFor(() => s.text('stdout').includes('got <héllo>'))).toBe(true);
+    live.terminal!.write('exit 3\r');
+    const receipt = await live.done;
+    expect([receipt.exitCode, receipt.stream?.reason, receipt.stream?.terminal]).toEqual([3, 'completed', true]);
+    // Too late to matter, and must not throw: the page may still be sending.
+    live.terminal!.write('more');
+    live.terminal!.resize({ cols: 10, rows: 10 });
+  });
+
+  it('keeps nothing of what was typed or shown', async () => {
+    const { s, live } = await shell();
+    await waitFor(() => s.text('stdout').includes('size'));
+    live.terminal!.write('hunter2\r');
+    await waitFor(() => s.text('stdout').includes('got <hunter2>'));
+    await live.stop('stopped');
+    expect(JSON.stringify(storable(await live.done))).not.toContain('hunter2');
+  });
+
+  it('is gone after a stop, and its proxy with it', async () => {
+    const { live } = await shell();
+    expect(await stillRunning()).toBeGreaterThan(1);
+    await live.stop('stopped');
+    expect(await stillRunning()).toBe(0);
+    expect((await live.done).stream?.reason).toBe('stopped');
+  });
+
+  it('counts its hour from the last key pressed', async () => {
+    const { s, live } = await shell({ ceilingMs: 1200 });
+    await waitFor(() => s.text('stdout').includes('size'));
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => { setTimeout(r, 300); });
+      live.terminal!.write('x');
+    }
+    expect(s.ended()).toBeUndefined();
+    expect((await live.done).stream?.reason).toBe('deadline');
+  });
+
+  it('is refused without one', async () => {
+    await expect(shell({ terminal: undefined })).rejects.toThrow(/needs a terminal/);
+    expect(await ranWith()).toEqual([]);
+  });
+
+  /** Redacting a screen would garble it, so whoever wants redacted output does not get a terminal. */
+  it('is refused to a caller that wants its output redacted', async () => {
+    await expect(shell({ output: 'redacted' })).rejects.toThrow(/needs a terminal/);
+    expect(await ranWith()).toEqual([]);
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('the stream registry', () => {
   it('stops every live stream, which is what the service does when it shuts down', async () => {
     const registry = createStreamRegistry();
@@ -737,6 +821,65 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     expect(await stillRunning()).toBe(0);
     await w.finished();
     expect((await listRuns(historyDir, 10))[0]!.stream?.reason).toBe('stopped');
+  }, 30000);
+
+  const send = async (id: string, what: 'input' | 'size', body: unknown) =>
+    (await fetch(`${base()}/v1/streams/${id}/${what}`, { method: 'POST', headers: headers(), body: JSON.stringify(body) })).status;
+  const exec = { text: 'kubectl exec -it web-1 -- sh', output: 'verbatim', terminal: { cols: 80, rows: 24 } };
+  const approve = () => ({ approval: approvalToken(freeze(exec.text), token) });
+
+  it('runs a shell: opened after a confirmation, typed into, resized and left', async () => {
+    await serve({ shell: true });
+    expect((await open(exec)).status).toBe(409);
+    const w = watch(await open({ ...exec, ...approve() }));
+    expect(await w.until((f) => textOf(f).includes('size 80x24'))).toBe(true);
+    expect(w.got[0]).toMatchObject({ type: 'started', terminal: true });
+    const { id } = w.got[0] as { id: string };
+    expect(await send(id, 'input', { data: 'ls\r' })).toBe(204);
+    expect(await w.until((f) => textOf(f).includes('got <ls>'))).toBe(true);
+    expect(await send(id, 'size', { cols: 100, rows: 30 })).toBe(204);
+    expect(await w.until((f) => textOf(f).includes('now 100x30'))).toBe(true);
+    expect(await send(id, 'input', { data: 'exit 4\r' })).toBe(204);
+    await w.finished();
+    expect(w.got.at(-1)).toMatchObject({ type: 'ended', reason: 'completed', exitCode: 4 });
+    expect(await send(id, 'input', { data: 'x' })).toBe(404);
+  }, 30000);
+
+  it.each([
+    ['input', {}], ['input', { data: 5 }], ['size', { cols: 0, rows: 10 }], ['size', { cols: 80 }], ['size', { cols: 80.5, rows: 10 }], ['size', { cols: 80, rows: 5000 }],
+  ] as const)('refuses %s %j', async (what, body) => {
+    await serve({ shell: true });
+    const w = watch(await open({ ...exec, ...approve() }));
+    await w.until((f) => f.length > 0);
+    expect(await send((w.got[0] as { id: string }).id, what, body)).toBe(400);
+    await w.close();
+  }, 30000);
+
+  it('takes no typing for a stream that has no terminal', async () => {
+    await serve({ everyMs: 30 });
+    const w = watch(await open({ text: 'kubectl logs -f web-1' }));
+    await w.until((f) => f.length > 0);
+    expect(await send((w.got[0] as { id: string }).id, 'input', { data: 'x' })).toBe(409);
+    await w.close();
+  }, 30000);
+
+  it.each([
+    ['no size', { terminal: undefined }], ['a size that is none', { terminal: { cols: 'wide' } }], ['redacted output', { output: 'redacted' }],
+  ])('refuses a shell to a caller with %s, even an approved one', async (_what, over) => {
+    await serve({ shell: true });
+    const res = await open({ ...exec, ...approve(), ...over });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: 'rejected', reason: expect.stringMatching(/needs a terminal/) });
+    expect(await ranWith()).toEqual([]);
+  }, 30000);
+
+  it('makes kubectl wait for a page that is not reading', async () => {
+    await serve({ line: 'x'.repeat(200_000), everyMs: 1 });
+    const res = await open({ text: 'kubectl logs -f web-1' });
+    await new Promise((r) => { setTimeout(r, 1500); });
+    await res.body!.cancel();
+    expect(await waitFor(async () => (await listRuns(historyDir, 1)).length === 1)).toBe(true);
+    expect((await listRuns(historyDir, 1))[0]!.stream!.stdoutBytes).toBeLessThan(20_000_000);
   }, 30000);
 
   it('lists what is live, and nothing once it has ended', async () => {

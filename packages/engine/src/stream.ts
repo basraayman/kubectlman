@@ -27,14 +27,16 @@
  * it has gone is the bug this file is mostly about.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { kubercArgs } from './childenv.js';
 import { quoteCommand } from './command.js';
 import { endProxyChild, endWithEngine } from './proxy.js';
+import { loadPty, spawnInTerminal, type Child, type Size, type TerminalChild } from './pty.js';
 import {
-  NO_REQUEST_TIMEOUT, prepareExec, provenanceOf, type Receipt, type RunRequest,
+  NO_REQUEST_TIMEOUT, prepareExec, provenanceOf, RefusedError, type Receipt, type RunRequest,
 } from './run.js';
+import { asksForTerminal } from './gate.js';
 import { createStreamRedactor, MAX_STREAM_LINE_BYTES, redactArgv } from './trace.js';
 
 /**
@@ -74,6 +76,8 @@ export type StreamRecord = {
    * argv is not a source, and a receipt never claims a port the child did not name.
    */
   forwards?: Array<{ local: number; remote: string }>;
+  /** It ran in a terminal, with somebody typing. Nothing of either side is kept. */
+  terminal?: true;
 };
 
 /**
@@ -95,8 +99,10 @@ export type StreamFrame =
     /** What is being executed, credential flag values replaced. */
     argv: string[];
     pid?: number;
-    /** When this stream will end on its own, whatever else happens. */
+    /** When this stream will end on its own, whatever else happens. In a terminal, from the last key. */
     ceilingMs: number;
+    /** It has a terminal, so it can be typed into. */
+    terminal?: true;
   }
   | { type: 'out'; stream: 'stdout' | 'stderr'; text: string }
   | {
@@ -130,6 +136,11 @@ export type LiveStream = {
   stop(reason: StreamEndReason): Promise<void>;
   /** The receipt, once it has ended. Resolves exactly once, however it ended. */
   done: Promise<Receipt>;
+  /** Stop reading from kubectl, which then has to wait, until `resume`. For a page that is behind. */
+  pause(): void;
+  resume(): void;
+  /** Present when it has a terminal. */
+  terminal?: Pick<TerminalChild, 'write' | 'resize'>;
 };
 
 /**
@@ -170,6 +181,11 @@ export type StreamRequest = RunRequest & {
    * still says so in the run history, which is the only record that it happened at all.
    */
   output?: 'verbatim' | 'redacted';
+  /**
+   * The caller has a terminal of this size, and somebody at it. Worth nothing without `verbatim`:
+   * a screen cannot be redacted line by line, and whoever wants it redacted is not a person at one.
+   */
+  terminal?: Size;
 };
 
 /** The marker a receipt carries where the output would be. Says what happened to it. */
@@ -196,9 +212,16 @@ export async function startStream(
   onEnd?: (receipt: Receipt) => Promise<void> | void,
 ): Promise<LiveStream> {
   const argv = [...req.argv];
+  const size = req.output === 'verbatim' && asksForTerminal(argv) ? req.terminal : undefined;
+  if (size !== undefined) {
+    // Before anything is started for it.
+    await loadPty().catch((e: Error) => {
+      throw new RefusedError('rejected', `this machine cannot open a terminal for it: ${e.message}`, argv);
+    });
+  }
   const {
     decision, executed, env, session, ownSession, literals, documentation,
-  } = await prepareExec(req, [NO_REQUEST_TIMEOUT, ...kubercArgs(req.kubercPath)]);
+  } = await prepareExec(req, [NO_REQUEST_TIMEOUT, ...kubercArgs(req.kubercPath)], size !== undefined);
 
   const id = crypto.randomUUID();
   const ceilingMs = Math.min(req.ceilingMs ?? MAX_STREAM_MS, MAX_STREAM_MS);
@@ -206,23 +229,29 @@ export async function startStream(
   const startedAt = new Date().toISOString();
   const started = performance.now();
 
-  let child: ChildProcess;
+  let child: Child;
+  let terminal: TerminalChild | undefined;
   try {
-    child = spawn(req.binary.path, executed, {
-      env,
-      // No stdin at all, rather than a pipe nobody writes to: a kubectl that decided to read one
-      // would otherwise wait for a deadline this transport deliberately does not set.
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-    endWithEngine(child);
-    // Settled before anything else can happen to it. An ENOENT or EACCES on the binary arrives as
-    // an 'error' event with no pid, and a stream whose child never started is not a stream: the
-    // caller gets the failure instead of a receipt claiming a run that never happened.
-    await new Promise<void>((resolve, reject) => {
-      child.once('spawn', resolve);
-      child.once('error', reject);
-    });
+    if (size !== undefined) {
+      child = terminal = await spawnInTerminal(req.binary.path, executed, env, size);
+      endWithEngine(child);
+    } else {
+      child = spawn(req.binary.path, executed, {
+        env,
+        // No stdin at all, rather than a pipe nobody writes to: a kubectl that decided to read one
+        // would otherwise wait for a deadline this transport deliberately does not set.
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      endWithEngine(child);
+      // Settled before anything else can happen to it. An ENOENT or EACCES on the binary arrives as
+      // an 'error' event with no pid, and a stream whose child never started is not a stream: the
+      // caller gets the failure instead of a receipt claiming a run that never happened.
+      await new Promise<void>((resolve, reject) => {
+        child.once('spawn', resolve);
+        child.once('error', reject);
+      });
+    }
   } catch (e) {
     if (ownSession) await session.stop();
     throw new Error(`could not run ${req.binary.path} (${(e as NodeJS.ErrnoException).code ?? 'unknown'})`);
@@ -295,6 +324,9 @@ export async function startStream(
   let failDone!: (e: unknown) => void;
   const done = new Promise<Receipt>((resolve, reject) => { settleDone = resolve; failDone = reject; });
   const ceiling = setTimeout(() => { void end('deadline'); }, ceilingMs);
+  const pipes = [child.stdout, child.stderr].filter((p) => p !== null);
+  const pause = (): void => { if (ending === undefined) for (const p of pipes) p.pause(); };
+  const resume = (): void => { for (const p of pipes) p.resume(); };
 
   /**
    * The one exit. Whichever of the five reasons arrives first wins and the rest are no-ops,
@@ -305,6 +337,7 @@ export async function startStream(
     if (ending !== undefined) return ending;
     ending = (async (): Promise<Receipt> => {
       clearTimeout(ceiling);
+      resume();
       // SIGTERM, then SIGKILL after the grace, and does not return until the child is gone. The
       // same function layer A is ended with, deliberately: "end a child and mean it" is a thing
       // this project needs to do in exactly one way, and a second copy of it here would be a
@@ -384,6 +417,7 @@ export async function startStream(
           // No line, no field: absence is honest absence. A copy, as `categories()` is: a pipe
           // held open past the drain could still push, and the receipt is what it was at the end.
           ...(forwards.found.length > 0 && { forwards: [...forwards.found] }),
+          ...(terminal !== undefined && { terminal: true as const }),
         },
       };
       if (ownSession) await session.stop();
@@ -403,6 +437,7 @@ export async function startStream(
     argv: redactArgv(executed),
     ...(child.pid !== undefined && { pid: child.pid }),
     ceilingMs,
+    ...(terminal !== undefined && { terminal: true as const }),
   });
 
   return {
@@ -412,6 +447,18 @@ export async function startStream(
     ceilingMs,
     stop: async (reason) => { await end(reason); },
     done,
+    pause,
+    resume,
+    ...(terminal !== undefined && {
+      terminal: {
+        write: (data: string) => {
+          if (ending !== undefined) return;
+          ceiling.refresh();
+          terminal.write(data);
+        },
+        resize: (to: Size) => terminal.resize(to),
+      },
+    }),
   };
 }
 

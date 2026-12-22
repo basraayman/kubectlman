@@ -516,6 +516,18 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
       .toEqual(['--reject-paths=^/api/.*/pods/.*/attach']);
   });
 
+  it('refuses a command that asks for a terminal before anything is started, approved or not', async () => {
+    const argv = ['exec', '-it', 'pod', '--', 'sh'];
+    await expect(run({}, { argv, approval: approvalToken(argv, SECRET) })).rejects.toThrow(/needs a terminal/);
+    expect(spawnCalls.filter((c) => (c.args as string[])[0] === 'proxy')).toEqual([]);
+  });
+
+  it('opens attach, and only attach, for a plain attach', async () => {
+    const argv = ['attach', 'pod'];
+    await run({}, { argv, approval: approvalToken(argv, SECRET) });
+    expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/exec']);
+  });
+
   it('leaves layer A on kubectl’s default reject list for every other run', async () => {
     await run({}); // the harness's default argv is `get pods`, an ordinary read
     expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual([]);

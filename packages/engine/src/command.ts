@@ -1166,7 +1166,7 @@ export function namespaceOf(argv: readonly string[]): NamespaceScope {
 /* ------------------------------------------------------------ output that arrives over time */
 
 /** Verbs that print as they go and end when the cluster, or the user, says so. */
-const STREAMING_VERBS: ReadonlySet<string> = new Set(['port-forward', 'wait', 'drain']);
+const STREAMING_VERBS: ReadonlySet<string> = new Set(['attach', 'port-forward', 'wait', 'drain']);
 
 /** Verbs that do so when a flag asks for it, and the flags that ask. */
 const FOLLOW_FLAGS: ReadonlyMap<string, { long: readonly string[]; short: string }> = new Map([

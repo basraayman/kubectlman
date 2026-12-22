@@ -335,13 +335,21 @@ describe.skipIf(!posixOnly)('startProxySession', () => {
   it('re-opens exec for an exec-classified run, narrowed to attach-only', async () => {
     session = await startProxySession(
       target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }, kubercPath(),
-      { execSubresource: true },
+      { subresource: 'exec' },
     );
     const argv = await proxyArgv();
     // Exactly the attach-only list — kubectl's own unescaped-dot spelling — and nothing else
     // starting with `--reject-paths`. attach stays refused; the list is narrowed, never blanked.
     expect(argv.filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/attach']);
     expect(argv).toContain('--accept-hosts=^127\\.0\\.0\\.1$');
+  });
+
+  it('re-opens attach for a run that attaches, and keeps exec shut', async () => {
+    session = await startProxySession(
+      target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }, kubercPath(),
+      { subresource: 'attach' },
+    );
+    expect((await proxyArgv()).filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/exec']);
   });
 
   it('starts layer A with the managed kuberc, which is the invocation that runs credential plugins', async () => {

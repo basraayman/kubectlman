@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { freeze, GLOBAL_FLAG_ARITY, KUBECTL_VERBS } from '../src/command.js';
 import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
-import {
+import { asksForTerminal,
   approvalToken, checkApproval, classify, documentationOutput, type Classification,
 } from '../src/gate.js';
 
@@ -45,8 +45,7 @@ describe('read verbs', () => {
 });
 
 describe('kubectl run, which is an interactive session when it attaches', () => {
-  // --attach defaults to TRUE when --stdin is set, so `run -i` waits on a pipe nothing is
-  // attached to until the SIGKILL: the same hazard `exec -i` is refused for.
+  // --attach defaults to TRUE when --stdin is set, so `run -i` is `attach` by another name.
   it.each([
     ['run', 'tmp', '--image=busybox', '-i'],
     ['run', '-i', 'tmp', '--image=busybox'],
@@ -58,20 +57,15 @@ describe('kubectl run, which is an interactive session when it attaches', () => 
     // Presence decides, as for --tty=false: parsing Go's boolean spellings is more machinery
     // than the case is worth, and the reason names the flag it saw.
     ['run', 'tmp', '--image=busybox', '--attach=false'],
-  ])('rejects %s %s %s %s', (...argv) => {
-    expect(decisionOf([...argv])).toBe('reject');
-    expect(reasonOf([...argv])).toMatch(/asks for a terminal, and interactive sessions are not supported/);
-  });
-
-  it('refuses it in the same words as exec, from one place', () => {
-    const run = reasonOf(['run', 'tmp', '--image=busybox', '-i']);
-    const exec = reasonOf(['exec', '-i', 'web-1']);
-    expect(run.replace('-i', 'X')).toBe(exec.replace('-i', 'X'));
+  ])('asks first, and needs a terminal: %s %s %s %s', (...argv) => {
+    expect(decisionOf([...argv])).toBe('confirm');
+    expect(asksForTerminal([...argv])).toBe(true);
   });
 
   it('still confirms a plain run, and reads the container’s own flags as the container’s', () => {
     expect(decisionOf(['run', 'tmp', '--image=busybox'])).toBe('confirm');
     expect(decisionOf(['run', 'tmp', '--image=busybox', '--', 'sh', '-i'])).toBe('confirm');
+    expect(asksForTerminal(['run', 'tmp', '--image=busybox', '--', 'sh', '-i'])).toBe(false);
     // -n takes a value, so the `i` in `-ni` is part of the namespace.
     expect(decisionOf(['run', 'tmp', '--image=busybox', '-ninteractive'])).toBe('confirm');
   });
@@ -623,17 +617,28 @@ describe('interactive sessions', () => {
     [['exec', '-ti', 'web-1', '--', 'sh']],
     [['attach', '-it', 'web-1']],
     [['debug', '-it', 'node/n1', '--image=busybox']],
-    [['port-forward', '-i', 'pod/web-1', '8080:80']],
-  ])('rejects the interactive form: %s', (argv) => {
-    expect(decisionOf(argv)).toBe('reject');
-    expect(reasonOf(argv)).toMatch(/interactive sessions are not supported in this milestone/);
+  ])('asks first, and needs a terminal: %s', (argv) => {
+    expect(decisionOf(argv)).toBe('confirm');
+    expect(asksForTerminal(argv)).toBe(true);
   });
+
+  it('refuses a port-forward with a flag it does not have', () =>
+    expect(decisionOf(['port-forward', '-i', 'pod/web-1', '8080:80'])).toBe('reject'));
+
+  it.each([
+    [['exec', 'web-1', '--', 'ls', '-t']],
+    [['exec', 'web-1', '--', 'sh', '-i']],
+    [['attach', 'web-1']],
+    [['logs', '-f', 'web-1']],
+    [['get', 'pods']],
+    [[]],
+  ])('needs none for %j', (argv) => expect(asksForTerminal(argv)).toBe(false));
 
   it('rejects edit, which hangs on the same pipe and has no non-interactive form', () => {
     // No EDITOR in the minimal child environment, so kubectl falls back to vi against a pipe
     // nothing is attached to. patch, replace and apply do the same job without the hang.
     expect(decisionOf(['edit', 'deploy/web'])).toBe('reject');
-    expect(reasonOf(['edit', 'deploy/web'])).toMatch(/interactive editing is not supported in this milestone/);
+    expect(reasonOf(['edit', 'deploy/web'])).toMatch(/needs an editor on a terminal/);
     expect(decisionOf(['edit', 'configmap', 'app', '-n', 'prod'])).toBe('reject');
   });
 
@@ -642,10 +647,10 @@ describe('interactive sessions', () => {
     [['-i=true', 'exec', 'web-1', '--', 'sh']],
     [['--stdin=true', '--tty=true', 'exec', 'web-1', '--', 'sh']],
     [['-it', 'attach', 'web-1']],
-  ])('rejects the interactive form written before the verb: %s', (argv) => {
+  ])('reads the flags before the verb as well: %s', (argv) => {
     // kubectl issues a byte-identical request for these as for the post-verb spelling.
-    expect(decisionOf(argv)).toBe('reject');
-    expect(reasonOf(argv)).toMatch(/interactive sessions are not supported in this milestone/);
+    expect(decisionOf(argv)).toBe('confirm');
+    expect(asksForTerminal(argv)).toBe(true);
   });
 
   it('does not call a lone -t before the verb interactive, because it eats the verb', () => {
@@ -1035,7 +1040,7 @@ describe('touchesSecrets', () => {
     expect(touches(['create', 'namespace', 'prod'])).toEqual({ stdout: false, stderr: false });
   });
 
-  it('marks `run -i` as well as refusing it, since the two are independent', () => {
+  it('marks `run -i`, whose output is the container’s', () => {
     for (const argv of [
       ['run', 'tmp', '--image=busybox', '-i'], ['run', '-i', 'tmp', '--image=busybox'],
       ['run', 'tmp', '--image=busybox', '--stdin'], ['run', 'tmp', '--image=busybox', '-it'],

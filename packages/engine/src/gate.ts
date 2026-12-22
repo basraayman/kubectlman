@@ -76,7 +76,7 @@ const REJECTED_VERBS: ReadonlyMap<string, string> = new Map([
   ['proxy', 'the app runs its own proxy chain; a caller-launched proxy would open a second, unauthenticated loopback listener'],
   ['plugin', 'kubectl plugin runs a third-party binary, outside the verified-binary boundary'],
   ['kubectl', 'kubectl is the help alias, not a verb; the argv must not include the binary name'],
-  ['edit', 'kubectl edit needs an editor on a terminal, and interactive editing is not supported in this milestone; patch, replace and apply do the same job'],
+  ['edit', 'kubectl edit needs an editor on a terminal, which it cannot have here; patch, replace and apply do the same job'],
 ]);
 
 /**
@@ -106,11 +106,7 @@ const DESTRUCTIVE_VERBS: ReadonlySet<string> = new Set([
   'expose', 'label', 'patch', 'replace', 'rollout', 'run', 'scale', 'set', 'taint', 'uncordon',
 ]);
 
-/**
- * Verbs that want a terminal. `kubectl exec pod -- ls` is fine non-interactively, but with
- * `-i`/`-t` the child waits forever on a pipe nothing is attached to, so the interactive form
- * is refused honestly instead of hanging until the execution timeout fires.
- */
+/** Verbs that act on a live workload. The first three may ask for a terminal: see `asksForTerminal`. */
 const SESSION_VERBS: ReadonlySet<string> = new Set(['exec', 'attach', 'debug', 'port-forward']);
 
 /**
@@ -240,7 +236,7 @@ function deniedFlag(argv: readonly string[], verb?: string): string | undefined 
  * words belong to the program inside the container, where `ls -t` is a sort order and not a
  * terminal request.
  *
- * Presence decides, in any spelling. `--tty=false` is therefore refused as well: parsing Go's
+ * Presence decides, in any spelling. `--tty=false` therefore counts as well: parsing Go's
  * boolean spellings (`0`, `f`, `F`, `FALSE`…) to tell a disabled flag from an enabled one is
  * more machinery than the case is worth, and the reason names the flag it saw, so it stays true.
  */
@@ -675,9 +671,7 @@ function verboseStderr(argv: readonly string[], verb?: string): boolean {
 
 /**
  * The first long flag named `name`, in any spelling, or undefined. The scan `attachFlag` and
- * `addressFlag` share, kept in one place so the two cannot drift apart, for the same reason
- * `interactiveRefusal` is kept in one. Stops at `--`, after which the words are not kubectl
- * flags.
+ * `addressFlag` share. Stops at `--`, after which the words are not kubectl flags.
  */
 function longFlagPresent(argv: readonly string[], name: string): string | undefined {
   for (const word of argv) {
@@ -688,11 +682,11 @@ function longFlagPresent(argv: readonly string[], name: string): string | undefi
 }
 
 /**
- * `--attach` in any spelling, which only `run` defines. Presence decides, as with `terminalFlag`
+ * `--attach` in any spelling, which `run` and `debug` define. Presence decides, as with `terminalFlag`
  * and for the same reason: telling Go's `--attach=0`/`f`/`FALSE` from an enabled one is more
  * machinery than the case is worth. Stops at `--`, after which the words are the container's.
  */
-function attachFlag(argv: readonly string[], verb?: string): string | undefined {
+function attachFlag(argv: readonly string[]): string | undefined {
   return longFlagPresent(argv, '--attach');
 }
 
@@ -706,13 +700,18 @@ function addressFlag(argv: readonly string[]): string | undefined {
 }
 
 /**
- * The refusal an interactive flag earns, in one place so the two sites that issue it cannot drift
- * apart: `exec`/`attach`/`debug`/`port-forward` with `-i`/`-t`, and `run` with either of those or
- * `--attach`. The hazard is identical — the child waits forever on a pipe nothing is attached to —
- * and so is the honest answer, which is to say so rather than hang until the execution timeout.
+ * Whether the command wants a terminal with somebody at it: `exec`, `attach` and `debug` with `-i` or
+ * `-t`, and `run` with either. `run` and `debug` with `--attach` as well: that is `attach` by another name.
+ *
+ * Without one kubectl waits on a pipe nobody writes to. So this is asked again where commands are
+ * started, `prepareExec`, and the answer there is no unless the caller brought a terminal.
  */
-function interactiveRefusal(flag: string): Decision {
-  return reject(`${flag} asks for a terminal, and interactive sessions are not supported in this milestone`);
+export function asksForTerminal(argv: readonly string[]): boolean {
+  const at = locateCommandName(argv);
+  if (at.kind === 'none') return false;
+  const verb = argv[at.index]!;
+  if (verb !== 'run' && (verb === 'port-forward' || !SESSION_VERBS.has(verb))) return false;
+  return terminalFlag(argv, verb) !== undefined || attachFlag(argv) !== undefined;
 }
 
 /** True when `--raw` reads anything beyond the endpoints that are known to carry no object data. */
@@ -738,9 +737,7 @@ function secretExposure(argv: readonly string[]): SecretExposure {
   const own = VERB_OUTPUT[verb] ?? EXPOSED_PLUGIN;
   // `kubectl run -i` attaches: kubectl's own help says --attach defaults to TRUE when --stdin is
   // set, so from here it is `attach` by another name, and both streams become the workload's.
-  // classifyVerb refuses this argv outright; the marking is kept anyway, because a classification
-  // that is only correct while a refusal stands is a trap for whoever lifts the refusal.
-  const attaching = verb === 'run' && (terminalFlag(argv, verb) ?? attachFlag(argv, verb)) !== undefined;
+  const attaching = verb === 'run' && (terminalFlag(argv, verb) ?? attachFlag(argv)) !== undefined;
   const stderr = own[1] || attaching || verboseStderr(argv, verb);
   if (own[0]) return { stdout: true, stderr };
   // A documentation verb's stdout is retained only while it really is documentation. An explain
@@ -853,30 +850,20 @@ function classifyVerb(
   grants: Grants,
 ): Decision {
   if (SESSION_VERBS.has(verb)) {
-    const tty = terminalFlag(argv, verb);
-    if (tty !== undefined) return interactiveRefusal(tty);
     // The listening socket is this app's to place, and it places it on loopback. `--address`
     // would move it onto an interface the machine also serves the network from, which is not a
     // forward a local workbench starts: refused, not confirmed.
+    if (verb === 'port-forward' && terminalFlag(argv, verb) !== undefined) {
+      return reject('port-forward has no -i or -t');
+    }
     if (verb === 'port-forward' && addressFlag(argv) !== undefined) {
       return reject('port-forward is loopback-only; --address would bind it somewhere other than this machine');
     }
     return confirm(`kubectl ${verb} acts directly on a live workload`);
   }
 
-  /**
-   * `kubectl run -i` is an interactive session wearing a different verb. kubectl's own help says
-   * `--attach` defaults to TRUE when `--stdin` is set, so the command creates the pod and then
-   * waits on a pipe nothing is attached to until the SIGKILL — the same hazard `exec -i` is
-   * refused for, and `run` is simply absent from SESSION_VERBS. Refused with the same words, and
-   * the cost is the same one `exec -i` already pays: that form belongs in the user's terminal.
-   *
-   * `touchesSecrets` marks both streams for this argv as well. Refusal and marking are
-   * independent on purpose: if `run -i` is ever made dispatchable, the marking is already right.
-   */
-  if (verb === 'run') {
-    const session = terminalFlag(argv, verb) ?? attachFlag(argv, verb);
-    if (session !== undefined) return interactiveRefusal(session);
+  if (verb === 'run' && asksForTerminal(argv)) {
+    return confirm('kubectl run starts a new pod and opens a session in it');
   }
 
   if (verb === 'auth') {
