@@ -151,6 +151,13 @@
       <div class="unstored" id="unstored" role="alert" hidden></div>
 
       <div class="row vars" id="varsRow" hidden></div>
+
+      <!-- A cluster whose kubeconfig signs in with a helper program (aws, gke-gcloud-auth-plugin,
+           kubelogin). Nothing runs one until it is allowed, so this is where that is asked. -->
+      <div class="banner signin" id="signIn" role="status" hidden>
+        <span id="signInText"></span>
+        <button id="signInAllow">Allow…</button>
+      </div>
     </div>
 
     <nav class="tabs">
@@ -256,6 +263,16 @@
   </div>
 </dialog>
 
+<dialog id="signInDialog">
+  <h2 id="signInTitle"></h2>
+  <!-- The engine's own sentences, so this and the CLI say the same thing. -->
+  <ul class="consent" id="signInConsent"></ul>
+  <div class="dialog-actions">
+    <button id="signInCancel" class="ghost">Cancel</button>
+    <button id="signInConfirm" class="send">Allow</button>
+  </div>
+</dialog>
+
 <!--
   Preferences. A dialog in the PAGE rather than a second native window: the desktop shell is a
   front end onto the same service and deliberately has no preload, so there is no bridge for a
@@ -271,6 +288,7 @@
 
   <nav class="prefs-tabs">
     <button class="ptab on" data-ptab="kubectl">kubectl</button>
+    <button class="ptab" data-ptab="signin">Sign-in</button>
     <button class="ptab" data-ptab="appearance">Appearance</button>
     <button class="ptab" data-ptab="storage">Storage &amp; history</button>
   </nav>
@@ -288,6 +306,13 @@
     <h3>Available to install</h3>
     <p class="prefs-note" id="prefVerification"></p>
     <div id="prefReleases"></div>
+  </section>
+
+  <section class="prefs-pane" id="ppane-signin" hidden>
+    <h3>Programs your clusters sign in with</h3>
+    <p class="hint">Cloud clusters get their credentials from a helper program named in your
+       kubeconfig. Each one runs only after you allow it, and only for the clusters that name it.</p>
+    <div id="prefPlugins"></div>
   </section>
 
   <section class="prefs-pane" id="ppane-appearance" hidden>

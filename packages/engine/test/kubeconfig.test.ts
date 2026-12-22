@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readTargets } from '../src/kubeconfig.js';
+import { afterAll, describe, expect, it } from 'vitest';
+import { displayNames, readTargets } from '../src/kubeconfig.js';
 
 const fixture = (name: string) =>
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
@@ -165,5 +167,65 @@ describe('readTargets reports which credential plugin a context needs', () => {
       expect(Object.keys(p).sort()).toEqual(['command', 'context', 'interactive']);
     }
     expect(JSON.stringify(credentialPlugins)).not.toMatch(/token|secret|password|AKIA/i);
+  });
+});
+
+describe('the context kubectl itself would use', () => {
+  const write = async (docs: object[]): Promise<string[]> => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kubeconfig-'));
+    dirs.push(dir);
+    return Promise.all(docs.map(async (doc, i) => {
+      const file = path.join(dir, `config-${String(i)}`);
+      await fs.writeFile(file, JSON.stringify(doc));
+      return file;
+    }));
+  };
+  const dirs: string[] = [];
+  afterAll(async () => { await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true }))); });
+  const config = (names: string[], current?: string): object => ({
+    ...(current !== undefined && { 'current-context': current }),
+    clusters: names.map((name) => ({ name, cluster: { server: 'https://x.example' } })),
+    contexts: names.map((name) => ({ name, context: { cluster: name } })),
+  });
+
+  it('is current-context', async () => {
+    expect((await readTargets(await write([config(['prod', 'dev'], 'dev')]))).current).toBe('dev');
+  });
+
+  it('comes from the first file that sets one, as kubectl reads KUBECONFIG', async () => {
+    const files = await write([config(['a']), config(['b'], 'b'), config(['c'], 'c')]);
+    expect((await readTargets(files)).current).toBe('b');
+  });
+
+  it('is absent when no file sets one, and when the one set cannot be targeted', async () => {
+    expect((await readTargets(await write([config(['a', 'b'])]))).current).toBeUndefined();
+    expect((await readTargets(await write([config(['a'], 'gone')]))).current).toBeUndefined();
+  });
+});
+
+describe('displayNames', () => {
+  const names = (...ids: string[]): string[] => {
+    const all = displayNames(ids);
+    return ids.map((id) => all[id]!);
+  };
+
+  it('shows the cluster name of an EKS or GKE context', () => {
+    expect(names('arn:aws:eks:eu-west-1:111122223333:cluster/payments', 'gke_my-project_europe-west4-a_search', 'dev'))
+      .toEqual(['payments', 'search', 'dev']);
+  });
+
+  it('adds what tells two of the same name apart, and no more', () => {
+    expect(names('arn:aws:eks:eu-west-1:111122223333:cluster/app', 'arn:aws:eks:us-east-1:111122223333:cluster/app'))
+      .toEqual(['app (eu-west-1)', 'app (us-east-1)']);
+    expect(names('arn:aws:eks:eu-west-1:111122223333:cluster/app', 'arn:aws:eks:eu-west-1:444455556666:cluster/app'))
+      .toEqual(['app (eu-west-1, 111122223333)', 'app (eu-west-1, 444455556666)']);
+  });
+
+  it('never gives a cluster the name another context is called by', () => {
+    expect(names('app', 'arn:aws:eks:eu-west-1:111122223333:cluster/app')).toEqual(['app', 'app (eu-west-1)']);
+  });
+
+  it('leaves a name it does not recognise alone', () => {
+    expect(names('arn:aws:eks:nonsense', 'gke_only_two', 'admin@home')).toEqual(['arn:aws:eks:nonsense', 'gke_only_two', 'admin@home']);
   });
 });

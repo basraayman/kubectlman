@@ -13,7 +13,7 @@ import { classify, type Grants } from './gate.js';
 import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
-import type { Target, TargetsReport } from './kubeconfig.js';
+import { displayNames, type Target, type TargetsReport } from './kubeconfig.js';
 import { namesOneFile, resolvePublicDir } from './paths.js';
 import { defaultPrefs, effectiveIngestLimit, parsePrefs, type Prefs } from './prefs.js';
 import type { ProxySession } from './proxy.js';
@@ -915,7 +915,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const view = opts.view;
     if (view === undefined) return reply.code(503).send({ error: 'views-not-configured' });
     const { credentialPlugins: _omitted, ...rest } = await view.targets();
-    return reply.code(200).send(rest);
+    return reply.code(200).send({ ...rest, names: displayNames(rest.targets.map((t) => t.context)) });
   });
 
   /**
@@ -1282,6 +1282,15 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     ttl: number = CAPABILITIES_TTL_MS,
   ): boolean => held !== undefined && held.binary === binary.path && Date.now() - held.fetchedAt < ttl;
 
+  /**
+   * Remember what a pass learned, and only if it learned something. A cluster that could not be
+   * reached, or a sign-in that is not allowed yet, is a moment rather than an answer: held for the
+   * cache's ten minutes it would read as "this cluster serves nothing" long after it was fixed.
+   */
+  const keepSnapshot = (key: string, snapshot: CapabilitySnapshot): void => {
+    if (snapshot.catalogue.types.length > 0) capabilityCache.set(key, snapshot);
+  };
+
   /** The capability snapshot for a target and namespace, from the cache when it is still good. */
   async function snapshotFor(
     deps: RunDeps, target: Target, binary: Binary, namespace: string, refresh: boolean,
@@ -1290,7 +1299,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const held = capabilityCache.get(key);
     if (!refresh && isFresh(held, binary) && held !== undefined) return held;
     const snapshot = await discover(deps, target, binary, namespace);
-    capabilityCache.set(key, snapshot);
+    keepSnapshot(key, snapshot);
     return snapshot;
   }
 
@@ -1554,7 +1563,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     // cache miss rather than a stale hit.
     const cached = isFresh(held, selection.binary) && body.refresh !== true;
     const snapshot = cached && held !== undefined ? held : await discover(deps, target, selection.binary, namespace);
-    capabilityCache.set(key, snapshot);
+    keepSnapshot(key, snapshot);
 
     const wanted = typeof body.type === 'string' ? body.type : undefined;
     const type = wanted === undefined ? undefined : findType(snapshot.catalogue, wanted);

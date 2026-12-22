@@ -756,7 +756,7 @@ describe('the workspace routes', () => {
       tokenPath: path.join(tmp, 'token'),
       bindHost: '127.0.0.1',
       prefs: {
-        read: () => ({ schema: 1, appearance: 'system', keep: 500, kubectl: {}, environment: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } }),
+        read: () => ({ schema: 1, appearance: 'system', keep: 500, kubectl: {}, environment: null, target: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } }),
         write: () => undefined,
         locations: () => ({ dataDir: tmp, historyDir: path.join(tmp, 'runs'), binariesDir: tmp }),
       },

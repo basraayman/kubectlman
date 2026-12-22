@@ -1090,6 +1090,19 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     });
 
     /**
+     * A failure is a moment and not an answer. Kept for the cache's ten minutes, a VPN that was
+     * down or a sign-in that was not allowed yet would go on reading as "this cluster serves
+     * nothing" long after it stopped being true.
+     */
+    it('asks again after a pass that learned nothing', async () => {
+      await serveCaps([['api-resources', 'not json'], ...ANSWERS.slice(1)]);
+      expect((await caps()).json().types).toEqual([]);
+      capsBinary = await fakeKubectl({ answers: ANSWERS, stdout: '' });
+      const second = (await caps()).json();
+      expect([second.cached, second.types.length]).toEqual([false, 2]);
+    });
+
+    /**
      * The three reads share ONE proxy session. `kubectl proxy` is the stand-in's `proxy` branch,
      * so counting how many were started counts sessions. Three sessions would cost three startups
      * and, on a context with a credential plugin, three helper invocations.

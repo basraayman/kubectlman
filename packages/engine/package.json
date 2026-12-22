@@ -11,7 +11,7 @@
     "start": "node scripts/vendor-monaco.mjs && node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./loader.mjs src/main.ts",
     "flags:generate": "node --experimental-transform-types --disable-warning=ExperimentalWarning --import ./loader.mjs scripts/generate-flag-table.ts",
     "test": "vitest run --root ../.. packages/engine",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/page/tsconfig.json"
   },
   "dependencies": {
     "fastify": "^5.2.0",

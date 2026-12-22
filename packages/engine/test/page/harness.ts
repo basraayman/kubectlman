@@ -36,6 +36,8 @@ export type Rule = {
   /** Print these one at a time, `everyMs` apart, instead of `stdout`. */
   lines?: string[];
   everyMs?: number;
+  /** Apply only while this plugin is missing from the kuberc's allowlist: a refused sign-in. */
+  unlessAllowed?: string;
   /** Never exit. What a watch, a hung cluster or a `wait` that is not satisfied looks like. */
   hang?: boolean;
 };
@@ -63,6 +65,8 @@ export type Workbench = {
   /** Type a command and wait for the engine to have read it. */
   type(command: string): Promise<void>;
   send(): Promise<void>;
+  /** Wait until an element's text matches. Fails with what it said instead. */
+  sees(selector: string, text: RegExp): Promise<void>;
   /** Load the page again, as a person pressing reload would. */
   reload(): Promise<void>;
   close(): Promise<void>;
@@ -132,7 +136,10 @@ if (argv[0] === 'version') {
   const text = words.join(' ');
   fs.appendFileSync(path.join(here, 'ran.log'), JSON.stringify(text) + '\\n');
   const rules = JSON.parse(fs.readFileSync(path.join(here, 'plan.json'), 'utf8'));
-  const rule = rules.find((r) => new RegExp(r.match).test(text)) || { stderr: 'fake kubectl has no rule for: ' + text + '\\n', exit: 1 };
+  const kuberc = (argv.find((w) => w.startsWith('--kuberc=')) || '').slice(9);
+  const allowed = kuberc ? fs.readFileSync(kuberc, 'utf8') : '';
+  const applies = (r) => new RegExp(r.match).test(text) && !(r.unlessAllowed && allowed.includes(r.unlessAllowed));
+  const rule = rules.find(applies) || { stderr: 'fake kubectl has no rule for: ' + text + '\\n', exit: 1 };
   const finish = () => {
     if (rule.hang) { setInterval(() => {}, 1 << 30); return; }
     process.exitCode = rule.exit || 0;
@@ -270,6 +277,16 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
     },
     type,
     send: async () => { await page.click('#send'); },
+    sees: async (selector, text) => {
+      const read = (): Promise<string> => page.$eval(selector, (n) => n.textContent ?? '');
+      const until = Date.now() + 8000;
+      for (;;) {
+        const said = await read().catch(() => '(no such element)');
+        if (text.test(said)) return;
+        if (Date.now() > until) throw new Error(`${selector} never matched ${String(text)}; it says: ${said}`);
+        await new Promise((r) => { setTimeout(r, 25); });
+      }
+    },
     reload: async () => { await page.reload(); await ready(); },
     close: async () => {
       await context.close();

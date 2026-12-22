@@ -106,6 +106,11 @@ export type Prefs = {
    * a visible state and not a silent one.
    */
   environment: string | null;
+  /**
+   * The target picked last, by `Target.id`, or `null` for none. A context that has since left the
+   * kubeconfig is ignored by the page and kept here, because kubeconfigs come and go.
+   */
+  target: string | null;
 };
 
 export const PREFS_FILE = 'prefs.json';
@@ -113,7 +118,7 @@ export const PREFS_FILE = 'prefs.json';
 /** What a fresh install behaves as, and what an unreadable file falls back to. */
 export function defaultPrefs(): Prefs {
   return {
-    schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null,
+    schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
     ingestLimit: 'all', panels: { rail: PANEL_BOUNDS.rail.default, cluster: PANEL_BOUNDS.cluster.default },
   };
 }
@@ -121,6 +126,13 @@ export function defaultPrefs(): Prefs {
 const APPEARANCES: ReadonlySet<string> = new Set<Appearance>(['light', 'dark', 'system']);
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * Whether a string may stand as a `Target.id` in this file. Ids are kubeconfig context names, and
+ * one that could name a path or an object's prototype is refused here so nothing downstream has to.
+ */
+const isTargetId = (v: unknown): v is string =>
+  typeof v === 'string' && v !== '' && v !== '__proto__' && !v.includes('\0');
 
 /** `vMAJOR.MINOR.PATCH`: the same allowlist `installRelease` and `removeRelease` use. */
 const RELEASE = /^v\d+\.\d+\.\d+$/;
@@ -190,6 +202,7 @@ export function parsePrefs(
   if (typeof raw.environment === 'string' && isWorkspaceId(raw.environment)) {
     out.environment = raw.environment;
   }
+  if (isTargetId(raw.target)) out.target = raw.target;
   // Clamped rather than refused, the way `keep` is: a width outside the bounds is a stale or
   // hand-edited file, and the nearest usable size is a better answer than discarding the rest of
   // the preferences. A non-finite value (NaN, Infinity) falls through to the default.
@@ -204,9 +217,7 @@ export function parsePrefs(
   }
   if (isRecord(raw.kubectl)) {
     for (const [id, value] of Object.entries(raw.kubectl)) {
-      // A key that could name a path is refused outright: ids are kubeconfig context names and
-      // nothing downstream should have to re-check one.
-      if (id === '' || id === '__proto__' || id.includes('\0')) continue;
+      if (!isTargetId(id)) continue;
       const choice = parseChoice(value, platform);
       if (choice !== undefined) out.kubectl[id] = choice;
     }

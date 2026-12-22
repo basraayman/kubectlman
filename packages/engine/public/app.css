@@ -277,6 +277,9 @@ body.resizing * { cursor: inherit !important; }
 }
 .node:hover { background: var(--bg2); }
 .node.on { background: var(--bg3); color: var(--sel-text); }
+/* A cluster's name is never cut: two names that differ only at the end would read as one. */
+.node.ctx { white-space: normal; }
+.node .ctxname { overflow-wrap: anywhere; min-width: 0; }
 .node .tw { color: var(--faint); width: .8em; flex: none; }
 .node .kind { color: var(--faint); font-size: 10px; margin-left: auto; padding-left: .4rem; }
 .node.child { padding-left: 1.3rem; color: var(--dim); }
@@ -702,3 +705,11 @@ input.unstored-field { outline: 1px solid var(--bad); }
 #cluster .node.pick { display: flex; gap: .4rem; align-items: baseline; cursor: pointer; }
 #cluster .withheld { margin-left: auto; color: var(--warn); }
 #cluster .node:disabled { cursor: default; }
+
+/* ------------------------------------------------------------------ signing in */
+
+.banner.signin { display: flex; align-items: center; gap: .7rem; margin: .5rem 0 0; }
+.banner.signin span { flex: 1; }
+.consent { margin: .6rem 0; padding-left: 1.1rem; font-size: 12px; line-height: 1.55; color: var(--dim);
+           overflow-wrap: anywhere; }
+.consent li + li { margin-top: .4rem; }

@@ -165,7 +165,7 @@ describe('GET /v1/targets', () => {
     // where it is served, with the consent text. The target tree keeps its old property: no part
     // of the kubeconfig's `users` block reaches it.
     expect(body).not.toHaveProperty('credentialPlugins');
-    expect(Object.keys(body).sort()).toEqual(['fileErrors', 'refusedContexts', 'targets', 'warnings']);
+    expect(Object.keys(body).sort()).toEqual(['fileErrors', 'names', 'refusedContexts', 'targets', 'warnings']);
   });
 
   it('answers 503 when the service was started with no views', async () => {
@@ -887,7 +887,7 @@ describe('the preferences routes', () => {
   });
 
   it('serve the stored document', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } }, environment: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } }, environment: null, target: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
     await serve({ view, prefs: s });
     expect((await get('/v1/prefs')).json()).toEqual({ ...s.held, ingestLimitEffective: MAX_INGEST_CEILING });
   });
@@ -915,7 +915,7 @@ describe('the preferences routes', () => {
     await serve({ view, prefs: s });
     const sent = {
       schema: 1, appearance: 'light', keep: 10, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: null, panels: { rail: 330, cluster: 42 },
+      environment: null, target: 'prod', panels: { rail: 330, cluster: 42 },
     };
     const r = await put('/v1/prefs', sent);
     expect(r.statusCode).toBe(200);
@@ -954,7 +954,7 @@ describe('the preferences routes', () => {
   });
 
   it('allow a per-target choice to be removed, which PATCH semantics could not express', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } }, environment: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } }, environment: null, target: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
     await serve({ view, prefs: s });
     await put('/v1/prefs', { ...s.held, kubectl: { prod: { kind: 'latest' } } });
     expect(Object.keys(s.held.kubectl)).toEqual(['prod']);

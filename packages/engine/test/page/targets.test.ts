@@ -1,0 +1,52 @@
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+
+const can = await canOpenAPage();
+let w: Workbench;
+const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await launch(opts));
+afterEach(async () => { await w?.close(); });
+afterAll(closeBrowser);
+
+const ARN = (name: string, region = 'eu-west-1'): string => `arn:aws:eks:${region}:111122223333:cluster/${name}`;
+const picked = (): Promise<string> => w.page.$eval('#targetPick', (s) => (s as HTMLSelectElement).value);
+
+describe.skipIf(!can)('which cluster a command goes to', { timeout: 30_000 }, () => {
+  it('starts on the context kubectl would use, not on the first in the file', async () => {
+    await open({ contexts: [{ name: 'production' }, { name: 'dev' }], current: 'dev' });
+    expect(await picked()).toBe('dev');
+  });
+
+  it('comes back to the cluster picked last time', async () => {
+    await open({ contexts: [{ name: 'production' }, { name: 'dev' }, { name: 'test' }], current: 'dev' });
+    const saved = w.page.waitForResponse((r) => r.url().endsWith('/v1/prefs') && r.request().method() === 'PUT');
+    await w.page.selectOption('#targetPick', 'test');
+    await saved;
+    await w.reload();
+    expect(await picked()).toBe('test');
+  });
+
+  it('picks nothing when several are on offer and none is current, and says so on Send', async () => {
+    await open({ contexts: [{ name: 'production' }, { name: 'dev' }] });
+    expect(await picked()).toBe('');
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#runStatus', /pick a cluster/i);
+    expect(w.ran()).toEqual([]);
+  });
+
+  it('uses the only one there is', async () => {
+    await open({ contexts: [{ name: 'dev' }] });
+    expect(await picked()).toBe('dev');
+  });
+
+  it('calls an EKS cluster by its name, with the ARN one hover away', async () => {
+    await open({ contexts: [{ name: ARN('payments') }, { name: ARN('search') }], current: ARN('payments') });
+    const options = await w.page.$$eval('#targetPick option', (os) => os.map((o) => o.textContent));
+    expect(options.join('|')).toMatch(/payments.*\|.*search/);
+    expect(options.join('|')).not.toContain('arn:aws');
+    const tree = await w.page.textContent('#tree');
+    expect(tree).toContain('payments');
+    expect(tree).not.toContain('arn:aws');
+    expect(await w.page.$$eval('#tree [title]', (ns) => ns.map((n) => n.getAttribute('title')).join(' '))).toContain(ARN('payments'));
+  });
+});

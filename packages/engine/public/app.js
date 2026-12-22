@@ -100,7 +100,13 @@
 
   const state = {
     targets: [],
+    /** The cluster a command goes to. Null means none is picked, and nothing is sent until one is. */
     targetId: null,
+    /** What to call each target on screen, and the context kubectl would use. Both the engine's. */
+    names: {},
+    current: null,
+    /** The sign-in programs this kubeconfig needs, as `GET /v1/plugins` reports them. */
+    plugins: { plugins: [], unusedGrants: [] },
     /** Namespaces learned per context by running `kubectl get ns -o name`. */
     namespaces: {},
     /** Flags the last successful parse found, so re-rendering the fields keeps them. */
@@ -461,7 +467,9 @@
    * an option's text, like command output, and nothing of it is ever a URL or an attribute.
    */
   async function askCapabilities(kind) {
-    if (state.targetId === null) return null;
+    // Asking a cluster that cannot be signed in to is three failures that all say the same thing,
+    // and the notice above the results already says it better.
+    if (state.targetId === null || signInNeeded(state.targetId)) { setCaps('', ''); return null; }
     const key = capsKey(kind);
     if (state.caps[key] !== undefined) return state.caps[key];
     const ns = namespaceToAsk();
@@ -476,8 +484,112 @@
       setCaps('what you can do here could not be worked out', why, 'warn');
       return null;
     }
-    state.caps[key] = r.body;
+    // An answer that names no types is a cluster that could not be asked, not one with nothing on
+    // it. The engine does not keep those either: see `keepSnapshot`.
+    if ((r.body.types || []).length > 0) state.caps[key] = r.body;
     return r.body;
+  }
+
+  /* ------------------------------------------------------------------ signing in
+
+     A cloud cluster's kubeconfig names a program that fetches a credential. The engine runs none
+     of them until it is allowed, and until then every command against that cluster fails with a
+     message about an allowlist that nobody here has heard of. So: say it before the first command,
+     in the words of the decision, and put the decision one click away.
+  */
+
+  /** The program this target needs and does not have permission to run yet, or undefined. */
+  const signInNeeded = (id) =>
+    state.plugins.plugins.find((p) => !p.granted && p.contexts.includes(id));
+
+  async function loadPlugins() {
+    const r = await api('GET', '/v1/plugins');
+    if (r.status === 200) state.plugins = r.body;
+    renderSignIn();
+  }
+
+  function renderSignIn() {
+    const need = signInNeeded(state.targetId);
+    $('signIn').hidden = need === undefined;
+    if (need === undefined) return;
+    const text = $('signInText');
+    clear(text);
+    text.append(el('b', null, targetName(state.targetId) + ' signs in with ' + need.command));
+    text.append(document.createTextNode(need.resolved === undefined
+      ? ', and ' + need.command + ' could not be found on this machine. Install it, then reload.'
+      : '. It needs your permission to run before anything can reach this cluster.'));
+    $('signInAllow').hidden = need.resolved === undefined;
+  }
+
+  /** What to do once a sign-in is allowed: null, or a function that repeats what needed it. */
+  let afterSignIn = null;
+
+  /** Ask. The sentences are the engine's: what allowing this does is not this page's to phrase. */
+  function askSignIn(plugin, then) {
+    afterSignIn = then || null;
+    $('signInTitle').textContent = 'Allow ' + plugin.command + ' to sign you in?';
+    const list = $('signInConsent');
+    clear(list);
+    for (const line of plugin.consent || []) list.append(el('li', null, line));
+    $('signInConfirm').dataset.command = plugin.resolved;
+    $('signInDialog').showModal();
+  }
+
+  $('signInAllow').addEventListener('click', () => {
+    const need = signInNeeded(state.targetId);
+    if (need) askSignIn(need);
+  });
+  $('signInCancel').addEventListener('click', () => $('signInDialog').close());
+  $('signInConfirm').addEventListener('click', async () => {
+    const then = afterSignIn;
+    $('signInDialog').close();
+    await changeSignIn('grant', $('signInConfirm').dataset.command);
+    if (then) then();
+  });
+
+  /** Allow or revoke one, then ask everything that depended on the answer again. */
+  async function changeSignIn(act, command) {
+    const r = await api('POST', '/v1/plugins/' + act, { command });
+    if (r.status !== 200) {
+      setStatus('that could not be changed: ' + whyFailed(r), false);
+      return;
+    }
+    await loadPlugins();
+    renderSignInPane();
+    state.caps = {};
+    refreshCapabilities();
+  }
+
+  function renderSignInPane() {
+    const box = $('prefPlugins');
+    clear(box);
+    const { plugins, unusedGrants } = state.plugins;
+    if (plugins.length === 0 && unusedGrants.length === 0) {
+      box.append(el('p', 'hint', 'No context in your kubeconfig signs in with one.'));
+    }
+    const revoke = (command) => {
+      const b = el('button', 'mini rm', 'Revoke');
+      b.addEventListener('click', () => changeSignIn('revoke', command));
+      return b;
+    };
+    for (const p of plugins) {
+      const row = prow(p.command + ' · ' + (p.granted ? 'allowed' : 'not allowed'),
+        (p.resolved || 'not found on this machine') + ' · for ' + p.contexts.map(targetName).join(', '));
+      if (p.granted) row.append(revoke(p.resolved));
+      else if (p.resolved !== undefined) {
+        const b = el('button', 'mini go', 'Allow…');
+        b.addEventListener('click', () => askSignIn(p));
+        row.append(b);
+      }
+      box.append(row);
+    }
+    // Still in force although nothing names it, so it is listed: a permission nobody can see is
+    // one nobody can take back.
+    for (const command of unusedGrants) {
+      const row = prow(command + ' · allowed', 'no context in your kubeconfig uses it any more');
+      row.append(revoke(command));
+      box.append(row);
+    }
   }
 
   /** The resource suggestions, from the types this cluster actually serves. */
@@ -548,6 +660,10 @@
   /** The sentence under the bar for the verb that is selected now. */
   function describeSelectedVerb(answer) {
     if (answer === null) return;
+    if ((answer.types || []).length === 0) {
+      setCaps('this cluster could not be asked what it offers', (answer.notes || [])[0] || '', 'warn');
+      return;
+    }
     if (answer.type === null || answer.type === undefined) {
       const name = fKind.value.trim();
       setCaps(name ? 'this cluster serves no resource called "' + name + '"' : '', '', 'warn');
@@ -653,12 +769,30 @@
       return;
     }
     state.targets = r.body.targets || [];
-    if (state.targetId === null && state.targets.length > 0) state.targetId = state.targets[0].id;
+    state.names = r.body.names || {};
+    state.current = r.body.current || null;
+    if (!state.targets.some((t) => t.id === state.targetId)) state.targetId = targetToStartOn();
     renderTree();
     renderTargetPicker();
     for (const w of r.body.warnings || []) notes.append(note('warn', w.context, w.kind + ': ' + w.detail));
     for (const f of r.body.fileErrors || []) notes.append(note('bad', f.file, f.reason));
   }
+
+  /**
+   * The one picked last, else the one kubectl itself would use, else the only one there is.
+   *
+   * Never "the first in the file": a kubeconfig is in no particular order, and the first of
+   * several is as likely as any to be the one nobody meant. With nothing to go on it is null, and
+   * the picker asks.
+   */
+  function targetToStartOn() {
+    const usable = (id) => state.targets.some((t) => t.id === id);
+    if (pstate.prefs && usable(pstate.prefs.target)) return pstate.prefs.target;
+    if (usable(state.current)) return state.current;
+    return state.targets.length === 1 ? state.targets[0].id : null;
+  }
+
+  const targetName = (id) => state.names[id] || id;
 
   function note(kind, head, detail) {
     const n = el('div', 'note' + (kind === 'bad' ? ' bad' : ''));
@@ -676,9 +810,10 @@
     }
     for (const t of state.targets) {
       const group = el('div', 'group');
-      const ctx = el('button', 'node' + (t.id === state.targetId ? ' on' : ''));
+      const ctx = el('button', 'node ctx' + (t.id === state.targetId ? ' on' : ''));
+      ctx.title = t.context;
       ctx.append(el('span', 'tw', '▾'));
-      ctx.append(el('span', null, t.context));
+      ctx.append(el('span', 'ctxname', targetName(t.id)));
       const reload = el('span', 'kind', 'namespaces ⟳');
       ctx.append(reload);
       ctx.addEventListener('click', (e) => {
@@ -689,7 +824,8 @@
       group.append(el('div', 'server', t.server));
       const known = state.namespaces[t.id] || [t.namespace];
       for (const ns of known) {
-        const leaf = el('button', 'node child' + (ns === fNamespace.value ? ' on' : ''));
+        const here = t.id === state.targetId && ns === (fNamespace.value.trim() || t.namespace);
+        const leaf = el('button', 'node child' + (here ? ' on' : ''));
         leaf.append(el('span', null, ns));
         if (ns === t.namespace) leaf.append(el('span', 'kind', 'default'));
         leaf.addEventListener('click', () => {
@@ -741,8 +877,10 @@
   function selectTarget(id) {
     const changed = state.targetId !== id;
     state.targetId = id;
-    $('targetPick').value = id;
+    renderTargetPicker();
     renderTree();
+    renderSignIn();
+    if (changed && pstate.prefs) savePrefs({ ...pstate.prefs, target: id });
     // A different cluster serves different types and answers can-i differently, so nothing the
     // page learned about the last one carries over. The engine's own cache is keyed by target
     // too; this clears the page's copy so it asks again.
@@ -752,14 +890,26 @@
   function renderTargetPicker() {
     const pick = $('targetPick');
     clear(pick);
-    for (const t of state.targets) {
-      pick.append(new Option(t.context + ' · ' + t.namespace, t.id));
+    if (state.targetId === null && state.targets.length > 0) {
+      const ask = new Option('pick a cluster…', '');
+      ask.disabled = true;
+      pick.append(ask);
     }
-    if (state.targetId !== null) pick.value = state.targetId;
+    for (const t of state.targets) {
+      const o = new Option(targetName(t.id) + ' · ' + t.namespace, t.id);
+      o.title = t.context;
+      pick.append(o);
+    }
+    pick.value = state.targetId === null ? '' : state.targetId;
+    const chosen = state.targets.find((t) => t.id === state.targetId);
+    pick.title = chosen ? chosen.context + ' · ' + chosen.server : 'The cluster this command goes to';
   }
 
   $('targetPick').addEventListener('change', (e) => selectTarget(e.target.value));
-  $('refreshTargets').addEventListener('click', loadTargets);
+  $('refreshTargets').addEventListener('click', async () => {
+    await Promise.all([loadTargets(), loadPlugins()]);
+    renderSignIn();
+  });
 
   /* ------------------------------------------------------------------ collections, on disk */
 
@@ -2093,6 +2243,11 @@
 
   const send = async (approval) => {
     if (state.sending || checkUnstored()) return;
+    if (state.targetId === null && state.targets.length > 0) {
+      setStatus('pick a cluster to send this to', false);
+      $('targetPick').focus();
+      return;
+    }
     // Which transport, from the engine's own answer about this text. Decided here, once, so that
     // everything below it is about one route or the other and never about both.
     if (state.streams) return startFollow(approval);
@@ -2115,6 +2270,8 @@
     if (r.status === 200) {
       showReceipt(r.body);
       loadHistory();
+      const need = signInNeeded(state.targetId);
+      if (r.body.exitCode !== 0 && need && need.resolved !== undefined) askSignIn(need, () => send());
       /*
        * A command that ran may have changed what the cluster serves or what this user may do --
        * a CRD applied, a RoleBinding bound. The ENGINE already drops its own cached answer for
@@ -3611,6 +3768,7 @@
     pstate.binaries = b.status === 200 ? b.body : { binaries: [] };
     pstate.storage = s.status === 200 ? s.body : null;
     renderKubectlPane();
+    renderSignInPane();
     renderStoragePane();
     // The header line names the binary a run would use, which an install or a pin just changed.
     loadBinaries();
@@ -3645,7 +3803,7 @@
   for (const t of document.querySelectorAll('.ptab')) {
     t.addEventListener('click', () => {
       for (const x of document.querySelectorAll('.ptab')) x.classList.toggle('on', x === t);
-      for (const name of ['kubectl', 'appearance', 'storage']) {
+      for (const name of ['kubectl', 'signin', 'appearance', 'storage']) {
         $('ppane-' + name).hidden = name !== t.dataset.ptab;
       }
     });
@@ -3681,11 +3839,18 @@
 
   renderCollections();
   loadCollections();
-  // `loadEnvironments` reads the remembered selection out of the preferences, so it waits for them.
-  loadPrefs().then(loadEnvironments);
+  // The remembered environment and the remembered target are both in the preferences, so both
+  // wait for them.
+  loadPrefs().then(() => {
+    loadEnvironments();
+    Promise.all([loadTargets(), loadPlugins()]).then(() => {
+      renderSignIn();
+      renderNamespaceList();
+      refreshCapabilities();
+    });
+  });
   loadHistory();
   load('kubectl get pods -n kube-system');
-  loadTargets().then(() => { renderNamespaceList(); refreshCapabilities(); });
   loadBinaries();
   if (!token) setSync('bad', 'no token in the URL fragment: nothing can be sent');
 })();
