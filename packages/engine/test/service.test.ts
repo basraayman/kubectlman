@@ -1444,25 +1444,6 @@ describe('the manifest editor, against the real page source', () => {
   });
 
   /*
-    The dry-run confirmation. The engine refuses first and sends the warning WITH the refusal, so
-    there is no path through the page that reaches the cluster without it having been rendered.
-  */
-  it('renders the engine’s warning in the confirmation and keeps no answer', async () => {
-    const [js, html] = await Promise.all([read('app.js'), read('index.html')]);
-    expect(html).toContain('id="confirmWarning"');
-    expect(js).toContain('body.warning');
-    // Text, never markup: a warning is engine-authored, but so is command output, and the page
-    // does not keep two rules about that.
-    expect(js).toContain("el('li', 'whead', caution.head)");
-    // Nothing remembers the answer. `pendingKind` routes the approval back; there is no stored
-    // preference, no "do not ask again", and the approval is per argv and per launch.
-    for (const sink of ['dryRunApproved', 'alwaysDryRun', 'skipConfirm']) {
-      expect([sink, js.includes(sink)]).toEqual([sink, false]);
-    }
-    expect(js).toContain("if (kind === 'dry-run') dryRun(approval);");
-  });
-
-  /*
     The design is explicit about this one: "An empty list that means 'we did not look' and an empty
     list that means 'there are none' are different answers and must not render identically."
     Monaco renders both as "No suggestions", so the engine's reason has to land somewhere else.
@@ -1733,6 +1714,14 @@ describe('POST /v1/command says which transport a command needs', () => {
     expect((await view('kubectl get pods')).streams).toBe(false);
     // `-f` is a filename here, not a follow.
     expect((await view('kubectl apply -f /tmp/x.yaml')).streams).toBe(false);
+  });
+
+  it('and which of those somebody has to stop', async () => {
+    const endless = async (text: string) => ((await post('/v1/command', { text })).json() as { endless: boolean }).endless;
+    for (const text of ['logs -f web-1', 'get pods -w', 'port-forward pod/web-1 8080:80']) expect(await endless(text)).toBe(true);
+    for (const text of ['wait pod/web-1 --for=condition=Ready', 'rollout status deploy/web', 'drain node-1', 'get pods', 'logs web-1']) {
+      expect(await endless(text)).toBe(false);
+    }
   });
 
   it('answers false rather than failing for text that is not a command line yet', async () => {

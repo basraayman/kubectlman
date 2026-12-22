@@ -37,6 +37,7 @@ import {
   NO_REQUEST_TIMEOUT, prepareExec, provenanceOf, RefusedError, type Receipt, type RunRequest,
 } from './run.js';
 import { asksForTerminal } from './gate.js';
+import type { TestResult } from './tests.js';
 import { createStreamRedactor, MAX_STREAM_LINE_BYTES, redactArgv } from './trace.js';
 
 /**
@@ -122,6 +123,8 @@ export type StreamFrame =
      * without the receipt. The receipt's fact, by the same scan: no line, no field here either.
      */
     forwards?: Array<{ local: number; remote: string }>;
+    /** How the tests that came with it went. */
+    tests?: TestResult[];
   };
 
 /** A stream that is running. */

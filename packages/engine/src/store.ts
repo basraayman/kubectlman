@@ -18,6 +18,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { storable, type Receipt } from './run.js';
 import type { StreamRecord } from './stream.js';
+import type { TestResult } from './tests.js';
 
 /**
  * Which saved request a run came from, when it came from one.
@@ -52,10 +53,12 @@ export type RunSummary = {
    * and no counts of anything else -- see `StreamRecord`.
    */
   stream?: StreamRecord;
+  /** How its tests went, when it had any. */
+  tests?: { passed: number; failed: number };
 };
 
 /** What a stored file holds: the storable receipt plus when it was recorded. */
-export type StoredRun = Omit<Receipt, 'display'> & { id: string; at: string; origin?: RunOrigin };
+export type StoredRun = Omit<Receipt, 'display'> & { id: string; at: string; origin?: RunOrigin; tests?: TestResult[] };
 
 /** Hard ceiling on one listing, whatever a caller asks for. */
 export const MAX_LIST = 200;
@@ -88,12 +91,14 @@ export async function appendRun(
   now: Date = new Date(),
   keep: number = MAX_KEEP,
   origin?: RunOrigin,
+  tests?: TestResult[],
 ): Promise<string> {
   await ensureDir(dir);
   const id = `${String(now.getTime()).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
   const stored: StoredRun = {
     id, at: now.toISOString(), ...storable(r),
     ...(origin !== undefined && { origin }),
+    ...(tests !== undefined && { tests }),
   };
   const summary: RunSummary = {
     id, at: stored.at, command: stored.command, targetId: stored.target.id, exitCode: stored.exitCode,
@@ -101,6 +106,7 @@ export async function appendRun(
     durationMs: stored.durationMs, callCount: stored.calls.length,
     ...(origin !== undefined && { origin }),
     ...(stored.stream !== undefined && { stream: stored.stream }),
+    ...countTests(tests),
   };
   // Sidecar first, run second: a run file with no sidecar is a run still listed (see listRuns),
   // while a sidecar with no run would be a ghost.
@@ -108,6 +114,12 @@ export async function appendRun(
   await writeAtomic(path.join(dir, `${id}.json`), JSON.stringify(stored));
   await prune(dir, keep);
   return id;
+}
+
+function countTests(tests?: TestResult[]): Pick<RunSummary, 'tests'> {
+  if (tests === undefined) return {};
+  const passed = tests.filter((t) => t.ok).length;
+  return { tests: { passed, failed: tests.length - passed } };
 }
 
 /** Write via a temp file; whatever goes wrong, no temp file (which holds output) is left behind. */
@@ -239,6 +251,7 @@ export async function listRuns(dir: string, limit: number, where: RunFilter = {}
         durationMs: r.durationMs, callCount: r.calls.length,
         ...(isOrigin(r.origin) && r.origin !== undefined && { origin: r.origin }),
         ...(isStream(r.stream) && r.stream !== undefined && { stream: r.stream }),
+        ...countTests(r.tests),
       };
       if (matches(rebuilt, where)) out.push(rebuilt);
     } catch {

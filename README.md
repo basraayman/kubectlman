@@ -44,6 +44,8 @@ sign-in program so far, so reports from real accounts are very welcome.
   Linux). A command keeps running while you work in another tab.
 - **Collections:** save commands and manifests, and export them for somebody else. Each collection is a
   YAML file, so you can keep them in git.
+- **Tests:** say what a command's result should be, like `.status.readyReplicas` is 3, and see after
+  each run what passed. **Run all its commands** in a collection's menu checks the whole lot.
 - **Environments:** put `{{namespace}}` in a command and switch its value per environment.
 - **Editor:** write manifests with completion and checks that come from your cluster, CRDs included. Do
   a dry run against the cluster, then apply.
@@ -61,7 +63,7 @@ Options that would quietly point kubectl at another cluster or user, like `--ser
 `--as`, are refused.
 
 `kubectl cp` and `kubectl edit` don't work yet. There's no shell behind the command line, so pipes and
-redirects don't work either. Tests on results and an MCP endpoint are next on the list.
+redirects don't work either. An MCP endpoint is next on the list.
 
 ## Your data
 
@@ -100,6 +102,7 @@ The CLI isn't in the installers yet. It talks to the app, so leave that running:
 
 ```sh
 node packages/cli/dist/index.js run -- kubectl get pods -A
+node packages/cli/dist/index.js test "Cluster checks"   # run a collection, exit 1 if something fails
 node packages/cli/dist/index.js --help
 ```
 

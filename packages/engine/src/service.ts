@@ -6,7 +6,7 @@ import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
   findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
-  outputShape, type OutputShape, parseCommand, ParseError, renderCommand, resolveLocalPaths, shellOperator, stillNeeds, streamsOutput,
+  outputShape, type OutputShape, parseCommand, ParseError, renderCommand, resolveLocalPaths, shellOperator, runsUntilStopped, stillNeeds, streamsOutput,
   type Flag, type Parsed, type Structured, withKubectl,
 } from './command.js';
 import type { ReleaseList } from './download.js';
@@ -45,6 +45,7 @@ import {
   appendRun, clearRuns, DEFAULT_LIST, listRuns, MAX_KEEP, MAX_LIST, readRun, type RunFilter,
   type RunOrigin,
 } from './store.js';
+import { checkResult, parseTests, TEST_KINDS, type Checked, type TestResult } from './tests.js';
 import {
   COLLECTION_FILE_SUFFIX, createCollection, createEnvironment, DEFAULT_PAGE, deleteCollection,
   deleteEnvironment, importCollection, isFolderLabel, isItemId, isWorkspaceId,
@@ -796,6 +797,8 @@ type CommandView = {
    * `streamsOutput` is the one answer, and both routes read it.
    */
   streams: boolean;
+  /** Whether somebody has to stop it. Such a command has no place in a collection that is run from top to bottom. */
+  endless: boolean;
   /** Whether it wants a terminal with somebody at it, so the page has to bring one: see `asksForTerminal`. */
   terminal: boolean;
   /** What the command is still missing, in words, when that can be told: see `stillNeeds`. */
@@ -856,6 +859,7 @@ function viewOf(as: string): CommandView {
         ? { kind: 'name', index: name.index, word: words[name.index]! }
         : { kind: 'none' },
     streams: streamsOutput(words),
+    endless: runsUntilStopped(words),
     terminal: asksForTerminal(words),
     ...(needs !== undefined && { needs }),
   };
@@ -1105,6 +1109,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   app.get('/v1/version', async (_req, reply) => (opts.app === undefined
     ? reply.code(503).send({ error: 'version-not-configured' })
     : reply.code(200).send({ version: opts.app.version })));
+
+  app.get('/v1/test-kinds', async (_req, reply) => reply.code(200).send(TEST_KINDS));
 
   /** A POST because it leaves the machine: nothing that only reads the service sets it off. */
   app.post('/v1/update', async (_req, reply) => {
@@ -2496,6 +2502,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     approval?: string;
     origin?: RunOrigin;
     runId?: string;
+    /** The tests that came with it, ready for its result. Absent when none did. */
+    check?: (ran: Checked) => TestResult[];
   };
 
   async function resolveRun(
@@ -2504,6 +2512,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const parsed = readBody(body);
     if ('error' in parsed) return { refused: reply.code(400).send({ error: 'bad-request', reason: parsed.error }) };
     const { vars, targetId, approval, cwd, environment } = parsed.body;
+    // Before anything runs: finding out after a delete that its test had no path is too late.
+    const raw = (body as { tests?: unknown }).tests;
+    const tests = parseTests(raw);
+    if ('error' in tests) return { refused: reply.code(400).send({ error: 'bad-test', reason: tests.error }) };
     const text = withKubectl(parsed.body.text);
 
     /*
@@ -2624,6 +2636,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         ...(approval !== undefined && { approval }),
         ...(origin !== undefined && { origin }),
         ...(parsed.body.runId !== undefined && { runId: parsed.body.runId }),
+        ...(raw !== undefined && { check: (ran: Checked) => checkResult(tests.value, ran, resolvedVars) }),
       },
     };
   }
@@ -2693,9 +2706,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
        */
       if (classify(argv, grants).decision !== 'allow') invalidateCapabilities(target.id);
 
+      const tests = resolved.value.check?.(receipt);
       // The run has happened; failing to remember it must not hide its result.
-      await remember(receipt, origin);
-      return reply.code(200).send(shaped(receipt));
+      await remember(receipt, origin, tests);
+      return reply.code(200).send({ ...shaped(receipt), ...(tests !== undefined && { tests }) });
     } finally {
       // Last, once the run is in history: closing the service waits for this.
       running.delete(runId);
@@ -2725,12 +2739,12 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    * Write one run to history, from whichever route produced it. Failing to remember a run must
    * never hide its result, which is why every call site swallows the error into the log.
    */
-  const remember = async (receipt: Receipt, origin?: RunOrigin): Promise<void> => {
+  const remember = async (receipt: Receipt, origin?: RunOrigin, tests?: TestResult[]): Promise<void> => {
     if (opts.historyDir === undefined) return;
     // The user's own `keep`, read now rather than at startup, so lowering it in the preferences
     // window prunes on the next run. A service with no prefs configured keeps the store default.
     const keep = opts.prefs === undefined ? undefined : (await opts.prefs.read()).keep;
-    await appendRun(opts.historyDir, receipt, new Date(), keep, origin).catch((e: unknown) => {
+    await appendRun(opts.historyDir, receipt, new Date(), keep, origin, tests).catch((e: unknown) => {
       app.log.warn({ err: e }, 'run history could not be written');
     });
   };
@@ -2779,6 +2793,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       Anything but the exact string is redacted, which covers absent, misspelled, and a client
       that has not been taught about this yet.
     */
+    const { check } = resolved.value;
     const output = (isRecord(req.body) && req.body.output === 'verbatim') ? 'verbatim' : 'redacted';
     const size = isRecord(req.body) ? readSize(req.body.terminal) : null;
 
@@ -2828,14 +2843,16 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         output,
         ...(size !== null && { terminal: size }),
         ...(deps.env !== undefined && { env: deps.env() }),
-      }, write, async (receipt) => {
+      }, (frame) => {
+        write(frame.type === 'ended' && check !== undefined ? { ...frame, tests: check(frame) } : frame);
+      }, async (receipt) => {
         /*
          * The last step of ending, awaited inside `stop()`: the run is remembered and the response
          * is closed before anything that stopped this stream believes it has finished. Remembering
          * BEFORE the close also means a client that has read the `ended` frame and seen the body
          * finish can read the run out of history; the other order left a window where it could not.
          */
-        await remember(receipt, origin);
+        await remember(receipt, origin, check?.(receipt));
         finished = true;
         reply.raw.end();
       });

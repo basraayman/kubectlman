@@ -175,6 +175,7 @@
 
     <nav class="tabs">
       <button class="tab on" data-tab="response">Response</button>
+      <button class="tab" data-tab="tests">Tests</button>
       <button class="tab" data-tab="editor">Editor</button>
       <button class="tab" data-tab="receipt">Receipt</button>
       <span class="runstatus" id="runStatus"></span>
@@ -204,6 +205,29 @@
         <div class="banner" id="stderrNote" hidden></div>
         <pre class="out mono" id="stderr"></pre>
       </div>
+    </div>
+
+    <!-- What has to be true of the result, and after a run whether it was. -->
+    <div class="pane" id="pane-tests" hidden>
+      <div class="panehead">
+        <h3>Tests</h3>
+        <button id="addTest" class="ghost">Add a test</button>
+      </div>
+      <p class="hint">Checked each time this command runs, and saved with it. The exit code has to be 0 unless a
+         test says otherwise. <code>{{variables}}</code> work here too.</p>
+      <div class="banner" id="testNote" hidden></div>
+      <div id="testList"></div>
+    </div>
+
+    <!-- A collection from top to bottom. Has a tab of its own, with no command bar. -->
+    <div class="pane" id="pane-runner" hidden>
+      <div class="panehead">
+        <h3 id="runnerTitle"></h3>
+        <span class="runstatus" id="runnerCount" role="status"></span>
+        <button id="runnerGo" class="send">Run</button>
+      </div>
+      <div class="banner" id="runnerNote" hidden></div>
+      <div id="runnerList"></div>
     </div>
 
     <!--

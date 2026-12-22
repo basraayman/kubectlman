@@ -188,7 +188,7 @@ describe('the collection file', () => {
   });
 
   it('refuses a schema it does not know rather than guessing at it', () => {
-    expect(parseCollection({ schema: 2, name: 'x', items: [] })).toEqual({ error: expect.stringContaining('schema') });
+    expect(parseCollection({ schema: 3, name: 'x', items: [] })).toEqual({ error: expect.stringContaining('schema') });
     expect(parseCollection({ name: 'x', items: [] })).toEqual({ error: expect.stringContaining('schema') });
   });
 
@@ -455,6 +455,29 @@ const receipt = (over: Partial<Receipt> = {}): Receipt => ({
   ...over,
 } as Receipt);
 
+describe('the tests of a command', () => {
+  const tests = [{ of: 'exit' as const, op: 'is' as const, value: '0' }, { of: 'json' as const, path: '.a', op: 'exists' as const }];
+  const tested = collection({ items: [{ type: 'request', id: 'r-1', name: 'pods', folder: '', text: 'kubectl get pods', tests }] });
+
+  it('are kept in the file, and come back as they were', async () => {
+    const { id } = await createCollection(dir(), tested);
+    expect((await readCollection(dir(), id)).collection).toEqual(tested);
+    expect(await fs.readFile(path.join(dir(), id + COLLECTION_FILE_SUFFIX), 'utf8')).toMatch(/tests:\n +- of: exit\n +op: is\n +value: "0"\n/);
+  });
+
+  // 0.6.0 reads schema 1 and does not know about tests: it would save the file without them.
+  it('mark the file as one an older version must not touch, and only when there are any', () => {
+    expect(renderCollection(tested)).toMatch(/^schema: 2$/m);
+    expect(renderCollection(collection())).toMatch(/^schema: 1$/m);
+    expect(renderCollection(collection({ items: [{ type: 'request', id: 'r-1', name: 'pods', folder: '', text: 'x', tests: [] }] }))).not.toMatch(/tests/);
+  });
+
+  it('are refused with their place in the file', () => {
+    const r = parseCollection({ schema: 2, name: 'x', items: [{ name: 'pods', text: 'x', tests: [{ of: 'exit', op: 'is' }] }] });
+    expect(r).toEqual({ error: 'item 1: test 1 needs a value' });
+  });
+});
+
 describe('the workspace routes', () => {
   let app: FastifyInstance;
   let token: string;
@@ -526,6 +549,38 @@ describe('the workspace routes', () => {
     expect((await get('/v1/collections')).json().collections).toEqual([]);
   });
 
+  /* ---------------------------------------------------------------- tests on a command */
+
+  it('checks a result, remembers what came of it, and fills in the variables', async () => {
+    const env = (await post('/v1/environments', { name: 'dev', environment: { schema: 1, name: 'dev', values: { want: 'ok' } } })).json();
+    const r = await post('/v1/run', {
+      text: 'kubectl get pods', environment: env.id,
+      tests: [{ of: 'output', op: 'contains', value: '{{want}}' }, { of: 'time', op: 'below', value: '5' }],
+    });
+    expect(r.statusCode).toBe(200);
+    const tests = [
+      { name: 'output contains ok', ok: true },
+      { name: 'time in ms is below 5', ok: false, why: 'it is 12' },
+      { name: 'exit code is 0', ok: true },
+    ];
+    expect(r.json().tests).toEqual(tests);
+    const [summary] = (await get('/v1/runs')).json().runs;
+    expect(summary.tests).toEqual({ passed: 2, failed: 1 });
+    expect((await get(`/v1/runs/${summary.id}`)).json().tests).toEqual(tests);
+  });
+
+  it('says nothing about tests to a run that has none', async () => {
+    expect((await post('/v1/run', { text: 'kubectl get pods' })).json()).not.toHaveProperty('tests');
+    expect((await get('/v1/runs')).json().runs[0]).not.toHaveProperty('tests');
+  });
+
+  it('runs nothing when a test makes no sense', async () => {
+    const r = await post('/v1/run', { text: 'kubectl get pods', tests: [{ of: 'json', op: 'exists' }] });
+    expect(r.statusCode).toBe(400);
+    expect(r.json()).toEqual({ error: 'bad-test', reason: 'test 1 needs a path, such as .status.phase' });
+    expect(ran).toEqual([]);
+  });
+
   it('answers 404 for an id that could name a file elsewhere, and reads nothing', async () => {
     for (const id of ['..%2f..%2fetc%2fpasswd', '..', '.hidden']) {
       const r = await get(`/v1/collections/${id}`);
@@ -587,7 +642,7 @@ describe('the workspace routes', () => {
   });
 
   it('refuses an import that is not a collection this version reads, and keeps the directory as it was', async () => {
-    for (const text of ['schema: 2\nname: x\nitems: []\n', '{[not yaml', 'schema: 1\nitems: []\n']) {
+    for (const text of ['schema: 3\nname: x\nitems: []\n', '{[not yaml', 'schema: 1\nitems: []\n']) {
       const r = await post('/v1/collections/import', { text });
       expect([400, 422], text).toContain(r.statusCode);
     }
@@ -1069,7 +1124,7 @@ describe('importing a collection', () => {
   });
 
   it('refuses a schema it does not read, because somebody’s saved work has no safe default', async () => {
-    await expect(importCollection(dir(), 'schema: 2\nname: Newer\nitems: []\n'))
+    await expect(importCollection(dir(), 'schema: 3\nname: Newer\nitems: []\n'))
       .rejects.toMatchObject({ kind: 'invalid' });
     await expect(importCollection(dir(), 'name: No schema\nitems: []\n'))
       .rejects.toMatchObject({ kind: 'invalid' });
@@ -1118,7 +1173,7 @@ describe('importing a collection', () => {
   });
 
   it('writes nothing at all when the file is refused', async () => {
-    for (const bad of ['schema: 2\nname: x\nitems: []\n', '{[', 'schema: 1\nitems: []\n']) {
+    for (const bad of ['schema: 3\nname: x\nitems: []\n', '{[', 'schema: 1\nitems: []\n']) {
       await expect(importCollection(dir(), bad)).rejects.toThrow();
     }
     expect(await fs.readdir(dir()).catch(() => [])).toEqual([]);

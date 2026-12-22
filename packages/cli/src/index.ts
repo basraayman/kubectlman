@@ -12,6 +12,7 @@
  *   128+n the child died of signal n                   64  usage error
  *   69    the service is not reachable                 70  the service answered something unexpected
  *   77    the service refused the command              78  you were asked to confirm and did not
+ * `test` answers 0 when everything passed and 1 when something did not.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -102,12 +103,22 @@ type Reply = { status: number; body: any };
 
 class Unreachable extends Error {}
 
+/** What a subcommand with a function of its own needs. */
+type Deps = {
+  call(method: string, url: string, body?: unknown): Promise<Reply>;
+  err(s: string): void;
+  values: { yes?: boolean | undefined; target?: string | undefined; env?: string | undefined };
+  io: Io;
+};
+
 const USAGE = `usage: kubectlman <command>
 
   targets                         list the contexts the service offers
   run [options] -- <command>      run one kubectl command and print its receipt
   runs [--limit N]                recent runs, newest first
   show <id>                       one stored run
+  test [options] [collection]     run a collection's commands and check their results;
+                                  without a name, list the collections
   plugins                         credential plugins your kubeconfig needs, and which are granted
   plugins grant <command>          let that binary run with your cluster credentials
   plugins revoke <command>         stop it running
@@ -121,6 +132,11 @@ run options:
   --yes           approve a confirmation without asking (the frozen command is still printed)
   --raw           print the child's own bytes instead of the retained (redacted) streams
   --timeout <ms>  ask for a shorter limit than the service's own
+
+test options:
+  --target <id>   as for run
+  --env <name>    the environment that fills in the {{variables}}
+  --yes           approve every command that needs confirming
 
 global options: --port <n>   (or KUBECTLMAN_PORT; default: the port file the service writes)
 `;
@@ -138,7 +154,7 @@ export async function main(args: string[], io: Io): Promise<number> {
       allowPositionals: true,
       options: {
         target: { type: 'string' }, explain: { type: 'boolean' }, yes: { type: 'boolean' }, raw: { type: 'boolean' },
-        timeout: { type: 'string' }, port: { type: 'string' }, limit: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+        timeout: { type: 'string' }, port: { type: 'string' }, limit: { type: 'string' }, env: { type: 'string' }, help: { type: 'boolean', short: 'h' },
       },
     });
   } catch (e) {
@@ -152,12 +168,13 @@ export async function main(args: string[], io: Io): Promise<number> {
     return values.help ? 0 : EXIT.usage;
   }
   const usage = (m: string) => { err(`kubectlman: ${m}`); return EXIT.usage; };
-  if (!['targets', 'run', 'runs', 'show', 'plugins'].includes(cmd)) return usage(`unknown command '${cmd}'`);
+  if (!['targets', 'run', 'runs', 'show', 'test', 'plugins'].includes(cmd)) return usage(`unknown command '${cmd}'`);
   if (cmd === 'run') {
     if (sep === -1 || after.length === 0) return usage("run needs a command after '--', e.g. kubectlman run -- kubectl get pods");
     if (rest.length > 0) return usage(`unexpected '${rest[0]}' before '--'`);
   } else if (sep !== -1) return usage(`'--' only belongs to run`);
   if (cmd === 'show' && rest.length !== 1) return usage('show needs one run id');
+  if (cmd === 'test' && rest.length > 1) return usage(`unexpected '${rest[1]}'; put quotes around a name with spaces in it`);
   if (cmd === 'plugins') {
     const [sub, ...args] = rest;
     if (sub !== undefined && !['grant', 'revoke'].includes(sub)) {
@@ -244,6 +261,7 @@ export async function main(args: string[], io: Io): Promise<number> {
     }
 
     if (cmd === 'plugins') return await plugins(rest, { call, err, values, io });
+    if (cmd === 'test') return await test(rest[0], { call, err, values, io, token });
 
     // run
     const text = commandText(after);
@@ -256,23 +274,8 @@ export async function main(args: string[], io: Io): Promise<number> {
     });
     let r = await send();
     if (r.status === 409) {
-      // Show the argv the ENGINE froze, not what was typed: the approval binds to those words.
-      const argv: string[] = r.body.argv;
-      err('kubectlman: this command needs confirmation.');
-      err(`  why:     ${r.body.reason}`);
-      err(`  will run: kubectl ${commandText(argv)}`);
-      if (values.yes === true) {
-        err('  --yes given: approving the command above without asking.');
-      } else if (!io.interactive) {
-        err('kubectlman: refusing to confirm: there is no terminal to ask on. Nothing was run.\n'
-          + '  Run it from a terminal, or pass --yes to approve exactly the command shown above.');
-        return EXIT.declined;
-      } else {
-        // Ctrl-C, Ctrl-D or a closed terminal reject the question: that is a "no", not a crash.
-        const answer = (await io.ask('  run it? type "yes" to confirm: ').catch(() => '')).trim().toLowerCase();
-        if (answer !== 'yes') { err('kubectlman: declined. Nothing was run.'); return EXIT.declined; }
-      }
-      r = await send(approvalFor(argv, token));
+      if (!await approve(r, { err, values, io })) return EXIT.declined;
+      r = await send(approvalFor(r.body.argv, token));
       if (r.status === 409) { err('kubectlman: the service still wants confirmation after approval; nothing was run.'); return EXIT.refused; }
     }
     if (r.status === 403) {
@@ -293,14 +296,115 @@ export async function main(args: string[], io: Io): Promise<number> {
   }
 }
 
+/** Put a command that needs a yes in front of somebody. */
+async function approve(r: Reply, { err, values, io }: Pick<Deps, 'err' | 'values' | 'io'>): Promise<boolean> {
+  // The argv the ENGINE froze, not what was typed: the approval binds to those words.
+  err('kubectlman: this command needs confirmation.');
+  err(`  why:     ${r.body.reason}`);
+  err(`  will run: kubectl ${commandText(r.body.argv)}`);
+  if (values.yes === true) {
+    err('  --yes given: approving the command above without asking.');
+    return true;
+  }
+  if (!io.interactive) {
+    err('kubectlman: refusing to confirm: there is no terminal to ask on. Nothing was run.\n'
+      + '  Run it from a terminal, or pass --yes to approve exactly the command shown above.');
+    return false;
+  }
+  // Ctrl-C, Ctrl-D or a closed terminal reject the question: that is a "no", not a crash.
+  const answer = (await io.ask('  run it? type "yes" to confirm: ').catch(() => '')).trim().toLowerCase();
+  if (answer !== 'yes') err('kubectlman: declined. Nothing was run.');
+  return answer === 'yes';
+}
+
+/* ----------------------------------------------------------------------------- testing a collection */
+
+type Named = { id: string; name: string };
+
+/** By id, or by name as a person writes it. */
+const find = <T extends Named>(list: T[], wanted: string): T | undefined =>
+  list.find((x) => x.id === wanted) ?? list.find((x) => x.name.toLowerCase() === wanted.toLowerCase());
+
+/** Run a collection's commands from top to bottom, whatever happens on the way, and say how each went. */
+async function test(wanted: string | undefined, d: Deps & { token: string }): Promise<number> {
+  const { call, err, values, io } = d;
+  const say = (line: string) => void io.stdout.write(`${line}\n`);
+
+  const listed = await call('GET', '/v1/collections?limit=200');
+  if (listed.status !== 200) return unexpectedReply(listed, err);
+  const all: (Named & { requests: number })[] = listed.body.collections;
+  if (wanted === undefined) {
+    for (const c of all) say(`${c.id}\t${c.name}\t${c.requests} command${c.requests === 1 ? '' : 's'}`);
+    return 0;
+  }
+  const chosen = find(all, wanted);
+  if (chosen === undefined) {
+    err(`kubectlman: no collection called '${wanted}'. \`kubectlman test\` lists them.`);
+    return EXIT.usage;
+  }
+  let environment: string | undefined;
+  if (values.env !== undefined) {
+    const envs = await call('GET', '/v1/environments?limit=200');
+    if (envs.status !== 200) return unexpectedReply(envs, err);
+    environment = find<Named>(envs.body.environments, values.env)?.id;
+    if (environment === undefined) {
+      err(`kubectlman: no environment called '${values.env}'. There is: ${envs.body.environments.map((e: Named) => e.name).join(', ') || 'none'}.`);
+      return EXIT.usage;
+    }
+  }
+  const file = await call('GET', `/v1/collections/${encodeURIComponent(chosen.id)}`);
+  if (file.status !== 200) return unexpectedReply(file, err);
+  const commands: { id: string; name: string; folder: string; text: string; tests?: unknown[] }[] = file.body.collection.items
+    .filter((i: { type: string }) => i.type === 'request')
+    // As the sidebar has them: folders by name, and the order of the file within one.
+    .sort((a: { folder: string }, b: { folder: string }) => (a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : 0));
+  if (commands.length === 0) {
+    err(`kubectlman: ${chosen.name} has no commands in it.`);
+    return EXIT.usage;
+  }
+
+  const count = { passed: 0, failed: 0, skipped: 0 };
+  for (const c of commands) {
+    const name = c.folder === '' ? c.name : `${c.folder}/${c.name}`;
+    const view = await call('POST', '/v1/command', { text: c.text });
+    if (view.body.terminal === true || view.body.endless === true) {
+      count.skipped += 1;
+      say(`skip  ${name}  ${view.body.terminal === true ? 'it needs a terminal' : 'it runs until somebody stops it'}`);
+      continue;
+    }
+    const send = (approval?: string) => call('POST', '/v1/run', {
+      text: c.text, cwd: io.cwd, tests: c.tests ?? [], origin: { collectionId: chosen.id, requestId: c.id },
+      ...(values.target !== undefined && { targetId: values.target }),
+      ...(environment !== undefined && { environment }),
+      ...(approval !== undefined && { approval }),
+    });
+    let r = await send();
+    if (r.status === 409 && await approve(r, d)) r = await send(approvalFor(r.body.argv, d.token));
+    if (r.body.error === 'target-required' || r.body.error === 'unknown-target') {
+      err(`kubectlman: ${r.body.reason} (see \`kubectlman targets\`, then --target <id>)`);
+      return EXIT.usage;
+    }
+    if (r.status !== 200) {
+      count.failed += 1;
+      say(`FAIL  ${name}  not run: ${r.status === 409 ? 'it needs a yes' : r.body.reason ?? r.body.error}`);
+      continue;
+    }
+    const tests: { name: string; ok: boolean; why?: string }[] = r.body.tests;
+    const wrong = tests.filter((t) => !t.ok);
+    count[wrong.length === 0 ? 'passed' : 'failed'] += 1;
+    say(`${wrong.length === 0 ? 'ok  ' : 'FAIL'}  ${name}  ${r.body.durationMs} ms`);
+    for (const t of wrong) say(`      ${t.name}: ${t.why}`);
+    if (wrong.length > 0 && r.body.exitCode !== 0) {
+      for (const line of r.body.stderr.trim().split('\n').slice(0, 3).filter(Boolean)) say(`      ${line}`);
+    }
+  }
+  say('');
+  say(Object.entries(count).filter(([what, n]) => n > 0 || (what === 'passed' && count.failed > 0)).map(([what, n]) => `${n} ${what}`).join(', '));
+  return count.failed === 0 ? 0 : 1;
+}
+
 /* --------------------------------------------------------------------------- credential plugins */
 
-type PluginDeps = {
-  call(method: string, url: string, body?: unknown): Promise<Reply>;
-  err(s: string): void;
-  values: { yes?: boolean | undefined };
-  io: Io;
-};
 
 /**
  * `kubectlman plugins`, and the two commands that change a grant.
@@ -317,7 +421,7 @@ type PluginDeps = {
  * Revoking asks nothing. Taking a permission away is the safe direction, and a confirmation step
  * on it would only make people slower to use it.
  */
-async function plugins(rest: string[], d: PluginDeps): Promise<number> {
+async function plugins(rest: string[], d: Deps): Promise<number> {
   const [sub, command] = rest;
 
   if (sub === 'revoke') {

@@ -104,6 +104,24 @@ describe.skipIf(!can)('removing something saved', PAGE, () => {
   });
 });
 
+describe.skipIf(!can)('sending the manifest to the cluster', PAGE, () => {
+  // A dry run looks harmless and reaches the cluster all the same, so yes to one is not yes to the next.
+  it('asks every time, says what it does, and sends nothing on a no', async () => {
+    await edited();
+    w.rules([{ match: '^apply .*--dry-run=server', stdout: 'configmap/one created (server dry run)\n' }]);
+    for (const answer of ['#confirmCancel', '#confirmRun', '#confirmCancel']) {
+      await w.page.click('[data-tab=editor]');
+      await w.page.click('#dryRun');
+      await w.page.waitForSelector('#confirmDialog[open]');
+      await w.sees('#confirmTitle', /dry run/);
+      expect(await w.page.locator('#confirmWarning li').count()).toBeGreaterThan(1);
+      await w.page.click(answer);
+      if (answer === '#confirmRun') await w.sees('#runStatus', /exit 0/);
+    }
+    expect(w.ran().filter((c) => c.startsWith('apply'))).toHaveLength(1);
+  });
+});
+
 describe.skipIf(!can)('a new collection', PAGE, () => {
   it('opens empty, with a way to put the command in it', async () => {
     w = await launch();

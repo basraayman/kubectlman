@@ -113,8 +113,12 @@
     targetId: null,
     vars: {},
     pane: 'response',
-    /** The saved request in the bar: `{ collectionId, requestId, name, text }`, as the file has it. */
+    /** What has to be true of its result: `{ of, path, op, value }`, as `testsIn` cleans them. */
+    tests: [],
+    /** The saved request in the bar: `{ collectionId, requestId, name, text, tests }`, as the file has it. */
     request: null,
+    /** Set on a tab that runs a whole collection instead of one command: see `openRunner`. */
+    runner: null,
     /** What the Response and Receipt panes show. See `blank` for what is in one. */
     result: null,
     /** The manifest: Monaco's model, the text it was last saved as, and where the cursor was. */
@@ -327,18 +331,13 @@
     } else if (fields) describeSelectedVerb(state.caps[capsKey(fKind.value.trim())] || null);
     renderVars(view.variables);
     state.streams = view.streams === true;
+    state.endless = view.endless === true;
     state.terminal = view.terminal === true;
     // The dispatched word, for the Send button's one verb question. The transport answer above
     // is the engine's; this is the word cobra dispatches on, out of the same view.
     state.dispatched = view.dispatched.kind === 'name' ? view.dispatched.word : null;
     setSendMode();
   }
-
-  /**
-   * The commands that go on until they are stopped, and the word for each. The other streaming
-   * ones -- `wait`, `drain`, `rollout status` -- end when the cluster is done, so they Send.
-   */
-  const ENDLESS = { attach: 'Follow', logs: 'Follow', get: 'Follow', events: 'Follow', 'port-forward': 'Forward' };
 
   /**
    * What the Send button says. A command whose output arrives over time is a different act from
@@ -348,7 +347,7 @@
    */
   function setSendMode() {
     const button = $('send');
-    const endless = state.streams && ENDLESS[state.dispatched];
+    const endless = state.endless && (state.dispatched === 'port-forward' ? 'Forward' : 'Follow');
     button.textContent = state.terminal ? 'Connect' : endless || 'Send';
     button.title = state.terminal ? 'Open a terminal on this'
       : endless ? 'Run this and show its output as it arrives, until you stop it' : '';
@@ -461,20 +460,23 @@
   /* ------------------------------------------------------------------ request tabs */
 
   const textIn = (tab) => (tab === state.tab ? literal.value : tab.text);
-  const requestChanged = (tab) => tab.request !== null && textIn(tab) !== tab.request.text;
+  const requestChanged = (tab) => (tab.request === null ? tab.tests.length > 0
+    : textIn(tab) !== tab.request.text || !sameTests(tab.tests, tab.request.tests));
   const manifestChanged = (tab) => tab.model !== null && tab.model.getValue() !== tab.saved;
-  /** Holds something that is in no file. A command that was never saved is not that: it is in History. */
+  /** Holds something that is in no file. A command that was never saved is not that: it is in History. Its tests are not. */
   const dirty = (tab) => requestChanged(tab) || manifestChanged(tab);
 
-  const nameOf = (tab) => (tab.request && tab.request.name) || (tab.editing && tab.editing.name) || tab.label
+  const nameOf = (tab) => (tab.runner && 'Run ' + tab.runner.name) || (tab.request && tab.request.name) || (tab.editing && tab.editing.name) || tab.label
     || textIn(tab).trim().replace(/^(\$ )?(kubectl|k)\s+/, '') || 'New command';
+
+  const isRunning = (tab) => Boolean((tab.result && tab.result.running) || (tab.runner && tab.runner.busy));
 
   function renderTabs() {
     const strip = $('tabStrip');
     clear(strip);
     for (const tab of state.tabs) {
       const box = el('div', 'reqtab' + (tab === state.tab ? ' on' : '') + (dirty(tab) ? ' dirty' : '')
-        + (tab.result && tab.result.running ? ' running' : ''));
+        + (isRunning(tab) ? ' running' : ''));
       const name = el('button', 'reqname', nameOf(tab));
       name.setAttribute('role', 'tab');
       name.setAttribute('aria-selected', String(tab === state.tab));
@@ -507,12 +509,15 @@
   function comeForward(tab) {
     state.tab = tab;
     literal.value = tab.text;
+    document.querySelector('.work').classList.toggle('collection', tab.runner !== null);
     if (tab.targetId !== state.targetId && state.targets.some((t) => t.id === tab.targetId)) selectTarget(tab.targetId, false);
     checkUnstored();
     readNow();
     renderRequestScope();
     showTab(tab.pane);
+    paintTests();
     paintTab();
+    if (tab.runner) paintRunner(tab);
     renderTabs();
     const front = $('tabStrip').querySelector('.on');
     if (front) front.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -535,7 +540,7 @@
       ...freshTab(), targetId: state.targetId, vars: { ...old.vars }, ...what, opened: what.text || '',
     };
     // A result out of History can be opened from there again, so it does not hold a tab open.
-    const untouched = !dirty(old) && literal.value === old.opened && (old.result === null || old.result.at !== null);
+    const untouched = !dirty(old) && !old.runner && literal.value === old.opened && (old.result === null || old.result.at !== null);
     leave();
     const at = state.tabs.indexOf(old);
     if (untouched && !isNew) {
@@ -561,13 +566,12 @@
   }
 
   async function closeTab(tab) {
-    const running = () => tab.result && tab.result.running;
-    if (running() && !confirm(nameOf(tab) + ' is still running. Stop it and close this tab?')) return;
+    if (isRunning(tab) && !confirm(nameOf(tab) + ' is still running. Stop it and close this tab?')) return;
     if (dirty(tab)) {
       activate(tab);
       if (!await maySaveFirst(tab)) return;
     }
-    if (running()) stopRun(tab.result);
+    if (isRunning(tab)) { if (tab.runner) stopRunner(tab.runner); else stopRun(tab.result); }
     const at = state.tabs.indexOf(tab);
     if (at === -1) return;
     state.tabs.splice(at, 1);
@@ -1399,6 +1403,7 @@
       editable name do not fit. The twisty and the name stay, because they are the row.
     */
     const more = overflow('Actions for the collection ' + summary.name, [
+      ...(summary.requests > 0 ? [['Run all its commands', () => openRunner(summary)]] : []),
       ['Save the command in the bar', () => addCurrentCommand(summary.id)],
       ['Export as a file', () => exportCollection(summary)],
       ['Delete this collection', () => removeCollection(summary), 'rm'],
@@ -1646,11 +1651,16 @@
   }
 
   /** Put a saved request in the bar, and remember which one it is so its runs can be found. */
-  function loadRequest(collectionId, item) {
+  function loadRequest(collectionId, item, targetId) {
     const there = state.tabs.find((t) => t.request && t.request.collectionId === collectionId && t.request.requestId === item.id);
     if (there) { activate(there); return; }
-    openTab({ text: item.text, request: { collectionId, requestId: item.id, name: item.name, text: item.text } });
+    openTab({
+      text: item.text, tests: testsIn(item.tests), request: savedAs(collectionId, item), ...(targetId !== undefined && { targetId }),
+    });
   }
+
+  const savedAs = (collectionId, item) =>
+    ({ collectionId, requestId: item.id, name: item.name, text: item.text, tests: testsIn(item.tests) });
 
   /** The tabs this item is open in, or everything of this collection when no item is named. */
   function tabsOf(collectionId, itemId) {
@@ -1674,7 +1684,7 @@
   async function addCurrentCommand(id) {
     const text = literal.value.trim();
     if (text === '') return;
-    const item = await addItem(id, { type: 'request', name: commandName(text), text, folder: '' }, 'this command');
+    const item = await addItem(id, { type: 'request', name: commandName(text), text, folder: '', tests: testsIn(state.tab.tests) }, 'this command');
     if (item) ownRequest(state.tab, id, item);
   }
 
@@ -1708,7 +1718,7 @@
   }
 
   function ownRequest(tab, collectionId, item) {
-    tab.request = { collectionId, requestId: item.id, name: item.name, text: item.text };
+    tab.request = savedAs(collectionId, item);
     renderTabs();
     renderRequestScope();
   }
@@ -1717,16 +1727,17 @@
   async function saveRequest(elsewhere) {
     const tab = state.tab;
     const text = literal.value;
+    const tests = testsIn(tab.tests);
     if (text.trim() === '') return false;
     if (tab.request && !elsewhere) {
       const { collectionId, requestId } = tab.request;
-      if (!await changeItem(collectionId, requestId, { text }, 'the change')) return false;
-      tab.request.text = text;
+      if (!await changeItem(collectionId, requestId, { text, tests }, 'the change')) return false;
+      Object.assign(tab.request, { text, tests });
       renderTabs();
       return true;
     }
     const made = await askAndAdd('Save this command', tab.request ? tab.request.name + ' copy' : commandName(text),
-      (name) => ({ type: 'request', name, text, folder: '' }));
+      (name) => ({ type: 'request', name, text, folder: '', tests }));
     if (made) ownRequest(tab, made.collectionId, made.item);
     return made !== null;
   }
@@ -2541,7 +2552,20 @@
     if (run.cancelled) return 'stopped';
     if (run.stream && run.stream.reason !== 'completed') return ENDED[run.stream.reason] || run.stream.reason;
     if (run.timedOut) return 'gave up waiting';
-    return run.exitCode === 0 ? '' : 'failed';
+    return (run.tests ? testCount(run).failed === 0 : run.exitCode === 0) ? '' : 'failed';
+  }
+
+  /** From a run, which has each answer, or its line in History, which has the numbers. */
+  const testCount = ({ tests }) => (Array.isArray(tests)
+    ? { passed: tests.filter((t) => t.ok).length, failed: tests.filter((t) => !t.ok).length } : tests);
+
+  /** `1 of 3 tests failed`, `3 tests passed`, or '' for a run that had none. */
+  function testsSaid(run) {
+    if (!run.tests) return '';
+    const { passed, failed } = testCount(run);
+    const all = passed + failed;
+    const tests = all === 1 ? ' test ' : ' tests ';
+    return failed > 0 ? failed + ' of ' + all + tests + 'failed' : all + tests + 'passed';
   }
 
   async function loadHistory() {
@@ -2574,6 +2598,7 @@
       const forwards = (run.stream && run.stream.forwards) || [];
       b.append(el('span', 'hist-meta', [
         targetName(run.targetId), when(run.at), how === 'failed' ? 'exit ' + String(run.exitCode) : how,
+        testsSaid(run),
         forwards.length > 0 ? 'forwarded ' + forwards.map((f) => f.local + ' -> ' + f.remote).join(', ') : '',
         run.origin && run.origin.requestId ? 'saved' : '',
       ].filter(Boolean).join(' · ')));
@@ -2671,12 +2696,14 @@
    *   note             a line of our own above the output: `[kind, head, detail]`
    *   running          while kubectl is: `{ since, tick, say, note, id }`. `id` stops a run
    *   live             while it streams: `{ id }`, which stops a stream
+   *   tests, tested    how its tests went, from the engine, and the tests that were sent
    *   term             the terminal it runs in, for a command that asked for one: see `openTerminal`
    *   tab, filter      the tab it belongs to, and what its filter box holds
    */
   const blank = (command, targetId, tab = state.tab) => ({
     tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, receipt: null, facts: null, note: null,
     shape: null, status: { text: '', ok: null }, running: null, live: null, term: null,
+    tests: null, tested: [],
   });
 
   /** Name the command the pane is showing, or about to show. */
@@ -2737,6 +2764,7 @@
       $('pane-response').classList.remove('running');
       clearReceipt();
       paintStatus('', null);
+      paintTestAnswers();
       checkUnstored();
     }
     for (const id of ['rows', 'stdout']) $(id).scrollTop = running ? $(id).scrollHeight : 0;
@@ -2755,6 +2783,7 @@
     paintHidden(res, 'stdout');
     paintHidden(res, 'stderr');
     paintOutput(res);
+    paintTestAnswers();
     clearReceipt();
     if (res.facts) res.facts();
     checkUnstored();
@@ -2962,8 +2991,9 @@
   function show(res) {
     if (res.tab.result !== res) shutTerminal(res.tab.result);
     res.tab.result = res;
-    res.tab.pane = 'response';
-    if (res.tab === state.tab) { showTab('response'); paintTab(); }
+    // Somebody who sent it from its tests is waiting for what they say.
+    if (res.tab.pane !== 'tests') res.tab.pane = 'response';
+    if (res.tab === state.tab) { showTab(res.tab.pane); paintTab(); }
     renderTabs();
   }
 
@@ -3024,7 +3054,7 @@
     // everything below it is about one route or the other and never about both.
     if (state.streams || state.terminal) return startFollow(approval);
     const res = beginRun('running');
-    const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
+    const mayChange = approval !== undefined && !state.endless;
     const runId = crypto.randomUUID();
     res.running.id = runId;
     const body = { text: literal.value, vars: state.tab.vars, runId };
@@ -3035,6 +3065,7 @@
     // Which saved request this is, so the run is findable from the collection. Nothing of the run
     // is written back into the collection file.
     if (tab.request !== null) body.origin = originOf(tab);
+    addTests(body, res);
     if (approval) body.approval = approval;
     const r = await api('POST', '/v1/run', body);
     endRun(res);
@@ -3089,6 +3120,8 @@
         : b.error === 'unfilled' ? 'fill in ' + b.names.map((n) => '{{' + n + '}}').join(', ') : 'not run',
       ok: false,
     };
+    // The reason is a line above the output, except for a test that is not finished: see `paintTestAnswers`.
+    res.tab.pane = b.error === 'bad-test' ? 'tests' : 'response';
     res.facts = () => {
       for (const w of b.argv || []) $('rArgv').append(el('span', 'word', w));
       fact($('rFacts'), 'status', String(r.status), 'plain');
@@ -3107,6 +3140,7 @@
     if (error === 'cancelled') return 'stopped';
     if (status === 403) return 'refused by the gate';
     if (error === 'unfilled') return 'a value is missing';
+    if (error === 'bad-test') return 'a test is not finished';
     if (status === 400) return 'this could not be run';
     if (status === 404) return 'no such target';
     if (status === 503) return 'this service was started without the ability to run commands';
@@ -3124,21 +3158,24 @@
 
   /* ------------------------------------------------------------------ the confirm dialog */
 
-  let pendingArgv = null;
-  /** Which route asked, so the approval goes back to the one that will accept it. */
-  let pendingKind = 'run';
+  const closed = (dialog) => new Promise((resolve) => { dialog.addEventListener('close', resolve, { once: true }); });
 
   /**
-   * `warning` is filled only when the engine's 409 carried one, and the engine's words are used
+   * Ask about the command in this tab, and answer with the approval for exactly the words shown, or
+   * null for a no. Escape is a no.
+   *
+   * A `warning` is there only when the engine's 409 carried one, and the engine's words are used
    * verbatim. A server dry-run's warning is the whole reason this dialog is the point of use: it
    * is shown every time, because the approval is per argv and per launch and there is no
    * preference anywhere that remembers the answer.
    */
-  function openConfirm(body, kind, tab) {
-    // It asks about that tab's command, and answering sends whatever is in front.
+  async function askApproval(body, title, tab) {
+    const dialog = $('confirmDialog');
+    // A collection that is running can come with a question while another is being answered.
+    while (dialog.open) await closed(dialog);
+    if (!state.tabs.includes(tab)) return null;
     activate(tab);
-    pendingArgv = body.argv || [];
-    pendingKind = kind;
+    const argv = body.argv || [];
     $('confirmReason').textContent = body.reason || 'this command needs confirmation';
     const warn = $('confirmWarning');
     clear(warn);
@@ -3151,12 +3188,30 @@
     const box = $('confirmArgv');
     clear(box);
     box.append(el('span', 'word binaryname', 'kubectl'));
-    for (const w of pendingArgv) box.append(el('span', 'word', w));
-    $('confirmTitle').textContent = pendingKind === 'apply' ? 'Apply this to the cluster?'
-      : pendingKind === 'dry-run' ? 'Send this for a dry run?' : 'Run this command?';
+    for (const w of argv) box.append(el('span', 'word', w));
+    $('confirmTitle').textContent = title;
     renderWhere(body.where);
-    setStatus('waiting for confirmation', null);
-    $('confirmDialog').showModal();
+    dialog.returnValue = '';
+    dialog.showModal();
+    await closed(dialog);
+    return dialog.returnValue === 'run' ? approvalFor(argv) : null;
+  }
+  $('confirmCancel').addEventListener('click', () => $('confirmDialog').close(''));
+  $('confirmRun').addEventListener('click', () => $('confirmDialog').close('run'));
+
+  /** What asks for a yes, by the route it goes to: the title, and how it is sent again with one. */
+  const ASKING = {
+    run: ['Run this command?', (approval) => send(approval)],
+    'dry-run': ['Send this for a dry run?', (approval) => dryRun(approval)],
+    apply: ['Apply this to the cluster?', (approval) => applyManifest(approval)],
+  };
+
+  async function openConfirm(body, kind, tab) {
+    const [title, again] = ASKING[kind];
+    if (tab === state.tab) setStatus('waiting for confirmation', null);
+    const approval = await askApproval(body, title, tab);
+    if (approval) again(approval);
+    else setStatus('not run · confirmation declined', false);
   }
 
   /** The cluster, the namespace and the objects, out of the engine's answer. */
@@ -3176,24 +3231,6 @@
       fact(box, objects.length === 1 ? 'object' : 'objects', shown.join(', '));
     }
   }
-
-  $('confirmCancel').addEventListener('click', () => {
-    $('confirmDialog').close();
-    pendingArgv = null;
-    setStatus('not run · confirmation declined', false);
-  });
-
-  $('confirmRun').addEventListener('click', async () => {
-    const argv = pendingArgv;
-    const kind = pendingKind;
-    $('confirmDialog').close();
-    pendingArgv = null;
-    if (!argv) return;
-    const approval = await approvalFor(argv);
-    if (kind === 'dry-run') dryRun(approval);
-    else if (kind === 'apply') applyManifest(approval);
-    else send(approval);
-  });
 
   /**
    * The approval the engine asks for: HMAC-SHA256 over this exact argv, keyed by the launch token.
@@ -3220,15 +3257,246 @@
     res.targetId = receipt.target.id;
     res.at = receipt.at || null;
     res.shape = receipt.shape || null;
+    res.tests = receipt.tests || null;
     const after = took(receipt.durationMs);
+    const tested = testsSaid(receipt);
     res.status = howItEnded(receipt) === 'stopped' ? { text: 'stopped after ' + after, ok: null }
       : receipt.timedOut ? { text: 'gave up after ' + after + ': no answer from the cluster', ok: false }
         : {
-            text: 'exit ' + String(receipt.exitCode) + ' · ' + after + (receipt.truncated ? ' · output cut short' : ''),
-            ok: receipt.exitCode === 0 ? true : receipt.stream && receipt.stream.reason !== 'completed' ? null : false,
+            text: 'exit ' + String(receipt.exitCode) + ' · ' + after + (receipt.truncated ? ' · output cut short' : '')
+              + (tested ? ' · ' + tested : ''),
+            ok: howItEnded(receipt) === '' ? true : receipt.stream && receipt.stream.reason !== 'completed' ? null : false,
           };
     res.facts = () => renderReceipt(receipt);
     show(res);
+  }
+
+  /* ------------------------------------------------------------------ tests on a command */
+
+  /** What a test can be about, and what it can say about each: `TEST_KINDS` in the engine's tests.ts. */
+  let testKinds = {};
+
+  /** As they are sent and saved: only what each one uses, in one order, so that two can be compared. */
+  const testsIn = (tests) => (tests || []).map(({ of, path, op, value }) => ({
+    of, ...(of === 'json' && { path: path || '' }), op, ...(!op.endsWith('exist') && op !== 'exists' && { value: value || '' }),
+  }));
+  const sameTests = (a, b) => JSON.stringify(testsIn(a)) === JSON.stringify(testsIn(b));
+
+  function addTests(body, res) {
+    res.tested = testsIn(res.tab.tests);
+    if (res.tested.length > 0) body.tests = res.tested;
+  }
+
+  $('addTest').addEventListener('click', () => {
+    state.tab.tests.push({ of: 'output', op: 'contains', value: '' });
+    paintTests();
+    renderTabs();
+    $('testList').querySelectorAll('.t-of')[state.tab.tests.length - 1].focus();
+  });
+
+  /** The rows, from the tab. Only when the rows themselves change: it takes the cursor out of the one being typed in. */
+  function paintTests() {
+    const box = $('testList');
+    clear(box);
+    if (Object.keys(testKinds).length === 0) return;
+    for (const test of state.tab.tests) box.append(testRow(test));
+    paintTestAnswers();
+  }
+
+  function testRow(test) {
+    const row = el('div', 'testrow');
+    const changed = () => { paintTestAnswers(); renderTabs(); };
+    const pick = (cls, label, options, value, then) => {
+      const select = el('select', 'pill ' + cls);
+      select.setAttribute('aria-label', label);
+      for (const [v, text] of options) select.append(new Option(text, v));
+      select.value = value;
+      select.addEventListener('change', () => { then(select.value); paintTests(); changed(); });
+      return select;
+    };
+    const field = (key, cls, label, placeholder) => {
+      const input = el('input', 'fld ' + cls);
+      Object.assign(input, { value: test[key] || '', placeholder, spellcheck: false, autocomplete: 'off' });
+      input.setAttribute('aria-label', label);
+      input.addEventListener('input', () => { test[key] = input.value; changed(); });
+      return input;
+    };
+    const { ops } = testKinds[test.of];
+    row.append(el('span', 'testmark'));
+    row.append(pick('t-of', 'What to look at', Object.entries(testKinds).map(([k, v]) => [k, v.label]), test.of, (of) => {
+      test.of = of;
+      if (!testKinds[of].ops.includes(test.op)) test.op = testKinds[of].ops[0];
+    }));
+    if (test.of === 'json') row.append(field('path', 't-path', 'Path of the value', '.status.phase'));
+    row.append(pick('t-op', 'How to compare it', ops.map((o) => [o, o]), test.op, (op) => { test.op = op; }));
+    if (testsIn([test])[0].value !== undefined) row.append(field('value', 't-value', 'What to compare it with', test.op.startsWith('is') ? 'nothing' : ''));
+    const remove = el('button', 'icon t-remove', '×');
+    remove.title = 'Remove this test';
+    remove.setAttribute('aria-label', 'Remove this test');
+    remove.addEventListener('click', () => {
+      state.tab.tests.splice(state.tab.tests.indexOf(test), 1);
+      paintTests();
+      renderTabs();
+    });
+    row.append(remove, el('div', 'why'));
+    return row;
+  }
+
+  /** What the last run says about each row. A row that has changed since has no answer yet. */
+  function paintTestAnswers() {
+    const { tab } = state;
+    const box = $('testList');
+    const { tests, tested, note } = tab.result || { tests: null, tested: [], note: null };
+    const answers = tests || [];
+    for (const old of box.querySelectorAll('.testres')) old.remove();
+    box.querySelectorAll('.testrow').forEach((row, i) => {
+      const asked = i < tested.length && sameTests([tested[i]], [tab.tests[i]]);
+      answerOn(row, asked ? answers[i] : undefined);
+    });
+    // The rest: the exit code nobody wrote a test for, or all of them on a run out of History.
+    for (const answer of answers.slice(tested.length)) {
+      const line = el('div', 'testres');
+      line.append(el('span', 'testmark'), el('span', null, answer.name), el('div', 'why'));
+      answerOn(line, answer);
+      box.append(line);
+    }
+    const unfinished = tab.result && tab.pane === 'tests' && !tests && !tab.result.running && note;
+    $('testNote').hidden = !unfinished;
+    if (unfinished) banner($('testNote'), ...note);
+    const label = document.querySelector('[data-tab="tests"]');
+    const count = tests && testCount({ tests });
+    label.textContent = 'Tests' + (count ? ' ' + count.passed + '/' + (count.passed + count.failed) : tab.tests.length ? ' ' + tab.tests.length : '');
+    label.classList.toggle('failed', Boolean(count && count.failed > 0));
+  }
+
+  function answerOn(row, answer) {
+    const mark = row.querySelector('.testmark');
+    mark.className = 'testmark' + (answer ? (answer.ok ? ' hist-ok' : ' hist-bad') : '');
+    mark.textContent = answer ? (answer.ok ? '●' : '✕') : '';
+    mark.title = answer ? (answer.ok ? 'passed' : 'failed') : '';
+    row.querySelector('.why').textContent = answer && !answer.ok ? answer.why : '';
+    row.querySelector('.why').hidden = !answer || answer.ok;
+  }
+
+  /* ------------------------------------------------------------------ running a collection
+
+     Each command is a run like any other, with its own question when it changes something and its
+     own line in History. It has a tab, so that the list is still there after looking at one of them.
+
+     `tab.runner` is `{ collectionId, name, targetId, rows, busy, stopping }`, and a row is
+     `{ item, how, said, receipt, runId }`. `how` is '' until it has had its turn.
+  */
+
+  const rowsFor = (collection) => displayOrder(collection).filter((item) => item.type === 'request')
+    .map((item) => ({ item, how: '', said: [], receipt: null, runId: null }));
+
+  async function openRunner({ id }) {
+    const there = state.tabs.find((t) => t.runner && t.runner.collectionId === id);
+    if (there) { activate(there); if (there.runner.busy) return; }
+    const file = await openCollectionFile(id, true);
+    if (!file) return;
+    const runner = { collectionId: id, name: file.collection.name, targetId: null, rows: rowsFor(file.collection), busy: false, stopping: false };
+    if (there) { there.runner = runner; paintRunner(there); } else openTab({ runner, pane: 'runner' });
+  }
+
+  async function runCollection(tab) {
+    const run = tab.runner;
+    $('runnerNote').hidden = true;
+    if (state.targetId === null && state.targets.length > 0) {
+      banner($('runnerNote'), 'err', 'Pick a cluster to run this on');
+      $('targetPick').focus();
+      return;
+    }
+    const file = await openCollectionFile(run.collectionId, true);
+    if (!file || run.busy) return;
+    Object.assign(run, {
+      name: file.collection.name, rows: rowsFor(file.collection), targetId: state.targetId, busy: true, stopping: false,
+    });
+    const environment = state.environmentId;
+    for (const row of run.rows) {
+      if (run.stopping) break;
+      row.how = 'running';
+      paintRunner(tab);
+      await runRow(tab, row, environment);
+      loadHistory();
+    }
+    run.busy = false;
+    paintRunner(tab);
+    state.caps = {};
+    refreshCapabilities();
+  }
+
+  async function runRow(tab, row, environment) {
+    const run = tab.runner;
+    const end = (how, ...said) => Object.assign(row, { how, said });
+    const { body: view } = await api('POST', '/v1/command', { text: row.item.text });
+    if (view.terminal) return end('skipped', 'it needs a terminal');
+    if (view.endless) return end('skipped', 'it runs until somebody stops it');
+    if (run.stopping) return end('');
+    row.runId = crypto.randomUUID();
+    const body = {
+      text: row.item.text, runId: row.runId, tests: testsIn(row.item.tests),
+      origin: { collectionId: run.collectionId, requestId: row.item.id },
+      ...(run.targetId !== null && { targetId: run.targetId }), ...(environment !== null && { environment }),
+    };
+    let r = await api('POST', '/v1/run', body);
+    if (r.status === 409) {
+      const approval = await askApproval(r.body, 'Run this command?', tab);
+      if (!approval) return end('failed', 'not run: you said no');
+      r = await api('POST', '/v1/run', { ...body, approval });
+    }
+    if (r.status !== 200) return end('failed', 'not run: ' + whyFailed(r));
+    row.receipt = r.body;
+    if (r.body.cancelled) return end('stopped', 'stopped');
+    const wrong = r.body.tests.filter((t) => !t.ok);
+    if (wrong.length === 0) return end('passed');
+    const errors = r.body.exitCode === 0 ? [] : r.body.stderr.trim().split('\n').slice(0, 3).filter(Boolean);
+    return end('failed', ...wrong.map((t) => t.name + ': ' + t.why), ...errors);
+  }
+
+  function stopRunner(run) {
+    run.stopping = true;
+    const now = run.rows.find((row) => row.how === 'running');
+    if (now && now.runId) api('POST', '/v1/run/' + now.runId + '/cancel');
+  }
+
+  $('runnerGo').addEventListener('click', () => {
+    const { tab } = state;
+    if (tab.runner.busy) stopRunner(tab.runner); else runCollection(tab);
+  });
+
+  const RUN_MARKS = { passed: ['hist-ok', '●'], failed: ['hist-bad', '✕'], running: ['hist-off', '…'], stopped: ['hist-off', '■'], skipped: ['hist-off', '–'] };
+
+  function paintRunner(tab) {
+    renderTabs();
+    if (tab !== state.tab) return;
+    const run = tab.runner;
+    const { rows } = run;
+    $('runnerTitle').textContent = run.name + ' · ' + rows.length + (rows.length === 1 ? ' command' : ' commands');
+    $('runnerCount').textContent = ['passed', 'failed', 'skipped'].map((how) => [rows.filter((row) => row.how === how).length, how])
+      .filter(([n]) => n > 0).map((part) => part.join(' ')).join(' · ');
+    $('runnerGo').textContent = run.busy ? 'Stop' : 'Run';
+    const box = $('runnerList');
+    clear(box);
+    for (const row of rows) {
+      const { item, how, said, receipt } = row;
+      const line = el('div', 'runrow');
+      const [cls, mark] = RUN_MARKS[how] || ['', ''];
+      const name = el('button', 'rowname', (item.folder ? item.folder + '/' : '') + item.name);
+      name.title = receipt ? 'See what it said' : 'Open this command';
+      name.addEventListener('click', () => openRunRow(run, row));
+      line.append(el('span', 'testmark ' + cls, mark), name, el('span', 'runcmd mono', item.text));
+      if (receipt) line.append(el('span', 'runtook', took(receipt.durationMs)));
+      for (const why of said) line.append(el('div', 'why' + (how === 'failed' ? '' : ' plain'), why));
+      box.append(line);
+    }
+  }
+
+  /** One of them in a tab of its own, with what came of it. */
+  function openRunRow(run, { item, receipt }) {
+    loadRequest(run.collectionId, item, run.targetId === null ? undefined : run.targetId);
+    if (!receipt || isRunning(state.tab)) return;
+    showReceipt(receipt, { ...blank(item.text, run.targetId), tested: testsIn(item.tests) });
   }
 
   /* ------------------------------------------------------------------ streams: a log followed, a port forwarded
@@ -3265,14 +3533,15 @@
     const { tab } = state;
     // Before the request and not after it answers: in between, a second click would start a second
     // stream against the same page.
-    const res = beginRun(state.dispatched === 'port-forward' ? 'forwarding' : ENDLESS[state.dispatched] ? 'following' : 'running');
-    const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
+    const res = beginRun(state.dispatched === 'port-forward' ? 'forwarding' : state.endless ? 'following' : 'running');
+    const mayChange = approval !== undefined && !state.endless;
     // As kubectl wrote it: this is the user's own screen, and nothing of a stream is stored. It
     // has to be asked for, because the route answers a caller that says nothing with a redacted one.
     const body = { text: literal.value, vars: state.tab.vars, output: 'verbatim' };
     if (state.targetId !== null) body.targetId = state.targetId;
     if (state.environmentId !== null) body.environment = state.environmentId;
     if (tab.request !== null) body.origin = originOf(tab);
+    addTests(body, res);
     if (approval) body.approval = approval;
 
     let answer;
@@ -3296,7 +3565,7 @@
       endRun(res);
       shutTerminal(res);
       paint(res);
-      if (answer.status === 409) openConfirm(parsed, 'stream', tab);
+      if (answer.status === 409) openConfirm(parsed, 'run', tab);
       else showFailure({ status: answer.status, body: parsed }, res);
       return;
     }
@@ -3532,16 +3801,18 @@
   function endFollow(started, ended, res) {
     const inTerminal = Boolean(started && started.terminal);
     // A shell leaves with the code of the last thing typed in it, which says nothing about the shell.
-    const ok = ended.reason !== 'completed' || (inTerminal && ended.exitCode !== 0) ? null : ended.exitCode === 0;
+    const ok = ended.reason !== 'completed' || (inTerminal && ended.exitCode !== 0) ? null : howItEnded({ ...ended, stream: ended }) === '';
     // The port a forward bound, when kubectl printed its line: the frame's fact, on the line the
     // stream ends with. No line, no field, and no claim -- a stream that printed nothing says
     // nothing about a port.
     const ports = (ended.forwards || []).map((f) => f.local + ' -> ' + f.remote).join(', ');
     const after = took(ended.durationMs);
+    res.tests = ended.tests || null;
+    const tested = testsSaid(ended);
     setStatus((ended.reason === 'completed' ? 'exit ' + String(ended.exitCode) + ' · ' + after
       : (ENDED[ended.reason] || ended.reason) + ' after ' + after)
       + (inTerminal ? '' : ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines'))
-      + (ports ? ' · forwarded ' + ports : ''), ok, res);
+      + (ports ? ' · forwarded ' + ports : '') + (tested ? ' · ' + tested : ''), ok, res);
     if (inTerminal && ended.exitCode !== 0) res.note = missingProgram(screenOf(res.term));
     res.facts = () => showStreamReceipt(started, ended);
   }
@@ -4273,9 +4544,7 @@
   function showTab(name) {
     state.tab.pane = name;
     for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.dataset.tab === name);
-    $('pane-response').hidden = name !== 'response';
-    $('pane-editor').hidden = name !== 'editor';
-    $('pane-receipt').hidden = name !== 'receipt';
+    for (const pane of ['response', 'tests', 'editor', 'receipt', 'runner']) $('pane-' + pane).hidden = pane !== name;
     // Lazily, on the first visit: Monaco is 3.9 MB and most sessions never open this tab.
     if (name === 'editor') openEditor();
   }
@@ -4838,6 +5107,7 @@
     });
   });
   loadHistory();
+  api('GET', '/v1/test-kinds').then((r) => { if (r.status === 200) { testKinds = r.body; paintTests(); } });
   openTab({ text: 'kubectl get pods -n kube-system' });
   loadBinaries();
   if (!token) setSync('bad', 'no token in the URL fragment: nothing can be sent');

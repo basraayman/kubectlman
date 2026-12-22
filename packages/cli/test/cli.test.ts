@@ -49,6 +49,7 @@ async function serve(run: (req: any) => Promise<Receipt>) {
   const token = await issueToken(tokenPath);
   app = createService({
     tokenPath, bindHost: '127.0.0.1',
+    workspace: { collectionsDir: path.join(tmp, 'collections'), environmentsDir: path.join(tmp, 'environments') },
     run: {
       targets: () => [target], binaryFor: () => ({ choice: { kind: 'latest' as const }, binary: receipt().binary, reason: 'test' }), resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
       kubercPath: () => '/k', kubeconfigPaths: () => [], timeoutMs: 1000, run: run as any,
@@ -411,5 +412,112 @@ describe('plugins', () => {
     expect(await main(['plugins', 'grant'], io())).toBe(EXIT.usage);
     expect(await main(['plugins', 'revoke'], io())).toBe(EXIT.usage);
     expect(await main(['plugins', 'grant', 'a', 'b'], io())).toBe(EXIT.usage);
+  });
+});
+
+describe('test', () => {
+  const save = async (dir: string, id: string, text: string) => {
+    await fs.mkdir(path.join(tmp, dir), { recursive: true });
+    await fs.writeFile(path.join(tmp, dir, `${id}.yaml`), text);
+  };
+  const smoke = (items: string) => save('collections', 'smoke-1', `schema: 2\nname: Smoke checks\nitems:\n${items}`);
+  const item = (name: string, text: string, rest = '') => `- name: ${name}\n  text: ${text}\n${rest}`;
+  /** Answers by what was asked: a pod list, a deployment, and nothing found. */
+  const answers = (ran: string[]) => async (req: any) => {
+    const text = req.argv.join(' ');
+    ran.push(text);
+    if (text.includes('gone')) return receipt({ argv: req.argv, exitCode: 1, stdout: '', stderr: 'Error: not found\n' });
+    if (text.includes('-o json')) return receipt({ argv: req.argv, stdout: '{"status":{"readyReplicas":2}}' });
+    return receipt({ argv: req.argv });
+  };
+
+  it('runs a collection in the order the sidebar shows it, and says what passed', async () => {
+    const ran: string[] = [];
+    await serve(answers(ran));
+    await smoke(item('pods', 'kubectl get pods', '  folder: b\n')
+      + item('replicas', 'kubectl get deploy web -n {{ns}} -o json', '  folder: a\n  tests: [{ of: json, path: .status.readyReplicas, op: is, value: 3 }]\n')
+      + item('first', 'kubectl get ns')
+      + item('old one is gone', 'kubectl get pod gone', '  folder: c\n  tests: [{ of: exit, op: is, value: 1 }]\n'));
+    await save('environments', 'dev-1', 'schema: 1\nname: Dev\nvalues: { ns: shop }\n');
+
+    expect(await main(['test', 'smoke checks', '--env', 'Dev'], io())).toBe(1);
+    expect(ran).toEqual(['get ns', 'get deploy web -n shop -o json', 'get pods', 'get pod gone']);
+    expect(out).toBe([
+      'ok    first  123 ms',
+      'FAIL  a/replicas  123 ms',
+      '      .status.readyReplicas is 3: it is 2',
+      'ok    b/pods  123 ms',
+      'ok    c/old one is gone  123 ms',
+      '',
+      '3 passed, 1 failed',
+      '',
+    ].join('\n'));
+  });
+
+  it('answers 0 when all is well, and takes the id as well', async () => {
+    await serve(answers([]));
+    await smoke(item('pods', 'kubectl get pods'));
+    expect(await main(['test', 'smoke-1'], io())).toBe(0);
+    expect(out).toMatch(/1 passed\n$/);
+  });
+
+  it('shows what kubectl said when it was the command that failed', async () => {
+    await serve(answers([]));
+    await smoke(item('pod', 'kubectl get pod gone'));
+    expect(await main(['test', 'smoke-1'], io())).toBe(1);
+    expect(out).toMatch(/FAIL {2}pod {2}123 ms\n {6}exit code is 0: it is 1\n {6}Error: not found\n/);
+  });
+
+  it('leaves out what only ends when somebody stops it', async () => {
+    const ran: string[] = [];
+    await serve(answers(ran));
+    await smoke(item('log', 'kubectl logs -f web-1') + item('shell', 'kubectl exec -it web-1 -- sh') + item('pods', 'kubectl get pods'));
+    expect(await main(['test', 'smoke-1'], io())).toBe(0);
+    expect(ran).toEqual(['get pods']);
+    expect(out).toMatch(/^skip {2}log {2}it runs until somebody stops it\nskip {2}shell {2}it needs a terminal\nok/);
+    expect(out).toMatch(/1 passed, 2 skipped\n$/);
+  });
+
+  it('asks before a command that changes something, and counts a no as a failure', async () => {
+    const calls: any[] = [];
+    await serve(gated(calls));
+    await smoke(item('clean up', 'kubectl delete pod web-1'));
+    expect(await main(['test', 'smoke-1'], io())).toBe(1);
+    expect(out).toMatch(/FAIL {2}clean up {2}not run: it needs a yes\n/);
+    expect(await main(['test', 'smoke-1'], io({ interactive: true, ask: async () => 'yes' }))).toBe(0);
+    expect(await main(['test', 'smoke-1', '--yes'], io())).toBe(0);
+  });
+
+  it('says why one was not run at all', async () => {
+    await serve(answers([]));
+    await smoke(item('pods', 'kubectl get pods -n {{ns}}'));
+    expect(await main(['test', 'smoke-1'], io())).toBe(1);
+    expect(out).toMatch(/FAIL {2}pods {2}not run: \{\{ns\}\} has no value/);
+  });
+
+  it('lists the collections when none is named, and when it does not know the one that is', async () => {
+    await serve(answers([]));
+    await smoke(item('pods', 'kubectl get pods'));
+    expect(await main(['test'], io())).toBe(0);
+    expect(out).toBe('smoke-1\tSmoke checks\t1 command\n');
+    expect(await main(['test', 'nope'], io())).toBe(EXIT.usage);
+    expect(errOut).toMatch(/no collection called 'nope'/);
+    expect(await main(['test', 'smoke-1', '--env', 'nope'], io())).toBe(EXIT.usage);
+    expect(errOut).toMatch(/no environment called 'nope'/);
+  });
+
+  it('says once, and not once a command, that it does not know which cluster', async () => {
+    await serve(answers([]));
+    await smoke(item('one', 'kubectl get pods') + item('two', 'kubectl get pods'));
+    expect(await main(['test', 'smoke-1', '--target', 'nope'], io())).toBe(EXIT.usage);
+    expect(out).toBe('');
+    expect(errOut).toBe('kubectlman: no target with that id (see `kubectlman targets`, then --target <id>)\n');
+  });
+
+  it('has nothing to say yes to when a collection has no commands', async () => {
+    await serve(answers([]));
+    await smoke('');
+    expect(await main(['test', 'smoke-1'], io())).toBe(EXIT.usage);
+    expect(errOut).toMatch(/has no commands/);
   });
 });

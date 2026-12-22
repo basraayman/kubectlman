@@ -1301,3 +1301,9 @@ export function streamsOutput(argv: readonly string[]): boolean {
   }
   return false;
 }
+
+/** True for the ones of those that somebody has to stop. The others end when the cluster is done. */
+export function runsUntilStopped(argv: readonly string[]): boolean {
+  const at = locateCommandName(argv);
+  return at.kind === 'name' && streamsOutput(argv) && !['wait', 'drain', 'rollout'].includes(argv[at.index]!);
+}

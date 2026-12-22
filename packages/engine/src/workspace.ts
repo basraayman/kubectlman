@@ -44,6 +44,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { parseTests, type Test } from './tests.js';
 
 /* ------------------------------------------------------------------ the model */
 
@@ -65,6 +66,8 @@ export type RequestItem = {
   /** A `/`-separated label, not a directory. Empty means the top of the collection. */
   folder: string;
   text: string;
+  /** What has to be true of its result. Absent when there is nothing to check. */
+  tests?: Test[];
 };
 
 /**
@@ -296,7 +299,11 @@ function parseItem(raw: unknown, index: number): Parsed<Item> {
     folder: (raw.folder ?? '') as string,
     text: raw.text,
   };
-  if (type === 'request') return { value: { type: 'request', ...common } };
+  if (type === 'request') {
+    const tests = parseTests(raw.tests);
+    if ('error' in tests) return { error: `${at}: ${tests.error}` };
+    return { value: { type: 'request', ...common, ...(tests.value.length > 0 && { tests: tests.value }) } };
+  }
   if (typeof raw.apiVersion !== 'string' || raw.apiVersion === '') return { error: `${at} needs an apiVersion` };
   if (typeof raw.kind !== 'string' || raw.kind === '') return { error: `${at} needs a kind` };
   const namespace = raw.namespace ?? '';
@@ -350,8 +357,8 @@ function parseSource(raw: unknown): Parsed<Source | undefined> {
  */
 export function parseCollection(raw: unknown): Parsed<Collection> {
   if (!isRecord(raw)) return { error: 'a collection file must hold a mapping' };
-  if (raw.schema !== 1) {
-    return { error: `this file says schema ${JSON.stringify(raw.schema)}; this version reads schema 1` };
+  if (raw.schema !== 1 && raw.schema !== 2) {
+    return { error: `this file says schema ${JSON.stringify(raw.schema)}; this version reads schemas 1 and 2` };
   }
   if (!isText(raw.name, MAX_NAME_LENGTH)) return { error: 'a collection needs a name' };
   const items = raw.items ?? [];
@@ -426,7 +433,9 @@ const ENVIRONMENT_HEADER = '# A kubectlman environment: variable values for {{..
  */
 export function renderCollection(c: Collection): string {
   const doc = {
-    schema: 1,
+    // 2 is 1 with tests in it. A version that does not know them would drop them on its next save,
+    // and refuses a 2 instead.
+    schema: c.items.some((item) => item.type === 'request' && item.tests?.length) ? 2 : 1,
     name: c.name,
     ...(c.source !== undefined && { source: c.source }),
     items: c.items.map((item) => ({
@@ -442,6 +451,7 @@ export function renderCollection(c: Collection): string {
         ...(item.reformatted && { reformatted: true }),
         ...(item.notes.length > 0 && { notes: item.notes }),
       }),
+      ...(item.type === 'request' && item.tests?.length && { tests: item.tests }),
       text: item.text,
     })),
   };

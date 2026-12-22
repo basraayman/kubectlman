@@ -882,6 +882,21 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     expect((await listRuns(historyDir, 1))[0]!.stream!.stdoutBytes).toBeLessThan(20_000_000);
   }, 30000);
 
+  it('checks the exit code of one that streams, and says its output cannot be', async () => {
+    await serve({ lines: 1, exit: 0 });
+    const w = watch(await open({
+      text: 'kubectl rollout status deploy/web',
+      tests: [{ of: 'exit', op: 'is', value: '0' }, { of: 'output', op: 'contains', value: 'x' }],
+    }));
+    await w.finished();
+    const tests = [
+      { name: 'exit code is 0', ok: true },
+      { name: 'output contains x', ok: false, why: 'live output is not kept, so it cannot be tested' },
+    ];
+    expect(w.got.at(-1)).toMatchObject({ type: 'ended', tests });
+    expect((await listRuns(historyDir, 1))[0]!.tests).toEqual({ passed: 1, failed: 1 });
+  }, 30000);
+
   it('lists what is live, and nothing once it has ended', async () => {
     await serve({ everyMs: 30 });
     const res = await open({ text: 'kubectl logs -f web-1' });
