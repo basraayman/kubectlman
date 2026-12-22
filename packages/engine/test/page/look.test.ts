@@ -25,7 +25,7 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
   it.each(['light', 'dark'])('in the %s theme', async (appearance) => {
     await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) } });
     await w.type('kubectl get pods -n shop');
-    await w.page.click('.node.ctx .kind');
+    await w.page.click('.nsread');
     await w.sees('#tree', /kube-system/);
     await w.page.click('.node.child:has-text("default")');
     await w.sees('#caps', /Pod/);
@@ -36,7 +36,7 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
     expect(await w.page.getAttribute('html', 'data-theme')).toBe(appearance);
     const low: string[] = [];
     for (const s of [
-      '.node.ctx.on', '.node.ctx.on .kind', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server',
+      '.node.ctx.on', '.ctxrow.on .nsread', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server',
       '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
       '.reqtab.on .reqname', '.reqtab:not(.on) .reqname', '#rows th', '.rowname',
     ]) {
@@ -44,6 +44,19 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
       if (c < 4.5) low.push(`${s} ${c.toFixed(2)}`);
     }
     expect(low).toEqual([]);
+  });
+
+  it.each([180, 264])('with symbols that can be seen and hit, in a sidebar of %i pixels', async (rail) => {
+    await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, panels: { rail, cluster: 40 } }) } });
+    await expect.poll(async () => Math.round((await w.page.locator('.rail').boundingBox())!.width)).toBe(rail);
+    expect((await w.page.textContent('#openPrefs'))!.trim()).toBe('Preferences');
+    for (const id of ['#refreshTargets', '#refreshRail', '.ctxrow .nsread', '#openPrefs']) {
+      const box = (await w.page.locator(id).boundingBox())!;
+      const symbol = (await w.page.locator(`${id} svg`).boundingBox())!;
+      expect([id, box.width >= 24, box.height >= 24, symbol.width >= 14]).toEqual([id, true, true, true]);
+      if (id !== '#openPrefs') expect([id, box.x + box.width <= rail]).toEqual([id, true]);
+      expect(await w.page.locator(id).getAttribute('title'), id).toMatch(/refresh|preferences/i);
+    }
   });
 
   it('with Send in the window at its smallest, and room to type', async () => {

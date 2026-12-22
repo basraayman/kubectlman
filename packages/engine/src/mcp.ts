@@ -264,9 +264,14 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
     return r.body;
   };
   const nameOf = (item: { folder: string; name: string }): string => (item.folder === '' ? item.name : `${item.folder}/${item.name}`);
-  /** As the sidebar has them: folders by name, and the order of the file within one. */
-  const inOrder = <T extends { folder: string }>(items: T[]): T[] =>
-    [...items].sort((a, b) => (a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : 0));
+  /**
+   * As the sidebar has them: folders by name, and the order of the file within one. The slash counts as
+   * the lowest character, or `web-old` would come between `web` and `web/checks`.
+   */
+  const inOrder = <T extends { folder: string }>(items: T[]): T[] => items
+    .map((item) => ({ item, key: item.folder.replaceAll('/', '\0') }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map(({ item }) => item);
 
   /** This app leaves gaps where it took something out. Written back, a gap replaces the real value. */
   const whole = (manifest: string): void => {

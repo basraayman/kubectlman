@@ -258,6 +258,25 @@ body.resizing * { cursor: inherit !important; }
 }
 .icon:hover { color: var(--accent); background: var(--bg2); }
 
+/* The drawn symbols, in the colour of the words beside them. */
+.sym { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8;
+       stroke-linecap: round; stroke-linejoin: round; }
+.ghost.labelled { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; padding: .15rem .6rem; }
+.icon.refresh { display: inline-flex; align-items: center; justify-content: center; gap: .3rem; flex: none;
+                min-width: 26px; height: 26px; padding: 0 .3rem; color: var(--dim); }
+.icon.refresh:hover { color: var(--accent); background: var(--bg3); }
+.refresh[aria-busy="true"] { color: var(--accent); }
+.refresh[aria-busy="true"] .sym { animation: turn .6s linear infinite; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .refresh[aria-busy="true"] .sym { animation: none; } }
+
+/* A cluster and the button for its namespaces, as one row. */
+.ctxrow { display: flex; align-items: center; border-radius: 4px; }
+.ctxrow.on { background: var(--bg3); box-shadow: inset 2px 0 var(--accent); }
+.ctxrow .node.ctx.on { background: none; box-shadow: none; }
+.ctxrow .node.ctx { flex: 1; min-width: 0; }
+.nsread { font: inherit; font-size: 11px; }
+
 .tree { overflow: auto; min-height: 0; flex: 1; }
 /*
  * The bar carrying "Browse this cluster" and "Ingest N" is inside the scrolling tree, so it used
@@ -658,7 +677,8 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .itemrow .icon { opacity: 0; flex: none; }
 .itemrow:hover .icon, .itemrow .icon:focus { opacity: 1; }
 .icon.rm:hover { color: var(--bad); }
-.folder { color: var(--faint); font-size: 10px; padding: .25rem .3rem .1rem 1rem; text-transform: uppercase; }
+.folder { color: var(--dim); padding-left: .6rem; }
+.infolder { padding-left: .7rem; }
 
 /*
  * Moving an item.

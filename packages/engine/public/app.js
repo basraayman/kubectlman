@@ -95,6 +95,22 @@
     return n;
   };
   const clear = (n) => { while (n.firstChild) n.removeChild(n.firstChild); };
+  /** One of the symbols drawn at the top of index.html. */
+  const symbol = (name) => {
+    const [svg, use] = ['svg', 'use'].map((tag) => document.createElementNS('http://www.w3.org/2000/svg', tag));
+    svg.setAttribute('class', 'sym');
+    svg.setAttribute('aria-hidden', 'true');
+    use.setAttribute('href', '#sym-' + name);
+    svg.append(use);
+    return svg;
+  };
+  /** Most lists are back before anybody has seen that they were read again. One turn of the arrow. */
+  const oneTurn = () => new Promise((r) => { setTimeout(r, 600); });
+  /** Have a refresh button turn while its work goes on. */
+  const refreshes = (button, work) => button.addEventListener('click', async () => {
+    button.setAttribute('aria-busy', 'true');
+    try { await Promise.all([work(), oneTurn()]); } finally { button.setAttribute('aria-busy', 'false'); }
+  });
 
   /* ------------------------------------------------------------------ state */
 
@@ -189,6 +205,8 @@
     dragging: null,
     /** The item whose grip should hold focus after a re-render, so a keyboard move can continue. */
     focusGrip: null,
+    /** Which folders somebody opened or closed, by `folderKey`. The others are as they start. */
+    folders: new Map(),
     /** Environment summaries, the active one, and its values (for the placeholders). */
     environments: [],
     environmentId: null,
@@ -1029,8 +1047,13 @@
     return n;
   }
 
+  /** The clusters whose namespaces are being asked for. */
+  const askingNamespaces = new Set();
+
   function renderTree() {
     const tree = $('tree');
+    // Drawn again while its namespaces are read, which must not take the keyboard away from it.
+    const held = tree.contains(document.activeElement) ? document.activeElement.dataset.namespacesOf : undefined;
     clear(tree);
     if (state.targets.length === 0) {
       tree.append(el('div', 'hint', 'No usable context in the kubeconfig.'));
@@ -1042,13 +1065,21 @@
       ctx.title = t.context;
       ctx.append(el('span', 'tw', '▾'));
       ctx.append(el('span', 'ctxname', targetName(t.id)));
-      const reload = el('span', 'kind', 'namespaces ⟳');
-      ctx.append(reload);
-      ctx.addEventListener('click', (e) => {
+      ctx.addEventListener('click', () => selectTarget(t.id));
+      const read = el('button', 'icon refresh nsread', 'namespaces');
+      read.append(symbol('refresh'));
+      read.title = 'Refresh the namespaces of ' + targetName(t.id);
+      read.dataset.namespacesOf = t.id;
+      read.setAttribute('aria-busy', String(askingNamespaces.has(t.id)));
+      read.addEventListener('click', async () => {
+        askingNamespaces.add(t.id);
         selectTarget(t.id);
-        if (e.target === reload) listNamespaces(t);
+        renderTree();
+        try { await Promise.all([listNamespaces(t), oneTurn()]); } finally { askingNamespaces.delete(t.id); renderTree(); }
       });
-      group.append(ctx);
+      const row = el('div', 'ctxrow' + (t.id === state.targetId ? ' on' : ''));
+      row.append(ctx, read);
+      group.append(row);
       group.append(el('div', 'server', t.server));
       const known = state.namespaces[t.id] || [t.namespace];
       for (const ns of known) {
@@ -1065,6 +1096,7 @@
         group.append(leaf);
       }
       tree.append(group);
+      if (held === t.id) read.focus();
     }
   }
 
@@ -1135,7 +1167,7 @@
   }
 
   $('targetPick').addEventListener('change', (e) => selectTarget(e.target.value));
-  $('refreshTargets').addEventListener('click', async () => {
+  refreshes($('refreshTargets'), async () => {
     await Promise.all([loadTargets(), loadPlugins()]);
     renderSignIn();
   });
@@ -1426,7 +1458,7 @@
   }
 
   /**
-   * The items, grouped by their folder. An ingest puts each namespace in one of its own.
+   * The items, in their folders. An ingest makes one per namespace, and one in that per type.
    *
    * The folder headers are drop targets and so is every row, which is why the top level gets a
    * header too: without one there is nowhere to drop an item that should leave a folder. The
@@ -1437,46 +1469,82 @@
     const box = el('div', 'objects');
     const file = state.open[id];
     if (!file) { box.append(el('p', 'hint', 'Reading…')); return box; }
-    const items = file.collection.items;
-    if (items.length === 0) {
+    if (file.collection.items.length === 0) {
       box.append(el('p', 'hint', 'Nothing in it yet.'));
       const add = el('button', 'ghost', 'Save the command in the bar');
       add.addEventListener('click', () => addCurrentCommand(id));
       box.append(add);
       return box;
     }
-    const folders = new Map();
-    for (const item of items) {
-      const key = item.folder || '';
-      if (!folders.has(key)) folders.set(key, []);
-      folders.get(key).push(item);
+    const root = foldersIn(file.collection);
+    if (root.items.length > 0 && root.folders.length > 0) {
+      box.append(folderGroup(id, file, { path: '', name: 'top level', items: root.items, folders: [] }, true));
+    } else {
+      for (const item of root.items) box.append(itemRow(id, file, item));
     }
-    const keys = [...folders.keys()].sort();
-    for (const key of keys) {
-      if (key !== '' || keys.length > 1) box.append(folderRow(id, key));
-      for (const item of folders.get(key)) box.append(itemRow(id, file, item));
-    }
+    for (const f of root.folders) box.append(folderGroup(id, file, f, root.folders.length === 1 && root.items.length === 0));
     return box;
   }
 
-  /** The items in the order the rail draws them: folders alphabetically, file order within one. */
-  function displayOrder(collection) {
-    const folders = new Map();
+  /** A collection as folders in folders. `web/checks` is `checks` in `web`. */
+  function foldersIn(collection) {
+    const root = { path: '', items: [], folders: [] };
     for (const item of collection.items) {
-      const key = item.folder || '';
-      if (!folders.has(key)) folders.set(key, []);
-      folders.get(key).push(item);
+      let at = root;
+      for (const name of (item.folder || '').split('/').filter(Boolean)) {
+        let next = at.folders.find((f) => f.name === name);
+        if (!next) {
+          next = { path: at.path === '' ? name : at.path + '/' + name, name, items: [], folders: [] };
+          at.folders.push(next);
+        }
+        at = next;
+      }
+      at.items.push(item);
     }
-    const out = [];
-    for (const key of [...folders.keys()].sort()) out.push(...folders.get(key));
-    return out;
+    const sort = (f) => { f.folders.sort((a, b) => (a.name < b.name ? -1 : 1)); f.folders.forEach(sort); };
+    sort(root);
+    return root;
   }
 
-  /** A folder's own row. Dropping on it files the item there, at the end. */
-  function folderRow(id, key) {
-    const row = el('div', 'folder', '▾ ' + (key || 'top level'));
-    dropTarget(row, id, () => ({ folder: key }));
-    return row;
+  /** What is in a folder and in the folders in it, in the order they are drawn. */
+  const allIn = (folder) => [...folder.items, ...folder.folders.flatMap(allIn)];
+
+  /** The items in the order the rail draws them. */
+  const displayOrder = (collection) => allIn(foldersIn(collection));
+
+  const folderKey = (id, path) => id + '\n' + path;
+
+  /** Open a folder, and the ones it is in, so that what was just put there can be seen. */
+  function openFolder(id, path) {
+    const names = path.split('/');
+    names.forEach((_, i) => state.folders.set(folderKey(id, names.slice(0, i + 1).join('/')), true));
+  }
+
+  /**
+   * One folder: its row, and what is in it when it is open. Dropping on the row files an item there,
+   * at the end. Opening one draws only that folder, so the list stays where it was scrolled to.
+   */
+  function folderGroup(id, file, folder, startsOpen) {
+    const group = el('div');
+    const row = el('button', 'node folder');
+    const arrow = el('span', 'tw');
+    row.append(arrow, el('span', null, folder.name), el('span', 'kind', String(allIn(folder).length)));
+    const inside = el('div', 'infolder');
+    const isOpen = () => state.folders.get(folderKey(id, folder.path)) ?? startsOpen;
+    const paint = () => {
+      arrow.textContent = isOpen() ? '▾' : '▸';
+      row.setAttribute('aria-expanded', String(isOpen()));
+      clear(inside);
+      if (!isOpen()) return;
+      for (const item of folder.items) inside.append(itemRow(id, file, item));
+      // Nothing else to pick from is no choice, so it is not a click either.
+      for (const f of folder.folders) inside.append(folderGroup(id, file, f, folder.folders.length === 1 && folder.items.length === 0));
+    };
+    row.addEventListener('click', () => { state.folders.set(folderKey(id, folder.path), !isOpen()); paint(); });
+    dropTarget(row, id, () => ({ folder: folder.path }));
+    paint();
+    group.append(row, inside);
+    return group;
   }
 
   function itemRow(id, file, item) {
@@ -1645,6 +1713,7 @@
       return false;
     }
     await openCollectionFile(id, true);
+    if (move.folder !== undefined) openFolder(id, move.folder);
     // This renders, which is where the grip gets focus back. Nothing may redraw the tree after it
     // or a keyboard move loses its place after every step.
     await loadCollections();
@@ -1701,6 +1770,7 @@
     const at = after === undefined ? items.length : items.findIndex((i) => i.id === after) + 1;
     items.splice(at, 0, item);
     state.expanded.add(id);
+    openFolder(id, item.folder || '');
     if (!await saveCollection(id, { ...file.collection, items }, what)) return null;
     renderCollections();
     return state.open[id].collection.items[at];
@@ -2457,6 +2527,7 @@
   async function ingestPicked() {
     if (state.picked.size === 0 || state.targetId === null) return;
     const btn = $('ingestSelected');
+    const types = state.inventory ? state.inventory.types : [];
     btn.disabled = true;
     try {
       const r = await api('POST', clusterUrl('ingest'), { objects: [...state.picked.values()] });
@@ -2470,10 +2541,15 @@
       if (r.body.items.length === 0) return;
       /*
         Straight to a file. The whole collection goes in one POST rather than being created and
-        then replaced, so what the cluster answered is on disk before the editor opens -- and the
-        folder of each item is the namespace it came from, which is the grouping the ingest
-        already worked out.
+        then replaced, so what the cluster answered is on disk before the editor opens. Each item
+        goes in a folder for its namespace and, in that, one for its type, called what Browse
+        calls it.
       */
+      const typeOf = (i) => {
+        const group = i.apiVersion.includes('/') ? i.apiVersion.split('/')[0] : '';
+        const type = types.find((t) => t.kind === i.kind && t.group === group);
+        return type ? type.name : i.kind;
+      };
       const collection = {
         schema: 1,
         name: r.body.name,
@@ -2482,7 +2558,7 @@
           type: 'manifest',
           id: i.id,
           name: i.name,
-          folder: i.namespace || '',
+          folder: (i.namespace || 'cluster-wide') + '/' + typeOf(i),
           apiVersion: i.apiVersion,
           kind: i.kind,
           namespace: i.namespace,
@@ -2647,7 +2723,7 @@
     if (!$('cluster').hidden) return browseCluster();
     if (!$('history').hidden) return loadHistory();
   }
-  $('refreshRail').addEventListener('click', () => refreshRail());
+  refreshes($('refreshRail'), refreshRail);
   // An assistant or the CLI adds to these while somebody is looking at that instead. Rows that did
   // not change stay: the click that brought this window back may be on one of them.
   window.addEventListener('focus', () => {

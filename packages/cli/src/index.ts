@@ -391,8 +391,11 @@ async function test(wanted: string | undefined, d: Deps & { token: string }): Pr
   if (file.status !== 200) return unexpectedReply(file, err);
   const commands: { id: string; name: string; folder: string; text: string; tests?: unknown[] }[] = file.body.collection.items
     .filter((i: { type: string }) => i.type === 'request')
-    // As the sidebar has them: folders by name, and the order of the file within one.
-    .sort((a: { folder: string }, b: { folder: string }) => (a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : 0));
+    // As the sidebar has them: folders by name, and the order of the file within one. The slash counts
+    // as the lowest character, or `web-old` would come between `web` and `web/checks`.
+    .map((item: { folder: string }) => ({ item, key: item.folder.replaceAll('/', '\0') }))
+    .sort((a: { key: string }, b: { key: string }) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map(({ item }: { item: unknown }) => item);
   if (commands.length === 0) {
     err(`kubectlman: ${chosen.name} has no commands in it.`);
     return EXIT.usage;

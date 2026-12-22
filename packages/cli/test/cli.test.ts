@@ -457,6 +457,14 @@ describe('test', () => {
     ].join('\n'));
   });
 
+  it('keeps a folder and the folders in it together, as the sidebar does', async () => {
+    const ran: string[] = [];
+    await serve(answers(ran));
+    await smoke(['web/checks', 'web-old', 'web'].map((f, i) => item(`n${i}`, `kubectl get pod p${i}`, `  folder: ${f}\n`)).join(''));
+    await main(['test', 'smoke-1'], io());
+    expect(ran).toEqual(['get pod p2', 'get pod p0', 'get pod p1']);
+  });
+
   it('answers 0 when all is well, and takes the id as well', async () => {
     await serve(answers([]));
     await smoke(item('pods', 'kubectl get pods'));

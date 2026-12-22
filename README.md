@@ -49,8 +49,9 @@ sign-in program so far, so reports from real accounts are very welcome.
 - **Environments:** put `{{namespace}}` in a command and switch its value per environment.
 - **Editor:** write manifests with completion and checks that come from your cluster, CRDs included. Do
   a dry run against the cluster, then apply.
-- **Browse:** see what's on a cluster and copy objects into a collection as manifests you can apply
-  again. Enhance suggests fixes to a manifest and shows you each change before you take it.
+- **Browse:** see what's on a cluster and copy objects into a collection, as manifests you can apply
+  again, in folders by namespace and type. Enhance suggests fixes to a manifest and shows you each
+  change before you take it.
 - **Shells and live output:** `kubectl exec -it web-1 -- sh` opens a terminal in the tab. `logs -f`,
   `get -w` and `port-forward` run until you hit Stop, for an hour at most.
 - **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl

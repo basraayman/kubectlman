@@ -437,6 +437,14 @@ describe('collections', () => {
     expect(await call('read_collection', { collection: 'nope' })).toEqual({ failed: true, text: expect.stringContaining('Shop checks') });
   });
 
+  it('reads one in the order the sidebar has it, a folder and the folders in it together', async () => {
+    await openApp();
+    const request = (name: string, folder: string) => ({ type: 'request', id: name, name, folder, text: 'get pods' });
+    await direct('POST', '/v1/collections', { collection: { schema: 1, name: 'Order', items: [request('c', 'web-old'), request('b', 'web/checks'), request('a', 'web')] } });
+    const { text } = await (await connect()).call('read_collection', { collection: 'Order' });
+    expect((JSON.parse(text) as { items: { name: string }[] }).items.map((i) => i.name)).toEqual(['web/a', 'web/checks/b', 'web-old/c']);
+  });
+
   it('runs the reading part of one and says how it went', async () => {
     answers = (argv) => ({ stdout: JSON.stringify({ ready: argv.includes('web') ? 3 : 1 }) });
     await openApp();

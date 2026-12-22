@@ -16,9 +16,19 @@ describe.skipIf(!can)('the namespaces of a cluster', PAGE, () => {
     await w.type('kubectl get pods');
     await w.send();
     await w.sees('#runStatus', /exit 0/);
-    await w.page.click('.node.ctx .kind');
+    await w.page.click('.nsread');
     await w.sees('#tree', /kube-system/);
     expect(await w.page.textContent('#ranLine')).toMatch(/get pods/);
+  });
+
+  it('can be asked for from the keyboard, and say that they are being read', async () => {
+    w = await launch({ rules: [{ match: '^get ns -o name', stdout: 'namespace/shop\n', delayMs: 1200 }] });
+    await w.page.focus('.nsread');
+    await w.page.keyboard.press('Enter');
+    await expect.poll(() => w.page.getAttribute('.nsread', 'aria-busy')).toBe('true');
+    await w.sees('#tree', /shop/);
+    await expect.poll(() => w.page.getAttribute('.nsread', 'aria-busy')).toBe('false');
+    expect(await w.page.evaluate(() => document.activeElement?.className)).toContain('nsread');
   });
 });
 

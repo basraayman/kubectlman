@@ -13,17 +13,28 @@
 </head>
 <body>
 
+<!-- The symbols, drawn once. Text characters like ⚙ come out as small as the font has them. -->
+<svg hidden>
+  <symbol id="sym-refresh" viewBox="0 0 20 20">
+    <path d="M16.5 10a6.5 6.5 0 1 1-2-4.7M16.8 2.6v3.6h-3.6"/>
+  </symbol>
+  <symbol id="sym-gear" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="5.2"/><circle cx="10" cy="10" r="1.7"/>
+    <path d="M10 4.6V2.2M10 17.8v-2.4M4.6 10H2.2M17.8 10h-2.4M6.2 6.2 4.5 4.5M15.5 15.5l-1.7-1.7M6.2 13.8l-1.7 1.7M15.5 4.5l-1.7 1.7" stroke-width="2.6"/>
+  </symbol>
+</svg>
+
 <header class="top">
   <div class="brand">kubectlman<span class="sub">workbench</span></div>
   <button class="binary mono" id="binaryLine">…</button>
-  <button class="icon" id="openPrefs" title="Preferences (⌘, / Ctrl+,)" aria-label="Preferences">⚙</button>
+  <button class="ghost labelled" id="openPrefs" title="Preferences (⌘, / Ctrl+,)"><svg class="sym" aria-hidden="true"><use href="#sym-gear"/></svg>Preferences</button>
 </header>
 
 <main class="shell">
 
   <aside class="rail">
     <section class="rail-sec cluster">
-      <h2>Clusters <button class="icon" id="refreshTargets" title="Re-read the kubeconfig">⟳</button></h2>
+      <h2>Clusters <button class="icon refresh" id="refreshTargets" title="Refresh the clusters from your kubeconfig" aria-label="Refresh the clusters"><svg class="sym" aria-hidden="true"><use href="#sym-refresh"/></svg></button></h2>
       <div class="tree" id="tree"></div>
       <div class="notes" id="treeNotes"></div>
       <!-- What the last question about the cluster could not find out. Apart, because each answer
@@ -46,7 +57,7 @@
         <!-- One re-read for the rail, acting on whichever tab is open, where the Cluster panel
              above already puts its own. It used to be a glyph in each pane's bar; the rail can be
              dragged to 180px and a bar of three controls does not fit there. -->
-        <button class="icon" id="refreshRail" title="Re-read what this tab shows">&#x27f3;</button>
+        <button class="icon refresh" id="refreshRail" title="Refresh this list" aria-label="Refresh this list"><svg class="sym" aria-hidden="true"><use href="#sym-refresh"/></svg></button>
       </h2>
       <div class="tree" id="collections">
         <div class="row clusterbar">

@@ -61,6 +61,15 @@ describe.skipIf(!can)('the sidebar', PAGE, () => {
     await w.sees('#collectionTree', /nodes too/);
   });
 
+  it('says that it is refreshing, long enough to be seen', async () => {
+    await open();
+    for (const id of ['#refreshRail', '#refreshTargets']) {
+      await w.page.click(id);
+      expect(await w.page.getAttribute(id, 'aria-busy'), id).toBe('true');
+      await expect.poll(() => w.page.getAttribute(id, 'aria-busy')).toBe('false');
+    }
+  });
+
   it('reads the cluster when Browse is opened', async () => {
     await open();
     await w.page.click('[data-rail=cluster]');
@@ -136,5 +145,85 @@ describe.skipIf(!can)('the editor', PAGE, () => {
     await w.page.keyboard.press('Control+Space');
     await w.page.waitForTimeout(700);
     expect(await w.page.isVisible('#completionNote')).toBe(false);
+  });
+});
+
+/** What the sidebar shows of the collections, a line for each row, folders with their arrow and count. */
+const tree = (): Promise<string[]> => w.page.$$eval('#collectionTree .folder, #collectionTree .itemrow .leaf', (rows) =>
+  rows.filter((r) => (r as HTMLElement).offsetParent !== null).map((r) => [...r.childNodes].map((n) => n.textContent).join(' ').trim()));
+const row = (name: string): string => `#collectionTree .folder:has(span:text-is("${name}"))`;
+const folder = (name: string): Promise<void> => w.page.click(row(name));
+
+describe.skipIf(!can)('the folders of a collection', PAGE, () => {
+  const collection = (items: [string, string][]): LaunchOptions => ({
+    data: {
+      'collections/mine-1.yaml': JSON.stringify({
+        schema: 1, name: 'Mine', items: items.map(([name, folder]) => ({ id: name, type: 'request', name, text: 'kubectl get pods', folder })),
+      }),
+    },
+  });
+
+  it('are closed until somebody opens one, and say how much is in them', async () => {
+    await open(collection([['x', 'web/checks'], ['y', 'web/checks'], ['z', 'web'], ['v', 'web-old'], ['loose', '']]));
+    await w.page.click('.collhead .icon');
+    await expect.poll(tree).toEqual(['▾ top level 1', 'loose', '▸ web 3', '▸ web-old 1']);
+    await folder('web');
+    expect(await tree()).toEqual(['▾ top level 1', 'loose', '▾ web 3', 'z', '▸ checks 2', '▸ web-old 1']);
+    await folder('checks');
+    expect(await tree()).toEqual(['▾ top level 1', 'loose', '▾ web 3', 'z', '▾ checks 2', 'x', 'y', '▸ web-old 1']);
+    // As they were left, after the list is read again.
+    await folder('top level');
+    await w.page.click('#refreshRail');
+    await expect.poll(tree).toEqual(['▸ top level 1', '▾ web 3', 'z', '▾ checks 2', 'x', 'y', '▸ web-old 1']);
+    await w.page.focus(row('web'));
+    await w.page.keyboard.press('Enter');
+    expect(await tree()).toEqual(['▸ top level 1', '▸ web 3', '▸ web-old 1']);
+    expect(await w.page.evaluate(() => document.activeElement?.getAttribute('aria-expanded'))).toBe('false');
+  });
+
+  it('open by themselves when there is nothing else to pick from', async () => {
+    await open(collection([['x', 'web/checks'], ['y', 'web/checks']]));
+    await w.page.click('.collhead .icon');
+    await expect.poll(tree).toEqual(['▾ web 2', '▾ checks 2', 'x', 'y']);
+  });
+
+  it('open for an item that is moved into one', async () => {
+    await open(collection([['loose', ''], ['other', ''], ['x', 'web/checks'], ['y', 'api']]));
+    await w.page.click('.collhead .icon');
+    await expect.poll(tree).toEqual(['▾ top level 2', 'loose', 'other', '▸ api 1', '▸ web 1']);
+    await w.page.focus('[data-grip=other]');
+    await w.page.keyboard.press('ArrowDown');
+    await expect.poll(tree).toEqual(['▾ top level 1', 'loose', '▾ api 2', 'other', 'y', '▸ web 1']);
+    await w.page.focus('[data-grip=other]');
+    await w.page.keyboard.press('End');
+    await expect.poll(tree).toEqual(['▾ top level 1', 'loose', '▾ api 1', 'y', '▾ web 2', '▾ checks 2', 'x', 'other']);
+  });
+});
+
+describe.skipIf(!can)('what comes out of a cluster', PAGE, () => {
+  it('is filed by namespace and type, and not as one long list', async () => {
+    const object = (apiVersion: string, kind: string, name: string, namespace?: string): object =>
+      ({ apiVersion, kind, metadata: { name, ...(namespace && { namespace }) } });
+    const list = (...items: object[]): string => JSON.stringify({ apiVersion: 'v1', kind: 'List', items });
+    await open({
+      rules: [
+        { match: '^get configmaps .*-o name', stdout: 'configmap/one\nconfigmap/two\n' },
+        { match: '^get deployments\\S* .*-o name', stdout: 'deployment.apps/web\n' },
+        { match: '^get nodes .*-o name', stdout: 'node/n1\n' },
+        { match: '^get .*nodes/n1', stdout: list(object('v1', 'Node', 'n1')) },
+        { match: '^get .*configmaps/one', stdout: list(object('v1', 'ConfigMap', 'one', 'default'), object('v1', 'ConfigMap', 'two', 'default'), object('apps/v1', 'Deployment', 'web', 'default')) },
+      ],
+    });
+    await w.page.click('[data-rail=cluster]');
+    for (const type of ['configmaps', 'deployments', 'nodes']) {
+      await w.page.click(`#clusterTypes .group-head:has-text("${type}") .mini`);
+    }
+    await w.sees('#ingestCount', /4/);
+    await w.page.click('#ingestSelected');
+    await expect.poll(tree).toEqual(['▸ cluster-wide 1', '▸ default 3']);
+    await folder('default');
+    expect(await tree()).toEqual(['▸ cluster-wide 1', '▾ default 3', '▸ configmaps 2', '▸ deployments 1']);
+    await folder('configmaps');
+    expect((await tree()).slice(3, 5)).toEqual([expect.stringContaining('one'), expect.stringContaining('two')]);
   });
 });
