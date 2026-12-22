@@ -88,9 +88,9 @@ describe.skipIf(!can)('the tests of a command', PAGE, () => {
     await w.page.click('#unsavedSave');
     await w.page.fill('#saveName', 'pods');
     await w.page.click('#saveOk');
-    await expect.poll(() => fs.readdirSync(w.dataFile('collections')).filter((f) => f.endsWith('.yaml')).length).toBe(1);
-    const [name] = fs.readdirSync(w.dataFile('collections')).filter((f) => f.endsWith('.yaml'));
-    expect(fs.readFileSync(w.dataFile(`collections/${name!}`), 'utf8')).toMatch(/of: exit/);
+    // A new file has its name a moment before it has its contents.
+    const saved = () => fs.readdirSync(w.dataFile('collections')).filter((f) => f.endsWith('.yaml')).map((f) => fs.readFileSync(w.dataFile(`collections/${f}`), 'utf8'));
+    await expect.poll(saved).toEqual([expect.stringMatching(/of: exit/)]);
   });
 
   it('that are not finished say so, and run nothing', async () => {
