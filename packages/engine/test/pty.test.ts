@@ -2,9 +2,15 @@
 import { describe, expect, it } from 'vitest';
 import { spawnInTerminal, type TerminalChild } from '../src/pty.js';
 
-/** Asked for its size and not waiting to be told: Node on Windows reports a new one only to a program reading raw keys. */
+/**
+ * It looks up its size when asked: Node on Windows notices a new one only in a program reading raw keys, and
+ * `getWindowSize()` answers what it noticed last.
+ */
 const PROGRAM = `
-  const say = () => console.log('size ' + process.stdout.getWindowSize().join('x') + ' ' + process.env.TERM);
+  const say = () => {
+    process.stdout._refreshSize();
+    console.log('size ' + process.stdout.columns + 'x' + process.stdout.rows + ' ' + process.env.TERM);
+  };
   say();
   require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => {
     if (l === 'leave') process.exit(3);
