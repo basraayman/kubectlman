@@ -20,8 +20,8 @@
   embedded asar integrity validation on macOS (hashes in `Info.plist`) and Windows (hashes in the
   executable's resources) and NOT on Linux. electron-builder writes the hashes for exactly those
   two. An ENABLE on Linux would be a fuse pointing at data nobody wrote, on the one platform whose
-  artifacts cannot be launched from here. It is left INHERIT there, and the README's install section says
-  that the Linux builds carry one fewer fuse than the other two.
+  artifacts cannot be launched from here. It is left INHERIT there, so the Linux
+  builds carry one fewer fuse than the other two.
 
   MACOS SIGNING, since this app is deliberately unsigned. `mac.identity` is `null`, so
   electron-builder does no signing at all — and an arm64 Mach-O with no signature whatsoever is

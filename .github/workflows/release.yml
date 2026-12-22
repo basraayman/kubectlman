@@ -100,7 +100,7 @@ jobs:
 
       # The only integrity signal an unsigned release has. It is served from the same origin as the
       # artifacts, so it catches a corrupted download and not a compromised origin — the same thing
-      # the README says about a kubectl checked against a checksum from its own release page.
+      # SECURITY.md says about a kubectl checked against a checksum from its own release page.
       - name: Checksums
         working-directory: artifacts
         run: |

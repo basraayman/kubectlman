@@ -1,8 +1,7 @@
 /*
   How kubectlman is packaged into something a stranger can download and run.
 
-  The README's verified table says which artifacts have been launched and which have not.
-  This file is the mechanism; that page is the claims.
+  The README tells a user how to install the result, and what has not been tried by hand.
 
   ──────────────────────────────────────────────────────────────────────────────────────────────
   THE APP DIRECTORY IS THE REPOSITORY ROOT, and that is a decision, not a default.

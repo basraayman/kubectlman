@@ -709,8 +709,7 @@ const windowOf = (
  * The order is the filename order `readdir` gives, because that is the only order available
  * before anything has been parsed, and parsing is what a page exists to bound. An id is
  * `slugFor(name)` plus a nonce, so this is the name a collection was CREATED with, alphabetically;
- * renaming one does not move it in the list, and README.md says so rather than leaving a user to
- * wonder. Sorting by the current name would mean reading every file to place twenty of them,
+ * renaming one does not move it in the list. Sorting by the current name would mean reading every file to place twenty of them,
  * which is the cost this replaced.
  */
 export async function listCollections(dir: string, page?: Page): Promise<Listing<CollectionSummary>> {
