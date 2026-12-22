@@ -578,11 +578,14 @@
   $('newTab').addEventListener('click', newTab);
   // Postman's own keys. In a browser it keeps ⌘T and ⌘W for itself, and the buttons are there.
   document.addEventListener('keydown', (e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || document.querySelector('dialog[open]')) return;
     const key = e.key.toLowerCase();
-    if (key === 's') { e.preventDefault(); (state.tab.pane === 'editor' ? saveManifest : saveRequest)(e.shiftKey); }
-    else if (key === 't' && !e.shiftKey) { e.preventDefault(); newTab(); }
-    else if (key === 'w' && !e.shiftKey) { e.preventDefault(); closeTab(state.tab); }
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || !(key === 's' || ((key === 't' || key === 'w') && !e.shiftKey))) return;
+    // Taken even when there is nothing to do: the desktop menu presses any it sees go unused again.
+    e.preventDefault();
+    if (document.querySelector('dialog[open]')) return;
+    if (key === 's') (state.tab.pane === 'editor' ? saveManifest : saveRequest)(e.shiftKey);
+    else if (key === 't') newTab();
+    else closeTab(state.tab);
   });
 
   /* ------------------------------------------------------------------ what the cluster offers

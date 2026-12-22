@@ -234,6 +234,20 @@ describe.skipIf(!can)('saving a request', PAGE, () => {
     expect(await w.page.inputValue('.collname')).toBe('mine');
   });
 
+  // Left alone, the desktop window's menu would act on it, and that acts by pressing it again.
+  it('keeps its keys to itself, even while a dialog is in the way', async () => {
+    await open();
+    await w.page.click('#openPrefs');
+    const taken = await w.page.evaluate(() => ['t', 'w', 's', ','].map((key) => {
+      const e = new KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true });
+      document.dispatchEvent(e);
+      return e.defaultPrevented;
+    }));
+    expect(taken).toEqual([true, true, true, true]);
+    expect(await tabs()).toHaveLength(1);
+    expect(await w.page.isVisible('#saveDialog')).toBe(false);
+  });
+
   it('asks before a changed one is closed', async () => {
     await open();
     await item('shop pods');
