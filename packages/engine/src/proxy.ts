@@ -254,6 +254,27 @@ export function guardLateErrors(child: ChildProcess): void {
   child.on('error', () => {});
 }
 
+const children = new Set<ChildProcess>();
+let watching = false;
+
+/**
+ * Tie a child to this process: when the engine goes, however it goes, so does the child.
+ *
+ * Closing the service stops the runs somebody started. It does not know about the questions the
+ * engine asks a cluster for itself, and one of those caught in flight left its `kubectl proxy`
+ * behind: a loopback port that attaches the user's credentials for anyone who finds it. SIGKILL,
+ * because an `exit` handler gets no second look. Only an engine that is itself killed with SIGKILL
+ * gets past this.
+ */
+export function endWithEngine(child: ChildProcess): void {
+  if (!watching) {
+    watching = true;
+    process.on('exit', () => { for (const c of children) c.kill('SIGKILL'); });
+  }
+  children.add(child);
+  child.once('exit', () => children.delete(child));
+}
+
 /**
  * How long layer A gets to exit on its own after each signal. `kubectl proxy` goes on the first
  * SIGTERM in milliseconds; the grace exists only for the case where something does not, which is
@@ -393,6 +414,7 @@ export async function startProxySession(
   // Before anything can fail: readPort's failure path kills the child after detaching its own listener,
   // and kill() can emit 'error' synchronously.
   guardLateErrors(child);
+  endWithEngine(child);
   const upstreamPort = await readPort(child, literals);
   child.stdout!.resume();
   child.stderr!.resume();

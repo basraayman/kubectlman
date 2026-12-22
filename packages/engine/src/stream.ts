@@ -1,6 +1,5 @@
 /**
- * Commands whose output arrives over time: `kubectl logs -f` and `kubectl port-forward` today,
- * and the shape anything long-lived would use.
+ * Commands whose output arrives over time: whatever `streamsOutput` in command.ts says yes to.
  *
  * `run.ts` is execFile-and-wait. It cannot express a follow at all — the command does not finish,
  * so there is nothing to build a receipt from and nothing to show until there is. This file runs
@@ -32,7 +31,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import { kubercArgs } from './childenv.js';
 import { quoteCommand } from './command.js';
-import { endProxyChild } from './proxy.js';
+import { endProxyChild, endWithEngine } from './proxy.js';
 import {
   NO_REQUEST_TIMEOUT, prepareExec, provenanceOf, type Receipt, type RunRequest,
 } from './run.js';
@@ -216,6 +215,7 @@ export async function startStream(
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    endWithEngine(child);
     // Settled before anything else can happen to it. An ENOENT or EACCES on the binary arrives as
     // an 'error' event with no pid, and a stream whose child never started is not a stream: the
     // caller gets the failure instead of a receipt claiming a run that never happened.

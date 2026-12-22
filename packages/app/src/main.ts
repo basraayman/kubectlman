@@ -27,7 +27,7 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, Menu, utilityProcess, type UtilityProcess } from 'electron';
+import { app, BrowserWindow, dialog, Menu, utilityProcess, type UtilityProcess } from 'electron';
 import {
   attach, dataDir, isServiceUrl, waitForService, windowUrl,
   type DiscoveryIo, type Launch,
@@ -157,6 +157,26 @@ function lockDown(contents: Electron.WebContents): void {
   contents.on('will-attach-webview', (e) => e.preventDefault());
 }
 
+/**
+ * The page holds itself open while the editor has text that is in no file. A browser asks about
+ * that in its own words; Electron asks nothing and does nothing, so without this the close button
+ * would have stopped working for no reason anybody could see.
+ */
+function askBeforeLosingEdits(win: BrowserWindow): void {
+  win.webContents.on('will-prevent-unload', (e) => {
+    const answer = dialog.showMessageBoxSync(win, {
+      type: 'question',
+      message: 'Close without saving?',
+      detail: 'The editor has changes that are not saved to a collection.',
+      buttons: ['Keep editing', 'Close without saving'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    // Preventing the event is what lets the page go.
+    if (answer === 1) e.preventDefault();
+  });
+}
+
 /* ----------------------------------------------------------------------------- the service */
 
 /**
@@ -248,6 +268,7 @@ function createWindow(): BrowserWindow {
   session.setPermissionCheckHandler(() => false);
   session.setDevicePermissionHandler(() => false);
 
+  askBeforeLosingEdits(win);
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { mainWindow = null; });
   return win;

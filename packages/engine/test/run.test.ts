@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -109,7 +110,7 @@ if (argv[0] === 'proxy') {
   return;
 }
 const kubeconfig = fs.readFileSync(process.env.KUBECONFIG, 'utf8');
-fs.appendFileSync(${JSON.stringify(argvLogPath())}, JSON.stringify({ argv, env: process.env, kubeconfig }) + '\\n');
+fs.appendFileSync(${JSON.stringify(argvLogPath())}, JSON.stringify({ argv, env: process.env, kubeconfig, pid: process.pid }) + '\\n');
 const server = /server:\\s*(\\S+)/.exec(kubeconfig)[1];
 const get = (p) => new Promise((resolve) => {
   http.get(server + p, (res) => { res.resume(); res.on('end', resolve); }).on('error', resolve);
@@ -138,7 +139,7 @@ const get = (p) => new Promise((resolve) => {
   return { path: bin, version: 'v1.36.1', managed: false };
 }
 
-type Ran = { argv: string[]; env: Record<string, string>; kubeconfig: string };
+type Ran = { argv: string[]; env: Record<string, string>; kubeconfig: string; pid: number };
 
 /** What the fake kubectl was run with, one entry per run (the proxy child does not log). */
 async function ranWith(): Promise<Ran[]> {
@@ -325,6 +326,25 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(isRunning(r.pid)).toBe(false);
     expect(r.exitCode).not.toBe(0);
   }, 20_000);
+
+  it('stops when it is told to, keeps what was printed, and says it was stopped', async () => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 700);
+    const started = Date.now();
+    const r = await run({ sleepMs: 600_000, stdout: 'never' }, { timeoutMs: 60_000, signal: stop.signal });
+    expect([r.cancelled, r.timedOut]).toEqual([true, false]);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(isRunning(r.pid)).toBe(false);
+    expect(storable(r).cancelled).toBe(true);
+  }, 20_000);
+
+  it('runs nothing when it was stopped before it started', async () => {
+    const stop = new AbortController();
+    stop.abort();
+    const err = await run({}, { signal: stop.signal }).then(() => undefined, (e: Error) => e);
+    expect((err as RefusedError).kind).toBe('cancelled');
+    expect(await ranWith()).toEqual([]);
+  });
 
   it('never invokes a shell', async () => {
     await run({});
@@ -1090,6 +1110,19 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     });
 
     /**
+     * A failure is a moment and not an answer. Kept for the cache's ten minutes, a VPN that was
+     * down or a sign-in that was not allowed yet would go on reading as "this cluster serves
+     * nothing" long after it stopped being true.
+     */
+    it('asks again after a pass that learned nothing', async () => {
+      await serveCaps([['api-resources', 'not json'], ...ANSWERS.slice(1)]);
+      expect((await caps()).json().types).toEqual([]);
+      capsBinary = await fakeKubectl({ answers: ANSWERS, stdout: '' });
+      const second = (await caps()).json();
+      expect([second.cached, second.types.length]).toEqual([false, 2]);
+    });
+
+    /**
      * The three reads share ONE proxy session. `kubectl proxy` is the stand-in's `proxy` branch,
      * so counting how many were started counts sessions. Three sessions would cost three startups
      * and, on a context with a credential plugin, three helper invocations.
@@ -1372,12 +1405,51 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(body.display.stdout).toContain('web-1');
   });
 
+  it('runs a command typed without kubectl, and records it with', async () => {
+    await serve();
+    const res = await post({ text: '$ k get pods' });
+    expect([res.statusCode, res.json().command]).toEqual([200, 'kubectl get pods']);
+  });
+
+  it('refuses a pipe by name, and spawns nothing', async () => {
+    await serve();
+    const res = await post({ text: 'kubectl get pods | grep web' });
+    expect([res.statusCode, res.json().error]).toEqual([400, 'bad-command']);
+    expect(res.json().reason).toMatch(/"\|" is for a shell/);
+    expect(execCalls).toHaveLength(0);
+  });
+
+  /** It used to reach kubectl as the namespace `{{ns}}`, and the error was about DNS labels. */
+  it('refuses a variable nobody filled in, and names it', async () => {
+    await serve();
+    const res = await post({ text: 'kubectl get pods {{pod}} -n {{ns}}', vars: { pod: 'web' } });
+    expect([res.statusCode, res.json().error, res.json().names]).toEqual([400, 'unfilled', ['ns']]);
+    expect(res.json().reason).toMatch(/\{\{ns\}\}/);
+    expect(execCalls).toHaveLength(0);
+  });
+
+  /** The dialog said the context's own namespace for every command, whatever the command said. */
+  it('names the namespace the command will really act in', async () => {
+    await serve();
+    const where = async (text: string, vars = {}): Promise<unknown> => {
+      const { namespaces, from } = (await post({ text, vars })).json().where;
+      return [namespaces, from];
+    };
+    expect(await where('kubectl delete pod web -n kube-system')).toEqual([['kube-system'], 'command']);
+    expect(await where('kubectl delete pod web -n {{ns}}', { ns: 'shop' })).toEqual([['shop'], 'command']);
+    expect(await where('kubectl delete pods --all -A')).toEqual([[], 'everywhere']);
+    expect(await where('kubectl delete pod web')).toEqual([[target.namespace], 'context']);
+  });
+
   it('answers 409 for a verb needing confirmation and no approval, naming the argv to approve', async () => {
     await serve();
     const res = await post({ text: 'kubectl delete ns prod' });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ error: 'confirmation-required', argv: ['delete', 'ns', 'prod'] });
     expect(res.json().reason).toMatch(/change cluster state/);
+    expect(res.json().where).toEqual({
+      targetId: target.id, context: target.context, server: target.server, namespaces: [target.namespace], from: 'context',
+    });
     // The approval itself is never handed out: the holder of the launch token computes it.
     expect(JSON.stringify(res.json())).not.toContain(approvalToken(['delete', 'ns', 'prod'], token));
     expect(execCalls).toHaveLength(0);
@@ -1389,6 +1461,67 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().exitCode).toBe(0);
   });
+
+  /**
+   * A read that takes thirty seconds has gone wrong. A delete that does has met a finalizer or a
+   * grace period, which is an ordinary Tuesday, and killing kubectl there reports a failure for a
+   * change the cluster is still making.
+   */
+  it('gives a command that changes something longer than a read', async () => {
+    let binary!: Binary;
+    await serve({
+      binaryFor: () => ({ choice: { kind: 'latest' }, binary, reason: 'r' }), timeoutMs: 1000, changeTimeoutMs: 60_000,
+    });
+    binary = await fakeKubectl({ sleepMs: 2500, stdout: 'done\n' });
+    const [read, change] = await Promise.all([
+      post({ text: 'kubectl get pods' }),
+      post({ text: 'kubectl delete ns prod', approval: approvalToken(['delete', 'ns', 'prod'], token) }),
+    ]);
+    expect(read.json().timedOut).toBe(true);
+    expect([change.json().timedOut, change.json().exitCode]).toEqual([false, 0]);
+    expect(change.json().argv).toContain('--request-timeout=60s');
+  }, 20_000);
+
+  it('stops a run by the id its caller gave it', async () => {
+    let binary!: Binary;
+    await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary, reason: 'r' }), timeoutMs: 60_000 });
+    binary = await fakeKubectl({ sleepMs: 600_000, stdout: 'never' });
+    const runId = crypto.randomUUID();
+    const running = post({ text: 'kubectl get pods', runId });
+    const cancel = (id: string) => app.inject({
+      method: 'POST', url: `/v1/run/${id}/cancel`, headers: { host: host(), authorization: `Bearer ${token}` },
+    });
+    for (let i = 0; i < 100 && (await ranWith()).length === 0; i++) await new Promise((r) => { setTimeout(r, 30); });
+    expect((await cancel(runId)).statusCode).toBe(200);
+    expect((await running).json()).toMatchObject({ cancelled: true, timedOut: false });
+    // Gone once it has ended: an id is good for one run.
+    expect((await cancel(runId)).statusCode).toBe(404);
+  }, 20_000);
+
+  it('refuses a run id that is not one, or that is already in use', async () => {
+    let binary!: Binary;
+    await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary, reason: 'r' }), timeoutMs: 60_000 });
+    expect((await post({ text: 'kubectl get pods', runId: '../x' })).statusCode).toBe(400);
+    binary = await fakeKubectl({ sleepMs: 1500, stdout: 'x' });
+    const runId = crypto.randomUUID();
+    const both = await Promise.all([post({ text: 'kubectl get pods', runId }), post({ text: 'kubectl get pods', runId })]);
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 400]);
+  }, 20_000);
+
+  /** Closing the window must not leave a kubectl running, nor wait ten minutes for one. */
+  it('ends what is running when the service closes', async () => {
+    let binary!: Binary;
+    await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary, reason: 'r' }), timeoutMs: 60_000 });
+    binary = await fakeKubectl({ sleepMs: 600_000, stdout: 'never' });
+    const running = post({ text: 'kubectl get pods' }).catch(() => undefined);
+    for (let i = 0; i < 100 && (await ranWith()).length === 0; i++) await new Promise((r) => { setTimeout(r, 30); });
+    const pid = (await ranWith())[0]!.pid;
+    const started = Date.now();
+    await app.close();
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(isRunning(pid)).toBe(false);
+    await running;
+  }, 20_000);
 
   it('resolves the caller’s relative file paths against the cwd it sends', async () => {
     await serve();
@@ -2451,6 +2584,18 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect(points).toContain('removed from the live object');
       expect(points).toContain('no undo');
       expect(await ranWith()).toEqual([]);
+    });
+
+    it('says which objects would be written, and in which namespaces', async () => {
+      await serveApply();
+      const two = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  namespace: shop\n---\n'
+        + 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n';
+      const { where } = (await apply({ text: two })).json();
+      expect(where).toMatchObject({ namespaces: ['shop', target.namespace], from: 'manifest' });
+      expect(where.objects).toEqual([
+        { kind: 'ConfigMap', name: 'a', namespace: 'shop' },
+        { kind: 'ConfigMap', name: 'b', namespace: target.namespace },
+      ]);
     });
 
     /*

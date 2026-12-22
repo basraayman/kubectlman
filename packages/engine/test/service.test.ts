@@ -165,7 +165,7 @@ describe('GET /v1/targets', () => {
     // where it is served, with the consent text. The target tree keeps its old property: no part
     // of the kubeconfig's `users` block reaches it.
     expect(body).not.toHaveProperty('credentialPlugins');
-    expect(Object.keys(body).sort()).toEqual(['fileErrors', 'refusedContexts', 'targets', 'warnings']);
+    expect(Object.keys(body).sort()).toEqual(['fileErrors', 'names', 'refusedContexts', 'targets', 'warnings']);
   });
 
   it('answers 503 when the service was started with no views', async () => {
@@ -270,6 +270,16 @@ describe('POST /v1/command', () => {
     const res = await post('/v1/command', { text: 'kubectl get pod {{pod}} -n {{ns}}' });
     expect(res.json().variables).toEqual(['pod', 'ns']);
     expect(res.json().text).toBe('kubectl get pod {{pod}} -n {{ns}}');
+  });
+
+  it('reads a command without kubectl in front, and says what a pipe is', async () => {
+    await serve();
+    const bare = (await post('/v1/command', { text: 'k get pods' })).json();
+    expect(bare).toMatchObject({ text: 'k get pods', argv: ['get', 'pods'], parsed: { kind: 'structured' } });
+    const piped = (await post('/v1/command', { text: 'kubectl get pods | grep web' })).json();
+    expect(piped.freezeError).toMatch(/"\|" is for a shell/);
+    expect(piped.argv).toBeNull();
+    expect((await post('/v1/command', { text: 'kubectl logs' })).json().needs).toMatch(/name/);
   });
 
   it('answers 400 for a body that is neither text nor a structure it can render', async () => {
@@ -887,7 +897,7 @@ describe('the preferences routes', () => {
   });
 
   it('serve the stored document', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } }, environment: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } }, environment: null, target: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
     await serve({ view, prefs: s });
     expect((await get('/v1/prefs')).json()).toEqual({ ...s.held, ingestLimitEffective: MAX_INGEST_CEILING });
   });
@@ -915,7 +925,7 @@ describe('the preferences routes', () => {
     await serve({ view, prefs: s });
     const sent = {
       schema: 1, appearance: 'light', keep: 10, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: null, panels: { rail: 330, cluster: 42 },
+      environment: null, target: 'prod', panels: { rail: 330, cluster: 42 },
     };
     const r = await put('/v1/prefs', sent);
     expect(r.statusCode).toBe(200);
@@ -954,7 +964,7 @@ describe('the preferences routes', () => {
   });
 
   it('allow a per-target choice to be removed, which PATCH semantics could not express', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } }, environment: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } }, environment: null, target: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
     await serve({ view, prefs: s });
     await put('/v1/prefs', { ...s.held, kubectl: { prod: { kind: 'latest' } } });
     expect(Object.keys(s.held.kubectl)).toEqual(['prod']);
@@ -1593,28 +1603,6 @@ describe('following a log, against the real page source', () => {
   const pageDir = fileURLToPath(new URL('../public/', import.meta.url));
   const read = (name: string) => fs.readFile(path.join(pageDir, name), 'utf8');
 
-  it('wires the Follow and Stop controls', async () => {
-    const html = await read('index.html');
-    const js = await read('app.js');
-    expect(html).toContain('id="stopFollow"');
-    expect(html).toContain('hidden');
-    expect(js).toContain("$('stopFollow').addEventListener('click'");
-    /*
-     * The button wears the act's word before it is pressed. A forward is not a follow, so the
-     * verb word the engine's view carries decides which of the two it says; the transport
-     * question itself stays `state.streams`, the engine's one answer.
-     */
-    const send = functionNamed(js, 'setSendMode');
-    expect(send).toContain("state.dispatched === 'port-forward' ? 'Forward' : 'Follow'");
-    expect(send).toContain("'Send'");
-  });
-
-  /** The status line during a forward says forwarding; a follow still says following. */
-  it('says forwarding while a forward runs', async () => {
-    const fn = functionNamed(await read('app.js'), 'startFollow');
-    expect(fn).toContain("'port-forward' ? 'forwarding…' : 'following…'");
-  });
-
   /**
    * The line a stream ends on carries the port kubectl forwarded, from the ended frame -- the
    * frame is the page's window into the receipt's end facts. No line, no field, and no claim:
@@ -1672,18 +1660,14 @@ describe('following a log, against the real page source', () => {
    * `EventSource` cannot set one, which is why this is a `fetch` reading a chunked body -- the
    * token would otherwise have gone in the query string, where an access log keeps it.
    */
-  /*
-    The toggle has to be read where the stream is STARTED. The first version of this put the line
-    in the run path instead, which posts to a route that ignores the field: the page looked right,
-    the toggle said Verbatim, and every follow came back redacted. Nothing failed, because nothing
-    asserted which function held it. Hence this test naming the function.
-  */
-  it('sends the display toggle with the stream, from the function that starts one', async () => {
+  /**
+   * A stream on this page is the child's own bytes: it is the user's own screen, and nothing of it
+   * is stored. The route's default stays redacted, for the caller that is not a person.
+   */
+  it('asks for the bytes as they are, from the one function that starts a stream', async () => {
     const js = await read('app.js');
-    const fn = functionNamed(js, 'startFollow');
-    expect(fn).toContain("body.output = state.stream === 'verbatim' ? 'verbatim' : 'redacted';");
-    // And only there: the run path has no use for it, and a second copy is a second answer.
-    expect(js.match(/body\.output = /g)).toHaveLength(1);
+    expect(functionNamed(js, 'startFollow')).toContain("output: 'verbatim'");
+    expect(js.match(/output: 'verbatim'/g)).toHaveLength(1);
   });
 
   it('carries the bearer in a header and never in the stream URL', async () => {
@@ -1709,14 +1693,6 @@ describe('following a log, against the real page source', () => {
     expect(js).toContain("api('POST', '/v1/streams/' + encodeURIComponent(live.id) + '/stop')");
     // The AbortController exists for the page going away, not for the Stop button.
     expect(js).not.toMatch(/stopFollow'\)\.addEventListener\('click', [\s\S]{0,400}?control\.abort/);
-  });
-
-  /** There is no verbatim copy of a stream, because none was ever kept. */
-  it('disables the retained/verbatim toggle while a stream is running', async () => {
-    const fn = functionNamed(await read('app.js'), 'startFollow');
-    expect(fn).toContain("for (const o of $('viewToggle').children) o.disabled = true;");
-    expect(functionNamed(await read('app.js'), 'readFrames'))
-      .toContain("for (const o of $('viewToggle').children) o.disabled = false;");
   });
 
   /** Every reason the engine can give has words here, so no row ever reads as a code. */

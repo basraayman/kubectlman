@@ -5,8 +5,9 @@ exactly what happened.
 
 ![The kubectlman window, running kubectl get pods against a local cluster](docs/images/workbench.png)
 
-Nothing leaves your machine. The service binds `127.0.0.1` and makes no outbound connection of its
-own. The only network traffic is kubectl talking to your cluster.
+The service binds `127.0.0.1` and sends nothing about you or your clusters anywhere. kubectl talks to
+your cluster. The app itself makes one kind of request: opening Preferences asks `dl.k8s.io` which
+kubectl versions exist, and downloading one fetches it from there.
 
 ## The receipt
 
@@ -40,8 +41,10 @@ coredns-589f44dc88-bbksl   1/1     Running   3          33d
 
 **The command bar** runs kubectl through a gate, writes a receipt for every run, and keeps the
 history. Verbs and resources come from the cluster in front of you and from what RBAC permits you
-there, so your CRDs appear without anyone writing them down. You can download a kubectl from the
-app and pin one per target.
+there, so your CRDs appear without anyone writing them down. It starts on your kubeconfig's current
+context, or the cluster you picked last. Type `get pods` or `k get pods` and it knows what you mean. A
+pipe or a redirect is refused, because there is no shell here to act on one. You can download a
+kubectl from the app and pin one per target.
 
 **The editor** does completion, hover and validation against schemas from the cluster's own
 `/openapi/v3`, so it offers what your server accepts, CRDs included, rather than what a bundled
@@ -55,7 +58,8 @@ completion offers the objects in that namespace. Which kind to look for comes ou
 it works for a CRD this app has never heard of.
 
 **Save** writes the editor's text back to the collection item it came from, re-reading the file
-first so a change another window made is not lost. **Apply to the cluster** sends it to the cluster
+first so a change another window made is not lost. Opening something else with unsaved text in the
+editor asks first, and so does closing the window. **Apply to the cluster** sends it to the cluster
 and asks first, saying what apply means: a field this manifest leaves out is removed from the live
 object, and there is no undo. It is a separate route from the dry run rather than a flag on it, and
 the approval is tied to the exact words being run, so a confirmation you gave to a dry run cannot
@@ -90,28 +94,26 @@ looked at on the way in. It carries no run output, no receipt and no credential,
 those is ever written into these files, and run history is kept outside the collection directory
 entirely.
 
-**`kubectl logs -f` follows.** Output reaches the page a line at a time, redacted on the way
-through, and the Send button reads Follow. A follow stops when you press Stop, when the page goes
-away, when the engine stops, when the command ends by itself, or after an hour, whichever is first.
-Nothing of a stream is stored: its receipt in run history carries the line and byte counts and why
-it ended, and none of the output.
+**Output that takes a while shows up as it is written.** That covers `logs -f`, `get -w`,
+`events -w`, `wait`, `rollout status`, `drain` and `port-forward`. They end when you press Stop, when
+the page goes away, when the engine stops, when the command finishes, or after an hour, whichever is
+first. You see the output as kubectl wrote it and nothing of it is stored: run history keeps the line
+and byte counts and why it ended.
+
+Every other command has a limit: 30 seconds for a read, 10 minutes for one that asks you to confirm.
+Stop ends it sooner. Stopping a command does not undo what it had already asked the cluster to do.
 
 `exec` runs as a bounded one-shot, not a stream. `port-forward` runs as a stream, described below.
 `attach` does not run, and the MCP endpoint and the testing surface do not exist yet.
 
 Four things will bite you.
 
-**Cloud clusters need one command first.** A kubeconfig that authenticates with `exec`, which
+**Cloud clusters need your permission once.** A kubeconfig that authenticates with `exec`, which
 covers EKS, GKE, AKS and anything calling `aws eks get-token`, `gke-gcloud-auth-plugin` or
-`kubelogin`, runs no credential plugin until you grant it:
-
-```sh
-kubectlman plugins                  # what yours needs, and what granting it means
-kubectlman plugins grant aws        # then type yes
-```
-
-Until then those contexts fail with kubectl's own `policy set to "DenyAll"`. Client certificates
-and static tokens need nothing, which covers docker-desktop, kind and minikube.
+`kubelogin`, runs no credential plugin until you allow it. Pick such a cluster and the window says
+which program it needs and offers to allow it. Preferences lists them under Sign-in, where you can
+take it back. From a terminal it is `kubectlman plugins grant aws`. Client certificates and static
+tokens need nothing, which covers docker-desktop, kind and minikube.
 
 **A green CI badge does not mean it runs on your platform.** The Windows leg skips every test that
 spawns a child process, so no kubectl command has ever run there.
@@ -127,7 +129,6 @@ session.
 (`--address` is refused before the confirm), and it lives and dies with the child: Stop, a closed
 page, a stopped engine, the command ending by itself, or the hour ceiling, whichever is first.
 The history row and the Receipt tab show the port kubectl printed, and claim none it did not.
-`kubectl get -w` still does not stream: `logs -f` and `port-forward` do.
 
 What has actually been checked by running it:
 
@@ -138,11 +139,12 @@ What has actually been checked by running it:
 | cloud auth | a stand-in plugin on loopback | real EKS, GKE or AKS: no STS, OIDC or device-code prompt has run |
 | installers | built on all three; macOS installed from the DMG and used | the Windows and Linux installers have never been launched |
 | signing | nothing is signed | notarization, asar integrity and auto-update all need signing |
-| editor | completion, hover, local validation, cluster dry-run, on docker-desktop | any other cluster; never opened on Windows or Linux |
+| editor | completion, hover, local validation, cluster dry-run, on docker-desktop; the unsaved-changes prompt in a browser and in the macOS window | any other cluster; never opened on Windows or Linux |
 | save, apply | saving an edit back to a collection file, on docker-desktop; apply asks first with the right warning and the right words | the apply itself: nothing has been written to a cluster from this button |
-| following a log | `logs -f` in a browser against docker-desktop: lines arriving, Stop, the tab closed mid-stream, the engine stopped mid-stream, the followed pod deleted, the proxy killed under it | the desktop window, where Electron quitting is what closes the page; a cluster that is slow rather than gone |
+| output as it arrives | in a browser against docker-desktop: `logs -f`, `get -w`, `wait` and `rollout status`, and Stop; for `logs -f` also the tab closed mid-stream, the engine stopped mid-stream, the followed pod deleted, the proxy killed under it | `drain` and `events -w` against a real cluster; a cluster that is slow rather than gone |
+| stopping a command | against a scripted `kubectl`: stopped before it starts, while it runs, and by closing the app | a `delete` held up by a finalizer on a real cluster |
 | exec | a one-shot on docker-desktop, kubectl v1.36.1, through the CLI and the browser: gated and confirmed, output `hi`, exit 0, the upgrade recorded as 101 | the Windows leg, which skips child-process tests; any remote cluster; `kubectl cp`, still unreachable |
-| port-forward | a stream on docker-desktop, kubectl v1.36.1, in a browser: the Forward button, the confirm, curl 200 through 127.0.0.1:18080, a loopback-only bind, Stop, the port kubectl printed recorded in the receipt, shown in the ending line on either channel, and shown in the Receipt tab and the history row on Verbatim, the live line on Verbatim and the secret-context marker on the default Redacted channel; tab closed and engine SIGTERMed mid-forward, zero kubectl and zero layer A left in both | Windows; any remote cluster; a forward over an hour |
+| port-forward | a stream on docker-desktop, kubectl v1.36.1, in a browser: the Forward button, the confirm, curl 200 through 127.0.0.1:18080, a loopback-only bind, Stop, the port kubectl printed recorded in the receipt, shown in the ending line, the Receipt tab and the history row; tab closed and engine SIGTERMed mid-forward, zero kubectl and zero layer A left in both | Windows; any remote cluster; a forward over an hour |
 | ingest | a ConfigMap and the coredns Deployment off docker-desktop; in a browser there: the namespace field, select all per group and across the browse, the limit readout and its over-limit hint, and the limit preference across a reload | a cluster with CRDs, or where RBAC narrows what you may list; a truncated ingest end to end, the engine's note exercised only against a stub kubectl |
 | collections | written, hand-edited, re-read and re-applied; a hand edit under the window was refused rather than overwritten | one machine's file opened on another; a network share |
 | export, import | bytes matched the file on disk; re-import refused by name, loaded as a copy when asked | any browser but Chromium; the desktop window, where Electron does the download |

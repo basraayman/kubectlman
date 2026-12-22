@@ -52,7 +52,7 @@ import {
   checkApproval, classify, documentationOutput, type Classification, type Grants,
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
-import { helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
+import { endWithEngine, helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
 import type { BinarySelection } from './skew.js';
 import type { StreamRecord } from './stream.js';
 import { redactArgv, redactText, type WithheldReason } from './trace.js';
@@ -140,6 +140,11 @@ export type Receipt = {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   timedOut: boolean;
+  /**
+   * Somebody stopped it. What it printed until then is here, and what it had already asked the
+   * cluster to do is not undone.
+   */
+  cancelled?: true;
   /** The child outgrew the output buffer and was stopped; what is here is the beginning of it. */
   truncated: boolean;
   /**
@@ -192,6 +197,7 @@ export function storable(r: Receipt): Omit<Receipt, 'display'> {
     exitCode: r.exitCode,
     signal: r.signal,
     timedOut: r.timedOut,
+    ...(r.cancelled !== undefined && { cancelled: r.cancelled }),
     truncated: r.truncated,
     // The count, which is a fact about the run. The bytes are not here and never were.
     ...(r.stdinBytes !== undefined && { stdinBytes: r.stdinBytes }),
@@ -238,6 +244,8 @@ export type RunRequest = {
   grants?: Grants;
   /** The bound on this run. `--request-timeout` is derived from it; the SIGKILL comes after. */
   timeoutMs: number;
+  /** Stops the run when it fires: the child is killed and the receipt says `cancelled`. */
+  signal?: AbortSignal;
   /**
    * The command text the argv came from, kept verbatim under `display.command`; the receipt's own
    * `command` is rendered from the redacted argv instead. Reconstructed from the argv if absent.
@@ -266,7 +274,7 @@ export type RunRequest = {
 /** Why a command did not run. `kind` is machine-readable because the HTTP status depends on it. */
 export class RefusedError extends Error {
   constructor(
-    readonly kind: 'rejected' | 'confirmation-required' | 'unverified',
+    readonly kind: 'rejected' | 'confirmation-required' | 'unverified' | 'cancelled',
     readonly reason: string,
     readonly argv: readonly string[],
   ) {
@@ -374,6 +382,7 @@ type ChildResult = {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   timedOut: boolean;
+  cancelled: boolean;
   truncated: boolean;
   pid?: number;
   /** The child never started (ENOENT, EACCES): there is no run to write a receipt about. */
@@ -393,10 +402,11 @@ type ChildResult = {
  * plugin. Layer A, which does, is the proxy session's own child.
  */
 function spawnChild(
-  file: string, argv: string[], env: NodeJS.ProcessEnv, timeoutMs: number, stdin?: string,
+  file: string, argv: string[], env: NodeJS.ProcessEnv, timeoutMs: number, stdin?: string, signal?: AbortSignal,
 ): Promise<ChildResult> {
   return new Promise((resolve) => {
     let killedByDeadline = false;
+    let cancelled = false;
     const options: ExecFileOptionsWithStringEncoding = {
       encoding: 'utf8',
       env,
@@ -407,6 +417,7 @@ function spawnChild(
     };
     const child = execFile(file, argv, options, (error, stdout, stderr) => {
       clearTimeout(deadline);
+      signal?.removeEventListener('abort', cancel);
       const err = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
       // A maxBuffer stop also arrives as `killed`, so it is checked first: it is truncation, not
       // a timeout, and reporting it as a timeout would misstate why the output is short.
@@ -416,7 +427,8 @@ function spawnChild(
         stderr,
         exitCode: child.exitCode,
         signal: child.signalCode,
-        timedOut: killedByDeadline || (err?.killed === true && !truncated),
+        timedOut: !cancelled && (killedByDeadline || (err?.killed === true && !truncated)),
+        cancelled,
         truncated,
         ...(child.pid !== undefined && { pid: child.pid }),
         // No pid and an error means the binary never ran: not an exit code of any kind.
@@ -427,9 +439,17 @@ function spawnChild(
       killedByDeadline = true;
       kill(child);
     }, timeoutMs);
+    // SIGKILL here too: kubectl has nothing to tidy up, and one that ignored a polite signal
+    // would leave a Stop button that does not stop.
+    const cancel = (): void => {
+      cancelled = true;
+      kill(child);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
     // An ENOENT or EACCES on the binary arrives here as well as in the callback; the callback
     // settles the promise, so this only keeps the event from going unhandled.
     child.on('error', () => {});
+    endWithEngine(child);
     if (stdin !== undefined) {
       // EPIPE is the NORMAL case, not an exception: kubectl that rejects the argv exits before
       // reading a byte, and an unhandled 'error' on a pipe takes the process down. The callback
@@ -590,8 +610,13 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
   } = await prepareExec(req, [requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)]);
 
   try {
+    // Checked after the preparation and before the spawn, because the listener inside `spawnChild`
+    // can only stop a child that exists -- and a delete stopped a moment too early must not run.
+    if (req.signal?.aborted === true) {
+      throw new RefusedError('cancelled', 'stopped before it started, so nothing was run', argv);
+    }
     const started = performance.now();
-    const child = await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS, req.stdin);
+    const child = await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS, req.stdin, req.signal);
     const durationMs = Math.round(performance.now() - started);
     if (child.startFailure !== undefined) {
       // A receipt would claim a run that never happened, with an exit code of null and no output.
@@ -618,6 +643,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       exitCode: child.exitCode,
       signal: child.signal,
       timedOut: child.timedOut,
+      ...(child.cancelled && { cancelled: true as const }),
       truncated: child.truncated,
       ...(req.stdin !== undefined && { stdinBytes: Buffer.byteLength(req.stdin, 'utf8') }),
       durationMs,

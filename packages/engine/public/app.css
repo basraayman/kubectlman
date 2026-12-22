@@ -10,9 +10,11 @@
   --bg2: #26282e;
   --bg3: #2d3037;
   --line: #34373f;
+  /* `--dim` and `--faint` are both text, so both have to read on `--bg3`: 4.5 to 1, which a test
+     measures on the page. */
   --text: #d7dae0;
-  --dim: #8b9099;
-  --faint: #656a73;
+  --dim: #a9aeb7;
+  --faint: #9399a3;
   --accent: #ff6c37;
   --ok: #4caf7d;
   --warn: #e3b341;
@@ -50,12 +52,12 @@
   --bg3: #dfe2e7;
   --line: #d2d6dc;
   --text: #1f2328;
-  --dim: #5a616b;
-  --faint: #7b828c;
-  --accent: #d9480f;
-  --ok: #1a7f4b;
+  --dim: #4a515a;
+  --faint: #5d646e;
+  --accent: #b53907;
+  --ok: #14683d;
   --warn: #8a5a00;
-  --bad: #c0392b;
+  --bad: #b03024;
   --sel-text: #ffffff;
   --rest: 0 1px 1px rgba(16, 22, 32, .1);
   --lift: 0 2px 3px rgba(16, 22, 32, .12), 0 4px 10px rgba(16, 22, 32, .1);
@@ -276,11 +278,14 @@ body.resizing * { cursor: inherit !important; }
   text-overflow: ellipsis;
 }
 .node:hover { background: var(--bg2); }
-.node.on { background: var(--bg3); color: var(--sel-text); }
+.node.on { background: var(--bg3); color: var(--text); box-shadow: inset 2px 0 var(--accent); }
+/* A cluster's name is never cut: two names that differ only at the end would read as one. */
+.node.ctx { white-space: normal; }
+.node .ctxname { overflow-wrap: anywhere; min-width: 0; }
 .node .tw { color: var(--faint); width: .8em; flex: none; }
 .node .kind { color: var(--faint); font-size: 10px; margin-left: auto; padding-left: .4rem; }
 .node.child { padding-left: 1.3rem; color: var(--dim); }
-.node.child.on { color: var(--sel-text); }
+.node.child.on { color: var(--text); font-weight: 600; }
 .node.leaf { padding-left: 1.3rem; }
 .server { padding: 0 .3rem .25rem 1.3rem; color: var(--faint); font-size: 10px;
           font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -295,7 +300,8 @@ body.resizing * { cursor: inherit !important; }
 
 /* ------------------------------------------------------------------ work column */
 
-.work { display: flex; flex-direction: column; min-height: 0; }
+/* `min-width: 0`, or the column grows to its widest line and takes Send out of the window. */
+.work { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 
 .bar { flex: none; padding: .55rem .7rem .4rem; border-bottom: 1px solid var(--line);
        background: var(--bg1); }
@@ -312,7 +318,8 @@ select.pill, .fld, .cmd, .env {
   min-width: 0;
 }
 select.pill { color: var(--accent); font-weight: 600; flex: none; }
-#fVerb { min-width: 6.5rem; }
+/* A select is as wide as its longest option, and these carry a sentence. */
+#fVerb { width: 9rem; text-overflow: ellipsis; }
 #fOutput { min-width: 6rem; }
 .fld { flex: 1 1 0; font-family: var(--mono); font-size: 12px; }
 .fld.ns { flex: 0 1 9rem; }
@@ -323,7 +330,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 
 .fields.off { opacity: .4; }
 
-.sync { display: flex; align-items: center; gap: .4rem; margin: .3rem 0 .3rem .2rem;
+.sync { display: flex; align-items: center; gap: .4rem;
         font-size: 11px; color: var(--ok); min-height: 1.1rem; }
 .sync .arrows { font-size: 13px; line-height: 1; }
 .sync.warn { color: var(--warn); }
@@ -342,7 +349,9 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 
 .cmd { flex: 1 1 auto; font-size: 13px; padding: .4rem .5rem; }
 .cmd:focus { outline: none; border-color: var(--accent); }
-.env { flex: 0 1 15rem; }
+.env { flex: 0 1 13rem; padding: .15rem .35rem; text-overflow: ellipsis; }
+.row.context { margin: .3rem 0 .35rem .2rem; }
+.row.context .sync { flex: 1 1 0; min-width: 0; }
 .send {
   flex: none; background: var(--accent); color: var(--sel-text); border: none; border-radius: 5px;
   padding: .4rem 1.1rem; font: inherit; font-weight: 600; cursor: pointer;
@@ -374,6 +383,12 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .pane h3:first-child { margin-top: .2rem; }
 .panehead { display: flex; align-items: center; justify-content: space-between; }
 .panehead h3 { margin: .2rem 0 .35rem; }
+
+.ranline { display: flex; align-items: baseline; gap: .6rem; font-size: 11.5px; margin: 0 0 .5rem;
+           overflow-wrap: anywhere; }
+.ranline .rancmd { color: var(--text); }
+.ranline .ranon { color: var(--dim); flex: none; font-family: inherit; }
+.running .out:empty::before { content: "waiting for output…"; }
 
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
 .seg button { background: var(--bg1); border: none; color: var(--dim); font: inherit;
@@ -430,6 +445,7 @@ dialog {
 dialog::backdrop { background: rgba(0,0,0,.6); }
 :root[data-theme="light"] dialog::backdrop { background: rgba(0,0,0,.28); }
 dialog h2 { margin: 0 0 .4rem; font-size: 14px; color: var(--warn); }
+.where { margin: 0 0 .7rem; grid-template-columns: 6.5rem 1fr; }
 dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .9rem; }
 .ghost { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 5px;
@@ -476,7 +492,12 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .railtab.on { color: var(--text); border-bottom-color: var(--accent); }
 .hist-ok { color: var(--ok); font-size: 9px; }
 .hist-bad { color: var(--bad); font-size: 9px; }
+.hist-off { color: var(--faint); font-size: 9px; }
 .hist-cmd { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
+.node.hist { flex-wrap: wrap; row-gap: 0; padding-left: .3rem; }
+.node.hist .hist-cmd { flex: 1 1 0; }
+.node.hist .hist-meta { flex: 1 0 100%; padding-left: 1rem; color: var(--faint); font-size: 10.5px;
+                        overflow: hidden; text-overflow: ellipsis; }
 .unstored { margin: .3rem 0 0 .2rem; padding: .35rem .5rem; border-left: 3px solid var(--bad);
            background: var(--bg2); color: var(--bad); font-size: 12px; }
 input.unstored-field { outline: 1px solid var(--bad); }
@@ -702,3 +723,11 @@ input.unstored-field { outline: 1px solid var(--bad); }
 #cluster .node.pick { display: flex; gap: .4rem; align-items: baseline; cursor: pointer; }
 #cluster .withheld { margin-left: auto; color: var(--warn); }
 #cluster .node:disabled { cursor: default; }
+
+/* ------------------------------------------------------------------ signing in */
+
+.banner.signin { display: flex; align-items: center; gap: .7rem; margin: .5rem 0 0; }
+.banner.signin span { flex: 1; }
+.consent { margin: .6rem 0; padding-left: 1.1rem; font-size: 12px; line-height: 1.55; color: var(--dim);
+           overflow-wrap: anywhere; }
+.consent li + li { margin-top: .4rem; }

@@ -100,7 +100,13 @@
 
   const state = {
     targets: [],
+    /** The cluster a command goes to. Null means none is picked, and nothing is sent until one is. */
     targetId: null,
+    /** What to call each target on screen, and the context kubectl would use. Both the engine's. */
+    names: {},
+    current: null,
+    /** The sign-in programs this kubeconfig needs, as `GET /v1/plugins` reports them. */
+    plugins: { plugins: [], unusedGrants: [] },
     /** Namespaces learned per context by running `kubectl get ns -o name`. */
     namespaces: {},
     /** Flags the last successful parse found, so re-rendering the fields keeps them. */
@@ -112,6 +118,11 @@
     editing: null,
     stream: 'retained',
     sending: false,
+    /**
+     * The command in flight, while one is: `{ since, tick, note }`, plus `id` for one that runs to
+     * its end. What it is waiting on is the engine; this is only what the clock and Stop need.
+     */
+    running: null,
     /**
      * Whether the text in the bar runs at `POST /v1/stream` rather than at `POST /v1/run`. The
      * ENGINE's answer, out of `POST /v1/command`: there is no second rule for it in this file,
@@ -204,7 +215,7 @@
     'unscannable': 'not retained: the stream looked like a document and could not be read',
     // A stream's receipt. Not a failure of any kind: the output was shown as it arrived and never
     // collected, so there was nothing to keep. See `stream.ts`.
-    'streamed': 'not retained: shown as it arrived and never collected',
+    'streamed': 'not kept: shown as it arrived and never collected',
   };
 
   /* ------------------------------------------------------------------ the command bar */
@@ -260,6 +271,7 @@
 
   /** Apply one `/v1/command` answer to the page. `fields` false when the fields caused it. */
   function applyView(view, fields) {
+    const before = state.structured + ' ' + fKind.value + ' ' + fNamespace.value;
     state.structured = view.parsed.kind === 'structured';
     fieldsRow.classList.toggle('off', !state.structured);
     for (const f of FIELDS) f.disabled = !state.structured;
@@ -283,7 +295,8 @@
         extraFlags.append(el('span', 'chip', f.name + (f.value !== undefined ? '=' + f.value : '')));
       }
       const dispatched = view.dispatched.kind === 'name' ? view.dispatched.word : null;
-      setSync('ok', dispatched
+      if (view.needs) setSync('warn', 'needs ' + view.needs);
+      else setSync('ok', dispatched
         ? 'in sync — kubectl will dispatch on "' + dispatched + '"'
         : 'in sync with the command line');
     } else {
@@ -297,6 +310,13 @@
       setSync(view.freezeError ? 'bad' : 'warn',
         view.freezeError ? 'not a command line: ' + view.freezeError : why);
     }
+    // The line under the bar is about the resource in the fields, so typing another one has to ask
+    // again just as picking one does, and with no fields there is nothing for it to be about.
+    if (!state.structured) capsBox.hidden = true;
+    else if (fields && before !== state.structured + ' ' + fKind.value + ' ' + fNamespace.value) {
+      refreshCapabilities();
+      renderTree();
+    } else if (fields) describeSelectedVerb(state.caps[capsKey(fKind.value.trim())] || null);
     renderVars(view.variables);
     state.streams = view.streams === true;
     // The dispatched word, for the Send button's one verb question. The transport answer above
@@ -306,6 +326,12 @@
   }
 
   /**
+   * The commands that go on until they are stopped, and the word for each. The other streaming
+   * ones -- `wait`, `drain`, `rollout status` -- end when the cluster is done, so they Send.
+   */
+  const ENDLESS = { logs: 'Follow', get: 'Follow', events: 'Follow', 'port-forward': 'Forward' };
+
+  /**
    * What the Send button says. A command whose output arrives over time is a different act from
    * one that finishes: it runs until you stop it, and the button should say so before it is
    * pressed rather than after. A forward is a different act from a follow, and the verb word
@@ -313,12 +339,9 @@
    */
   function setSendMode() {
     const button = $('send');
-    button.textContent = state.streams
-      ? (state.dispatched === 'port-forward' ? 'Forward' : 'Follow')
-      : 'Send';
-    button.title = state.streams
-      ? 'Run this and show its output as it arrives, until you stop it'
-      : '';
+    const endless = state.streams && ENDLESS[state.dispatched];
+    button.textContent = endless || 'Send';
+    button.title = endless ? 'Run this and show its output as it arrives, until you stop it' : '';
   }
 
   async function fromFields() {
@@ -419,7 +442,7 @@
 
   /** One line under the bar. Both halves are text nodes; neither is ever markup. */
   function setCaps(what, why, kind) {
-    capsBox.hidden = what === '' && why === '';
+    capsBox.hidden = !state.structured || (what === '' && why === '');
     capsBox.className = 'caps' + (kind ? ' ' + kind : '');
     capWhat.textContent = what;
     capWhy.textContent = why;
@@ -461,7 +484,9 @@
    * an option's text, like command output, and nothing of it is ever a URL or an attribute.
    */
   async function askCapabilities(kind) {
-    if (state.targetId === null) return null;
+    // Asking a cluster that cannot be signed in to is three failures that all say the same thing,
+    // and the notice above the results already says it better.
+    if (state.targetId === null || signInNeeded(state.targetId)) { setCaps('', ''); return null; }
     const key = capsKey(kind);
     if (state.caps[key] !== undefined) return state.caps[key];
     const ns = namespaceToAsk();
@@ -476,8 +501,112 @@
       setCaps('what you can do here could not be worked out', why, 'warn');
       return null;
     }
-    state.caps[key] = r.body;
+    // An answer that names no types is a cluster that could not be asked, not one with nothing on
+    // it. The engine does not keep those either: see `keepSnapshot`.
+    if ((r.body.types || []).length > 0) state.caps[key] = r.body;
     return r.body;
+  }
+
+  /* ------------------------------------------------------------------ signing in
+
+     A cloud cluster's kubeconfig names a program that fetches a credential. The engine runs none
+     of them until it is allowed, and until then every command against that cluster fails with a
+     message about an allowlist that nobody here has heard of. So: say it before the first command,
+     in the words of the decision, and put the decision one click away.
+  */
+
+  /** The program this target needs and does not have permission to run yet, or undefined. */
+  const signInNeeded = (id) =>
+    state.plugins.plugins.find((p) => !p.granted && p.contexts.includes(id));
+
+  async function loadPlugins() {
+    const r = await api('GET', '/v1/plugins');
+    if (r.status === 200) state.plugins = r.body;
+    renderSignIn();
+  }
+
+  function renderSignIn() {
+    const need = signInNeeded(state.targetId);
+    $('signIn').hidden = need === undefined;
+    if (need === undefined) return;
+    const text = $('signInText');
+    clear(text);
+    text.append(el('b', null, targetName(state.targetId) + ' signs in with ' + need.command));
+    text.append(document.createTextNode(need.resolved === undefined
+      ? ', and ' + need.command + ' could not be found on this machine. Install it, then reload.'
+      : '. It needs your permission to run before anything can reach this cluster.'));
+    $('signInAllow').hidden = need.resolved === undefined;
+  }
+
+  /** What to do once a sign-in is allowed: null, or a function that repeats what needed it. */
+  let afterSignIn = null;
+
+  /** Ask. The sentences are the engine's: what allowing this does is not this page's to phrase. */
+  function askSignIn(plugin, then) {
+    afterSignIn = then || null;
+    $('signInTitle').textContent = 'Allow ' + plugin.command + ' to sign you in?';
+    const list = $('signInConsent');
+    clear(list);
+    for (const line of plugin.consent || []) list.append(el('li', null, line));
+    $('signInConfirm').dataset.command = plugin.resolved;
+    $('signInDialog').showModal();
+  }
+
+  $('signInAllow').addEventListener('click', () => {
+    const need = signInNeeded(state.targetId);
+    if (need) askSignIn(need);
+  });
+  $('signInCancel').addEventListener('click', () => $('signInDialog').close());
+  $('signInConfirm').addEventListener('click', async () => {
+    const then = afterSignIn;
+    $('signInDialog').close();
+    await changeSignIn('grant', $('signInConfirm').dataset.command);
+    if (then) then();
+  });
+
+  /** Allow or revoke one, then ask everything that depended on the answer again. */
+  async function changeSignIn(act, command) {
+    const r = await api('POST', '/v1/plugins/' + act, { command });
+    if (r.status !== 200) {
+      setStatus('that could not be changed: ' + whyFailed(r), false);
+      return;
+    }
+    await loadPlugins();
+    renderSignInPane();
+    state.caps = {};
+    refreshCapabilities();
+  }
+
+  function renderSignInPane() {
+    const box = $('prefPlugins');
+    clear(box);
+    const { plugins, unusedGrants } = state.plugins;
+    if (plugins.length === 0 && unusedGrants.length === 0) {
+      box.append(el('p', 'hint', 'No context in your kubeconfig signs in with one.'));
+    }
+    const revoke = (command) => {
+      const b = el('button', 'mini rm', 'Revoke');
+      b.addEventListener('click', () => changeSignIn('revoke', command));
+      return b;
+    };
+    for (const p of plugins) {
+      const row = prow(p.command + ' · ' + (p.granted ? 'allowed' : 'not allowed'),
+        (p.resolved || 'not found on this machine') + ' · for ' + p.contexts.map(targetName).join(', '));
+      if (p.granted) row.append(revoke(p.resolved));
+      else if (p.resolved !== undefined) {
+        const b = el('button', 'mini go', 'Allow…');
+        b.addEventListener('click', () => askSignIn(p));
+        row.append(b);
+      }
+      box.append(row);
+    }
+    // Still in force although nothing names it, so it is listed: a permission nobody can see is
+    // one nobody can take back.
+    for (const command of unusedGrants) {
+      const row = prow(command + ' · allowed', 'no context in your kubeconfig uses it any more');
+      row.append(revoke(command));
+      box.append(row);
+    }
   }
 
   /** The resource suggestions, from the types this cluster actually serves. */
@@ -508,6 +637,12 @@
   /** Whether picking this verb could produce a command that runs at all. */
   const runnable = (c) => c.effect !== 'reject' && c.permission !== 'denied';
 
+  /** The verbs a kind and a name do not make a command of, and where each is done instead. */
+  const NOT_FROM_FIELDS = {
+    apply: 'in the Editor tab', create: 'in the Editor tab', replace: 'in the Editor tab',
+    diff: 'type it below', set: 'type it below', cp: 'not supported yet', attach: 'not supported yet',
+  };
+
   /**
    * Replace the verb dropdown. `keep` is the verb to re-select if it is still on offer.
    *
@@ -522,8 +657,9 @@
       for (const v of FALLBACK_VERBS) fVerb.append(new Option(v, v));
     } else {
       for (const c of caps) {
-        const o = new Option(verbLabel(c), c.verb);
-        o.disabled = !runnable(c);
+        const elsewhere = NOT_FROM_FIELDS[c.verb];
+        const o = new Option(elsewhere ? c.verb + ' · ' + elsewhere : verbLabel(c), c.verb);
+        o.disabled = !runnable(c) || Boolean(elsewhere);
         o.title = c.reason;
         fVerb.append(o);
       }
@@ -548,6 +684,10 @@
   /** The sentence under the bar for the verb that is selected now. */
   function describeSelectedVerb(answer) {
     if (answer === null) return;
+    if ((answer.types || []).length === 0) {
+      setCaps('this cluster could not be asked what it offers', (answer.notes || [])[0] || '', 'warn');
+      return;
+    }
     if (answer.type === null || answer.type === undefined) {
       const name = fKind.value.trim();
       setCaps(name ? 'this cluster serves no resource called "' + name + '"' : '', '', 'warn');
@@ -570,7 +710,8 @@
    */
   function renderCapabilityNotes(answer) {
     if (answer === null) return;
-    for (const n of answer.notes || []) $('treeNotes').append(note('warn', 'discovery', n));
+    clear($('discoveryNotes'));
+    for (const n of answer.notes || []) $('discoveryNotes').append(note('warn', 'discovery', n));
   }
 
   /** Re-ask for the kind in the bar, then rebuild the dropdown around it. */
@@ -580,6 +721,7 @@
     capsTimer = setTimeout(async () => {
       const kind = fKind.value.trim();
       const answer = await askCapabilities(kind);
+      if (kind !== fKind.value.trim()) return; // typed on: a later question answers for this one
       if (answer === null) { state.verbs = null; return; }
       renderKinds(answer.types || []);
       renderCapabilityNotes(answer);
@@ -611,6 +753,7 @@
       const wrap = el('span', 'var');
       wrap.append(el('label', null, '{{' + name + '}}'));
       const input = el('input');
+      input.dataset.name = name;
       input.value = state.vars[name] || '';
       input.spellcheck = false;
       if (Object.hasOwn(state.envValues, name)) {
@@ -653,12 +796,30 @@
       return;
     }
     state.targets = r.body.targets || [];
-    if (state.targetId === null && state.targets.length > 0) state.targetId = state.targets[0].id;
+    state.names = r.body.names || {};
+    state.current = r.body.current || null;
+    if (!state.targets.some((t) => t.id === state.targetId)) state.targetId = targetToStartOn();
     renderTree();
     renderTargetPicker();
     for (const w of r.body.warnings || []) notes.append(note('warn', w.context, w.kind + ': ' + w.detail));
     for (const f of r.body.fileErrors || []) notes.append(note('bad', f.file, f.reason));
   }
+
+  /**
+   * The one picked last, else the one kubectl itself would use, else the only one there is.
+   *
+   * Never "the first in the file": a kubeconfig is in no particular order, and the first of
+   * several is as likely as any to be the one nobody meant. With nothing to go on it is null, and
+   * the picker asks.
+   */
+  function targetToStartOn() {
+    const usable = (id) => state.targets.some((t) => t.id === id);
+    if (pstate.prefs && usable(pstate.prefs.target)) return pstate.prefs.target;
+    if (usable(state.current)) return state.current;
+    return state.targets.length === 1 ? state.targets[0].id : null;
+  }
+
+  const targetName = (id) => state.names[id] || id;
 
   function note(kind, head, detail) {
     const n = el('div', 'note' + (kind === 'bad' ? ' bad' : ''));
@@ -676,9 +837,10 @@
     }
     for (const t of state.targets) {
       const group = el('div', 'group');
-      const ctx = el('button', 'node' + (t.id === state.targetId ? ' on' : ''));
+      const ctx = el('button', 'node ctx' + (t.id === state.targetId ? ' on' : ''));
+      ctx.title = t.context;
       ctx.append(el('span', 'tw', '▾'));
-      ctx.append(el('span', null, t.context));
+      ctx.append(el('span', 'ctxname', targetName(t.id)));
       const reload = el('span', 'kind', 'namespaces ⟳');
       ctx.append(reload);
       ctx.addEventListener('click', (e) => {
@@ -689,7 +851,8 @@
       group.append(el('div', 'server', t.server));
       const known = state.namespaces[t.id] || [t.namespace];
       for (const ns of known) {
-        const leaf = el('button', 'node child' + (ns === fNamespace.value ? ' on' : ''));
+        const here = t.id === state.targetId && ns === (fNamespace.value.trim() || t.namespace);
+        const leaf = el('button', 'node child' + (here ? ' on' : ''));
         leaf.append(el('span', null, ns));
         if (ns === t.namespace) leaf.append(el('span', 'kind', 'default'));
         leaf.addEventListener('click', () => {
@@ -741,8 +904,10 @@
   function selectTarget(id) {
     const changed = state.targetId !== id;
     state.targetId = id;
-    $('targetPick').value = id;
+    renderTargetPicker();
     renderTree();
+    renderSignIn();
+    if (changed && pstate.prefs) savePrefs({ ...pstate.prefs, target: id });
     // A different cluster serves different types and answers can-i differently, so nothing the
     // page learned about the last one carries over. The engine's own cache is keyed by target
     // too; this clears the page's copy so it asks again.
@@ -752,14 +917,26 @@
   function renderTargetPicker() {
     const pick = $('targetPick');
     clear(pick);
-    for (const t of state.targets) {
-      pick.append(new Option(t.context + ' · ' + t.namespace, t.id));
+    if (state.targetId === null && state.targets.length > 0) {
+      const ask = new Option('pick a cluster…', '');
+      ask.disabled = true;
+      pick.append(ask);
     }
-    if (state.targetId !== null) pick.value = state.targetId;
+    for (const t of state.targets) {
+      const o = new Option(targetName(t.id) + ' · ' + t.namespace, t.id);
+      o.title = t.context;
+      pick.append(o);
+    }
+    pick.value = state.targetId === null ? '' : state.targetId;
+    const chosen = state.targets.find((t) => t.id === state.targetId);
+    pick.title = chosen ? chosen.context + ' · ' + chosen.server : 'The cluster this command goes to';
   }
 
   $('targetPick').addEventListener('change', (e) => selectTarget(e.target.value));
-  $('refreshTargets').addEventListener('click', loadTargets);
+  $('refreshTargets').addEventListener('click', async () => {
+    await Promise.all([loadTargets(), loadPlugins()]);
+    renderSignIn();
+  });
 
   /* ------------------------------------------------------------------ collections, on disk */
 
@@ -1052,7 +1229,10 @@
     if (!file) { box.append(el('p', 'hint', 'Reading…')); return box; }
     const items = file.collection.items;
     if (items.length === 0) {
-      box.append(el('p', 'hint', 'Empty. Press + to save the command in the bar.'));
+      box.append(el('p', 'hint', 'Nothing in it yet.'));
+      const add = el('button', 'ghost', 'Save the command in the bar');
+      add.addEventListener('click', () => addCurrentCommand(id));
+      box.append(add);
       return box;
     }
     const folders = new Map();
@@ -1118,6 +1298,7 @@
     const del = el('button', 'icon rm', '×');
     del.title = 'Remove this from the collection';
     del.addEventListener('click', async () => {
+      if (!confirm('Remove "' + item.name + '" from ' + file.collection.name + '?')) return;
       const kept = file.collection.items.filter((i) => i.id !== item.id);
       await saveCollection(id, { ...file.collection, items: kept }, 'the removal');
       renderCollections();
@@ -1288,6 +1469,7 @@
       return;
     }
     state.expanded.add(r.body.id);
+    await openCollectionFile(r.body.id);
     await showCollection(r.body.id);
   }
 
@@ -1678,12 +1860,16 @@
     manifest opened straight off an ingest before it was filed.
   */
   async function openManifest(item, collectionId) {
+    if (!await mayReplaceEdits()) return;
     showTab('editor');
     await openEditor();
     if (!ed.editor) return;
     state.editing = collectionId ? { collectionId, itemId: item.id, name: item.name } : null;
     updateSaveButton();
     ed.editor.getModel().setValue(item.text);
+    // Read back rather than taken from the item: the model may have changed the line endings.
+    ed.saved = ed.editor.getModel().getValue();
+    showUnsaved();
     ed.editor.setPosition({ lineNumber: 1, column: 1 });
     ed.editor.focus();
     if (item.notes.length > 0) banner($('schemaNote'), '', 'ingested from ' + item.apiVersion, item.notes.join(' · '));
@@ -1999,6 +2185,22 @@
 
   $('historyThisRequest').addEventListener('change', () => loadHistory());
 
+  /** A time today, a date and a time before that. */
+  function when(at) {
+    const d = new Date(at);
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === new Date().toDateString()) return time;
+    return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time;
+  }
+
+  /** '' for a run that worked, `failed`, or the words for one that was ended from outside. */
+  function howItEnded(run) {
+    if (run.cancelled) return 'stopped';
+    if (run.stream && run.stream.reason !== 'completed') return ENDED[run.stream.reason] || run.stream.reason;
+    if (run.timedOut) return 'gave up waiting';
+    return run.exitCode === 0 ? '' : 'failed';
+  }
+
   async function loadHistory() {
     const box = $('historyList');
     const only = state.request !== null && $('historyThisRequest').checked;
@@ -2019,21 +2221,27 @@
         : 'Nothing yet. Send a command and it appears here.'));
     }
     for (const run of runs) {
-      const b = el('button', 'node leaf');
-      const ok = run.exitCode === 0 && !run.timedOut;
-      b.append(el('span', ok ? 'hist-ok' : 'hist-bad', ok ? '●' : '✕'));
+      const b = el('button', 'node hist');
+      const how = howItEnded(run);
+      const mark = how === '' ? ['hist-ok', '●'] : how === 'failed' ? ['hist-bad', '✕'] : ['hist-off', '■'];
+      b.append(el('span', mark[0], mark[1]));
       b.append(el('span', 'hist-cmd', run.command.replace(/^kubectl\s+/, '')));
-      b.append(el('span', 'kind', new Date(run.at).toLocaleTimeString()));
       // The port a forward bound, out of the listing's own summary: the stream block travels in
       // it, so the row still says it a day later. No line, no field, and no claim.
       const forwards = (run.stream && run.stream.forwards) || [];
-      if (forwards.length > 0) {
-        b.append(el('span', 'kind', 'forwarded ' + forwards.map((f) => f.local + ' -> ' + f.remote).join(', ')));
-      }
+      b.append(el('span', 'hist-meta', [
+        targetName(run.targetId), when(run.at), how === 'failed' ? 'exit ' + String(run.exitCode) : how,
+        forwards.length > 0 ? 'forwarded ' + forwards.map((f) => f.local + ' -> ' + f.remote).join(', ') : '',
+        run.origin && run.origin.requestId ? 'saved' : '',
+      ].filter(Boolean).join(' · ')));
       b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at
         + (run.origin && run.origin.environmentId ? '\nenvironment ' + run.origin.environmentId : '');
-      if (run.origin && run.origin.requestId) b.append(el('span', 'kind', 'saved'));
-      b.addEventListener('click', () => load(run.command));
+      b.addEventListener('click', () => {
+        // With its cluster, or the same words would run somewhere else than the row says.
+        if (state.targets.some((t) => t.id === run.targetId)) selectTarget(run.targetId);
+        else setStatus('that ran on ' + run.targetId + ', which is not in your kubeconfig now', null);
+        load(run.command);
+      });
       box.append(b);
     }
   }
@@ -2091,15 +2299,82 @@
 
   /* ------------------------------------------------------------------ sending */
 
+  /** `900 ms`, `4.2 s`, `3 min 5 s`. */
+  function took(ms) {
+    if (ms < 1000) return ms + ' ms';
+    if (ms < 60000) return (ms / 1000).toFixed(1) + ' s';
+    return Math.floor(ms / 60000) + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
+  }
+
+  /** Name the command the pane is showing, or about to show. */
+  function showRan(command, targetId) {
+    const line = $('ranLine');
+    clear(line);
+    line.hidden = false;
+    line.append(el('span', 'rancmd', command));
+    if (targetId !== null && targetId !== undefined) line.append(' ', el('span', 'ranon', 'on ' + targetName(targetId)));
+  }
+
+  /**
+   * A command has gone out: take the last result away, name this one, and start the clock.
+   *
+   * The old output used to stay until the new arrived, so for as long as a slow command ran the
+   * page showed one command's result under another's name.
+   */
+  function beginRun(doing) {
+    const since = performance.now();
+    const say = () => {
+      const s = Math.floor((performance.now() - since) / 1000);
+      setStatus((state.running.note || doing) + (s > 0 ? ' ' + s + ' s' : '…'), null);
+      state.running.note = null;
+    };
+    state.running = { since, tick: setInterval(say, 1000), id: null, note: null };
+    state.sending = true;
+    state.receipt = null;
+    $('send').disabled = true;
+    for (const name of ['stdout', 'stderr']) {
+      $(name).textContent = '';
+      $(name + 'Note').hidden = true;
+    }
+    $('pane-response').classList.add('running');
+    showRan(literal.value, state.targetId);
+    showTab('response');
+    say();
+    // Not for the first moment: most commands are back before anyone could have pressed it, and a
+    // button that flashes past on every Send is worse than none.
+    setTimeout(() => { if (state.running && state.running.since === since) $('stopFollow').hidden = false; }, 400);
+  }
+
+  function endRun() {
+    if (state.running) clearInterval(state.running.tick);
+    state.running = null;
+    state.sending = false;
+    $('stopFollow').hidden = true;
+    $('stopFollow').disabled = false;
+    $('pane-response').classList.remove('running');
+    checkUnstored();
+  }
+
   const send = async (approval) => {
+    if (state.running) {
+      state.running.note = 'still running: stop it first, or wait.';
+      setStatus(state.running.note, null);
+      return;
+    }
     if (state.sending || checkUnstored()) return;
+    if (state.targetId === null && state.targets.length > 0) {
+      setStatus('pick a cluster to send this to', false);
+      $('targetPick').focus();
+      return;
+    }
     // Which transport, from the engine's own answer about this text. Decided here, once, so that
     // everything below it is about one route or the other and never about both.
     if (state.streams) return startFollow(approval);
-    state.sending = true;
-    $('send').disabled = true;
-    setStatus('running…', null);
-    const body = { text: literal.value, vars: state.vars };
+    beginRun('running');
+    const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
+    const runId = crypto.randomUUID();
+    state.running.id = runId;
+    const body = { text: literal.value, vars: state.vars, runId };
     if (state.targetId !== null) body.targetId = state.targetId;
     // The environment's ID, never its values: the engine merges them under `vars` just before
     // interpolation, which is the one place a variable is checked for what it may become.
@@ -2109,12 +2384,14 @@
     if (state.request !== null) body.origin = state.request;
     if (approval) body.approval = approval;
     const r = await api('POST', '/v1/run', body);
-    state.sending = false;
-    checkUnstored();
+    endRun();
 
     if (r.status === 200) {
       showReceipt(r.body);
+      if (r.body.cancelled && mayChange) warnNotUndone();
       loadHistory();
+      const need = signInNeeded(state.targetId);
+      if (r.body.exitCode !== 0 && need && need.resolved !== undefined) askSignIn(need, () => send());
       /*
        * A command that ran may have changed what the cluster serves or what this user may do --
        * a CRD applied, a RoleBinding bound. The ENGINE already drops its own cached answer for
@@ -2142,7 +2419,13 @@
   function showFailure(r) {
     const b = r.body || {};
     const reason = b.reason || b.error || ('the service answered ' + r.status);
-    setStatus('refused · ' + r.status, false);
+    setStatus(b.error === 'cancelled' ? 'stopped before it started'
+      : b.error === 'unfilled' ? 'fill in ' + b.names.map((n) => '{{' + n + '}}').join(', ')
+        : 'not run', false);
+    if (b.error === 'unfilled') {
+      const box = Array.from($('varsRow').querySelectorAll('input')).find((i) => i.dataset.name === b.names[0]);
+      if (box) box.focus();
+    }
     showTab('response');
     state.receipt = null;
     for (const name of ['stdout', 'stderr']) {
@@ -2160,8 +2443,10 @@
 
   function labelFor(status, error) {
     if (status === 403 && error === 'interpolation') return 'refused: a variable landed in a verb or flag name';
+    if (error === 'cancelled') return 'stopped';
     if (status === 403) return 'refused by the gate';
-    if (status === 400) return 'the request was not a command this engine runs';
+    if (error === 'unfilled') return 'a value is missing';
+    if (status === 400) return 'this could not be run';
     if (status === 404) return 'no such target';
     if (status === 503) return 'this service was started without the ability to run commands';
     if (status === 0) return 'the service did not answer';
@@ -2204,12 +2489,29 @@
     clear(box);
     box.append(el('span', 'word binaryname', 'kubectl'));
     for (const w of pendingArgv) box.append(el('span', 'word', w));
-    const t = state.targets.find((x) => x.id === state.targetId);
-    $('confirmTarget').textContent = t
-      ? 'Against ' + t.context + ' · ' + t.namespace + ' · ' + t.server
-      : '';
+    $('confirmTitle').textContent = pendingKind === 'apply' ? 'Apply this to the cluster?'
+      : pendingKind === 'dry-run' ? 'Send this for a dry run?' : 'Run this command?';
+    renderWhere(body.where);
     setStatus('waiting for confirmation', null);
     $('confirmDialog').showModal();
+  }
+
+  /** The cluster, the namespace and the objects, out of the engine's answer. */
+  function renderWhere(where) {
+    const box = $('confirmWhere');
+    clear(box);
+    box.hidden = !where;
+    if (!where) return;
+    fact(box, 'cluster', targetName(where.targetId) + ' · ' + where.server);
+    fact(box, 'namespace', where.from === 'everywhere' ? 'every namespace' : where.namespaces.join(', ')
+      + (where.from === 'context' ? ' — the command names none, so this context\'s own applies' : ''),
+      where.from === 'everywhere' ? 'bad' : undefined);
+    const objects = where.objects || [];
+    if (objects.length > 0) {
+      const shown = objects.slice(0, 12).map((o) => o.kind + ' ' + (o.name || '(unnamed)'));
+      if (objects.length > shown.length) shown.push('and ' + (objects.length - shown.length) + ' more');
+      fact(box, objects.length === 1 ? 'object' : 'objects', shown.join(', '));
+    }
   }
 
   $('confirmCancel').addEventListener('click', () => {
@@ -2254,9 +2556,15 @@
     // Every run starts on the retained view. Seeing the child's own bytes is a deliberate act for
     // the run in front of you, not a mode that quietly carries over to the next one.
     setStreamView('retained');
-    const ok = receipt.exitCode === 0;
-    setStatus('exit ' + String(receipt.exitCode) + ' · ' + receipt.durationMs + ' ms'
-      + (receipt.timedOut ? ' · timed out' : '') + (receipt.truncated ? ' · truncated' : ''), ok);
+    $('viewToggle').hidden = false;
+    showRan(receipt.display ? receipt.display.command : receipt.command, receipt.target.id);
+    const after = took(receipt.durationMs);
+    if (receipt.cancelled) setStatus('stopped after ' + after, null);
+    else if (receipt.timedOut) setStatus('gave up after ' + after + ': no answer from the cluster', false);
+    else {
+      setStatus('exit ' + String(receipt.exitCode) + ' · ' + after
+        + (receipt.truncated ? ' · output cut short' : ''), receipt.exitCode === 0);
+    }
     renderStreams();
     renderReceipt();
   }
@@ -2315,16 +2623,13 @@
   };
 
   async function startFollow(approval) {
-    if (state.live) return;
-    // Disabled before the request, not after it answers: the window between the two is a window in
-    // which a second click would start a second stream against the same page.
-    $('send').disabled = true;
-    const body = { text: literal.value, vars: state.vars };
-    // The same switch that decides how a finished run is SHOWN decides how this one arrives. A
-    // stream has one channel and cannot carry both the child's bytes and a redacted copy the way
-    // a finished run does, so the choice is made here, at the start, which is why the toggle is
-    // disabled while one is running.
-    body.output = state.stream === 'verbatim' ? 'verbatim' : 'redacted';
+    // Before the request and not after it answers: in between, a second click would start a second
+    // stream against the same page.
+    beginRun(state.dispatched === 'port-forward' ? 'forwarding' : ENDLESS[state.dispatched] ? 'following' : 'running');
+    const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
+    // As kubectl wrote it: this is the user's own screen, and nothing of a stream is stored. It
+    // has to be asked for, because the route answers a caller that says nothing with a redacted one.
+    const body = { text: literal.value, vars: state.vars, output: 'verbatim' };
     if (state.targetId !== null) body.targetId = state.targetId;
     if (state.environmentId !== null) body.environment = state.environmentId;
     if (state.request !== null) body.origin = state.request;
@@ -2340,19 +2645,19 @@
         signal: control.signal,
       });
     } catch (e) {
-      $('send').disabled = false;
+      endRun();
       showFailure({ status: 0, body: { error: 'unreachable', reason: String(e && e.message) } });
       return;
     }
     if (res.status === 409) {
-      $('send').disabled = false;
+      endRun();
       openConfirm(await res.json(), 'stream');
       return;
     }
     if (res.status !== 200) {
       // Every refusal arrives before the first frame, as an ordinary JSON body, so the shared
       // failure view works here unchanged.
-      $('send').disabled = false;
+      endRun();
       let parsed = {};
       try { parsed = await res.json(); } catch { /* not JSON: the status is the whole answer */ }
       showFailure({ status: res.status, body: parsed });
@@ -2360,24 +2665,20 @@
     }
 
     state.live = { id: null, control };
-    $('stopFollow').hidden = false;
-    state.receipt = null;
-    // A stream has no verbatim copy to toggle to: nothing of it was ever kept.
-    for (const o of $('viewToggle').children) o.disabled = true;
-    for (const name of ['stdout', 'stderr']) {
-      $(name).textContent = '';
-      $(name + 'Note').hidden = true;
-    }
-    showTab('response');
-    setStatus(state.dispatched === 'port-forward' ? 'forwarding…' : 'following…', null);
-    banner($('stdoutNote'), 'warn', 'shown as it arrives, redacted on the way through',
-      'nothing of this stream is stored: the receipt in run history carries the counts and the'
-      + ' reason it ended, and none of the output');
-    await readFrames(res);
+    // There is one copy of a stream, the one going past, so there is nothing to toggle between.
+    $('viewToggle').hidden = true;
+    const ended = await readFrames(res);
+    if (mayChange && ended && ended.reason !== 'completed') warnNotUndone();
+  }
+
+  /** Only for a command that was approved: nothing else can have changed anything. */
+  function warnNotUndone() {
+    banner($('stdoutNote'), 'warn', 'stopped, not undone',
+      'kubectl is gone, and anything it had already asked the cluster to do still happens');
   }
 
   /**
-   * Read the NDJSON body to its end, applying each frame. Split on newlines, because a read
+   * Read the NDJSON body to its end, applying each frame; answers the `ended` one. Split on newlines, because a read
    * boundary falls wherever the network put it and half a line is not a frame.
    */
   async function readFrames(res) {
@@ -2385,6 +2686,7 @@
     const decoder = new TextDecoder();
     let buffer = '';
     let started = null;
+    let ended = null;
     try {
       for (;;) {
         const step = await reader.read();
@@ -2395,11 +2697,14 @@
           if (frame.type === 'started') {
             started = frame;
             if (state.live) state.live.id = frame.id;
+            showRan(frame.command, state.targetId);
           } else if (frame.type === 'out') {
             // textContent, appended: this is a command's output and nothing in it is markup.
             $(frame.stream).textContent += frame.text;
             $(frame.stream).scrollTop = $(frame.stream).scrollHeight;
           } else if (frame.type === 'ended') {
+            ended = frame;
+            endRun();
             endFollow(started, frame);
           }
         }
@@ -2408,14 +2713,14 @@
     } catch (e) {
       // The body stopped arriving: the engine went away, or this page aborted it. Either way the
       // stream is over and the controls have to come back.
+      endRun();
       setStatus('the stream stopped: ' + String(e && e.message), false);
     } finally {
       state.live = null;
-      $('send').disabled = false;
-      $('stopFollow').hidden = true;
-      for (const o of $('viewToggle').children) o.disabled = false;
+      if (state.running) endRun();
       loadHistory();
     }
+    return ended;
   }
 
   /**
@@ -2431,9 +2736,10 @@
     // stream ends with. No line, no field, and no claim -- a stream that printed nothing says
     // nothing about a port.
     const ports = (ended.forwards || []).map((f) => f.local + ' -> ' + f.remote).join(', ');
-    setStatus('streamed · ' + (ENDED[ended.reason] || ended.reason)
-      + ' · exit ' + String(ended.exitCode) + ' · ' + ended.lines + ' lines · '
-      + (ended.stdoutBytes + ended.stderrBytes) + ' bytes · ' + ended.durationMs + ' ms'
+    const after = took(ended.durationMs);
+    setStatus((ended.reason === 'completed' ? 'exit ' + String(ended.exitCode) + ' · ' + after
+      : (ENDED[ended.reason] || ended.reason) + ' after ' + after)
+      + ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines')
       + (ports ? ' · forwarded ' + ports : ''), ok);
     showStreamReceipt(started, ended);
   }
@@ -2467,8 +2773,8 @@
       const removed = (ended.redacted && ended.redacted[name]) || [];
       fact($('rRedaction'), name,
         removed.length === 0
-          ? 'nothing matched on the way through'
-          : removed.length + ' removal(s): ' + removed.join(', '),
+          ? 'nothing that looks like a credential'
+          : 'shown on your screen, not stored: ' + removed.join(', '),
         removed.length === 0 ? 'plain' : 'warn');
     }
     fact($('rProvenance'), 'the full receipt', 'in run history: no output, the counts, and why it ended', 'plain');
@@ -2476,6 +2782,14 @@
 
   $('stopFollow').addEventListener('click', async () => {
     const live = state.live;
+    if (!live && state.running && state.running.id) {
+      $('stopFollow').disabled = true;
+      state.running.note = 'stopping';
+      // The run's own request answers with the receipt. A 404 means it finished first, and that
+      // request is about to say so.
+      await api('POST', '/v1/run/' + state.running.id + '/cancel');
+      return;
+    }
     if (!live || !live.id) return;
     $('stopFollow').disabled = true;
     // By id, through the engine, so the stream ends the way every other stop does: the child is
@@ -2704,7 +3018,8 @@
       provideCompletionItems: provideCompletions,
     });
     window.monaco.languages.registerHoverProvider('yaml', { provideHover });
-    ed.editor.onDidChangeModelContent(() => scheduleCheck());
+    ed.saved = ed.editor.getModel().getValue();
+    ed.editor.onDidChangeModelContent(() => { showUnsaved(); scheduleCheck(); });
     scheduleCheck(0);
   }
 
@@ -3105,6 +3420,41 @@
   }
   $('applyManifest').addEventListener('click', () => applyManifest());
 
+  /* What the editor holds is in no file until it is saved, and `ed.saved` is the text it was last
+     the same as: what was opened, or what was written back. */
+
+  const unsaved = () => Boolean(ed.editor) && ed.editor.getModel().getValue() !== ed.saved;
+
+  function showUnsaved() {
+    const tab = document.querySelector('[data-tab="editor"]');
+    tab.textContent = unsaved() ? 'Editor •' : 'Editor';
+    tab.title = unsaved() ? 'Has changes that are not saved' : '';
+  }
+
+  /** Whether the editor's text may be replaced, asking when that would lose something. */
+  async function mayReplaceEdits() {
+    if (!unsaved()) return true;
+    const dialog = $('unsavedDialog');
+    $('unsavedTitle').textContent = state.editing
+      ? 'Save your changes to ' + state.editing.name + '?'
+      : 'Discard what is in the editor?';
+    // Text that came from no collection has nowhere to be saved to.
+    $('unsavedSave').hidden = !state.editing;
+    $('unsavedDiscard').textContent = state.editing ? "Don't save" : 'Discard';
+    dialog.returnValue = '';
+    dialog.showModal();
+    // Escape closes it with no answer, which is Cancel.
+    await new Promise((resolve) => { dialog.addEventListener('close', resolve, { once: true }); });
+    if (dialog.returnValue === 'discard') return true;
+    return dialog.returnValue === 'save' && await saveEditedItem();
+  }
+  $('unsavedCancel').addEventListener('click', () => $('unsavedDialog').close(''));
+  $('unsavedDiscard').addEventListener('click', () => $('unsavedDialog').close('discard'));
+  $('unsavedSave').addEventListener('click', () => $('unsavedDialog').close('save'));
+
+  // The browser asks in its own words. The desktop window has none, so it asks in `main.ts`.
+  window.addEventListener('beforeunload', (e) => { if (unsaved()) e.preventDefault(); });
+
   /** Save is only meaningful when the editor is holding something that came from a collection. */
   function updateSaveButton() {
     const b = $('saveItem');
@@ -3119,30 +3469,33 @@
     Write the editor's text back to the item it came from. Re-reads the collection first rather
     than trusting the copy the rail holds, because another window may have written it since: the
     store compares revisions and refuses a stale write, and losing somebody's edit to save yours
-    is the one outcome worth a round trip to avoid.
+    is the one outcome worth a round trip to avoid. Answers whether it was written.
   */
   async function saveEditedItem() {
-    if (!state.editing || !ed.editor) return;
+    if (!state.editing || !ed.editor) return false;
     const { collectionId, itemId } = state.editing;
     const btn = $('saveItem');
     btn.disabled = true;
     try {
       const file = await openCollectionFile(collectionId, true);
-      if (!file) return;
+      if (!file) return false;
       const items = file.collection.items;
       const found = items.find((i) => i.id === itemId);
       if (!found) {
         banner($('schemaNote'), 'err', 'that item is no longer in the collection',
           'It was removed since you opened it. Nothing was written.');
-        return;
+        return false;
       }
       const text = ed.editor.getModel().getValue();
       const next = items.map((i) => (i.id === itemId ? { ...i, text } : i));
       const ok = await saveCollection(collectionId, { ...file.collection, items: next }, 'the change');
-      if (ok !== false) {
-        banner($('schemaNote'), '', 'saved to ' + state.editing.name, 'The collection file now holds this text.');
-        renderCollections();
-      }
+      if (ok === false) return false;
+      // The text that was sent, not what the editor holds by now: somebody may have typed on.
+      ed.saved = text;
+      showUnsaved();
+      banner($('schemaNote'), '', 'saved to ' + state.editing.name, 'The collection file now holds this text.');
+      renderCollections();
+      return true;
     } finally {
       updateSaveButton();
     }
@@ -3611,6 +3964,7 @@
     pstate.binaries = b.status === 200 ? b.body : { binaries: [] };
     pstate.storage = s.status === 200 ? s.body : null;
     renderKubectlPane();
+    renderSignInPane();
     renderStoragePane();
     // The header line names the binary a run would use, which an install or a pin just changed.
     loadBinaries();
@@ -3645,7 +3999,7 @@
   for (const t of document.querySelectorAll('.ptab')) {
     t.addEventListener('click', () => {
       for (const x of document.querySelectorAll('.ptab')) x.classList.toggle('on', x === t);
-      for (const name of ['kubectl', 'appearance', 'storage']) {
+      for (const name of ['kubectl', 'signin', 'appearance', 'storage']) {
         $('ppane-' + name).hidden = name !== t.dataset.ptab;
       }
     });
@@ -3681,11 +4035,18 @@
 
   renderCollections();
   loadCollections();
-  // `loadEnvironments` reads the remembered selection out of the preferences, so it waits for them.
-  loadPrefs().then(loadEnvironments);
+  // The remembered environment and the remembered target are both in the preferences, so both
+  // wait for them.
+  loadPrefs().then(() => {
+    loadEnvironments();
+    Promise.all([loadTargets(), loadPlugins()]).then(() => {
+      renderSignIn();
+      renderNamespaceList();
+      refreshCapabilities();
+    });
+  });
   loadHistory();
   load('kubectl get pods -n kube-system');
-  loadTargets().then(() => { renderNamespaceList(); refreshCapabilities(); });
   loadBinaries();
   if (!token) setSync('bad', 'no token in the URL fragment: nothing can be sent');
 })();

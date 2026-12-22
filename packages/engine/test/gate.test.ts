@@ -84,6 +84,24 @@ describe('destructive verbs', () => {
     'scale', 'cordon', 'drain', 'autoscale',
   ])('confirms %s', (v) => expect(decisionOf([v, 'x'])).toBe('confirm'));
 
+  /**
+   * Two of rollout's subcommands only ask. Confirming them as a change taught people to press Run
+   * without reading. Read by the same strict rule as `auth can-i`, so anything the gate cannot
+   * account for between the two words still asks.
+   */
+  it('lets rollout status and history through, and nothing that could be another subcommand', () => {
+    expect(decisionOf(['rollout', 'status', 'deployment/web'])).toBe('allow');
+    expect(decisionOf(['rollout', 'history', 'deployment/web'])).toBe('allow');
+    expect(decisionOf(['rollout', '-n', 'shop', 'status', 'deployment/web'])).toBe('allow');
+    for (const argv of [
+      ['rollout', 'undo', 'deployment/web'], ['rollout', 'restart', 'deployment/web'],
+      ['rollout', '--revision', 'status', 'undo', 'deployment/web'],
+      ['rollout', '--to-revision', 'history', 'undo', 'deployment/web'],
+      ['rollout', '-w', 'status', 'restart', 'deployment/web'], ['rollout', '--', 'status'], ['rollout'],
+      ['rollout', 'status', '-f', abs('/work/deploy.yaml')],
+    ]) expect([argv, decisionOf(argv)]).toEqual([argv, 'confirm']);
+  });
+
   // `cp` is swept separately because its arguments are PATHS, not a resource: a bare `x` is a
   // relative local path, which the gate refuses before it ever reaches the verb's own policy.
   it('confirms cp, whose arguments are file specs rather than a resource', () => {

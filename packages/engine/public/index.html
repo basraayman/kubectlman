@@ -26,6 +26,9 @@
       <h2>Cluster <button class="icon" id="refreshTargets" title="Re-read the kubeconfig">⟳</button></h2>
       <div class="tree" id="tree"></div>
       <div class="notes" id="treeNotes"></div>
+      <!-- What the last question about the cluster could not find out. Apart, because each answer
+           replaces the one before it. -->
+      <div class="notes" id="discoveryNotes"></div>
     </section>
     <!-- Dragging this changes how the rail's height is split. role=separator with aria-valuenow
          is what a screen reader needs to say it is adjustable and where it sits. -->
@@ -127,7 +130,13 @@
         <span class="chips" id="extraFlags"></span>
       </div>
 
-      <div class="sync" id="sync"><span class="arrows">⇅</span><span id="syncText"></span></div>
+      <div class="row context">
+        <div class="sync" id="sync"><span class="arrows">⇅</span><span id="syncText"></span></div>
+        <span class="affix">on</span>
+        <select id="targetPick" class="env" title="The cluster this runs against"></select>
+        <span class="affix">with</span>
+        <select id="envPick" class="env" title="Environment: where the {{name}} values come from"></select>
+      </div>
 
       <!-- What the cluster says you can do here. Filled from POST /v1/targets/:id/capabilities;
            every word in it is server-derived and reaches the DOM as text. -->
@@ -138,11 +147,9 @@
 
       <div class="row literal">
         <input id="literal" class="cmd mono" spellcheck="false" autocomplete="off" autocapitalize="off">
-        <select id="targetPick" class="env" title="Target: the cluster a run resolves against"></select>
-        <select id="envPick" class="env" title="Environment: where the {{name}} values come from"></select>
         <button id="send" class="send">Send</button>
         <!--
-          Only while a stream is running. `.danger` rather than a style of its own: stopping a
+          Only while something is running. `.danger` rather than a style of its own: stopping a
           command that is acting on a live workload is the same kind of act as the other red
           buttons in this window.
         -->
@@ -151,6 +158,13 @@
       <div class="unstored" id="unstored" role="alert" hidden></div>
 
       <div class="row vars" id="varsRow" hidden></div>
+
+      <!-- A cluster whose kubeconfig signs in with a helper program (aws, gke-gcloud-auth-plugin,
+           kubelogin). Nothing runs one until it is allowed, so this is where that is asked. -->
+      <div class="banner signin" id="signIn" role="status" hidden>
+        <span id="signInText"></span>
+        <button id="signInAllow">Allow…</button>
+      </div>
     </div>
 
     <nav class="tabs">
@@ -161,6 +175,9 @@
     </nav>
 
     <div class="pane" id="pane-response">
+      <!-- Which command, on which cluster, everything below came from. Not the command bar's
+           business: that holds whatever is being typed next. -->
+      <div class="ranline mono" id="ranLine" hidden></div>
       <div class="panehead">
         <h3>stdout</h3>
         <div class="seg" id="viewToggle">
@@ -239,20 +256,41 @@
 </main>
 
 <dialog id="confirmDialog">
-  <h2>The engine will not run this without a confirmation</h2>
+  <h2 id="confirmTitle">Run this command?</h2>
   <p class="reason" id="confirmReason"></p>
+  <!-- The cluster and the namespace it will act in, worked out by the engine from the words that
+       will run. This is what somebody has to read before pressing Run. -->
+  <div class="facts where" id="confirmWhere"></div>
   <!--
     Filled only when the engine's 409 carried a warning, which a server dry-run's does. It is the
     engine's own words, at the moment a person is asked, and there is no preference that skips it.
   -->
   <ul class="warning" id="confirmWarning" hidden></ul>
-  <p class="hint">The engine froze these words and will run exactly them. The approval is an
-     HMAC over this argv and this launch only.</p>
   <div class="argv mono" id="confirmArgv"></div>
-  <p class="hint" id="confirmTarget"></p>
+  <p class="hint">Exactly these words run, once. The next one asks again.</p>
   <div class="dialog-actions">
     <button id="confirmCancel" class="ghost">Cancel</button>
     <button id="confirmRun" class="danger">Run it</button>
+  </div>
+</dialog>
+
+<dialog id="unsavedDialog">
+  <h2 id="unsavedTitle"></h2>
+  <p class="reason">What you typed is only in the editor. Opening something else replaces it.</p>
+  <div class="dialog-actions">
+    <button id="unsavedCancel" class="ghost">Cancel</button>
+    <button id="unsavedDiscard" class="ghost">Don't save</button>
+    <button id="unsavedSave" class="send">Save</button>
+  </div>
+</dialog>
+
+<dialog id="signInDialog">
+  <h2 id="signInTitle"></h2>
+  <!-- The engine's own sentences, so this and the CLI say the same thing. -->
+  <ul class="consent" id="signInConsent"></ul>
+  <div class="dialog-actions">
+    <button id="signInCancel" class="ghost">Cancel</button>
+    <button id="signInConfirm" class="send">Allow</button>
   </div>
 </dialog>
 
@@ -271,6 +309,7 @@
 
   <nav class="prefs-tabs">
     <button class="ptab on" data-ptab="kubectl">kubectl</button>
+    <button class="ptab" data-ptab="signin">Sign-in</button>
     <button class="ptab" data-ptab="appearance">Appearance</button>
     <button class="ptab" data-ptab="storage">Storage &amp; history</button>
   </nav>
@@ -288,6 +327,13 @@
     <h3>Available to install</h3>
     <p class="prefs-note" id="prefVerification"></p>
     <div id="prefReleases"></div>
+  </section>
+
+  <section class="prefs-pane" id="ppane-signin" hidden>
+    <h3>Programs your clusters sign in with</h3>
+    <p class="hint">Cloud clusters get their credentials from a helper program named in your
+       kubeconfig. Each one runs only after you allow it, and only for the clusters that name it.</p>
+    <div id="prefPlugins"></div>
   </section>
 
   <section class="prefs-pane" id="ppane-appearance" hidden>

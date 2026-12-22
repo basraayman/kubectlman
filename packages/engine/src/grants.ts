@@ -355,7 +355,8 @@ export function grantConsent(status: PluginStatus): string[] {
     `kubectl's allowlist matches the binary and nothing else -- not its arguments -- so editing`
     + ` that user's exec args later needs no new grant.`,
     `Anything that can write to ${status.resolved} can therefore run as part of your cluster`
-    + ` authentication. Revoke with: kubectlman plugins revoke ${status.resolved}`,
+    + ` authentication. Take it back in Preferences, under Sign-in, or with:`
+    + ` kubectlman plugins revoke ${status.resolved}`,
   ];
   if (status.interactive) {
     lines.push(

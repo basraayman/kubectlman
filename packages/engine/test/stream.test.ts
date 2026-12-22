@@ -673,6 +673,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     const asked = await confirm.json() as { error: string; argv: string[] };
     expect(asked.error).toBe('confirmation-required');
     expect(asked.argv).toEqual(['-f', 'web-1', 'logs']);
+    expect(asked).toMatchObject({ where: { context: target.context, from: 'context' } });
 
     const ok = await open({ text: 'kubectl -f web-1 logs', approval: approvalToken(asked.argv, token) });
     expect(ok.status).toBe(200);

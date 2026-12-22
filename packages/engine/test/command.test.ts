@@ -4,23 +4,27 @@ import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
 import {
   filePathSites,
   findVariables,
-  freeze,
   flagArity,
+  freeze,
   insertFlags,
+  interpolate,
+  InterpolationError,
   isRelativeFilePath,
   localPathSites,
-  resolveLocalPaths,
-  interpolate,
   locateCommandName,
   locateVerb,
-  shortFlagTakesValue,
-  shorthandLetters,
-  streamsOutput,
-  InterpolationError,
+  namespaceOf,
   parseCommand,
   ParseError,
   renderCommand,
+  resolveLocalPaths,
+  shortFlagTakesValue,
+  shorthandLetters,
+  shellOperator,
+  stillNeeds,
+  streamsOutput,
   type Structured,
+  withKubectl,
 } from '../src/command.js';
 
 function structured(text: string): Structured {
@@ -86,7 +90,7 @@ describe('parseCommand', () => {
   });
 
   it('does not call a real verb unknown when the reason is something else', () => {
-    for (const text of ['kubectl rollout status deploy/web', 'kubectl config use-context dev', 'kubectl logs web-1']) {
+    for (const text of ['kubectl rollout status deploy/web', 'kubectl config use-context dev', 'kubectl create ns shop']) {
       expect(reasonOf(text)).not.toMatch(/unknown verb/);
       expect(reasonOf(text)).toMatch(/not modelled/);
     }
@@ -947,14 +951,31 @@ describe('streamsOutput', () => {
   });
 
   /*
-   * A watch is not this. `get -w` streams too, and routing it here would be a second answer to
-   * "what is a stream" built on a different flag; it is listed in the README as not built.
-   * `exec` and `attach` are session verbs the transport does not carry: they need a terminal
-   * the gate refuses.
+   * Everything that prints and then goes on. Run to its end, a watch showed nothing for thirty
+   * seconds and was then killed and reported as a success; a `wait` or a rollout longer than that
+   * was killed before it could answer.
    */
-  it('is not a watch, and not exec or attach', () => {
-    expect(streams('kubectl get pods -w')).toBe(false);
-    expect(streams('kubectl get pods --watch')).toBe(false);
+  it('is a watch, on get and on events, in every spelling', () => {
+    for (const text of [
+      'kubectl get pods -w', 'kubectl get pods --watch', 'kubectl get pods --watch-only',
+      'kubectl get pods -Aw', 'kubectl events -w', 'kubectl events --watch',
+    ]) expect([text, streams(text)]).toEqual([text, true]);
+    expect(streams('kubectl get pods -owide')).toBe(false);
+    expect(streams('kubectl get pods -l w')).toBe(false);
+  });
+
+  it('is a command that waits for the cluster', () => {
+    expect(streams('kubectl wait --for=condition=Ready pod/web-1 --timeout=5m')).toBe(true);
+    expect(streams('kubectl drain node-1 --ignore-daemonsets')).toBe(true);
+    expect(streams('kubectl rollout status deployment/web')).toBe(true);
+    expect(streams('kubectl rollout -n shop status deployment/web')).toBe(true);
+    for (const text of ['kubectl rollout restart deployment/status', 'kubectl rollout history deployment/web', 'kubectl rollout']) {
+      expect([text, streams(text)]).toEqual([text, false]);
+    }
+  });
+
+  /* `exec` and `attach` need a terminal the gate refuses, and this transport carries none. */
+  it('is not exec or attach', () => {
     expect(streams('kubectl exec web-1 -- ls')).toBe(false);
     expect(streams('kubectl attach web-1')).toBe(false);
   });
@@ -971,5 +992,137 @@ describe('streamsOutput', () => {
   it('answers false for an argv with no command name at all', () => {
     expect(streamsOutput([])).toBe(false);
     expect(streamsOutput(['--follow'])).toBe(false);
+  });
+});
+
+describe('namespaceOf', () => {
+  const of = (text: string): string | undefined => {
+    const where = namespaceOf(freeze(text));
+    return where.kind === 'named' ? where.name : where.kind;
+  };
+
+  it('reads every spelling of -n, on either side of the verb', () => {
+    for (const text of [
+      'kubectl delete pod web -n shop', 'kubectl delete pod web -nshop', 'kubectl delete pod web -n=shop',
+      'kubectl delete pod web --namespace shop', 'kubectl delete pod web --namespace=shop',
+      'kubectl -n shop delete pod web',
+    ]) expect([text, of(text)]).toEqual([text, 'shop']);
+  });
+
+  it('takes the last one, as kubectl does', () => {
+    expect(of('kubectl get pods -n a -n b')).toBe('b');
+  });
+
+  it('lets -A win over a namespace, alone or in a cluster of letters', () => {
+    for (const text of ['kubectl delete pods -A --all', 'kubectl get pods -n shop --all-namespaces', 'kubectl get pods -Aw']) {
+      expect([text, of(text)]).toEqual([text, 'all']);
+    }
+    expect(of('kubectl get pods -n shop --all-namespaces=false')).toBe('shop');
+  });
+
+  it('says when the command names none, and does not read past --', () => {
+    expect(of('kubectl delete pod web')).toBe('unset');
+    expect(of('kubectl exec web -- tool -n shop -A')).toBe('unset');
+  });
+
+  it('does not take another flag\'s value for a namespace', () => {
+    expect(of('kubectl get pods -l -n')).toBe('unset');
+    expect(of('kubectl logs web -c -A')).toBe('unset');
+  });
+});
+
+describe('withKubectl', () => {
+  it('reads what people paste and what people type', () => {
+    expect(withKubectl('$ kubectl get pods')).toBe('kubectl get pods');
+    expect(withKubectl('k get pods')).toBe('kubectl get pods');
+    expect(withKubectl('  $ k get pods')).toBe('kubectl get pods');
+    expect(withKubectl('get pods')).toBe('kubectl get pods');
+    expect(withKubectl(' logs -f web')).toBe('kubectl logs -f web');
+  });
+
+  it('leaves everything else for the reader to refuse', () => {
+    for (const text of ['kubectl get pods', 'helm list', 'kget pods', 'keep', '{{x}} pods', '$HOME/bin/kubectl get pods', '']) {
+      expect(withKubectl(text)).toBe(text);
+    }
+  });
+});
+
+describe('shellOperator', () => {
+  it('finds what only a shell would act on', () => {
+    for (const [text, op] of [
+      ['kubectl get pods | grep web', '|'], ['kubectl get pods|grep web', '|'],
+      ['kubectl get pods && kubectl get svc', '&&'], ['kubectl get pods; ls', ';'],
+      ['kubectl get pods > out.txt', '>'], ['kubectl get pods >out.txt', '>'], ['kubectl get pods 2>/dev/null', '2>'],
+      ['kubectl apply -f - < x.yaml', '<'], ['kubectl get pods &', '&'],
+    ] as const) expect([text, shellOperator(text)]).toEqual([text, op]);
+  });
+
+  it('is quiet about the same characters inside a value', () => {
+    for (const text of [
+      "kubectl exec web -- sh -c 'ls | wc -l > /tmp/n; true'", 'kubectl get pods -l "a in (b)"',
+      "kubectl get pods -o jsonpath='{.items[?(@.x>1)].name}'", 'kubectl get pods -o jsonpath={.items[?(@.x>1||@.y)].name}',
+      'kubectl annotate pod web note=a\\|b', 'kubectl get pods', 'kubectl get "unclosed | x',
+    ]) expect([text, shellOperator(text)]).toEqual([text, undefined]);
+  });
+});
+
+describe('a Go template beside {{variables}}', () => {
+  const text = "kubectl get pods -o go-template='{{range .items}}{{.metadata.name}}{{else}}none{{end}}' -n {{ns}}";
+  it('does not take the template’s own words for variables', () => {
+    expect(findVariables(text)).toEqual(['ns']);
+    expect(interpolate(text, { ns: 'shop', end: 'x' })).toBe(text.replace('{{ns}}', 'shop'));
+  });
+  it('still has a variable called end when nothing around it is a template', () => {
+    expect(findVariables('kubectl logs web --since-time={{end}}')).toEqual(['end']);
+  });
+});
+
+describe('the verbs that name one object as kind/name', () => {
+  it('render that way, and read back', () => {
+    const s: Structured = { verb: 'logs', kind: 'deployments', name: 'web', namespace: 'shop', flags: [] };
+    expect(renderCommand(s)).toBe('kubectl logs deployments/web -n shop');
+    expect(structured('kubectl logs deployments/web -n shop')).toEqual(s);
+    expect(renderCommand({ verb: 'exec', kind: 'pods', name: 'web', flags: [] })).toBe('kubectl exec pods/web');
+    expect(renderCommand({ verb: 'port-forward', kind: 'services', name: 'web', flags: [] })).toBe('kubectl port-forward services/web');
+  });
+  it('leave the kind out until there is a name, because kubectl would take it for a pod', () => {
+    expect(renderCommand({ verb: 'logs', kind: 'pods', flags: [] })).toBe('kubectl logs');
+  });
+  it('read a bare name as a pod, which is how kubectl reads it', () => {
+    expect(structured('kubectl logs web-1 --tail=5')).toMatchObject({ verb: 'logs', kind: 'pods', name: 'web-1' });
+    expect(structured('kubectl logs -l app=web')).toEqual({ verb: 'logs', flags: [{ name: '-l', value: 'app=web', enabled: true }] });
+    expect(parseCommand('kubectl logs web-1 app').kind).toBe('unstructured');
+    expect(parseCommand('kubectl port-forward pods/web 8080:80').kind).toBe('unstructured');
+  });
+});
+
+describe('the other verbs the dropdown offers', () => {
+  it('keep the fields, so choosing one does not lock them', () => {
+    expect(structured('kubectl scale deployments web --replicas=3')).toMatchObject({ verb: 'scale', kind: 'deployments', name: 'web' });
+    for (const verb of ['explain', 'wait', 'patch', 'label', 'annotate']) {
+      expect(structured(`kubectl ${verb} pods`)).toEqual({ verb, kind: 'pods', flags: [] });
+    }
+  });
+});
+
+describe('stillNeeds', () => {
+  const needs = (text: string) => stillNeeds(freeze(text));
+  it('says what is missing from a command that cannot work yet', () => {
+    expect(needs('kubectl logs')).toMatch(/name/);
+    expect(needs('kubectl delete pods')).toMatch(/name/);
+    expect(needs('kubectl exec pods/web')).toMatch(/-- /);
+    expect(needs('kubectl port-forward pods/web')).toMatch(/8080:80/);
+    expect(needs('kubectl scale deployments web')).toMatch(/--replicas/);
+    expect(needs('kubectl wait pods web')).toMatch(/--for/);
+    expect(needs('kubectl label pods web')).toMatch(/key=value/);
+    expect(needs('kubectl patch pods web')).toMatch(/-p/);
+  });
+  it('says nothing about one that can', () => {
+    for (const text of [
+      'kubectl get pods', 'kubectl logs web', 'kubectl logs -l app=web', 'kubectl logs -f deploy/web', 'kubectl delete pods web',
+      'kubectl delete pods --all', 'kubectl delete pod/web', 'kubectl delete -f /x.yaml', 'kubectl delete pods -l a=b', 'kubectl exec web -- ls',
+      'kubectl port-forward pods/web 8080:80', 'kubectl scale deployments web --replicas=3', 'kubectl wait pods web --for=delete',
+      'kubectl label pods web a=b', 'kubectl label pods web a-', 'kubectl patch pods web -p {}', 'kubectl patch pods web --patch-file=/x', 'kubectl label pods --all a=b',
+    ]) expect([text, needs(text)]).toEqual([text, undefined]);
   });
 });

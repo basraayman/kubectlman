@@ -1,0 +1,306 @@
+/**
+ * A real page, in a real browser, against a real engine process. Only kubectl is fake.
+ *
+ * Everything else in this directory's neighbours reads the page's SOURCE and asserts on words in
+ * it, which is how a delete dialog that named the wrong namespace, a Send button off the edge of
+ * the window and a note about Nodes under `delete pod` all shipped with a green suite. These press
+ * the buttons and read what a person would read.
+ *
+ * The engine is the launcher itself (`src/main.ts`) in a child process, so its wiring is under
+ * test too. `kubectl` is a script on a PATH of this harness's making; it answers what a test tells
+ * it to and logs what it was asked, and nothing here can reach a cluster.
+ *
+ * The browser is the Chrome already on the machine: `playwright-core` downloads nothing, and every
+ * GitHub runner image has one. With no Chrome the files skip on a laptop and FAIL in CI, because a
+ * suite that silently stopped opening a browser is the state this exists to end.
+ */
+
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium, type Browser, type Page } from 'playwright-core';
+
+const engineDir = fileURLToPath(new URL('../..', import.meta.url));
+
+/** One scripted answer. The first rule whose `match` is found in the argv, space-joined, wins. */
+export type Rule = {
+  /** A regular expression over the command as typed: the app's own two flags are removed first. */
+  match: string;
+  stdout?: string;
+  stderr?: string;
+  exit?: number;
+  /** Wait this long before answering. */
+  delayMs?: number;
+  /** Print these one at a time, `everyMs` apart, instead of `stdout`. */
+  lines?: string[];
+  everyMs?: number;
+  /** Apply only while this plugin is missing from the kuberc's allowlist: a refused sign-in. */
+  unlessAllowed?: string;
+  /** Never exit. What a watch, a hung cluster or a `wait` that is not satisfied looks like. */
+  hang?: boolean;
+};
+
+export type Context = { name: string; server?: string; namespace?: string; exec?: string };
+
+export type LaunchOptions = {
+  contexts?: Context[];
+  current?: string;
+  rules?: Rule[];
+  /** Files to put in the data directory before the engine starts, by relative path. */
+  data?: Record<string, string>;
+  viewport?: { width: number; height: number };
+};
+
+export type Workbench = {
+  page: Page;
+  /** Replace the script the fake kubectl follows, from now on. */
+  rules(rules: Rule[]): void;
+  /** Every command the fake was given, app flags removed, oldest first. Discovery is left out. */
+  ran(): string[];
+  /** The scratch directory: `data/` is the app's, `bin/` holds the fake kubectl. */
+  dir: string;
+  dataFile(name: string): string;
+  /** Type a command and wait for the engine to have read it. */
+  type(command: string): Promise<void>;
+  send(): Promise<void>;
+  /** Wait until an element's text matches. Fails with what it said instead. */
+  sees(selector: string, text: RegExp): Promise<void>;
+  /** Load the page again, as a person pressing reload would. */
+  reload(): Promise<void>;
+  close(): Promise<void>;
+};
+
+const TYPES = [
+  ['pods', 'pod', true, '', 'Pod', ['po']],
+  ['services', 'service', true, '', 'Service', ['svc']],
+  ['configmaps', 'configmap', true, '', 'ConfigMap', ['cm']],
+  ['secrets', 'secret', true, '', 'Secret', []],
+  ['namespaces', 'namespace', false, '', 'Namespace', ['ns']],
+  ['nodes', 'node', false, '', 'Node', ['no']],
+  ['deployments', 'deployment', true, 'apps', 'Deployment', ['deploy']],
+] as const;
+
+const DISCOVERY: Rule[] = [
+  {
+    match: '^api-resources -o json',
+    stdout: JSON.stringify({
+      kind: 'APIResourceList', apiVersion: 'v1', groupVersion: '',
+      resources: TYPES.map(([name, singularName, namespaced, group, kind, shortNames]) => ({
+        name, singularName, namespaced, ...(group === '' ? {} : { group }), version: 'v1', kind, shortNames,
+        verbs: ['create', 'delete', 'deletecollection', 'get', 'list', 'patch', 'update', 'watch'],
+      })),
+    }),
+  },
+  {
+    match: '^get --raw /apis$',
+    stdout: JSON.stringify({
+      kind: 'APIGroupList', apiVersion: 'v1',
+      groups: [{ name: 'apps', versions: [{ groupVersion: 'apps/v1', version: 'v1' }], preferredVersion: { groupVersion: 'apps/v1', version: 'v1' } }],
+    }),
+  },
+  {
+    match: '^auth can-i --list',
+    stdout: 'Resources   Non-Resource URLs   Resource Names   Verbs\n*.*         []                  []               [*]\n            [*]                 []               [*]\n',
+  },
+  { match: '^get --raw ', stderr: 'Error from server (NotFound): the server could not find the requested resource\n', exit: 1 },
+];
+
+export const PODS = [
+  'NAME    READY   STATUS    RESTARTS   AGE',
+  'web-1   1/1     Running   0          4d',
+  'web-2   0/1     Pending   3          4d',
+  '',
+].join('\n');
+
+const DEFAULTS: Rule[] = [
+  { match: '^get ns -o name', stdout: 'namespace/default\nnamespace/kube-system\n' },
+  { match: '^get pods?( -n \\S+)?$', stdout: PODS },
+];
+
+/** The kubectl stand-in. CommonJS, one file, driven by `plan.json` beside it. */
+const FAKE = `#!${process.execPath}
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const argv = process.argv.slice(2);
+const here = __dirname;
+if (argv[0] === 'version') {
+  console.log(JSON.stringify({ clientVersion: { gitVersion: 'v1.36.1' } }));
+} else if (argv[0] === 'proxy') {
+  const s = http.createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end('{}'); });
+  s.listen(0, '127.0.0.1', () => console.log('Starting to serve on 127.0.0.1:' + s.address().port));
+} else {
+  const words = argv.filter((w) => !w.startsWith('--kuberc=') && !w.startsWith('--request-timeout='));
+  const text = words.join(' ');
+  fs.appendFileSync(path.join(here, 'ran.log'), JSON.stringify(text) + '\\n');
+  const rules = JSON.parse(fs.readFileSync(path.join(here, 'plan.json'), 'utf8'));
+  const kuberc = (argv.find((w) => w.startsWith('--kuberc=')) || '').slice(9);
+  const allowed = kuberc ? fs.readFileSync(kuberc, 'utf8') : '';
+  const applies = (r) => new RegExp(r.match).test(text) && !(r.unlessAllowed && allowed.includes(r.unlessAllowed));
+  const rule = rules.find(applies) || { stderr: 'fake kubectl has no rule for: ' + text + '\\n', exit: 1 };
+  const finish = () => {
+    if (rule.hang) { setInterval(() => {}, 1 << 30); return; }
+    process.exitCode = rule.exit || 0;
+  };
+  setTimeout(() => {
+    if (rule.stderr) process.stderr.write(rule.stderr);
+    if (rule.stdout) process.stdout.write(rule.stdout);
+    if (!rule.lines) return finish();
+    let n = 0;
+    const tick = () => {
+      if (n < rule.lines.length) process.stdout.write(rule.lines[n++] + '\\n');
+      if (n < rule.lines.length) setTimeout(tick, rule.everyMs || 30); else finish();
+    };
+    tick();
+  }, rule.delayMs || 0);
+}
+`;
+
+/** Chrome where there is one. `undefined` means this machine has none. */
+let launching: Promise<Browser | undefined> | undefined;
+function browser(): Promise<Browser | undefined> {
+  return (launching ??= chromium.launch({ channel: 'chrome' }).catch(() => undefined));
+}
+
+/**
+ * Whether these files can run here. Windows is out because the fake kubectl is a shebang script,
+ * which is the same reason every other child-process test in this repository skips it.
+ */
+export async function canOpenAPage(): Promise<boolean> {
+  if (process.platform === 'win32') return false;
+  if ((await browser()) !== undefined) return true;
+  if (process.env.CI) throw new Error('no Chrome on this CI runner, so the page is not being tested at all');
+  return false;
+}
+
+export async function closeBrowser(): Promise<void> {
+  await (await launching)?.close();
+  launching = undefined;
+}
+
+const DISCOVERY_COMMANDS = /^(api-resources|get --raw|auth can-i)/;
+
+export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kubectlman-page-'));
+  const bin = path.join(dir, 'bin');
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(data);
+  for (const [name, text] of Object.entries(opts.data ?? {})) {
+    fs.mkdirSync(path.dirname(path.join(data, name)), { recursive: true });
+    fs.writeFileSync(path.join(data, name), text);
+  }
+  const rules = (list: Rule[]): void => {
+    fs.writeFileSync(path.join(bin, 'plan.json'), JSON.stringify([...list, ...DISCOVERY, ...DEFAULTS]));
+  };
+  rules(opts.rules ?? []);
+  fs.writeFileSync(path.join(bin, 'kubectl'), FAKE, { mode: 0o755 });
+
+  const contexts = opts.contexts ?? [{ name: 'dev' }];
+  const kubeconfig = path.join(dir, 'kubeconfig');
+  fs.writeFileSync(kubeconfig, JSON.stringify({
+    apiVersion: 'v1', kind: 'Config',
+    ...(opts.current !== undefined && { 'current-context': opts.current }),
+    clusters: contexts.map((c) => ({ name: c.name, cluster: { server: c.server ?? 'https://example.invalid:6443' } })),
+    contexts: contexts.map((c) => ({
+      name: c.name,
+      context: { cluster: c.name, user: c.name, ...(c.namespace !== undefined && { namespace: c.namespace }) },
+    })),
+    users: contexts.map((c) => ({
+      name: c.name,
+      user: c.exec === undefined
+        ? { token: 'not-a-real-token' }
+        : { exec: { apiVersion: 'client.authentication.k8s.io/v1beta1', command: c.exec, args: ['get-token'] } },
+    })),
+  }));
+  for (const c of contexts) {
+    if (c.exec !== undefined) fs.writeFileSync(path.join(bin, c.exec), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  }
+
+  const child: ChildProcess = spawn(process.execPath, [
+    '--experimental-transform-types', '--disable-warning=ExperimentalWarning',
+    '--import', './loader.mjs', 'src/main.ts',
+  ], {
+    cwd: engineDir,
+    env: {
+      HOME: dir, TMPDIR: os.tmpdir(), KUBECONFIG: kubeconfig, KUBECTLMAN_DATA: data,
+      PATH: [bin, '/usr/bin', '/bin'].join(path.delimiter),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const url = await new Promise<string>((resolve, reject) => {
+    let out = '';
+    const late = setTimeout(() => reject(new Error(`the engine did not start:\n${out}`)), 20_000);
+    const read = (d: Buffer): void => {
+      out += d.toString();
+      const m = /open\s+(http:\/\/\S+)/.exec(out);
+      if (m) { clearTimeout(late); resolve(m[1]!); }
+    };
+    child.stdout!.on('data', read);
+    child.stderr!.on('data', read);
+    child.once('exit', (code) => { clearTimeout(late); reject(new Error(`the engine exited ${String(code)}:\n${out}`)); });
+  });
+
+  const chrome = await browser();
+  if (chrome === undefined) throw new Error('no browser');
+  const context = await chrome.newContext({ viewport: opts.viewport ?? { width: 1280, height: 820 }, colorScheme: 'light' });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+
+  const ready = async (): Promise<void> => {
+    await page.waitForFunction(() => /in sync/.test(document.getElementById('syncText')?.textContent ?? '')
+      && (document.getElementById('targetPick') as HTMLSelectElement | null)?.options.length !== 0);
+  };
+  await page.goto(url);
+  await ready();
+
+  const type = async (command: string): Promise<void> => {
+    const answered = page.waitForResponse((r) => r.url().endsWith('/v1/command') && r.request().postData()?.includes(JSON.stringify(command).slice(1, -1)) === true);
+    await page.fill('#literal', command);
+    await answered;
+  };
+
+  return {
+    page,
+    rules,
+    dir,
+    dataFile: (name) => path.join(data, name),
+    ran: () => {
+      try {
+        return fs.readFileSync(path.join(bin, 'ran.log'), 'utf8').split('\n').filter(Boolean)
+          .map((l) => JSON.parse(l) as string).filter((t) => !DISCOVERY_COMMANDS.test(t));
+      } catch {
+        return [];
+      }
+    },
+    type,
+    send: async () => { await page.click('#send'); },
+    sees: async (selector, text) => {
+      const read = (): Promise<string> => page.$eval(selector, (n) => n.textContent ?? '');
+      const until = Date.now() + 8000;
+      for (;;) {
+        const said = await read().catch(() => '(no such element)');
+        if (text.test(said)) return;
+        if (Date.now() > until) throw new Error(`${selector} never matched ${String(text)}; it says: ${said}`);
+        await new Promise((r) => { setTimeout(r, 25); });
+      }
+    },
+    reload: async () => { await page.reload(); await ready(); },
+    close: async () => {
+      await context.close();
+      const gone = new Promise<void>((resolve) => { child.once('exit', () => resolve()); });
+      child.kill('SIGTERM');
+      const hard = setTimeout(() => child.kill('SIGKILL'), 3000);
+      if (child.exitCode === null && child.signalCode === null) await gone;
+      clearTimeout(hard);
+      // Checked after every test, whatever it was about: a `kubectl proxy` that outlives the engine
+      // is an open port with somebody's cluster credentials behind it.
+      const left = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).split('\n').filter((l) => l.includes(bin));
+      for (const l of left) process.kill(Number.parseInt(l, 10), 'SIGKILL');
+      if (left.length > 0) throw new Error(`the engine left ${left.length} running:\n${left.join('\n')}`);
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}

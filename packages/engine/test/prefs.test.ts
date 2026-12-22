@@ -18,7 +18,7 @@ const write = (text: string) => fs.writeFile(file(), text);
 describe('defaultPrefs', () => {
   it('follows the system theme and keeps the store default', () => {
     expect(defaultPrefs()).toEqual({
-      schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null,
+      schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
       ingestLimit: 'all', panels: { rail: 264, cluster: 55 },
     });
   });
@@ -92,10 +92,10 @@ describe('parsePrefs', () => {
   it('reads a whole document', () => {
     expect(parsePrefs({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c', panels: { rail: 412, cluster: 33.5 },
+      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5 },
     })).toEqual({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c', panels: { rail: 412, cluster: 33.5 }, ingestLimit: 'all',
+      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5 }, ingestLimit: 'all',
     });
   });
 
@@ -131,7 +131,7 @@ describe('parsePrefs', () => {
 
   it('copies no unknown top-level field', () => {
     const p = parsePrefs({ schema: 1, appearance: 'dark', telemetry: true, token: 'secret' }) as Record<string, unknown>;
-    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'ingestLimit', 'keep', 'kubectl', 'panels', 'schema']);
+    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'ingestLimit', 'keep', 'kubectl', 'panels', 'schema', 'target']);
   });
 
   /**
@@ -230,5 +230,17 @@ describe('readPrefs and writePrefs', () => {
     const read = await readPrefs(dir);
     await writePrefs(dir, read);
     expect(JSON.parse(await fs.readFile(file(), 'utf8'))).not.toHaveProperty('telemetry');
+  });
+});
+
+describe('the remembered target', () => {
+  it('is kept as the context name it is', () => {
+    expect(parsePrefs({ schema: 1, target: 'arn:aws:eks:eu-west-1:1:cluster/a' }).target).toBe('arn:aws:eks:eu-west-1:1:cluster/a');
+  });
+
+  it('is nothing when the file holds something that is not a name', () => {
+    for (const target of ['', 7, null, {}, 'a\0b', undefined]) {
+      expect(parsePrefs({ schema: 1, target }).target).toBeNull();
+    }
   });
 });

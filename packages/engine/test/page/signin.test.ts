@@ -1,0 +1,75 @@
+import fs from 'node:fs';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Rule, type Workbench } from './harness.js';
+
+const can = await canOpenAPage();
+let w: Workbench;
+const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await launch(opts));
+afterEach(async () => { await w?.close(); });
+afterAll(closeBrowser);
+
+/** What every command answers until the plugin is allowed, in kubectl's words. */
+const DENIED: Rule = {
+  match: '', unlessAllowed: '/aws-stub', exit: 1,
+  stderr: 'Unable to connect to the server: getting credentials: plugin "aws-stub" not allowed: policy set to "DenyAll"\n',
+};
+const EKS: LaunchOptions = { contexts: [{ name: 'my-eks', exec: 'aws-stub' }], rules: [DENIED] };
+
+/** A cloud cluster signs in with a helper program, and nothing runs until somebody allows it. */
+describe.skipIf(!can)('a cluster that signs in with a helper program', { timeout: 30_000 }, () => {
+  it('says which program and for which cluster, instead of that the cluster has no pods', async () => {
+    await open(EKS);
+    await w.sees('#signIn', /my-eks/);
+    await w.sees('#signIn', /aws-stub/);
+    expect(await w.page.textContent('#caps')).not.toMatch(/serves no resource/);
+  });
+
+  it('is allowed from the page, after reading what that means', async () => {
+    await open(EKS);
+    await w.page.click('#signInAllow');
+    await w.sees('#signInDialog', /runs .*aws-stub on this machine, as you/);
+    await w.page.click('#signInConfirm');
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+    expect(fs.readFileSync(w.dataFile('credential-plugins.json'), 'utf8')).toContain('/aws-stub');
+    // And what the cluster offers is asked again, now that it can answer.
+    await w.sees('#caps', /Pod/);
+  });
+
+  it('offers it when a command fails for want of it, then runs the command', async () => {
+    await open(EKS);
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.page.click('#signInConfirm');
+    await w.sees('#stdout', /web-2/);
+  });
+
+  it('grants nothing on Cancel', async () => {
+    await open(EKS);
+    await w.page.click('#signInAllow');
+    await w.page.click('#signInCancel');
+    expect(fs.existsSync(w.dataFile('credential-plugins.json'))).toBe(false);
+    await w.sees('#signIn', /aws-stub/);
+  });
+
+  it('says a program that is not installed is not installed, and offers nothing to allow', async () => {
+    await open(EKS);
+    fs.rmSync(`${w.dir}/bin/aws-stub`);
+    await w.reload();
+    await w.sees('#signIn', /aws-stub.*(not installed|could not be found)/);
+    expect(await w.page.isVisible('#signInAllow')).toBe(false);
+  });
+
+  it('lists what is allowed in Preferences and takes it back', async () => {
+    await open(EKS);
+    await w.page.click('#signInAllow');
+    await w.page.click('#signInConfirm');
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+    await w.page.click('#openPrefs');
+    await w.page.click('[data-ptab=signin]');
+    await w.sees('#prefPlugins', /aws-stub/);
+    await w.page.click('#prefPlugins button:has-text("Revoke")');
+    await w.sees('#prefPlugins', /not allowed/i);
+    await w.page.click('#prefsClose');
+    await w.sees('#signIn', /aws-stub/);
+  });
+});

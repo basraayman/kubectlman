@@ -38,8 +38,9 @@ export function kubeconfigPaths(env: NodeJS.ProcessEnv = process.env, home = os.
   return fromEnv.length > 0 ? fromEnv : [path.join(home, '.kube', 'config')];
 }
 
-/** The ceiling for one run. A caller may ask for less, never for more. */
+/** The ceiling for one read, and for one command that changes something. See `RunDeps`. */
 const TIMEOUT_MS = 30_000;
+const CHANGE_TIMEOUT_MS = 10 * 60_000;
 
 async function main(): Promise<void> {
   const tokenPath = defaultTokenPath();
@@ -187,6 +188,7 @@ async function main(): Promise<void> {
       kubercPath: kubercFor,
       kubeconfigPaths: () => files,
       timeoutMs: TIMEOUT_MS,
+      changeTimeoutMs: CHANGE_TIMEOUT_MS,
     },
   });
 
