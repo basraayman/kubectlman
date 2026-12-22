@@ -74,7 +74,7 @@ let token: string;
 const host = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
 const origin = () => `http://${host()}`;
 
-const serve = async (opts: Partial<Pick<ServiceOptions, 'view' | 'binaries' | 'prefs' | 'app'>> = { view }) => {
+const serve = async (opts: Partial<Pick<ServiceOptions, 'view' | 'binaries' | 'prefs' | 'app' | 'assistant'>> = { view }) => {
   const tokenPath = path.join(tmp, 'token');
   token = await issueToken(tokenPath);
   app = createService({ tokenPath, bindHost: '127.0.0.1', ...opts });
@@ -819,6 +819,18 @@ describe('the app’s own version', () => {
     expect((await get('/v1/version')).statusCode).toBe(503);
     expect((await post('/v1/update', {})).statusCode).toBe(503);
     expect((await app.inject({ method: 'POST', url: '/v1/update', headers: { host: host() } })).statusCode).toBe(401);
+  });
+
+  it('says how to add it to an assistant, and only to who holds the token', async () => {
+    await serve({ assistant: { command: '/opt/kubectlman', args: ['mcp'] } });
+    expect((await get('/v1/assistant')).json()).toEqual({
+      claudeCode: 'claude mcp add --scope user kubectlman -- /opt/kubectlman mcp',
+      config: expect.stringContaining('"/opt/kubectlman"'),
+    });
+    expect((await app.inject({ url: '/v1/assistant', headers: { host: host() } })).statusCode).toBe(401);
+    await app.close();
+    await serve({});
+    expect((await get('/v1/assistant')).statusCode).toBe(503);
   });
 });
 

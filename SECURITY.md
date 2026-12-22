@@ -32,6 +32,10 @@ is everything the app adds:
 - **History is cleaned before it's written.** Secret contents, registry logins and authorization
   headers are left out. Live output, such as `logs -f`, isn't kept at all, and neither is anything you
   type or see in a shell.
+- **An assistant can't change a cluster on its own.** You see the command first, with the cluster it's
+  for, and your approval is good for that one command. If the assistant's program can't ask you, the
+  command is refused. After three times no, it can't ask again for ten minutes. An assistant can't read
+  Secrets or open a shell.
 - **The desktop window has no special powers.** Its page can't reach Node or your files, can't leave the
   app's own address and can't open other windows.
 
@@ -42,10 +46,15 @@ If you find a way around any of these, we want to know.
 - The builds aren't signed.
 - A kubectl that the app downloads is checked against a checksum from the same server. That catches a
   broken download, but not a hacked server.
-- Cleaning the history works on what looks like a credential. A short password in the middle of a log
+- Cleaning the history, and what an assistant gets, works on what looks like a credential. A short password in the middle of a log
   line can slip through.
 - Environment files are plain text. A token you put in one is a token on your disk.
-- Anyone who can read the token file can use the service, and approve commands, as you.
+- Anyone who can read the token file can use the service, and approve commands, as you. That includes an
+  assistant that you let run programs in a terminal.
+- The question about a change is shown by the assistant's own program. If you set that program up to
+  answer for you, we can't tell.
+- An assistant can read everything else you can read in a cluster, and what it reads goes to the company
+  that runs it.
 - On Windows, `kubectl proxy` has a local port open without a password for as long as a command or a
   shell runs. On macOS and Linux it uses a socket that only you can open.
 - If the engine is killed with `SIGKILL` while a command runs, that proxy stays until you end it.

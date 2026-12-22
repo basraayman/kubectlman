@@ -13,9 +13,12 @@
  *   69    the service is not reachable                 70  the service answered something unexpected
  *   77    the service refused the command              78  you were asked to confirm and did not
  * `test` answers 0 when everything passed and 1 when something did not.
+ *
+ * The installers carry this as one file with a Node of its own: see scripts/build-cli.mjs.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,9 +98,31 @@ export type Io = {
   interactive: boolean;
   /** Ask one line on the terminal. Only called when `interactive`. */
   ask(question: string): Promise<string>;
-  fetch: typeof fetch;
+  fetch: typeof request;
   readFile(file: string): string;
+  version: string;
+  /** Talk to an assistant on stdin and stdout until it hangs up: the engine's `mcp.ts`. */
+  assist(): Promise<void>;
 };
+
+type Answer = { status: number; text(): Promise<string> };
+
+/**
+ * What this uses of `fetch`, without the five minutes that one gives an answer. A delete the engine
+ * waits ten for would otherwise end here as "is the app running?" while it was still going on.
+ */
+export function request(
+  url: string, { method = 'GET', headers = {}, body, signal }: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
+): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers, ...(signal && { signal }) }, (res) => {
+      const got: Buffer[] = [];
+      res.on('data', (d: Buffer) => got.push(d)).on('error', reject);
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, text: async () => Buffer.concat(got).toString('utf8') }));
+    });
+    req.on('error', reject).end(body);
+  });
+}
 
 type Reply = { status: number; body: any };
 
@@ -122,6 +147,7 @@ const USAGE = `usage: kubectlman <command>
   plugins                         credential plugins your kubeconfig needs, and which are granted
   plugins grant <command>          let that binary run with your cluster credentials
   plugins revoke <command>         stop it running
+  mcp                             serve an assistant such as Claude, which starts this itself
 
 plugins grant options:
   --yes           grant without being asked (required when there is no terminal)
@@ -154,7 +180,7 @@ export async function main(args: string[], io: Io): Promise<number> {
       allowPositionals: true,
       options: {
         target: { type: 'string' }, explain: { type: 'boolean' }, yes: { type: 'boolean' }, raw: { type: 'boolean' },
-        timeout: { type: 'string' }, port: { type: 'string' }, limit: { type: 'string' }, env: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+        timeout: { type: 'string' }, port: { type: 'string' }, limit: { type: 'string' }, env: { type: 'string' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' },
       },
     });
   } catch (e) {
@@ -163,12 +189,16 @@ export async function main(args: string[], io: Io): Promise<number> {
   }
   const { values, positionals } = parsed;
   const [cmd, ...rest] = positionals;
+  if (values.version) {
+    io.stdout.write(`${io.version}\n`);
+    return 0;
+  }
   if (values.help || cmd === undefined) {
     (values.help ? io.stdout : io.stderr).write(USAGE);
     return values.help ? 0 : EXIT.usage;
   }
   const usage = (m: string) => { err(`kubectlman: ${m}`); return EXIT.usage; };
-  if (!['targets', 'run', 'runs', 'show', 'test', 'plugins'].includes(cmd)) return usage(`unknown command '${cmd}'`);
+  if (!['targets', 'run', 'runs', 'show', 'test', 'plugins', 'mcp'].includes(cmd)) return usage(`unknown command '${cmd}'`);
   if (cmd === 'run') {
     if (sep === -1 || after.length === 0) return usage("run needs a command after '--', e.g. kubectlman run -- kubectl get pods");
     if (rest.length > 0) return usage(`unexpected '${rest[0]}' before '--'`);
@@ -184,7 +214,12 @@ export async function main(args: string[], io: Io): Promise<number> {
       return usage(`plugins ${sub} needs exactly one command, as \`kubectlman plugins\` shows it`);
     }
   }
-  if ((cmd === 'targets' || cmd === 'runs') && rest.length > 0) return usage(`unexpected '${rest[0]}'`);
+  if (['targets', 'runs', 'mcp'].includes(cmd) && rest.length > 0) return usage(`unexpected '${rest[0]}'`);
+  if (cmd === 'mcp') {
+    // Before looking for the app: an assistant is started whenever its user starts it.
+    await io.assist();
+    return 0;
+  }
   let timeoutMs: number | undefined;
   if (values.timeout !== undefined) {
     timeoutMs = Number(values.timeout);
@@ -206,12 +241,12 @@ export async function main(args: string[], io: Io): Promise<number> {
   const token = readOr('token');
   if (!Number.isInteger(port) || port <= 0 || token === undefined || token === '') {
     err(`kubectlman: the service does not look like it is running (no ${token === undefined ? 'token' : 'port'} found in ${dir}).\n`
-      + '  Start it with `npm start` from the repository root, or give --port / KUBECTLMAN_PORT.');
+      + '  Open kubectlman first, or give --port / KUBECTLMAN_PORT.');
     return EXIT.unreachable;
   }
   const base = `http://127.0.0.1:${port}`;
   const call = async (method: string, url: string, body?: unknown): Promise<Reply> => {
-    let res: Response;
+    let res: Answer;
     try {
       res = await io.fetch(base + url, {
         method,
@@ -291,7 +326,7 @@ export async function main(args: string[], io: Io): Promise<number> {
     return exitCodeOf(r.body);
   } catch (e) {
     if (!(e instanceof Unreachable)) throw e;
-    err(`kubectlman: cannot reach the service at ${base}: ${e.message}\n  Is it running? Start it with \`npm start\`.`);
+    err(`kubectlman: cannot reach the service at ${base}: ${e.message}\n  Is kubectlman open?`);
     return EXIT.unreachable;
   }
 }
@@ -567,11 +602,7 @@ function printReceipt(r: any, o: PrintOpts, io: Io): void {
 
 /* ---------------------------------------------------------------------------------- the process */
 
-const isMain = process.argv[1] !== undefined && (() => {
-  try { return fs.realpathSync(process.argv[1]!) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
-})();
-
-if (isMain) {
+export async function run(version: string): Promise<void> {
   const { createInterface } = await import('node:readline/promises');
   const code = await main(process.argv.slice(2), {
     env: process.env,
@@ -583,8 +614,21 @@ if (isMain) {
       const rl = createInterface({ input: process.stdin, output: process.stderr });
       try { return await rl.question(q); } finally { rl.close(); }
     },
-    fetch,
+    fetch: request,
     readFile: (f) => fs.readFileSync(f, 'utf8'),
+    version,
+    assist: async () => {
+      // The engine's built file, beside this one's. Not there to be looked at before a build.
+      // @ts-ignore
+      const { serveAssistant } = await import('../../engine/dist/mcp.js');
+      await serveAssistant(process.stdin, process.stdout, version);
+      process.exit(0);
+    },
   });
   process.exitCode = code;
 }
+
+const isMain = process.argv[1] !== undefined && (() => {
+  try { return fs.realpathSync(process.argv[1]!) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) void run((JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version);

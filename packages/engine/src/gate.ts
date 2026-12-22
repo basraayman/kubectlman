@@ -579,6 +579,9 @@ function documentationFormat(argv: readonly string[], i: number, verb: string): 
   return value !== undefined && DOCUMENTATION_FORMATS.has(value.trim().toLowerCase());
 }
 
+/** How the reason ends when what makes a command worth a question is that it reads Secrets. */
+export const READS_SECRETS = 'on Secrets returns credentials';
+
 /**
  * True when this argv's stdout is API schema documentation and nothing in it could be otherwise:
  * a documentation verb, carrying only flags the list above accounts for.
@@ -907,7 +910,7 @@ function classifyVerb(
         return confirm('a flag of unknown arity hides which resource is being read, which may be Secrets');
       }
       if (kind !== 'none' && namesSecrets(kind)) {
-        return confirm(`kubectl ${verb} on Secrets returns credentials`);
+        return confirm(`kubectl ${verb} ${READS_SECRETS}`);
       }
     }
     return ALLOW;

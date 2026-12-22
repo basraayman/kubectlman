@@ -10,7 +10,8 @@ import { grantPlugin, pluginReport, readPluginGrants, revokePlugin } from '../..
 import { dataDir as engineDataDir } from '../../engine/src/paths.js';
 import { RefusedError, type Receipt } from '../../engine/src/run.js';
 import { createService } from '../../engine/src/service.js';
-import { approvalFor, commandText, dataDir, EXIT, exitCodeOf, main, type Io } from '../src/index.js';
+import http from 'node:http';
+import { approvalFor, commandText, dataDir, EXIT, exitCodeOf, main, request, type Io } from '../src/index.js';
 
 const target = { id: 'docker-desktop', context: 'docker-desktop', namespace: 'default', server: 'https://127.0.0.1:6443' };
 
@@ -72,7 +73,9 @@ const io = (over: Partial<Io> = {}): Io => ({
   cwd: path.resolve('/work'),
   interactive: false,
   ask: async () => { throw new Error('asked'); },
-  fetch,
+  fetch: request,
+  version: '1.2.3',
+  assist: async () => { throw new Error('assisted'); },
   readFile: (f) => nodeFs.readFileSync(f, 'utf8'),
   ...over,
 });
@@ -154,7 +157,7 @@ describe('run', () => {
     const code = await main(['run', '--', 'kubectl get pods'], io());
     expect(code).toBe(EXIT.unreachable);
     expect(errOut).toContain('cannot reach the service');
-    expect(errOut).toContain('npm start');
+    expect(errOut).toContain('Is kubectlman open?');
   });
 
   it('says so, and exits unreachable, when there is no token or port at all', async () => {
@@ -519,5 +522,44 @@ describe('test', () => {
     await smoke('');
     expect(await main(['test', 'smoke-1'], io())).toBe(EXIT.usage);
     expect(errOut).toMatch(/has no commands/);
+  });
+});
+
+describe('the rest of the program', () => {
+  it('says which version it is, whether or not the app is open', async () => {
+    expect(await main(['--version'], io())).toBe(0);
+    expect(out).toBe('1.2.3\n');
+  });
+
+  it('serves an assistant, whether or not the app is open', async () => {
+    let served = 0;
+    expect(await main(['mcp'], io({ assist: async () => { served += 1; } }))).toBe(0);
+    expect([served, out, errOut]).toEqual([1, '', '']);
+    expect(await main(['mcp', 'please'], io())).toBe(EXIT.usage);
+  });
+
+  it('talks to the app without the five minutes that `fetch` gives an answer', async () => {
+    const seen: unknown[] = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (d) => { body += d; }).on('end', () => {
+        seen.push([req.method, req.url, req.headers['x-a'], body]);
+        // In pieces that split a character in two, as a socket does.
+        const bytes = Buffer.from('{"a":"é"}');
+        res.writeHead(409).write(bytes.subarray(0, 7));
+        setTimeout(() => res.end(bytes.subarray(7)), 20);
+      });
+    });
+    await new Promise<void>((r) => { server.listen(0, '127.0.0.1', r); });
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      const r = await request(`${base}/x?y=1`, { method: 'POST', headers: { 'x-a': 'b' }, body: '{}' });
+      expect([r.status, await r.text()]).toEqual([409, '{"a":"é"}']);
+      expect(seen).toEqual([['POST', '/x?y=1', 'b', '{}']]);
+      await expect(request(`${base}/`, { signal: AbortSignal.abort() })).rejects.toThrow(/abort/i);
+    } finally {
+      server.close();
+    }
+    await expect(request(`${base}/`, {})).rejects.toThrow(/ECONNREFUSED/);
   });
 });

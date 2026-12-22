@@ -11,7 +11,9 @@
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { issueToken } from './auth.js';
+import type { Launcher } from './connection.js';
 import {
   discoverBinaries, managedKuberc, pickBinary, resolvePath, type Binary, type ResolvedPath,
 } from './binaries.js';
@@ -32,6 +34,14 @@ import {
 } from './service.js';
 import { checkForUpdate, ownVersion } from './updates.js';
 import { Sha256Verifier } from './verify.js';
+
+/** The desktop app says which program of its own it is. From source it is the built CLI. */
+function assistantLauncher(): Launcher {
+  const fromSource = [process.versions.electron ? 'node' : process.execPath, fileURLToPath(new URL('../../cli/dist/index.js', import.meta.url)), 'mcp'];
+  const [command, ...args] = process.env.KUBECTLMAN_LAUNCHER === undefined ? fromSource : JSON.parse(process.env.KUBECTLMAN_LAUNCHER) as string[];
+  const here = dataDir();
+  return { command: command!, args, ...(here !== dataDir({}) && { dataDir: here }) };
+}
 
 /** kubectl's own precedence: `KUBECONFIG` when it is set, otherwise `~/.kube/config`. */
 export function kubeconfigPaths(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string[] {
@@ -169,6 +179,7 @@ async function main(): Promise<void> {
     plugins,
     binaries: binaryDeps,
     app: { version, check: () => checkForUpdate(defaultFetch, version) },
+    assistant: assistantLauncher(),
     prefs,
     historyDir: historyDir(),
     /*

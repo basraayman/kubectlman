@@ -45,3 +45,23 @@ describe.skipIf(!can)('a newer version of the app', PAGE, () => {
     expect(await w.page.isEnabled('#checkUpdate')).toBe(true);
   });
 });
+
+describe.skipIf(!can)('connecting an assistant', PAGE, () => {
+  it('is one line to copy, for the program that is running here', async () => {
+    w = await launch();
+    await w.page.click('#openPrefs');
+    await w.page.click('[data-ptab=assistant]');
+    const line = /^claude mcp add --env KUBECTLMAN_DATA=\S+\/data --scope user kubectlman -- \S+node\S* \S+\/cli\/dist\/index\.js mcp$/;
+    await expect.poll(() => w.page.inputValue('#assistantClaude')).toMatch(line);
+    const config = JSON.parse(await w.page.inputValue('#assistantConfig')) as { mcpServers: { kubectlman: { args: string[] } } };
+    expect(config.mcpServers.kubectlman.args.at(-1)).toBe('mcp');
+
+    await w.page.click('#copyAssistantClaude');
+    await w.sees('#copyAssistantClaude', /Copied/);
+    await w.page.click('#prefsClose');
+    await w.page.fill('#literal', '');
+    await w.page.focus('#literal');
+    await w.page.keyboard.press('ControlOrMeta+v');
+    expect(await w.page.inputValue('#literal')).toMatch(line);
+  });
+});

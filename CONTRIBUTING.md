@@ -33,12 +33,19 @@ don't run on Windows, because their scripted `kubectl` can't start there.
 ```
                   ┌─ the page, in your browser or the desktop window
   engine ─────────┤
-  (Node, local)   └─ the CLI
+  (Node, local)   └─ the CLI ── an assistant, which starts `kubectlman mcp`
 ```
 
 - `packages/engine` is a local web service, and the page it serves. It reads the kubeconfig, finds
   kubectl, decides whether a command may run, runs it, redacts the output and keeps the history.
 - `packages/cli` and `packages/app` are clients. They never see a credential.
+- `packages/engine/src/mcp.ts` is what `kubectlman mcp` serves. It's a client too: everything it does
+  goes through the routes the page uses. The approvals are its own part, because the page isn't there to
+  ask.
+
+`scripts/build-cli.mjs` turns the CLI into one file with Node inside, and that file goes into the
+installers. From source, **Preferences > Assistant** names the CLI in `packages/cli/dist`, so run
+`npm run build` before you connect an assistant to it.
 
 A command goes through `resolveRun` in `service.ts`, which fills in the variables, freezes the words
 and picks the target and the kubectl. `prepareExec` in `run.ts` then classifies it, checks the
@@ -77,6 +84,12 @@ different directory.
 what. Don't add new ones. If you learned something the hard way, put it in the commit message.
 
 ## Things that will trip you up
+
+**Node's `fetch` gives up on an answer after five minutes.** kubectl can wait longer than that, so the
+CLI uses `node:http`.
+
+**On a Mac, any running copy of the app counts as the app.** Start its program without a window and
+opening the app does nothing until that copy ends. That's why an assistant starts the CLI instead.
 
 **`--request-timeout` limits the whole response.** It isn't the time to the first byte. A `logs -f`
 with `--request-timeout=4s` stops after four seconds, so streams run with `0` and the engine ends them

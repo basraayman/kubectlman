@@ -16,6 +16,7 @@
     5. `GET /`, `/app.css` and `/app.js` WITH the bearer answer 200 with the real page. This is
        what proves `public/` reached the output: before the copy step existed, 3 and 4 passed and
        these three were ENOENT.
+    6. The built CLI answers an assistant.
 
   The child gets a throwaway data directory (HOME, USERPROFILE, LOCALAPPDATA and XDG_DATA_HOME all
   point into it) so running this never replaces the launch token of a service you have open. It
@@ -26,6 +27,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { toolsOf } from './check-assistant.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const built = path.join(repo, 'packages', 'engine', 'dist');
@@ -138,6 +140,12 @@ if (ready === undefined) {
 const { port, token } = ready;
 ok(`node dist/main.js started on plain Node ${process.versions.node} with no flags`);
 ok(`wrote port and token into ${dataDir}`);
+
+try {
+  const tools = await toolsOf(process.execPath, [path.join(repo, 'packages', 'cli', 'dist', 'index.js'), 'mcp']);
+  if (tools.includes('overview')) ok(`the built CLI serves an assistant ${tools.length} tools`);
+  else fail(`the built CLI offers an assistant only: ${tools.join(', ')}`);
+} catch (e) { fail(`the built CLI does not serve an assistant: ${e.message}`); }
 ok('GET /healthz with the bearer answered 200 {ok:true}');
 
 const get = (urlPath, headers = {}) => fetch(`http://127.0.0.1:${port}${urlPath}`, {

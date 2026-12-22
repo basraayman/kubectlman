@@ -31,6 +31,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { Arch } = require('electron-builder');
 
 const repo = __dirname;
 const version = require('./package.json').version;
@@ -40,10 +41,8 @@ const version = require('./package.json').version;
 /**
  * The packages whose `dist/` goes into the archive, and whose runtime dependencies come with it.
  *
- * The CLI is NOT here. It is a Node program, and a Node program inside an asar cannot be run by
- * the `node` on your PATH — asar is an Electron filesystem shim. Shipping it would mean a second
- * copy outside the archive and a PATH entry to go with it; neither exists yet, so the CLI still
- * needs a clone. The README says so rather than leaving it to be discovered.
+ * The CLI is NOT here. Nothing but Electron can run a program inside an asar, so it goes beside the
+ * archive as one file of its own: `extraResources` below.
  */
 const SHIPPED = ['app', 'engine'];
 
@@ -194,6 +193,8 @@ module.exports = {
     'package.json',
     ...SHIPPED.map((p) => `packages/${p}/dist/**/*`),
     ...SHIPPED.map((p) => `packages/${p}/package.json`),
+    // What an assistant talks to. It is in the CLI, with the libraries it needs.
+    '!packages/engine/dist/mcp.js',
     ...modules.map((m) => `${m}/**/*`),
     // Carried by dependencies and never read at runtime. The licence files stay.
     '!**/node_modules/**/{test,tests,__tests__,example,examples,.github}/**',
@@ -225,6 +226,16 @@ module.exports = {
   asarUnpack: ['node_modules/node-pty/{build,prebuilds}/**/*'],
   // node-pty is N-API: what was built or published for Node is what Electron loads.
   npmRebuild: false,
+
+  /*
+    The CLI, which is also what an assistant starts: one file, with a Node of its own in it. Beside
+    the archive and not in it, because the system runs it and not Electron.
+  */
+  beforePack: async ({ electronPlatformName, arch }) => {
+    const { buildCli } = await import('./scripts/build-cli.mjs');
+    await buildCli(electronPlatformName, Arch[arch]);
+  },
+  extraResources: [{ from: 'packages/cli/dist/bin/${platform}-${arch}', to: 'bin' }],
 
   // Fuses, including the two that only exist once there is an asar to point them at.
   afterPack: './scripts/afterpack.cjs',

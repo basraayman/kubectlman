@@ -363,6 +363,7 @@
   <nav class="prefs-tabs">
     <button class="ptab on" data-ptab="kubectl">kubectl</button>
     <button class="ptab" data-ptab="signin">Sign-in</button>
+    <button class="ptab" data-ptab="assistant">Assistant</button>
     <button class="ptab" data-ptab="appearance">Appearance</button>
     <button class="ptab" data-ptab="storage">Storage &amp; history</button>
     <button class="ptab" data-ptab="about">About</button>
@@ -388,6 +389,26 @@
     <p class="hint">Cloud clusters get their credentials from a helper program named in your
        kubeconfig. Each one runs only after you allow it, and only for the clusters that name it.</p>
     <div id="prefPlugins"></div>
+  </section>
+
+  <section class="prefs-pane" id="ppane-assistant" hidden>
+    <h3>Claude Code</h3>
+    <p class="hint">Run this once in a terminal. It keeps working after an update.</p>
+    <div class="prow">
+      <input class="fld" id="assistantClaude" aria-label="Command that adds this to Claude Code" readonly>
+      <button class="mini" id="copyAssistantClaude">Copy</button>
+    </div>
+    <h3>Another assistant</h3>
+    <p class="hint">For anything that takes MCP servers: put this in its configuration.</p>
+    <div class="prow">
+      <textarea class="fld" id="assistantConfig" aria-label="MCP configuration" rows="9" readonly></textarea>
+      <button class="mini" id="copyAssistantConfig">Copy</button>
+    </div>
+    <h3>What it can do</h3>
+    <p class="hint">Read from your clusters and collections, and add to a collection. It can't read
+       Secrets. Before it changes a cluster, it shows you the exact command and waits for your
+       approval. What it reads goes to the company that runs the assistant.</p>
+    <p class="hint">It works while this app is open, and what it ran is in History.</p>
   </section>
 
   <section class="prefs-pane" id="ppane-appearance" hidden>

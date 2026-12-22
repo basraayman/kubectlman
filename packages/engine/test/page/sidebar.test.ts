@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
@@ -46,6 +47,18 @@ describe.skipIf(!can)('the sidebar', PAGE, () => {
     await w.page.click('#newCollection');
     await w.sees('#collectionTree', /Nothing in it yet/);
     expect(await w.page.textContent('#collectionTree')).not.toMatch(/Examples/);
+  });
+
+  it('shows what an assistant added to an open collection, once somebody looks', async () => {
+    const file = (names: string[]): string => JSON.stringify({
+      schema: 1, name: 'Checks', items: names.map((name, i) => ({ id: `r${i}`, type: 'request', name, text: 'kubectl get pods' })),
+    });
+    await open({ data: { 'collections/checks-1.yaml': file(['pods']) } });
+    await w.page.click('.collhead .icon');
+    await w.sees('#collectionTree', /pods/);
+    fs.writeFileSync(w.dataFile('collections/checks-1.yaml'), file(['pods', 'nodes too']));
+    await w.page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await w.sees('#collectionTree', /nodes too/);
   });
 
   it('reads the cluster when Browse is opened', async () => {

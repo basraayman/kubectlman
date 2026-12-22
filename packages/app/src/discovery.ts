@@ -2,7 +2,7 @@
  * How the desktop app finds the service.
  *
  * The design says an Electron window is a second front end onto the same service, not its host:
- * the service outlives any window, the MCP endpoint exists whether or not a window is open, and
+ * the service outlives any window, the CLI and an assistant use it as well as a window does, and
  * there is a single writer for collections. So the app's first question is never "how do I start
  * an engine" but "is one already running" — and only then, if not, "start one and wait".
  *

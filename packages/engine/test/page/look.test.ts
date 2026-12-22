@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
@@ -84,6 +85,25 @@ describe.skipIf(!can)('a row of history', PAGE, () => {
     await w.page.clock.setFixedTime(new Date(today.getTime() + 5 * 86_400_000));
     await w.page.click('#refreshRail');
     await w.sees('#historyList', new RegExp(`${month}.*${today.getDate()}|${today.getDate()}.*${month}`));
+  });
+
+  it('turns up when an assistant ran it, with who it was, once somebody looks', async () => {
+    await open();
+    await w.page.click('[data-rail=history]');
+    await w.sees('#historyList', /Nothing yet/);
+    const elsewhere = await fetch(new URL('/v1/run', w.page.url()), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${fs.readFileSync(w.dataFile('token'), 'utf8').trim()}` },
+      body: JSON.stringify({ text: 'get pods -n shop', targetId: 'dev', origin: { assistant: true } }),
+    });
+    expect(elsewhere.status).toBe(200);
+    await w.page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await w.sees('#historyList', /get pods -n shop.*assistant/);
+    // Coming back with nothing new leaves the rows alone: the click that brought the window to the
+    // front is on one of them.
+    await w.page.evaluate(() => { document.querySelector('#historyList .node')!.id = 'same'; window.dispatchEvent(new Event('focus')); });
+    await w.page.waitForTimeout(300);
+    expect(await w.page.$$eval('#same', (n) => n.length)).toBe(1);
   });
 
   it('does not call a stopped command a failure', async () => {

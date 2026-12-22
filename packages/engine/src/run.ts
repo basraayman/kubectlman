@@ -218,7 +218,7 @@ export function storable(r: Receipt): Omit<Receipt, 'display'> {
  * shreds the line. Text this app did not produce may not freeze at all; there is then no way to
  * show it credential-free, so it is replaced by the rendering of the argv, which is.
  */
-function storableCommand(command: string, argv: readonly string[]): string {
+export function storableCommand(command: string, argv: readonly string[]): string {
   try {
     return quoteCommand(redactArgv(freeze(command)));
   } catch {

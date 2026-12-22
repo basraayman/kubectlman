@@ -27,6 +27,9 @@
      the build-only dependencies. A shipped build is not a checkout.
   5. The fuses on the packed binary are the ones `scripts/afterpack.cjs` meant to set. A fuse that
      silently failed to apply looks exactly like one that applied.
+  6. The CLI is beside the archive, says the version of the app, and answers an assistant. Started,
+     and not only looked for: electron-builder says nothing about an extra file that is not there,
+     and a Node with our script put into it can be broken in ways that do not show in its size.
 */
 
 import fs from 'node:fs';
@@ -34,6 +37,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listPackage } from '@electron/asar';
 import { FuseV1Options, FuseState, getCurrentFuseWire } from '@electron/fuses';
+import { execFileSync } from 'node:child_process';
+import { toolsOf } from './check-assistant.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const releaseDir = path.join(repo, 'release');
@@ -92,6 +97,7 @@ const FORBIDDEN_DIR = /(^|\/)(test|tests|__tests__|example|examples|\.github|\.g
  */
 const BUILD_ONLY = [
   'typescript', 'vitest', 'electron', 'electron-builder', '@sigstore', '@electron', 'monaco-editor', '@xterm', 'node-addon-api',
+  '@modelcontextprotocol', 'zod',
 ];
 
 for (const asar of bundles()) {
@@ -159,6 +165,24 @@ for (const asar of bundles()) {
   else fail(`build-only dependencies in the archive: ${shipped.join(', ')}`);
 
   console.log(`  info  ${listing.length} entries`);
+
+  /* ----------------------------------------------------------------------------- the CLI */
+
+  const cli = path.join(path.dirname(asar), 'bin', owner.endsWith('.exe') ? 'kubectlman.exe' : 'kubectlman');
+  if (!fs.existsSync(cli)) {
+    fail('the CLI is not beside the archive, and an assistant has nothing to start');
+  } else if (rel.includes('-arm64') && process.arch !== 'arm64') {
+    console.log('  info  the CLI is for Apple Silicon and this machine is not: not started');
+  } else {
+    try {
+      const { version } = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
+      const says = execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim();
+      if (says !== version) fail(`the CLI says it is ${says}, and the app is ${version}`);
+      const tools = await toolsOf(cli, ['mcp']);
+      if (tools.includes('overview')) ok(`the CLI starts, is ${says}, and serves an assistant ${tools.length} tools`);
+      else fail(`the CLI offers an assistant only: ${tools.join(', ')}`);
+    } catch (e) { fail(`the CLI does not work: ${e.message}`); }
+  }
 
   /* ------------------------------------------------------------------------------- fuses */
 

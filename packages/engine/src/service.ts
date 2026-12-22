@@ -15,6 +15,7 @@ import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
 import { displayNames, type Target, type TargetsReport } from './kubeconfig.js';
+import { connection, type Launcher } from './connection.js';
 import { namesOneFile, resolvePublicDir } from './paths.js';
 import { defaultPrefs, effectiveIngestLimit, parsePrefs, type Prefs } from './prefs.js';
 import type { ProxySession } from './proxy.js';
@@ -529,6 +530,8 @@ export interface ServiceOptions {
   run?: RunDeps;
   /** Omit to serve a service that does not know its own version: its two routes then answer 503. */
   app?: AppDeps;
+  /** What an assistant has to start to use this. Omit and its route answers 503. */
+  assistant?: Launcher;
   /** Omit to serve a service with no views: the two read-only routes then answer 503. */
   view?: ViewDeps;
   /** Omit and the credential-plugin routes answer 503: nothing can be granted or listed. */
@@ -702,12 +705,15 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
 function readOrigin(raw: unknown): { value?: RunOrigin } | { error: string } {
   if (raw === undefined) return {};
   if (!isRecord(raw)) return { error: 'origin must be an object naming a collection and a request' };
-  const { collectionId, requestId } = raw;
+  const { collectionId, requestId, assistant } = raw;
+  if (assistant !== undefined && assistant !== true) return { error: 'origin.assistant is true or left out' };
+  const by: Pick<RunOrigin, 'assistant'> = assistant === true ? { assistant } : {};
+  if (assistant && collectionId === undefined && requestId === undefined) return { value: by };
   if (typeof collectionId !== 'string' || !isWorkspaceId(collectionId)) {
     return { error: 'origin.collectionId must be the id of a stored collection' };
   }
   if (!isItemId(requestId)) return { error: 'origin.requestId must be the id of an item in it' };
-  return { value: { collectionId, requestId } };
+  return { value: { collectionId, requestId, ...by } };
 }
 
 /* -------------------------------------------------------------------------- the served page */
@@ -1109,6 +1115,11 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   app.get('/v1/version', async (_req, reply) => (opts.app === undefined
     ? reply.code(503).send({ error: 'version-not-configured' })
     : reply.code(200).send({ version: opts.app.version })));
+
+  /** How to add this to an assistant, ready to paste. */
+  app.get('/v1/assistant', async (_req, reply) => (opts.assistant === undefined
+    ? reply.code(503).send({ error: 'assistant-not-configured' })
+    : reply.code(200).send(connection(opts.assistant))));
 
   app.get('/v1/test-kinds', async (_req, reply) => reply.code(200).send(TEST_KINDS));
 
@@ -2376,6 +2387,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (approval !== undefined && typeof approval !== 'string') {
       return reply.code(400).send({ error: 'bad-request', reason: 'approval must be a string' });
     }
+    const origin = readOrigin(raw.origin);
+    if ('error' in origin) return reply.code(400).send({ error: 'bad-request', reason: origin.error });
     const id = (req.params as { id: string }).id;
     const target = (await deps.targets()).find((t) => t.id === id);
     if (target === undefined) return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
@@ -2415,12 +2428,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       }
       throw e;
     }
-    if (opts.historyDir !== undefined) {
-      const keep = opts.prefs === undefined ? undefined : (await opts.prefs.read()).keep;
-      await appendRun(opts.historyDir, receipt, new Date(), keep).catch((e: unknown) => {
-        app.log.warn({ err: e }, 'run history could not be written');
-      });
-    }
+    await remember(receipt, origin.value);
     return reply.code(200).send(receipt);
   };
 

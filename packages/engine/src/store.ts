@@ -21,17 +21,19 @@ import type { StreamRecord } from './stream.js';
 import type { TestResult } from './tests.js';
 
 /**
- * Which saved request a run came from, when it came from one.
+ * Which saved request a run came from, when it came from one, and whether an assistant asked for it.
  *
  * The link points THIS way on purpose. A collection is meant to be shared and a receipt carries
  * cluster output, so a receipt may name a collection and a collection may never hold a receipt.
- * Three ids and nothing else: no command text, no values, nothing that is not already in the run.
+ * Ids and nothing else: no command text, no values, nothing that is not already in the run.
  */
 export type RunOrigin = {
   collectionId?: string;
   requestId?: string;
   /** Which environment filled the `{{variables}}`. The id, never the values. */
   environmentId?: string;
+  /** An assistant asked for it, over MCP. Absent for the user's own. */
+  assistant?: true;
 };
 
 export type RunSummary = {
@@ -185,12 +187,13 @@ const isStream = (v: unknown): v is StreamRecord | undefined => {
   });
 };
 
-/** An origin out of a file: three optional strings, or nothing. Hand-edited files reach this. */
+/** An origin out of a file: optional ids and a flag, or nothing. Hand-edited files reach this. */
 const isOrigin = (v: unknown): v is RunOrigin | undefined => {
   if (v === undefined) return true;
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
-  return Object.entries(v).every(([k, value]) =>
-    ['collectionId', 'requestId', 'environmentId'].includes(k) && typeof value === 'string');
+  return Object.entries(v).every(([k, value]) => (k === 'assistant'
+    ? value === true
+    : ['collectionId', 'requestId', 'environmentId'].includes(k) && typeof value === 'string'));
 };
 
 const isSummary = (v: unknown, id: string): v is RunSummary => {

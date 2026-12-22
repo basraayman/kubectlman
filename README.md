@@ -56,6 +56,16 @@ sign-in program so far, so reports from real accounts are very welcome.
 - **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl
   made. Live output and shells aren't kept.
 
+## Let an assistant use it
+
+Claude Code, or anything else that speaks MCP, can work with your clusters and collections through the
+app. Go to **Preferences > Assistant**, copy the line there and run it once in a terminal. The assistant
+finds out by itself what it can do.
+
+It can read right away, except from Secrets. Before it changes a cluster, you see the exact command and
+have to approve it. What it reads goes to the company that runs the assistant. The app has to be open,
+and what an assistant ran is in your History.
+
 ## What it won't do
 
 Anything that changes your cluster or reads a Secret asks first and shows you the exact command.
@@ -63,11 +73,11 @@ Options that would quietly point kubectl at another cluster or user, like `--ser
 `--as`, are refused.
 
 `kubectl cp` and `kubectl edit` don't work yet. There's no shell behind the command line, so pipes and
-redirects don't work either. An MCP endpoint is next on the list.
+redirects don't work either.
 
 ## Your data
 
-Everything stays on your machine, in one folder:
+The app keeps everything on your machine, in one folder:
 
 - macOS: `~/Library/Application Support/kubectlman`
 - Linux: `~/.local/share/kubectlman`, or under `$XDG_DATA_HOME` if you set it
@@ -84,7 +94,23 @@ credential.
 The app doesn't phone home. Besides your clusters, it contacts `dl.k8s.io` for the list of kubectl
 versions when you open Preferences, and GitHub when you press the button that checks for a new version.
 
-## Running from source, and the CLI
+## The CLI
+
+It comes with the app and talks to it, so leave the app open. On a Mac, add this to your `~/.zshrc`:
+
+```sh
+alias kubectlman=/Applications/kubectlman.app/Contents/Resources/bin/kubectlman
+```
+
+On Windows and Linux it's in `resources/bin`, in the folder where the app is installed.
+
+```sh
+kubectlman run -- kubectl get pods -A
+kubectlman test "Cluster checks"   # run a collection, exit 1 if something fails
+kubectlman --help
+```
+
+## Running from source
 
 With Node 22 or newer:
 
@@ -97,14 +123,6 @@ npm run build && npm run serve   # or in your browser
 
 On Linux, have `python3`, `make` and a C++ compiler around when you install. Without them you get
 everything except shells.
-
-The CLI isn't in the installers yet. It talks to the app, so leave that running:
-
-```sh
-node packages/cli/dist/index.js run -- kubectl get pods -A
-node packages/cli/dist/index.js test "Cluster checks"   # run a collection, exit 1 if something fails
-node packages/cli/dist/index.js --help
-```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) is for working on the code. [SECURITY.md](SECURITY.md) explains how
 your credentials are handled and how to report a problem.

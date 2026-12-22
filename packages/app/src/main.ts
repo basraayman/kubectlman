@@ -4,7 +4,7 @@
  * What that means in code, and why none of it is negotiable:
  *
  * - The engine is NOT restructured to live in here. It stays a separate OS process speaking HTTP
- *   on loopback, which is what lets the CLI, and later MCP, be clients of the same running thing,
+ *   on loopback, which is what lets the CLI and an assistant be clients of the same running thing,
  *   with one writer for collections.
  * - The window loads `http://127.0.0.1:<port>` — the same origin, the same page and the same
  *   bearer the browser front end uses. There is no privileged channel into the service and no
@@ -25,6 +25,7 @@
  *    shipping a second runtime. That fuse is disabled; see scripts/apply-fuses.mjs.
  */
 
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, Menu, utilityProcess, type UtilityProcess } from 'electron';
@@ -79,7 +80,7 @@ const engineEntry = fileURLToPath(new URL('../../engine/dist/main.js', import.me
  *
  * Lifetime, which the design leaves to the builder and which this resolves deliberately: the app
  * stops ONLY a service it started itself, and never one it found. Stopping a service you did not
- * start would kill the CLI's and (later) MCP's engine out from under them. Leaving behind one you
+ * start would kill the CLI's and an assistant's engine out from under them. Leaving behind one you
  * did start would mean quitting the app silently left an HTTP service holding cluster access
  * running, with nothing in the UI to see it or stop it. Real supervision — launchd, systemd, a
  * Windows service — belongs to the packaging milestone; until it exists, "the app cleans up after
@@ -201,6 +202,7 @@ function startService(died: AbortController): UtilityProcess {
   const child = utilityProcess.fork(engineEntry, [], {
     serviceName: 'kubectlman engine',
     stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, ...(app.isPackaged && { KUBECTLMAN_LAUNCHER: JSON.stringify(launcher()) }) },
   });
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
@@ -326,12 +328,24 @@ async function boot(win: BrowserWindow): Promise<void> {
   await win.loadURL(windowUrl(launch));
 }
 
+/** The command-line program that comes with the installers: `scripts/build-cli.mjs`. */
+const cli = path.join(process.resourcesPath, 'bin', process.platform === 'win32' ? 'kubectlman.exe' : 'kubectlman');
+
+/**
+ * What an assistant has to start to use this app. Not this program itself: macOS counts that as the
+ * app being open already, and then opening the app does nothing. An AppImage is the exception, since
+ * what is in it has no path that lasts: that one starts itself and hands over to the CLI below.
+ */
+const launcher = (): string[] => (process.env.APPIMAGE === undefined ? [cli, 'mcp'] : [process.env.APPIMAGE, 'mcp']);
+
 /*
  * One app, one service, one writer. A second launch focuses the window that exists rather than
  * starting a second engine — which is the concurrency answer the design names, enforced where a
  * second process would otherwise be created.
  */
-if (!app.requestSingleInstanceLock()) {
+if (app.isPackaged && process.argv.includes('mcp')) {
+  spawn(cli, ['mcp'], { stdio: 'inherit' }).once('exit', (code) => app.exit(code ?? 1)).once('error', () => app.exit(1));
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.enableSandbox();

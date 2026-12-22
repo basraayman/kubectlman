@@ -1,0 +1,483 @@
+/**
+ * An assistant using the app, as an assistant would: the official MCP client on one end, a real
+ * service with the real gate on the other. Only kubectl is a stand-in.
+ */
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { PassThrough } from 'node:stream';
+import { Client, InMemoryTransport, type CallToolResult } from '@modelcontextprotocol/client';
+import { serveStdio, type StdioServerHandle } from '@modelcontextprotocol/server/stdio';
+import type { FastifyInstance } from 'fastify';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { issueToken } from '../src/auth.js';
+import { checkApproval, classify } from '../src/gate.js';
+import { connection } from '../src/connection.js';
+import { assistant, serveAssistant } from '../src/mcp.js';
+import { RefusedError, type Receipt } from '../src/run.js';
+import { createService } from '../src/service.js';
+
+const TARGETS = [
+  { id: 'dev', context: 'dev', namespace: 'default', server: 'https://10.0.0.1:6443' },
+  { id: 'prod', context: 'prod', namespace: 'shop', server: 'https://10.0.0.2:6443' },
+];
+const YAML = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: shop\ndata:\n  colour: blue\n';
+
+type Ran = { argv: string[]; target: string; stdin?: string };
+type Answer = Partial<Pick<Receipt, 'stdout' | 'stderr' | 'exitCode'>> & { wait?: boolean };
+
+let dir: string;
+let app: FastifyInstance | undefined;
+let ran: Ran[];
+let stopped: number;
+let answers: (argv: string[]) => Answer;
+let clock: number;
+const open: { client: Client; server: StdioServerHandle }[] = [];
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-mcp-'));
+  ran = []; stopped = 0; clock = 1_000_000;
+  answers = () => ({ stdout: 'web-1   1/1   Running\n' });
+});
+afterEach(async () => {
+  for (const { client, server } of open.splice(0)) { await client.close(); await server.close(); }
+  await app?.close(); app = undefined;
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+/** kubectl, after the gate that `runCommand` puts in front of it. */
+async function kubectl(req: any): Promise<Receipt> {
+  const gate = classify(req.argv, req.grants);
+  if (gate.decision === 'reject') throw new RefusedError('rejected', gate.reason, req.argv);
+  if (gate.decision === 'confirm' && !checkApproval(req.argv, req.approval ?? '', req.secret)) {
+    throw new RefusedError('confirmation-required', gate.reason, req.argv);
+  }
+  ran.push({ argv: req.argv, target: req.target.id, ...(req.stdin !== undefined && { stdin: req.stdin }) });
+  const a = answers(req.argv);
+  if (a.wait) await new Promise<void>((done) => req.signal.addEventListener('abort', () => { stopped += 1; done(); }));
+  const [stdout, stderr] = [a.stdout ?? '', a.stderr ?? ''];
+  return {
+    command: req.command, argv: req.argv, target: req.target,
+    binary: { path: '/Users/someone/bin/kubectl', version: 'v1.36.1', managed: false },
+    provenance: { source: 'path', digest: 'not-recorded', signature: 'not-recorded', summary: '' },
+    path: ['/Users/someone/bin'], pathSource: 'login-shell', env: { HOME: '/Users/someone' },
+    exitCode: a.exitCode ?? 0, signal: null, timedOut: false, truncated: false, durationMs: 12,
+    stdout, stderr, redaction: { stdout: { redacted: [] }, stderr: { redacted: [] } },
+    display: { command: req.command, argv: [], stdout: `raw hunter2 ${stdout}`, stderr },
+    calls: [{ id: '1', verb: 'GET', path: '/api/v1/pods', status: 200, ms: 7, redacted: [] }],
+  } as unknown as Receipt;
+}
+
+/** Open the app: a service on a port of its own, with its token and port where the app puts them. */
+async function openApp(targets = [TARGETS[0]!]): Promise<void> {
+  const tokenPath = path.join(dir, 'token');
+  await issueToken(tokenPath);
+  app = createService({
+    tokenPath, bindHost: '127.0.0.1', historyDir: path.join(dir, 'runs'),
+    workspace: { collectionsDir: path.join(dir, 'collections'), environmentsDir: path.join(dir, 'environments') },
+    view: { targets: async () => ({ targets, warnings: [], refusedContexts: [], fileErrors: [], credentialPlugins: [], current: 'dev' }) } as any,
+    run: {
+      targets: () => targets, resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
+      binaryFor: () => ({ choice: { kind: 'latest' as const }, reason: 'test', binary: { path: '/k', version: 'v1.36.1', managed: false } }) as any,
+      kubercPath: () => '/k', kubeconfigPaths: () => [], timeoutMs: 60_000, run: kubectl as any,
+    },
+  });
+  await app.listen({ host: '127.0.0.1', port: 0 });
+  await fs.writeFile(path.join(dir, 'port'), `${(app.server.address() as { port: number }).port}\n`);
+}
+/** Talk to it directly, to set something up or to see what it kept. */
+const direct = async (method: 'GET' | 'POST', url: string, body?: object): Promise<any> => {
+  const token = await fs.readFile(path.join(dir, 'token'), 'utf8');
+  const host = `127.0.0.1:${(app!.server.address() as { port: number }).port}`;
+  return (await app!.inject({ method, url, headers: { authorization: `Bearer ${token}`, host }, ...(body && { payload: body }) })).json();
+};
+
+type Said = { action: 'accept' | 'decline' | 'cancel'; content?: Record<string, boolean> };
+const YES: Said = { action: 'accept', content: { approve: true } };
+let asked: string[];
+
+/** An assistant. `person` answers the questions; without one, this client cannot ask any. */
+async function connect(person?: () => Said, mode: 'legacy' | 'auto' = 'auto') {
+  asked = [];
+  const [ours, theirs] = InMemoryTransport.createLinkedPair();
+  const server = serveStdio(assistant({ dataDir: dir, version: '9.9.9', now: () => clock }), { transport: theirs });
+  const client = new Client({ name: 'test', version: '1' }, { capabilities: person ? { elicitation: {} } : {}, versionNegotiation: { mode } });
+  if (person) client.setRequestHandler('elicitation/create', async (r) => { asked.push(r.params.message); return person(); });
+  await client.connect(ours);
+  open.push({ client, server });
+  const call = async (name: string, args: object = {}, options?: { signal: AbortSignal }) => {
+    const r = await client.callTool({ name, arguments: args as Record<string, unknown> }, options) as CallToolResult;
+    return { failed: r.isError === true, text: r.content.map((c) => (c.type === 'text' ? c.text : `<${c.type}>`)).join('\n') };
+  };
+  return { client, call, wire: ours };
+}
+
+const READS = ['overview', 'kubectl_read', 'read_collection', 'run_collection', 'read_history'];
+const CHANGES = ['kubectl_with_approval', 'apply_manifest'];
+
+describe('connecting', () => {
+  for (const mode of ['auto', 'legacy'] as const) {
+    it(`lists what there is before the app is open (${mode})`, async () => {
+      const { client, call } = await connect(undefined, mode);
+      const { tools } = await client.listTools();
+      expect(tools.map((t) => t.name).sort()).toEqual([...READS, ...CHANGES, 'save_to_collection'].sort());
+      for (const t of tools) {
+        expect(t.title, t.name).toBeTruthy();
+        expect(t.annotations?.readOnlyHint, t.name).toBe(READS.includes(t.name));
+        expect(t.annotations?.destructiveHint, t.name).toBe(CHANGES.includes(t.name));
+      }
+      expect(await call('overview')).toEqual({ failed: true, text: expect.stringContaining('kubectlman is not open') });
+    });
+  }
+
+  it('finds the app again after a restart, on another port and with another token', async () => {
+    const { call } = await connect();
+    await openApp();
+    expect((await call('kubectl_read', { command: 'get pods' })).text).toContain('web-1');
+    await app!.close();
+    expect((await call('kubectl_read', { command: 'get pods' })).text).toContain('kubectlman is not open');
+    await openApp();
+    expect((await call('kubectl_read', { command: 'get pods' })).text).toContain('web-1');
+  });
+
+  it('serves the one that started it, until that hangs up', async () => {
+    await openApp();
+    const [stdin, stdout] = [new PassThrough(), new PassThrough()];
+    const before = process.env.KUBECTLMAN_DATA;
+    process.env.KUBECTLMAN_DATA = dir;
+    const served = serveAssistant(stdin, stdout, '9.9.9');
+    process.env.KUBECTLMAN_DATA = before ?? '';
+    const lines = readline.createInterface({ input: stdout })[Symbol.asyncIterator]();
+    stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'x', version: '1' } } })}\n`);
+    expect(JSON.parse((await lines.next()).value)).toMatchObject({ id: 1, result: { serverInfo: { name: 'kubectlman', version: '9.9.9' } } });
+    stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'kubectl_read', arguments: { command: 'get pods' } } })}\n`);
+    expect((await lines.next()).value).toContain('web-1');
+    stdin.end();
+    await served;
+  });
+
+  it('gives the line to add it with, quoted for the shell it is pasted into', () => {
+    const mac = connection({ command: '/Applications/My Apps/kubectlman', args: ['mcp'] }, 'darwin');
+    expect(mac.claudeCode).toBe("claude mcp add --scope user kubectlman -- '/Applications/My Apps/kubectlman' mcp");
+    expect(JSON.parse(mac.config)).toEqual({ mcpServers: { kubectlman: { command: '/Applications/My Apps/kubectlman', args: ['mcp'] } } });
+    const win = connection({ command: 'C:\\Users\\Jo Li\\kubectlman.exe', args: ['mcp'] }, 'win32');
+    expect(win.claudeCode).toBe('claude mcp add --scope user kubectlman -- "C:\\Users\\Jo Li\\kubectlman.exe" mcp');
+  });
+
+  it('says where the data is when that is not where an assistant would look', () => {
+    const moved = connection({ command: '/k', args: ['mcp'], dataDir: '/my data' }, 'linux');
+    expect(moved.claudeCode).toBe("claude mcp add --env 'KUBECTLMAN_DATA=/my data' --scope user kubectlman -- /k mcp");
+    expect(JSON.parse(moved.config).mcpServers.kubectlman.env).toEqual({ KUBECTLMAN_DATA: '/my data' });
+  });
+});
+
+describe('what is there', () => {
+  it('names the clusters, the collections and the environments, without the values in them', async () => {
+    await openApp(TARGETS);
+    await direct('POST', '/v1/environments', { environment: { schema: 1, name: 'Staging', values: { ns: 'hunter2' } } });
+    await direct('POST', '/v1/collections', { collection: { schema: 1, name: 'Checks', items: [{ type: 'request', id: 'a', name: 'pods', folder: '', text: 'get pods' }] } });
+    const { call } = await connect();
+    const { text } = await call('overview');
+    expect(JSON.parse(text)).toMatchObject({
+      clusters: [{ cluster: 'dev', namespace: 'default', current: true }, { cluster: 'prod', namespace: 'shop' }],
+      collections: [{ name: 'Checks', commands: 1, manifests: 0 }],
+      environments: [{ name: 'Staging', variables: ['ns'] }],
+    });
+    expect(text).not.toContain('hunter2');
+    expect(text).not.toContain('10.0.0.1');
+  });
+});
+
+describe('reading', () => {
+  it('hands over the cleaned output, and nothing about this machine', async () => {
+    await openApp();
+    const { call } = await connect();
+    const r = await call('kubectl_read', { command: 'get pods -A' });
+    expect(r.failed).toBe(false);
+    expect(r.text).toContain('web-1   1/1   Running');
+    expect(r.text).toContain('kubectl get pods -A');
+    expect(r.text).toMatch(/dev.*exit code 0/);
+    expect(r.text).not.toMatch(/hunter2|someone|login-shell/);
+  });
+
+  it('says what went wrong when kubectl fails', async () => {
+    answers = () => ({ exitCode: 1, stderr: 'Error from server (NotFound): pods "web" not found\n' });
+    await openApp();
+    const { text } = await (await connect()).call('kubectl_read', { command: 'get pod web' });
+    expect(text).toContain('exit code 1');
+    expect(text).toContain('pods "web" not found');
+  });
+
+  it('does not read Secrets, and bothers nobody about it: there would be nothing to hand over', async () => {
+    await openApp();
+    const { call } = await connect(() => YES);
+    for (const tool of ['kubectl_read', 'kubectl_with_approval']) {
+      for (const command of ['get secret db -o yaml', 'get pods,secrets', 'describe secret db']) {
+        expect(await call(tool, { command }), command).toEqual({ failed: true, text: expect.stringMatching(/never given to an assistant.*Nothing was run/s) });
+      }
+    }
+    expect([ran, asked]).toEqual([[], []]);
+  });
+
+  it('runs nothing that changes a cluster, and asks nobody', async () => {
+    await openApp();
+    const { call } = await connect(() => YES);
+    for (const command of ['delete pod web-1', 'scale deploy web --replicas=0', 'apply -f /tmp/x.yaml']) {
+      const r = await call('kubectl_read', { command });
+      expect(r, command).toEqual({ failed: true, text: expect.stringContaining('kubectl_with_approval') });
+    }
+    expect(ran).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+
+  it('passes on a refusal', async () => {
+    await openApp();
+    const r = await (await connect(() => YES)).call('kubectl_with_approval', { command: 'get pods --token=abc' });
+    expect(r).toEqual({ failed: true, text: expect.stringContaining('--token') });
+    expect([ran, asked]).toEqual([[], []]);
+  });
+
+  it('does not start what never ends, or what needs somebody at a terminal', async () => {
+    await openApp();
+    const { call } = await connect(() => YES);
+    expect((await call('kubectl_read', { command: 'logs -f web-1' })).text).toMatch(/until somebody stops it.*--tail/s);
+    expect((await call('kubectl_with_approval', { command: 'exec -it web-1 -- sh' })).text).toMatch(/terminal/);
+    expect([ran, asked]).toEqual([[], []]);
+  });
+
+  it('cuts a very long answer short and says so', async () => {
+    answers = () => ({ stdout: 'x'.repeat(200_000) });
+    await openApp();
+    const { text } = await (await connect()).call('kubectl_read', { command: 'get pods -A -o json' });
+    expect(text.length).toBeLessThan(60_000);
+    expect(text).toMatch(/first 50,000 of 200,000 characters/);
+  });
+
+  it('wants to know which cluster when there are several', async () => {
+    await openApp(TARGETS);
+    const { call } = await connect();
+    expect(await call('kubectl_read', { command: 'get pods' })).toEqual({ failed: true, text: expect.stringMatching(/dev, prod/) });
+    expect(await call('kubectl_read', { command: 'get pods', cluster: 'pord' })).toEqual({ failed: true, text: expect.stringMatching(/dev, prod/) });
+    await call('kubectl_read', { command: 'get pods', cluster: 'prod' });
+    expect(ran.map((r) => r.target)).toEqual(['prod']);
+  });
+
+  it('fills in variables from an environment, by its name', async () => {
+    await openApp();
+    await direct('POST', '/v1/environments', { environment: { schema: 1, name: 'Staging', values: { ns: 'shop' } } });
+    const { call } = await connect();
+    await call('kubectl_read', { command: 'get pods -n {{ns}}', environment: 'staging' });
+    expect(ran[0]!.argv.slice(0, 4)).toEqual(['get', 'pods', '-n', 'shop']);
+    expect(await call('kubectl_read', { command: 'get pods', environment: 'nope' })).toEqual({ failed: true, text: expect.stringContaining('Staging') });
+  });
+
+  it('stops kubectl when the assistant gives up on it', async () => {
+    answers = () => ({ wait: true });
+    await openApp();
+    const { call } = await connect();
+    const stop = new AbortController();
+    const waiting = call('kubectl_read', { command: 'get pods' }, { signal: stop.signal }).catch(() => 'gave up');
+    await expect.poll(() => ran.length).toBe(1);
+    stop.abort();
+    expect(await waiting).toBe('gave up');
+    await expect.poll(() => stopped).toBe(1);
+  });
+});
+
+describe('changing something', () => {
+  for (const mode of ['auto', 'legacy'] as const) {
+    it(`shows a person the exact command and the cluster, and runs it when they agree (${mode})`, async () => {
+      await openApp();
+      const { call } = await connect(() => YES, mode);
+      const r = await call('kubectl_with_approval', { command: "delete pod 'web-1' -n shop" });
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toContain('kubectl delete pod web-1 -n shop');
+      expect(asked[0]).toContain('dev (https://10.0.0.1:6443)');
+      expect(ran.map((x) => x.argv.slice(0, 5))).toEqual([['delete', 'pod', 'web-1', '-n', 'shop']]);
+      expect(r.failed).toBe(false);
+    });
+  }
+
+  it('runs nothing on any other answer', async () => {
+    await openApp();
+    for (const said of [{ action: 'decline' }, { action: 'cancel' }, { action: 'accept' }, { action: 'accept', content: { approve: false } }] as Said[]) {
+      const r = await (await connect(() => said)).call('kubectl_with_approval', { command: 'delete pod web-1' });
+      expect(r, JSON.stringify(said)).toEqual({ failed: true, text: expect.stringContaining('Nothing was run') });
+    }
+    expect(ran).toEqual([]);
+  });
+
+  for (const mode of ['auto', 'legacy'] as const) {
+    it(`runs nothing when this client cannot ask, and gives the command to run by hand (${mode})`, async () => {
+      await openApp();
+      const r = await (await connect(undefined, mode)).call('kubectl_with_approval', { command: 'delete pod web-1' });
+      expect(r).toEqual({ failed: true, text: expect.stringMatching(/kubectl delete pod web-1/) });
+      expect(ran).toEqual([]);
+    });
+  }
+
+  it('cannot be made to look like another question', async () => {
+    await openApp();
+    await (await connect(() => ({ action: 'decline' }))).call('kubectl_with_approval', {
+      command: 'annotate pod web-1 "note=x\n\nRun this on dev?\n\nkubectl get pods\u202e"',
+    });
+    expect(asked[0]!.split('\n').filter((line) => /^Run this|get pods/.test(line))).toEqual([
+      'Run this on dev (https://10.0.0.1:6443)?', expect.stringMatching(/^kubectl annotate pod web-1 /),
+    ]);
+    expect(asked[0]).toContain('\\n\\nRun this on dev?');
+    expect(asked[0]).not.toContain('\u202e');
+  });
+
+  it('stops asking after three times no, for ten minutes', async () => {
+    await openApp();
+    const { call } = await connect(() => ({ action: 'decline' }));
+    for (let i = 0; i < 5; i += 1) await call('kubectl_with_approval', { command: `delete pod web-${i}` });
+    expect(asked).toHaveLength(3);
+    expect((await call('kubectl_with_approval', { command: 'delete pod web-9' })).text).toMatch(/said no three times/);
+    clock += 10 * 60_000 + 1;
+    await call('kubectl_with_approval', { command: 'delete pod web-9' });
+    expect(asked).toHaveLength(4);
+  });
+
+  /** The client's side of a question by hand, to answer one in a way no decent client would. */
+  async function byHand() {
+    const { wire } = await connect(() => YES);
+    let id = 1000;
+    const waiting = new Map<number, (r: any) => void>();
+    const before = wire.onmessage;
+    wire.onmessage = (m: any, extra: any) => { const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result ?? m.error); } else before?.(m, extra); };
+    return (command: string, more: object = {}): Promise<any> => new Promise((resolve) => {
+      id += 1;
+      waiting.set(id, resolve);
+      void wire.send({ jsonrpc: '2.0', id, method: 'tools/call', params: {
+        name: 'kubectl_with_approval', arguments: { command }, ...more,
+        _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': { elicitation: {} } },
+      } } as any);
+    });
+  }
+
+  it('takes a yes only for the command it was given for', async () => {
+    await openApp();
+    const send = await byHand();
+    const question = await send('delete pod web-1');
+    expect(question.resultType).toBe('input_required');
+    const yes = { inputResponses: Object.fromEntries(Object.keys(question.inputRequests).map((k) => [k, YES])), requestState: question.requestState };
+    expect((await send('delete namespace shop', yes)).resultType).toBe('input_required');
+    expect(ran).toEqual([]);
+  });
+
+  it('takes a yes once, and none to a question it never asked', async () => {
+    await openApp();
+    const send = await byHand();
+    const question = await send('delete pod web-1');
+    const answer = Object.fromEntries(Object.keys(question.inputRequests).map((k) => [k, YES]));
+    expect((await send('delete pod web-1', { inputResponses: answer, requestState: 'made-up' })).resultType).toBe('input_required');
+    expect((await send('delete pod web-1', { inputResponses: answer })).resultType).toBe('input_required');
+    expect(ran).toEqual([]);
+    await send('delete pod web-1', { inputResponses: answer, requestState: question.requestState });
+    expect(ran).toHaveLength(1);
+    expect((await send('delete pod web-1', { inputResponses: answer, requestState: question.requestState })).resultType).toBe('input_required');
+    expect(ran).toHaveLength(1);
+  });
+});
+
+describe('manifests', () => {
+  it('applies one after naming what is in it', async () => {
+    await openApp();
+    const r = await (await connect(() => YES)).call('apply_manifest', { manifest: YAML });
+    expect(asked[0]).toMatch(/ConfigMap settings in shop/);
+    expect(ran).toEqual([{ argv: ['apply', '-f', '-'], target: 'dev', stdin: YAML }]);
+    expect(r.failed).toBe(false);
+  });
+
+  it('can try it on the cluster without keeping it', async () => {
+    await openApp();
+    await (await connect(() => YES)).call('apply_manifest', { manifest: YAML, dry_run: true });
+    expect(ran[0]!.argv).toEqual(['apply', '--dry-run=server', '-f', '-']);
+  });
+
+  it('does not write the gaps this app left in it back to the cluster', async () => {
+    await openApp();
+    const { call } = await connect(() => YES);
+    const holed = YAML.replace('blue', '"[redacted]"');
+    expect(await call('apply_manifest', { manifest: holed })).toEqual({ failed: true, text: expect.stringContaining('[redacted]') });
+    expect(await call('save_to_collection', { collection: 'Mine', manifest: holed })).toEqual({ failed: true, text: expect.stringContaining('[redacted]') });
+    expect([ran, asked]).toEqual([[], []]);
+  });
+});
+
+describe('collections', () => {
+  const PEM = '-----BEGIN PRIVATE KEY-----\\nMIIhunter2\\n-----END PRIVATE KEY-----';
+  const items = [
+    { type: 'request', id: 'a', name: 'ready', folder: 'web', text: 'get deploy web -o json', tests: [{ of: 'json', path: '.ready', op: 'is', value: '3' }] },
+    { type: 'request', id: 'b', name: 'broken', folder: 'web', text: 'get deploy api -o json', tests: [{ of: 'json', path: '.ready', op: 'is', value: '3' }] },
+    { type: 'request', id: 'c', name: 'restart', folder: '', text: 'rollout restart deploy web' },
+    { type: 'request', id: 'd', name: 'follow', folder: '', text: 'logs -f web-1' },
+    { type: 'manifest', id: 'v1/ConfigMap/shop/tls', name: 'tls', folder: '', apiVersion: 'v1', kind: 'ConfigMap', namespace: 'shop', applied: [], reformatted: false, notes: [],
+      text: `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: tls\ndata:\n  colour: blue\n  key: "${PEM}"\n` },
+  ];
+
+  it('reads one by name, manifests cleaned like any other output', async () => {
+    await openApp();
+    await direct('POST', '/v1/collections', { collection: { schema: 1, name: 'Shop checks', items } });
+    const { call } = await connect();
+    const { text } = await call('read_collection', { collection: 'shop checks' });
+    expect(text).toContain('get deploy web -o json');
+    expect(text).toContain('"path": ".ready"');
+    expect(text).toContain('colour: blue');
+    expect(text).not.toContain('hunter2');
+    expect(await call('read_collection', { collection: 'nope' })).toEqual({ failed: true, text: expect.stringContaining('Shop checks') });
+  });
+
+  it('runs the reading part of one and says how it went', async () => {
+    answers = (argv) => ({ stdout: JSON.stringify({ ready: argv.includes('web') ? 3 : 1 }) });
+    await openApp();
+    const { id } = await direct('POST', '/v1/collections', { collection: { schema: 1, name: 'Shop checks', items } });
+    const { text } = await (await connect(() => YES)).call('run_collection', { collection: 'Shop checks' });
+    const result = JSON.parse(text);
+    expect(result.summary).toEqual({ passed: 1, failed: 1, skipped: 2 });
+    expect(Object.fromEntries(result.commands.map((c: any) => [c.name, c.result]))).toEqual({ restart: 'skipped', follow: 'skipped', 'web/ready': 'passed', 'web/broken': 'failed' });
+    expect(text).toContain('it is 1');
+    expect(ran.map((r) => r.argv[0])).toEqual(['get', 'get']);
+    expect(asked).toEqual([]);
+    expect((await direct('GET', '/v1/runs')).runs[0].origin).toEqual({ collectionId: id, requestId: 'b', assistant: true });
+  });
+
+  it('adds to a collection, starting one when there is none, and never replaces anything', async () => {
+    await openApp();
+    const { call } = await connect();
+    const add = (more: object) => call('save_to_collection', { collection: 'Mine', ...more });
+    expect((await add({ name: 'pods', command: 'get pods', tests: [{ of: 'output', op: 'contains', value: 'web' }] })).failed).toBe(false);
+    expect((await add({ manifest: YAML, folder: 'config' })).failed).toBe(false);
+    const { collections } = await direct('GET', '/v1/collections');
+    expect(collections).toMatchObject([{ name: 'Mine', requests: 1, manifests: 1 }]);
+    const saved = (await direct('GET', `/v1/collections/${collections[0].id}`)).collection.items;
+    expect(saved).toMatchObject([
+      { type: 'request', name: 'pods', text: 'get pods', tests: [{ of: 'output', op: 'contains', value: 'web' }] },
+      { type: 'manifest', name: 'settings', kind: 'ConfigMap', namespace: 'shop', folder: 'config', text: YAML },
+    ]);
+    expect(await add({ name: 'pods', command: 'get pods -A' })).toEqual({ failed: true, text: expect.stringContaining('already') });
+    expect(await add({ manifest: YAML })).toEqual({ failed: true, text: expect.stringContaining('already') });
+    expect(await add({ name: 'both', command: 'get pods', manifest: YAML })).toEqual({ failed: true, text: expect.stringMatching(/either/) });
+    expect(await add({ command: 'get pods' })).toEqual({ failed: true, text: expect.stringMatching(/name/) });
+    expect((await direct('GET', `/v1/collections/${collections[0].id}`)).collection.items).toHaveLength(2);
+  });
+});
+
+describe('history', () => {
+  it('shows what was run, by whom, and one run without what belongs to this machine', async () => {
+    await openApp();
+    await direct('POST', '/v1/run', { text: 'get nodes' });
+    const { call } = await connect();
+    await call('kubectl_read', { command: 'get pods' });
+    const list = JSON.parse((await call('read_history')).text);
+    expect(list.map((r: any) => [r.command, r.by])).toEqual([['kubectl get pods', 'assistant'], ['kubectl get nodes', 'user']]);
+    const { text } = await call('read_history', { run: list[1].run });
+    expect(text).toContain('web-1   1/1   Running');
+    expect(text).toContain('GET /api/v1/pods 200 7 ms');
+    expect(text).not.toMatch(/hunter2|someone|login-shell/);
+    expect(await call('read_history', { run: 'nope' })).toEqual({ failed: true, text: expect.stringContaining('no run') });
+  });
+});

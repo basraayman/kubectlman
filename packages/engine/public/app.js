@@ -1245,13 +1245,18 @@
   window.addEventListener('resize', closeMenu);
   window.addEventListener('scroll', closeMenu, true);
 
-  async function loadCollections() {
+  async function loadCollections(onlyIfNew) {
     const { offset, limit, around } = state.page;
     const r = await api('GET', '/v1/collections?offset=' + offset + '&limit=' + limit
       + (around ? '&around=' + encodeURIComponent(around) : ''));
     if (r.status === 503) { state.collections = null; renderCollections(); return; }
     if (r.status !== 200) {
       banner($('collectionNote'), 'err', 'the collections could not be read', whyFailed(r));
+      return;
+    }
+    if (onlyIfNew) {
+      // The revisions are in the list, so a file that changed shows here, and the copy of it is old.
+      if (JSON.stringify(state.collections) !== JSON.stringify(r.body.collections)) await reopenCollections();
       return;
     }
     state.collections = r.body.collections || [];
@@ -2568,7 +2573,10 @@
     return failed > 0 ? failed + ' of ' + all + tests + 'failed' : all + tests + 'passed';
   }
 
-  async function loadHistory() {
+  /** The list as it was last answered, to tell whether there is anything new in it. */
+  let historyShown = '';
+
+  async function loadHistory(onlyIfNew) {
     const box = $('historyList');
     const only = state.tab.request !== null && $('historyThisRequest').checked;
     const url = '/v1/runs?limit=100' + (only
@@ -2576,6 +2584,9 @@
         + '&request=' + encodeURIComponent(state.tab.request.requestId)
       : '');
     const r = await api('GET', url);
+    const answer = JSON.stringify(r.body);
+    if (onlyIfNew && answer === historyShown) return;
+    historyShown = answer;
     clear(box);
     if (r.status !== 200) {
       box.append(el('p', 'hint', r.status === 503 ? 'History is not enabled on this service.' : 'History: the service answered ' + r.status));
@@ -2601,6 +2612,7 @@
         testsSaid(run),
         forwards.length > 0 ? 'forwarded ' + forwards.map((f) => f.local + ' -> ' + f.remote).join(', ') : '',
         run.origin && run.origin.requestId ? 'saved' : '',
+        run.origin && run.origin.assistant ? 'by an assistant' : '',
       ].filter(Boolean).join(' · ')));
       b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at
         + (run.origin && run.origin.environmentId ? '\nenvironment ' + run.origin.environmentId : '');
@@ -2636,6 +2648,12 @@
     if (!$('history').hidden) return loadHistory();
   }
   $('refreshRail').addEventListener('click', () => refreshRail());
+  // An assistant or the CLI adds to these while somebody is looking at that instead. Rows that did
+  // not change stay: the click that brought this window back may be on one of them.
+  window.addEventListener('focus', () => {
+    if (!$('history').hidden) loadHistory(true);
+    loadCollections(true);
+  });
 
   function showRail(which) {
     for (const t of document.querySelectorAll('.railtab')) t.classList.toggle('on', t.dataset.rail === which);
@@ -2973,19 +2991,25 @@
     else { $('filter').focus(); $('filter').select(); }
   });
 
-  $('copyOut').addEventListener('click', () => {
-    // Through a selection and not `navigator.clipboard`, which asks for a permission that the
-    // desktop window grants to nobody.
-    const held = el('textarea');
-    held.value = state.tab.result.term ? screenOf(state.tab.result.term)
-      : textOf(state.tab.result, 'stdout') || textOf(state.tab.result, 'stderr');
-    document.body.append(held);
-    held.select();
-    const ok = document.execCommand('copy');
-    held.remove();
-    $('copyOut').textContent = ok ? 'Copied' : 'Not copied';
-    setTimeout(() => { $('copyOut').textContent = 'Copy'; }, 1500);
-  });
+  /** Make a button copy what `read` answers, and say that it did. */
+  function copies(button, read) {
+    button.addEventListener('click', () => {
+      // Through a selection and not `navigator.clipboard`, which asks for a permission that the
+      // desktop window grants to nobody.
+      const held = el('textarea');
+      held.value = read();
+      // Beside the button: an open dialog lets nothing outside it be selected.
+      button.after(held);
+      held.select();
+      const ok = document.execCommand('copy');
+      held.remove();
+      button.textContent = ok ? 'Copied' : 'Not copied';
+      setTimeout(() => { button.textContent = 'Copy'; }, 1500);
+    });
+  }
+
+  copies($('copyOut'), () => (state.tab.result.term ? screenOf(state.tab.result.term)
+    : textOf(state.tab.result, 'stdout') || textOf(state.tab.result, 'stderr')));
 
   /** Make this its tab's result, and turn that tab to it. */
   function show(res) {
@@ -5020,6 +5044,11 @@
     await refreshPrefsPanes();
     const own = await api('GET', '/v1/version');
     if (own.status === 200) $('appVersion').textContent = 'kubectlman ' + own.body.version;
+    const add = await api('GET', '/v1/assistant');
+    if (add.status === 200) {
+      $('assistantClaude').value = add.body.claudeCode;
+      $('assistantConfig').value = add.body.config;
+    }
     // Last, and separately: this is the one call here that leaves the machine, so the rest of the
     // window is usable while it is in flight or if it never answers.
     const rel = await api('GET', '/v1/releases');
@@ -5046,7 +5075,9 @@
     $('updateUrl').hidden = !r.body.newer;
     $('updateUrl').value = r.body.url;
   });
-  $('updateUrl').addEventListener('focus', () => $('updateUrl').select());
+  for (const id of ['updateUrl', 'assistantClaude', 'assistantConfig']) $(id).addEventListener('focus', () => $(id).select());
+  copies($('copyAssistantClaude'), () => $('assistantClaude').value);
+  copies($('copyAssistantConfig'), () => $('assistantConfig').value);
 
   $('openPrefs').addEventListener('click', openPrefs);
   $('binaryLine').addEventListener('click', openPrefs);
@@ -5060,7 +5091,7 @@
   for (const t of document.querySelectorAll('.ptab')) {
     t.addEventListener('click', () => {
       for (const x of document.querySelectorAll('.ptab')) x.classList.toggle('on', x === t);
-      for (const name of ['kubectl', 'signin', 'appearance', 'storage', 'about']) {
+      for (const name of ['kubectl', 'signin', 'assistant', 'appearance', 'storage', 'about']) {
         $('ppane-' + name).hidden = name !== t.dataset.ptab;
       }
     });
