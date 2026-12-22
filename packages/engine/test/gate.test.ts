@@ -122,7 +122,7 @@ describe('destructive verbs', () => {
       expect(classify(argv, NO_GRANTS, 'win32')).toMatchObject({ decision: 'reject', reason: expect.stringMatching(/drive letter/) });
     }
     // Anywhere else a pod may well be called c.
-    expect(classify(['cp', 'c:/work/x', '/work/x'], NO_GRANTS, 'linux').decision).toBe('confirm');
+    expect(classify(['cp', 'c:/work/x', LOCAL], NO_GRANTS, 'linux').decision).toBe('confirm');
   });
 });
 
