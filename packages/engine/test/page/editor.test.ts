@@ -28,32 +28,31 @@ async function edited(): Promise<void> {
 }
 
 describe.skipIf(!can)('edits that were not saved', { timeout: 30_000 }, () => {
-  it('are asked about before another item replaces them, and Cancel keeps them', async () => {
+  const shut = (): Promise<void> => w.page.click('#tabStrip .reqtab.on .reqclose');
+
+  it('are asked about before their tab closes, and Cancel keeps them', async () => {
     await edited();
-    await w.page.click('.itemrow:has-text("two") .leaf');
+    await shut();
     await w.sees('#unsavedTitle', /one/);
     await w.page.click('#unsavedCancel');
     await w.sees('#editorHost', /#\smine/);
     expect(fs.readFileSync(w.dataFile(FILE), 'utf8')).not.toContain('# mine');
   });
 
-  it('are saved and then replaced on Save', async () => {
+  it('are saved first on Save, and let go on Don’t save', async () => {
     await edited();
-    await w.page.click('.itemrow:has-text("two") .leaf');
-    await w.page.click('#unsavedSave');
-    await w.sees('#editorHost', /name:.*two/);
-    expect(fs.readFileSync(w.dataFile(FILE), 'utf8')).toContain('# mine');
-  });
-
-  it('are let go on Don’t save, and are not asked about once they are saved', async () => {
-    await edited();
-    await w.page.click('.itemrow:has-text("two") .leaf');
+    await shut();
     await w.page.click('#unsavedDiscard');
-    await w.sees('#editorHost', /name:.*two/);
+    await w.sees('#tabStrip', /New command/);
     expect(fs.readFileSync(w.dataFile(FILE), 'utf8')).not.toContain('# mine');
     await w.page.click('.itemrow:has-text("one") .leaf');
     await w.sees('#editorHost', /name:.*one/);
-    expect(await w.page.isVisible('#unsavedDialog')).toBe(false);
+    await w.page.click('#editorHost .view-lines');
+    await w.page.keyboard.type('# mine');
+    await shut();
+    await w.page.click('#unsavedSave');
+    await w.sees('#tabStrip', /New command/);
+    expect(fs.readFileSync(w.dataFile(FILE), 'utf8')).toContain('# mine');
   });
 
   it('hold the page open, and a saved page closes without a word', async () => {
@@ -82,18 +81,25 @@ describe.skipIf(!can)('edits that were not saved', { timeout: 30_000 }, () => {
 });
 
 describe.skipIf(!can)('removing something saved', { timeout: 30_000 }, () => {
+  const remove = async (): Promise<void> => {
+    // Hovered first: the scroll that brings the row into view would close the menu.
+    await w.page.hover('.itemrow:has-text("one")');
+    await w.page.click('.itemrow:has-text("one") .more');
+    await w.page.click('.menu >> text=Delete');
+  };
+
   it('asks first, and names it', async () => {
     w = await launch({ data: { [FILE]: SHOP } });
     const asked: string[] = [];
     let yes = false;
     w.page.on('dialog', (d) => { asked.push(d.message()); void (yes ? d.accept() : d.dismiss()); });
     await w.page.click('.collhead .icon >> nth=0');
-    await w.page.click('.itemrow:has-text("one") .rm');
+    await remove();
     await expect.poll(() => asked.length).toBe(1);
     expect(asked[0]).toMatch(/one/);
     expect(fs.readFileSync(w.dataFile(FILE), 'utf8')).toContain('name: one');
     yes = true;
-    await w.page.click('.itemrow:has-text("one") .rm');
+    await remove();
     await expect.poll(() => fs.readFileSync(w.dataFile(FILE), 'utf8')).not.toContain('name: one');
   });
 });

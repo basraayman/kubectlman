@@ -28,11 +28,16 @@ describe.skipIf(!can)('what is on screen can be read', { timeout: 30_000 }, () =
     await w.sees('#tree', /kube-system/);
     await w.page.click('.node.child:has-text("default")');
     await w.sees('#caps', /Pod/);
+    await w.page.click('#newTab');
+    await w.type('kubectl get pods -n default');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
     expect(await w.page.getAttribute('html', 'data-theme')).toBe(appearance);
     const low: string[] = [];
     for (const s of [
       '.node.ctx.on', '.node.ctx.on .kind', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server', '#railHint',
       '#syncText', '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
+      '.reqtab.on .reqname', '.reqtab:not(.on) .reqname', '#rows th', '.rowname',
     ]) {
       const c = await contrast(s);
       if (c < 4.5) low.push(`${s} ${c.toFixed(2)}`);

@@ -46,6 +46,11 @@ context, or the cluster you picked last. Type `get pods` or `k get pods` and it 
 pipe or a redirect is refused, because there is no shell here to act on one. You can download a
 kubectl from the app and pin one per target.
 
+**Tabs** hold one command or manifest each, with its cluster and its result. Something opened from a
+table, a collection or the history gets its own tab once you have used the one in front, and a
+command keeps running in its tab while you work in another. The keys are Postman's: ⌘T, ⌘W, ⌘S and
+Enter to send (Ctrl on Windows and Linux; a browser keeps the first two for itself).
+
 **Results** come up as what they are. Every name in a table opens a menu: describe, logs, YAML, open
 it in the editor, delete. JSON and YAML are coloured and searchable, any other output can be filtered,
 and all of it can be copied. A run in History opens with the output it had. Values that look like
@@ -62,9 +67,9 @@ Where a field names another object, such as `configMapKeyRef.name` or a RoleBind
 completion offers the objects in that namespace. Which kind to look for comes out of the schema, so
 it works for a CRD this app has never heard of.
 
-**Save** writes the editor's text back to the collection item it came from, re-reading the file
-first so a change another window made is not lost. Opening something else with unsaved text in the
-editor asks first, and so does closing the window. **Apply to the cluster** sends it to the cluster
+**Save** puts a command or a manifest in a collection, or writes it back to the item it came from. It
+re-reads the file first, so a change another window made is not lost. Closing a tab or the window
+with unsaved changes asks first. **Apply to the cluster** sends it to the cluster
 and asks first, saying what apply means: a field this manifest leaves out is removed from the live
 object, and there is no undo. It is a separate route from the dry run rather than a flag on it, and
 the approval is tied to the exact words being run, so a confirmation you gave to a dry run cannot

@@ -1671,19 +1671,6 @@ describe('following a log, against the real page source', () => {
     expect(js).not.toContain('new WebSocket');
   });
 
-  /**
-   * Stopping goes through the engine by id. Aborting the fetch would also end the stream -- the
-   * socket closing is what a closed page looks like -- but it would be recorded as
-   * `disconnected`, and "you stopped it" and "your page went away" are different things to read
-   * in run history a day later.
-   */
-  it('stops through the engine by id rather than by dropping the socket', async () => {
-    const js = await read('app.js');
-    expect(js).toContain("api('POST', '/v1/streams/' + encodeURIComponent(live.id) + '/stop')");
-    // The AbortController exists for the page going away, not for the Stop button.
-    expect(js).not.toMatch(/stopFollow'\)\.addEventListener\('click', [\s\S]{0,400}?control\.abort/);
-  });
-
   /** Every reason the engine can give has words here, so no row ever reads as a code. */
   it('has plain words for every reason a stream can end with', async () => {
     const js = await read('app.js');

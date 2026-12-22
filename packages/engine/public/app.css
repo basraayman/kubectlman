@@ -115,7 +115,7 @@
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .clusterbar button:hover:not(:disabled) { background: var(--bg3); }
-.clusterbar button:disabled { opacity: .5; cursor: default; }
+.clusterbar button:disabled, .ghost:disabled, .send:disabled { opacity: .5; cursor: default; box-shadow: none; }
 
 /*
   The glyph buttons in dense rows. A press, and no hover lift: a row of six grips rising as the
@@ -751,3 +751,27 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .consent { margin: .6rem 0; padding-left: 1.1rem; font-size: 12px; line-height: 1.55; color: var(--dim);
            overflow-wrap: anywhere; }
 .consent li + li { margin-top: .4rem; }
+
+/* ------------------------------------------------------------------ request tabs */
+
+.reqtabs { flex: none; display: flex; align-items: stretch; background: var(--bg1); border-bottom: 1px solid var(--line); }
+.reqstrip { flex: 0 1 auto; min-width: 0; display: flex; overflow-x: auto; scrollbar-width: none; }
+.reqstrip::-webkit-scrollbar { display: none; }
+.reqtab { flex: 0 1 13rem; min-width: 6.5rem; display: flex; align-items: center; border-right: 1px solid var(--line);
+          border-top: 2px solid transparent; }
+.reqtab.on { background: var(--bg0); border-top-color: var(--accent); }
+.reqname { flex: 1 1 0; min-width: 0; padding: .42rem 0 .42rem .6rem; background: none; border: none; box-shadow: none;
+           color: var(--dim); font-size: 12px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reqtab.on .reqname { color: var(--text); }
+.reqclose { flex: none; width: 1.5rem; }
+/* The dot stands where the × is until the pointer is there, as every editor with tabs does it. */
+.reqtab.dirty:not(:hover) .reqclose:not(:focus-visible) { font-size: 0; }
+.reqtab.dirty:not(:hover) .reqclose:not(:focus-visible)::before { content: "●"; font-size: 10px; color: var(--accent); }
+.reqtab.running .reqname::before { content: "● "; color: var(--ok); }
+#newTab { flex: none; padding: 0 .7rem; font-size: 15px; }
+
+#saveDialog { width: min(26rem, 90vw); }
+#saveTitle { color: var(--text); }
+#saveForm .field { display: block; margin: .5rem 0; font-size: 12px; color: var(--dim); }
+#saveForm .field[hidden] { display: none; }
+#saveForm .fld { display: block; width: 100%; margin-top: .2rem; }

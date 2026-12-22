@@ -117,6 +117,12 @@
 
   <section class="work">
 
+    <!-- One tab per command or manifest being worked on. Each keeps its cluster and its result. -->
+    <div class="reqtabs">
+      <div class="reqstrip" id="tabStrip" role="tablist" aria-label="Open commands and manifests"></div>
+      <button class="icon" id="newTab" title="New tab (⌘T or Ctrl+T)" aria-label="New tab">+</button>
+    </div>
+
     <!-- The stacked command bar: fields on top, the literal command directly beneath, both
          always visible and bound to each other through the engine's own parser. -->
     <div class="bar">
@@ -146,7 +152,8 @@
       </div>
 
       <div class="row literal">
-        <input id="literal" class="cmd mono" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <input id="literal" class="cmd mono" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="kubectl get pods">
+        <button id="saveRequest" class="ghost" title="Save this command in a collection (⌘S or Ctrl+S)">Save</button>
         <button id="send" class="send">Send</button>
         <!--
           Only while something is running. `.danger` rather than a style of its own: stopping a
@@ -207,7 +214,7 @@
         <h3>Manifest</h3>
         <div class="seg">
           <button id="enhance" title="Strip what the cluster added, drop empty fields, add the recommended label, reformat">Enhance…</button>
-          <button id="saveItem" disabled title="Write this text back to the collection item it came from">Save</button>
+          <button id="saveItem" title="Save this manifest in a collection (⌘S or Ctrl+S)">Save</button>
           <button id="dryRun" title="Send this manifest to the cluster for a server dry run">Validate</button>
           <!-- The write. Last, and named for what it does, because the two beside it do not
                change the cluster and this one does. -->
@@ -282,12 +289,27 @@
 
 <dialog id="unsavedDialog">
   <h2 id="unsavedTitle"></h2>
-  <p class="reason">What you typed is only in the editor. Opening something else replaces it.</p>
+  <p class="reason">Your changes are only in this tab, and closing it drops them.</p>
   <div class="dialog-actions">
     <button id="unsavedCancel" class="ghost">Cancel</button>
     <button id="unsavedDiscard" class="ghost">Don't save</button>
     <button id="unsavedSave" class="send">Save</button>
   </div>
+</dialog>
+
+<!-- Names a thing and, when it is new, says which collection it goes in. -->
+<dialog id="saveDialog">
+  <form method="dialog" id="saveForm">
+    <h2 id="saveTitle"></h2>
+    <label class="field">Name <input id="saveName" class="fld" spellcheck="false" autocomplete="off" required maxlength="200"></label>
+    <label class="field" id="saveCollectionRow">Collection <select id="saveCollection" class="fld"></select></label>
+    <label class="field" id="saveCollectionNameRow">Name of the new collection
+      <input id="saveCollectionName" class="fld" spellcheck="false" autocomplete="off" maxlength="200"></label>
+    <div class="dialog-actions">
+      <button type="button" id="saveCancel" class="ghost">Cancel</button>
+      <button type="submit" id="saveOk" class="send">Save</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="signInDialog">
