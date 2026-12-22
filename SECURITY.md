@@ -30,7 +30,8 @@ is everything the app adds:
   value. It's refused if it would become a verb or a flag, or split into two words.
 - **Sign-in programs only run if you allowed them.** Each run may use only the one its cluster needs.
 - **History is cleaned before it's written.** Secret contents, registry logins and authorization
-  headers are left out. Live output, such as `logs -f`, isn't kept at all.
+  headers are left out. Live output, such as `logs -f`, isn't kept at all, and neither is anything you
+  type or see in a shell.
 - **The desktop window has no special powers.** Its page can't reach Node or your files, can't leave the
   app's own address and can't open other windows.
 
@@ -45,6 +46,7 @@ If you find a way around any of these, we want to know.
   line can slip through.
 - Environment files are plain text. A token you put in one is a token on your disk.
 - Anyone who can read the token file can use the service, and approve commands, as you.
-- While a command runs, `kubectl proxy` has a local port open without a password. It closes with the
-  command. If the engine is killed with `SIGKILL` at that moment, the proxy stays until you end it.
+- On Windows, `kubectl proxy` has a local port open without a password for as long as a command or a
+  shell runs. On macOS and Linux it uses a socket that only you can open.
+- If the engine is killed with `SIGKILL` while a command runs, that proxy stays until you end it.
 - `kubectl port-forward` opens its own local port, on loopback only. It closes when the forward ends.

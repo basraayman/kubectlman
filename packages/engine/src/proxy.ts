@@ -200,19 +200,22 @@ function parseJsonBody(text: string): { value: unknown } | undefined {
   }
 }
 
-function forwardHeaders(h: http.IncomingHttpHeaders, upstreamPort: number): http.OutgoingHttpHeaders {
+function forwardHeaders(h: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
   const out: http.OutgoingHttpHeaders = {};
   for (const [k, v] of Object.entries(h)) if (!STRIPPED_REQUEST.test(k) && !HOP.has(k.toLowerCase())) out[k] = v;
-  out.host = `127.0.0.1:${upstreamPort}`;
+  out.host = '127.0.0.1'; // what `--accept-hosts` lets in
   return out;
 }
 
+/** Where layer A listens, in the words of `net.connect`. */
+type Upstream = { host: string; port: number } | { path: string };
+
 /**
- * Resolves with the port `kubectl proxy` chose, read from its "Starting to serve on" line. The
+ * Resolves with where `kubectl proxy` listens, read from its "Starting to serve on" line. The
  * listeners come off as soon as it settles: stderr is kept only while it can still go into an
  * error, never for the life of the session.
  */
-export function readPort(child: ChildProcess, literals: readonly string[]): Promise<number> {
+export function readUpstream(child: ChildProcess, literals: readonly string[], socketPath?: string): Promise<Upstream> {
   return new Promise((resolve, reject) => {
     let out = '';
     let err = '';
@@ -237,7 +240,8 @@ export function readPort(child: ChildProcess, literals: readonly string[]): Prom
     const onOut = (d: Buffer) => {
       out += d.toString();
       const m = /Starting to serve on 127\.0\.0\.1:(\d+)/.exec(out);
-      if (m) { settle(); resolve(Number(m[1])); }
+      if (m) { settle(); resolve({ host: '127.0.0.1', port: Number(m[1]) }); }
+      else if (socketPath !== undefined && out.includes(`Starting to serve on ${socketPath}\n`)) { settle(); resolve({ path: socketPath }); }
     };
     const onErr = (d: Buffer) => { if (err.length < 64 * 1024) err += d.toString(); };
     const onError = (e: Error) => fail(`failed to start (${e.message})`);
@@ -250,7 +254,7 @@ export function readPort(child: ChildProcess, literals: readonly string[]): Prom
   });
 }
 
-/** readPort detaches its own listeners when it settles; an unhandled 'error' event would take the process down. */
+/** readUpstream detaches its own listeners when it settles; an unhandled 'error' event would take the process down. */
 export function guardLateErrors(child: ChildProcess): void {
   child.on('error', () => {});
 }
@@ -263,7 +267,7 @@ let watching = false;
  *
  * Closing the service stops the runs somebody started. It does not know about the questions the
  * engine asks a cluster for itself, and one of those caught in flight left its `kubectl proxy`
- * behind: a loopback port that attaches the user's credentials for anyone who finds it. SIGKILL,
+ * behind, which attaches the user's credentials for whoever reaches it. SIGKILL,
  * because an `exit` handler gets no second look. Only an engine that is itself killed with SIGKILL
  * gets past this.
  */
@@ -379,29 +383,25 @@ export async function startProxySession(
    *
    * `--accept-hosts` is narrowed from kubectl's default (`localhost`, `127.0.0.1`, `[::1]`) to the
    * single literal address layer B forwards with. Measured against v1.36.1: the pattern is matched
-   * against the host WITHOUT its port, `localhost` is then refused with 403, and layer B's own
-   * forward (which always sets `Host: 127.0.0.1:<upstream>`) still passes.
+   * against the host WITHOUT its port, on a socket as well as on a port, and `localhost` is then
+   * refused with 403.
    *
-   * ## The residual, stated plainly
+   * ## Who else can reach it
    *
-   * Layer A HAS NO AUTHENTICATION OF ITS OWN. `kubectl proxy` attaches the user's real credentials
-   * to whatever reaches it and offers no way to require anything in return. Everything above
-   * reduces the window; it does not close the class. What still holds:
+   * Layer A HAS NO AUTHENTICATION OF ITS OWN: `kubectl proxy` attaches the user's real credentials
+   * to whatever reaches it. So it listens on a Unix socket in a folder only this user can open, and
+   * for them it grants nothing their kubeconfig does not.
    *
-   *   - any process that can connect to layer A's loopback port and send `Host: 127.0.0.1` can
-   *     read and write the cluster as the user, for the lifetime of one run;
-   *   - the port is chosen by the OS (`--port=0`) and never written down anywhere, so it has to
-   *     be found, but a loopback port scan is cheap;
-   *   - `/api/.../pods/.../portforward` is NOT in kubectl's default reject list, so it remains
-   *     reachable. It is left reachable deliberately: the gate confirms `port-forward` rather
-   *     than refusing it, and extending the list here would refuse a command the product offers.
-   *
-   * The thing that actually shrinks this is layer A's lifetime — it exists for one run — and the
-   * loopback bind. A real answer needs either a credential layer A will demand (it has none) or
-   * no layer A at all, which is the transport question the design still has open.
+   * On Windows Node cannot connect to such a socket, so there it is a loopback port, which any
+   * process on the machine can find by scanning and use for as long as the run lasts. `/portforward`
+   * is not in kubectl's default reject list and stays reachable, because the gate offers it.
    */
+  // `mkdtemp` makes it 0700. The path stays far under the 104 bytes a socket's may be on a Mac.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-capture-'));
+  const socketPath = process.platform === 'win32' ? undefined : path.join(dir, 'proxy');
   const args = [
-    'proxy', `--context=${target.context}`, '--address=127.0.0.1', '--port=0',
+    'proxy', `--context=${target.context}`,
+    ...(socketPath === undefined ? ['--address=127.0.0.1', '--port=0'] : [`--unix-socket=${socketPath}`]),
     '--accept-hosts=^127\\.0\\.0\\.1$',
     // The one re-open, narrowed to refuse the other. See the comment above for why it is never blanked.
     ...(opts?.subresource === undefined ? [] : [`--reject-paths=^/api/.*/pods/.*/${opts.subresource === 'exec' ? 'attach' : 'exec'}`]),
@@ -410,11 +410,14 @@ export async function startProxySession(
   const child = spawn(binary.path, args, {
     env, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  // Before anything can fail: readPort's failure path kills the child after detaching its own listener,
+  // Before anything can fail: readUpstream's failure path kills the child after detaching its own listener,
   // and kill() can emit 'error' synchronously.
   guardLateErrors(child);
   endWithEngine(child);
-  const upstreamPort = await readPort(child, literals);
+  const layerA = await readUpstream(child, literals, socketPath).catch(async (e: Error) => {
+    await fs.rm(dir, { recursive: true, force: true });
+    throw e;
+  });
   child.stdout!.resume();
   child.stderr!.resume();
 
@@ -474,7 +477,7 @@ export async function startProxySession(
       if (warnings.length > 0) call.warnings = warnings;
       recorded.push(call);
     };
-    const up = http.request({ host: '127.0.0.1', port: upstreamPort, method: req.method, path: admitted.url, headers: forwardHeaders(req.headers, upstreamPort) }, (ures) => {
+    const up = http.request({ ...('path' in layerA ? { socketPath: layerA.path } : layerA), method: req.method, path: admitted.url, headers: forwardHeaders(req.headers) }, (ures) => {
       status = ures.statusCode ?? 0;
       /*
        * Recorded here, where the response head is in hand, and redacted with the same literals
@@ -551,7 +554,7 @@ export async function startProxySession(
     }
     const id = crypto.randomUUID();
     const started = performance.now();
-    const upstream = net.connect(upstreamPort, '127.0.0.1');
+    const upstream = net.connect(layerA);
     let status = 0;
     let done = false;
     const finish = () => {
@@ -560,7 +563,7 @@ export async function startProxySession(
       recorded.push({ id, verb: req.method ?? 'GET', path: admitted.route, status,
         ms: Math.round(performance.now() - started), redacted: [] });
     };
-    const headers = forwardHeaders(req.headers, upstreamPort);
+    const headers = forwardHeaders(req.headers);
     const lines = [`${req.method} ${admitted.url} HTTP/1.1`];
     for (const [k, v] of Object.entries(headers)) for (const x of Array.isArray(v) ? v : [String(v)]) lines.push(`${k}: ${x}`);
     upstream.write(lines.join('\r\n') + '\r\n\r\n');
@@ -585,7 +588,6 @@ export async function startProxySession(
   });
   capturePort = (server.address() as net.AddressInfo).port;
 
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-capture-'));
   const kubeconfigPath = path.join(dir, 'kubeconfig');
   // No CLUSTER credentials by construction: the user entry is empty, and nothing here reads the
   // real kubeconfig. The secret in the server path is this session's own, not the user's: it

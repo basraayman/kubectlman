@@ -3,13 +3,13 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Binary } from '../src/binaries.js';
 import type { Target } from '../src/kubeconfig.js';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { guardLateErrors, readPort, splitSessionPath, startProxySession, warningHeaders, type ProxySession } from '../src/proxy.js';
+import { guardLateErrors, readUpstream, splitSessionPath, startProxySession, warningHeaders, type ProxySession } from '../src/proxy.js';
 
 /**
  * Every layer-A stand-in below is a `#!/bin/sh` script, which Windows cannot execute. Guarded at
@@ -321,6 +321,53 @@ describe.skipIf(!posixOnly)('startProxySession', () => {
     });
   });
 
+  /** Layer A asks nobody for a password. On a port, every program on the machine could use it. */
+  it('has kubectl proxy listen where only this user can reach it, and on no port', async () => {
+    const binary = await fakeKubectl(`#!${process.execPath}
+const net = require('node:net');
+require('node:fs').writeFileSync(__filename + '.argv', process.argv.slice(2).join('\\n'));
+const at = process.argv.find((a) => a.startsWith('--unix-socket=')).slice(14);
+net.createServer((c) => {
+  const u = net.connect(${upstreamPort}, '127.0.0.1');
+  for (const s of [c, u]) s.on('error', () => {});
+  c.pipe(u).pipe(c);
+}).listen(at, () => console.log('Starting to serve on ' + at));
+`);
+    session = await startProxySession(target, binary, { PATH: process.env.PATH }, kubercPath());
+    const argv = await proxyArgv();
+    expect(argv.filter((a) => /^--(port|address)/.test(a))).toEqual([]);
+    const at = argv.find((a) => a.startsWith('--unix-socket='))!.slice(14);
+    expect((await fs.stat(path.dirname(at))).mode & 0o777).toBe(0o700);
+
+    expect((await get(session, '/api/v1/pods')).body).toBe('{"path":"/api/v1/pods"}');
+    expect(seen[0]!.headers.host).toBe('127.0.0.1');
+    upstream.on('upgrade', (_req, sock) => { upgraded.push(sock); sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\nhello'); });
+    const { capturePort, sessionSecret } = session;
+    const said = await new Promise<string>((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: capturePort, path: `/${sessionSecret}/exec`,
+        headers: { host: `127.0.0.1:${capturePort}`, connection: 'Upgrade', upgrade: 'x' } });
+      req.on('upgrade', (_res, sock, head) => { sock.destroy(); resolve(head.toString()); });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(said).toBe('hello');
+
+    await session.stop();
+    session = undefined;
+    await expect(fs.stat(path.dirname(at))).rejects.toThrow(/ENOENT/);
+  });
+
+  it('leaves no folder behind when kubectl proxy does not start', async () => {
+    // A temporary folder of its own: other tests are making and removing these in the real one.
+    vi.stubEnv('TMPDIR', dir);
+    try {
+      await expect(startProxySession(target, await fakeKubectl('#!/bin/sh\nexit 1\n'), { PATH: process.env.PATH }, kubercPath())).rejects.toThrow(/exited with code 1/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect((await fs.readdir(dir)).filter((n) => n.startsWith('kubectlman-'))).toEqual([]);
+  });
+
   it('passes no --reject-paths on an ordinary run, so kubectl’s default list stands', async () => {
     await start();
     const argv = await proxyArgv();
@@ -483,7 +530,7 @@ describe('splitSessionPath', () => {
   });
 });
 
-describe('readPort listener cleanup', () => {
+describe('readUpstream listener cleanup', () => {
   const fakeChild = () => {
     const signals: string[] = [];
     const c = Object.assign(new EventEmitter(), {
@@ -500,16 +547,16 @@ describe('readPort listener cleanup', () => {
 
   it('removes every listener once the port is read, so later stderr is not retained', async () => {
     const c = fakeChild();
-    const p = readPort(c, []);
+    const p = readUpstream(c, []);
     expect(counts(c)).toEqual([1, 1, 1, 1]);
     c.stderr.emit('data', Buffer.from('exec: executable /Users/jane.doe/helper failed'));
     c.stdout.emit('data', Buffer.from('Starting to serve on 127.0.0.1:4321\n'));
-    await expect(p).resolves.toBe(4321);
+    await expect(p).resolves.toEqual({ host: '127.0.0.1', port: 4321 });
     expect(counts(c)).toEqual([0, 0, 0, 0]);
   });
   it('removes every listener when it fails, and the error carries no helper path', async () => {
     const c = fakeChild();
-    const p = readPort(c, ['/opt/acct-9/helper']);
+    const p = readUpstream(c, ['/opt/acct-9/helper']);
     c.stderr.emit('data', Buffer.from('exec: executable /opt/acct-9/helper failed'));
     c.exitCode = 1; // node sets this before it emits
     c.emit('exit', 1);
@@ -525,7 +572,7 @@ describe('readPort listener cleanup', () => {
     // `startProxySession` throws on both, so there is no stop() to clean up later. A bare kill()
     // there left a proxy that ignores SIGTERM running with nobody holding a reference to it.
     const c = fakeChild();
-    const p = readPort(c, []);
+    const p = readUpstream(c, []);
     c.emit('error', new Error('spawn failed'));
     expect(await p.then(() => undefined, (e: Error) => e)).toBeInstanceOf(Error);
     expect(c.signals).toEqual(['SIGTERM']);
@@ -603,10 +650,10 @@ describe.skipIf(!posixOnly)('an upstream that dies mid-response', () => {
 describe('late child errors', () => {
   it('a child error after the port was read does not throw as an unhandled event', async () => {
     const c = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true }) as unknown as ChildProcess;
-    const p = readPort(c, []);
+    const p = readUpstream(c, []);
     c.stdout!.emit('data', Buffer.from('Starting to serve on 127.0.0.1:1\n'));
     await p;
-    expect(() => c.emit('error', new Error('late'))).toThrow(); // readPort alone leaves it unhandled
+    expect(() => c.emit('error', new Error('late'))).toThrow(); // readUpstream alone leaves it unhandled
     guardLateErrors(c);
     expect(() => c.emit('error', new Error('late'))).not.toThrow();
   });
@@ -615,7 +662,7 @@ describe('late child errors', () => {
     const c = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() }) as unknown as ChildProcess;
     (c as unknown as { kill: () => boolean }).kill = () => { c.emit('error', new Error('EPERM')); return true; };
     guardLateErrors(c);
-    const p = readPort(c, []);
+    const p = readUpstream(c, []);
     expect(() => c.emit('exit', 1)).not.toThrow();
     await expect(p).rejects.toThrow(/exited with code 1/);
   });
