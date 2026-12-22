@@ -33,7 +33,7 @@
     <!-- Dragging this changes how the rail's height is split. role=separator with aria-valuenow
          is what a screen reader needs to say it is adjustable and where it sits. -->
     <div class="split split-h" id="splitRail" role="separator" aria-orientation="horizontal"
-         aria-label="Resize the cluster panel" tabindex="0" aria-valuemin="12" aria-valuemax="88"
+         aria-label="Resize the clusters panel" tabindex="0" aria-valuemin="12" aria-valuemax="88"
          aria-valuenow="55" title="Drag to resize. Double-click to reset."></div>
     <section class="rail-sec collections">
       <h2>
@@ -86,7 +86,7 @@
           <!-- What Browse looks in: this field if it names a namespace, else the command bar's,
                else the target's own. -->
           <input id="fBrowseNamespace" class="fld" placeholder="namespace, as in the bar"
-                 spellcheck="false" autocomplete="off" title="namespace the cluster tab browses">
+                 spellcheck="false" autocomplete="off" title="The namespace to list. Empty: the one in the command bar.">
           <!-- Short labels for the same reason as the collections bar: the rail goes down to
                180px and "Browse this cluster" clipped mid-word there. -->
           <button id="clusterRefresh" title="Read what this cluster is running">Reload</button>

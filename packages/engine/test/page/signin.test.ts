@@ -35,6 +35,18 @@ describe.skipIf(!can)('a cluster that signs in with a helper program', PAGE, () 
     await w.sees('#caps', /Pod/);
   });
 
+  it('has nothing to browse before that, and browses by itself after', async () => {
+    await open(EKS);
+    await w.sees('#signIn', /my-eks/);
+    await w.page.click('[data-rail=cluster]');
+    await w.sees('#clusterNote', /allow the sign-in first/i);
+    expect(await w.page.textContent('#clusterNote')).not.toMatch(/could not be browsed/);
+    await w.page.click('#signInAllow');
+    await w.page.click('#signInConfirm');
+    await w.sees('#clusterTypes', /configmaps/);
+    expect(await w.page.isVisible('#clusterNote')).toBe(false);
+  });
+
   it('offers it when a command fails for want of it, then runs the command', async () => {
     await open(EKS);
     await w.type('kubectl get pods');

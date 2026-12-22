@@ -756,7 +756,20 @@
     }
     await loadPlugins();
     renderSignInPane();
+    readClusterAnew();
+  }
+
+  /** Forget everything the last cluster answered, or this one before it could, and ask again. */
+  function readClusterAnew() {
     state.caps = {};
+    state.types = [];
+    state.verbs = null;
+    // Above all not what was ticked: ingesting it would ask this cluster for the other one's objects.
+    state.inventory = null;
+    state.picked = new Map();
+    $('clusterNote').hidden = true;
+    renderInventory();
+    if (!$('cluster').hidden && state.targetId !== null) browseCluster();
     refreshCapabilities();
   }
 
@@ -1092,15 +1105,7 @@
     // page learned about the last one carries over. The engine's own cache is keyed by target
     // too; this clears the page's copy so it asks again.
     if (!changed) return;
-    state.caps = {};
-    state.types = [];
-    state.verbs = null;
-    // Above all not what was ticked: ingesting it would ask this cluster for the other one's objects.
-    state.inventory = null;
-    state.picked = new Map();
-    renderInventory();
-    if (!$('cluster').hidden && id !== null) browseCluster();
-    refreshCapabilities();
+    readClusterAnew();
   }
 
   function renderTargetPicker() {
@@ -2228,7 +2233,12 @@
 
   async function loadInventory(types) {
     if (state.targetId === null) {
-      banner($('clusterNote'), '', 'no cluster selected', 'pick a context in the Cluster panel above');
+      banner($('clusterNote'), '', 'no cluster selected', 'pick one under Clusters, above');
+      return null;
+    }
+    const need = signInNeeded(state.targetId);
+    if (need) {
+      banner($('clusterNote'), '', 'nothing to browse yet', 'allow the sign-in first: this cluster needs ' + need.command);
       return null;
     }
     // Where the rail browses, in order: the cluster tab's own field if it names one (literal, no
