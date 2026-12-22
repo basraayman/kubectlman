@@ -4562,7 +4562,9 @@
       r.checked = r.value === (pstate.prefs ? pstate.prefs.appearance : 'dark');
     }
     await refreshPrefsPanes();
-    // Last, and separately: this is the one call that leaves the machine, so the rest of the
+    const own = await api('GET', '/v1/version');
+    if (own.status === 200) $('appVersion').textContent = 'kubectlman ' + own.body.version;
+    // Last, and separately: this is the one call here that leaves the machine, so the rest of the
     // window is usable while it is in flight or if it never answers.
     const rel = await api('GET', '/v1/releases');
     pstate.releases = rel.status === 200
@@ -4570,6 +4572,25 @@
       : { error: (rel.body && rel.body.reason) || ('the service answered ' + rel.status) };
     renderKubectlPane();
   }
+
+  $('checkUpdate').addEventListener('click', async () => {
+    $('checkUpdate').disabled = true;
+    $('updateUrl').hidden = true;
+    $('updateAnswer').textContent = 'Asking github.com…';
+    const r = await api('POST', '/v1/update', {});
+    $('checkUpdate').disabled = false;
+    if (r.status !== 200) {
+      $('updateAnswer').textContent = (r.body && r.body.reason) || 'the service answered ' + r.status;
+      return;
+    }
+    $('updateAnswer').textContent = r.body.newer
+      ? r.body.latest + ' is out, and this is ' + r.body.current + '. It is here:'
+      : 'This is the newest version.';
+    // An address to copy and not a link: this window opens nothing, on purpose.
+    $('updateUrl').hidden = !r.body.newer;
+    $('updateUrl').value = r.body.url;
+  });
+  $('updateUrl').addEventListener('focus', () => $('updateUrl').select());
 
   $('openPrefs').addEventListener('click', openPrefs);
   $('binaryLine').addEventListener('click', openPrefs);
@@ -4583,7 +4604,7 @@
   for (const t of document.querySelectorAll('.ptab')) {
     t.addEventListener('click', () => {
       for (const x of document.querySelectorAll('.ptab')) x.classList.toggle('on', x === t);
-      for (const name of ['kubectl', 'signin', 'appearance', 'storage']) {
+      for (const name of ['kubectl', 'signin', 'appearance', 'storage', 'about']) {
         $('ppane-' + name).hidden = name !== t.dataset.ptab;
       }
     });

@@ -30,6 +30,7 @@ import {
 import {
   start, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
 } from './service.js';
+import { checkForUpdate, ownVersion } from './updates.js';
 import { Sha256Verifier } from './verify.js';
 
 /** kubectl's own precedence: `KUBECONFIG` when it is set, otherwise `~/.kube/config`. */
@@ -159,6 +160,7 @@ async function main(): Promise<void> {
     },
   };
 
+  const version = await ownVersion();
   const svc = await start({
     tokenPath,
     bindHost: '127.0.0.1',
@@ -166,6 +168,7 @@ async function main(): Promise<void> {
     view,
     plugins,
     binaries: binaryDeps,
+    app: { version, check: () => checkForUpdate(defaultFetch, version) },
     prefs,
     historyDir: historyDir(),
     /*

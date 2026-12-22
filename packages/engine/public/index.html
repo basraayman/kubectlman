@@ -339,6 +339,7 @@
     <button class="ptab" data-ptab="signin">Sign-in</button>
     <button class="ptab" data-ptab="appearance">Appearance</button>
     <button class="ptab" data-ptab="storage">Storage &amp; history</button>
+    <button class="ptab" data-ptab="about">About</button>
   </nav>
 
   <section class="prefs-pane" id="ppane-kubectl">
@@ -391,6 +392,16 @@
     <p class="hint">History holds command output and the resolved environment, so it lives in your
        OS data directory at mode 0700 with its own <code>.gitignore</code> — never in a collection
        or a repository.</p>
+  </section>
+
+  <section class="prefs-pane" id="ppane-about" hidden>
+    <h3 id="appVersion">kubectlman</h3>
+    <div class="prow">
+      <span class="grow"><span id="updateAnswer" role="status">Looking for a newer version asks github.com,
+        and only when you press the button.</span></span>
+      <button class="mini" id="checkUpdate">Check for a newer version</button>
+    </div>
+    <input class="fld mono" id="updateUrl" aria-label="Address of the release" readonly hidden>
   </section>
 </dialog>
 

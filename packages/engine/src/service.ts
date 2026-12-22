@@ -53,6 +53,7 @@ import {
   writeCollection, writeEnvironment,
   type ItemMove, type Page, type WorkspaceErrorKind,
 } from './workspace.js';
+import type { Update } from './updates.js';
 
 /**
  * What `POST /v1/run` needs in order to run anything. Supplied by whoever starts the service, so
@@ -492,8 +493,8 @@ export type BinariesReport = {
 };
 
 /**
- * Downloading and removing a kubectl. Separate from `ViewDeps` because **these are the only
- * routes in the service that touch the network or write a binary to disk**, and a service can
+ * Downloading and removing a kubectl. Separate from `ViewDeps` because these routes touch the
+ * network and write a binary to disk, and a service can
  * usefully list what it found without being able to install anything: omit this and the three
  * routes answer 503, which is exactly what 0.1.0 did.
  *
@@ -502,12 +503,19 @@ export type BinariesReport = {
  * allowlist, because it becomes both a URL segment and a path segment.
  */
 export interface BinaryDeps {
-  /** What dl.k8s.io offers for this host. The one outbound call this service makes. */
+  /** What dl.k8s.io offers for this host. */
   releases(): Promise<ReleaseList>;
   /** Download, verify and install one release. Throws with a reason; installs nothing on failure. */
   install(version: string): Promise<Binary>;
   /** Remove one installed release. False when it was not installed. */
   remove(version: string): Promise<boolean>;
+}
+
+/** This app itself: which version it is, and whether there is a newer one. */
+export interface AppDeps {
+  version: string;
+  /** Asks GitHub. Throws with a reason. */
+  check(): Promise<Update>;
 }
 
 export interface ServiceOptions {
@@ -517,6 +525,8 @@ export interface ServiceOptions {
   port?: number;
   /** Omit to serve a service that cannot run commands: `POST /v1/run` then answers 503. */
   run?: RunDeps;
+  /** Omit to serve a service that does not know its own version: its two routes then answer 503. */
+  app?: AppDeps;
   /** Omit to serve a service with no views: the two read-only routes then answer 503. */
   view?: ViewDeps;
   /** Omit and the credential-plugin routes answer 503: nothing can be granted or listed. */
@@ -1085,9 +1095,23 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
   });
 
+  app.get('/v1/version', async (_req, reply) => (opts.app === undefined
+    ? reply.code(503).send({ error: 'version-not-configured' })
+    : reply.code(200).send({ version: opts.app.version })));
+
+  /** A POST because it leaves the machine: nothing that only reads the service sets it off. */
+  app.post('/v1/update', async (_req, reply) => {
+    if (opts.app === undefined) return reply.code(503).send({ error: 'version-not-configured' });
+    try {
+      return reply.code(200).send(await opts.app.check());
+    } catch (e) {
+      return reply.code(502).send({ error: 'update-check-failed', reason: (e as Error).message });
+    }
+  });
+
   /**
-   * Install one kubectl release. **The only route in this service that touches the network**, and
-   * the only one that writes an executable to disk, so it is explicit by construction: a POST
+   * Install one kubectl release. **The only route in this service that writes an executable to
+   * disk**, so it is explicit by construction: a POST
    * naming a version, never a side effect of listing or selecting.
    *
    * `latest` resolves to the `stable.txt` channel and the resolved version is echoed back, so a

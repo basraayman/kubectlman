@@ -17,7 +17,8 @@ import { defaultPrefs, MAX_INGEST_CEILING, type Prefs } from '../src/prefs.js';
 import { MAX_KEEP } from '../src/store.js';
 import { provenanceOf } from '../src/run.js';
 import {
-  createService, isUsableCwd, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
+  createService, isUsableCwd,
+  type BinariesReport, type BinaryDeps, type PrefsDeps, type ServiceOptions, type ViewDeps,
 } from '../src/service.js';
 
 const fixture = (name: string) =>
@@ -73,7 +74,7 @@ let token: string;
 const host = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
 const origin = () => `http://${host()}`;
 
-const serve = async (opts: { view?: ViewDeps; binaries?: BinaryDeps; prefs?: PrefsDeps } = { view }) => {
+const serve = async (opts: Partial<Pick<ServiceOptions, 'view' | 'binaries' | 'prefs' | 'app'>> = { view }) => {
   const tokenPath = path.join(tmp, 'token');
   token = await issueToken(tokenPath);
   app = createService({ tokenPath, bindHost: '127.0.0.1', ...opts });
@@ -782,6 +783,33 @@ describe('GET /v1/releases', () => {
     const r = await get('/v1/releases');
     expect(r.statusCode).toBe(502);
     expect(r.json().error).toBe('release-list-unavailable');
+  });
+});
+
+describe('the app’s own version', () => {
+  const update = { current: '0.5.0', latest: '0.6.0', newer: true, url: 'https://github.com/basraayman/kubectlman/releases/tag/v0.6.0' };
+
+  it('is told without asking anybody, and checked only by the route for it', async () => {
+    let asked = 0;
+    await serve({ app: { version: '0.5.0', check: async () => { asked += 1; return update; } } });
+    expect((await get('/v1/version')).json()).toEqual({ version: '0.5.0' });
+    expect(asked).toBe(0);
+    expect((await post('/v1/update', {})).json()).toEqual(update);
+    expect(asked).toBe(1);
+  });
+
+  it('answers 502 with the reason when GitHub does not answer', async () => {
+    await serve({ app: { version: '0.5.0', check: async () => { throw new Error('could not reach api.github.com: ENOTFOUND'); } } });
+    const r = await post('/v1/update', {});
+    expect(r.statusCode).toBe(502);
+    expect(r.json()).toEqual({ error: 'update-check-failed', reason: 'could not reach api.github.com: ENOTFOUND' });
+  });
+
+  it('answers 503 in a service that was given none, and 401 to a stranger', async () => {
+    await serve({ view });
+    expect((await get('/v1/version')).statusCode).toBe(503);
+    expect((await post('/v1/update', {})).statusCode).toBe(503);
+    expect((await app.inject({ method: 'POST', url: '/v1/update', headers: { host: host() } })).statusCode).toBe(401);
   });
 });
 
