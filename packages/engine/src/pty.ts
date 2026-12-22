@@ -54,6 +54,16 @@ function allowHelper(): void {
 const signalName = (n: number | undefined): NodeJS.Signals | null =>
   (Object.entries(os.constants.signals).find(([, v]) => v === n)?.[0] as NodeJS.Signals | undefined) ?? null;
 
+/** Windows only: the rest of what `pty.kill()` does. Without it every closed shell leaves a console host. */
+function closeConsole(pty: IPty): void {
+  const agent = (pty as unknown as { _agent?: Record<string, any> })._agent;
+  if (process.platform !== 'win32' || agent?._useConpty !== true) return;
+  try {
+    agent._ptyNative.kill(agent._pty, agent._useConptyDll);
+    agent._conoutSocketWorker.dispose();
+  } catch { /* closed already */ }
+}
+
 /** Looks like a `ChildProcess` with everything on stdout: a terminal has one screen, not two pipes. */
 class PtyChild extends EventEmitter implements TerminalChild {
   exitCode: number | null = null;
@@ -75,6 +85,7 @@ class PtyChild extends EventEmitter implements TerminalChild {
     pty.onExit(({ exitCode, signal }) => {
       this.signalCode = signal ? signalName(signal) : null;
       this.exitCode = this.signalCode === null ? exitCode : null;
+      closeConsole(pty);
       this.stdout.once('end', () => this.emit('close'));
       this.stdout.end();
       this.emit('exit', this.exitCode, this.signalCode);
@@ -88,8 +99,9 @@ class PtyChild extends EventEmitter implements TerminalChild {
   kill(signal: 'SIGTERM' | 'SIGKILL'): boolean {
     if (this.#gone) return false;
     try {
-      if (process.platform === 'win32') this.#pty.kill();
-      else process.kill(this.pid, signal);
+      // Not `pty.kill()`: on Windows that forks this program to list the console's processes, and in
+      // the packaged app a fork of this program is a second kubectlman.
+      process.kill(this.pid, signal);
       return true;
     } catch {
       return false;

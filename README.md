@@ -31,7 +31,8 @@ and Linux builds haven't been. If something breaks for you, please
 2. Type `get pods -A`, or fill in the fields above the command line. Either one updates the other.
 3. Hit Enter.
 
-Click any name in the result to describe it, read its logs, see its YAML, edit it or delete it.
+Click any name in the result to describe it, read its logs, open a shell in it, see its YAML, edit it or
+delete it.
 
 On EKS, GKE or AKS, the app first asks if it may run the sign-in program from your kubeconfig, such as
 `aws` or `gke-gcloud-auth-plugin`. Allow it once and you're set. That has only been tested with a fake
@@ -49,8 +50,9 @@ sign-in program so far, so reports from real accounts are very welcome.
 - **Browse:** see what's on a cluster and copy objects into a collection as manifests you can apply
   again. Enhance suggests fixes to a manifest and shows you each change before you take it.
 - **Live output:** `logs -f`, `get -w` and `port-forward` run until you hit Stop, for an hour at most.
+- **Shells:** `kubectl exec -it web-1 -- sh` opens a terminal in the tab.
 - **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl
-  made. Live output isn't kept.
+  made. Live output and shells aren't kept.
 
 ## What it won't do
 
@@ -58,9 +60,8 @@ Anything that changes your cluster or reads a Secret asks first and shows you th
 Options that would quietly point kubectl at another cluster or user, like `--server`, `--token` or
 `--as`, are refused.
 
-`kubectl exec web-1 -- ls` works, but an interactive shell (`exec -it`), `attach` and `cp` don't yet.
-There's no shell behind the command line, so pipes and redirects don't work either. Tests on results
-and an MCP endpoint are next on the list.
+`kubectl cp` and `kubectl edit` don't work yet. There's no shell behind the command line, so pipes and
+redirects don't work either. Tests on results and an MCP endpoint are next on the list.
 
 ## Your data
 
@@ -91,6 +92,9 @@ npm install
 npm run app                      # the desktop app
 npm run build && npm run serve   # or in your browser
 ```
+
+On Linux, have `python3`, `make` and a C++ compiler around when you install. Without them you get
+everything except shells.
 
 The CLI isn't in the installers yet. It talks to the app, so leave that running:
 

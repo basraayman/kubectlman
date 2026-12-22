@@ -127,9 +127,13 @@ function checkVersions() {
  * archive actually contains. Both are cheap; neither alone is enough.
  */
 function checkDependencies() {
+  const runtime = (file) => {
+    const { dependencies = {}, optionalDependencies = {} } = read(file);
+    return [...Object.entries(dependencies), ...Object.entries(optionalDependencies).map(([n, r]) => [`${n} (optional)`, r])];
+  };
   const want = new Map();
   for (const p of SHIPPED) {
-    for (const [name, range] of Object.entries(read(`packages/${p}/package.json`).dependencies ?? {})) {
+    for (const [name, range] of runtime(`packages/${p}/package.json`)) {
       const seen = want.get(name);
       if (seen !== undefined && seen !== range) {
         throw new Error(`packaging: two shipped packages want ${name} at ${seen} and ${range}`);
@@ -137,7 +141,7 @@ function checkDependencies() {
       want.set(name, range);
     }
   }
-  const have = read('package.json').dependencies ?? {};
+  const have = Object.fromEntries(runtime('package.json'));
   const complain = [];
   for (const [name, range] of want) {
     if (have[name] !== range) {
@@ -158,6 +162,9 @@ function checkDependencies() {
 checkVersions();
 checkDependencies();
 const modules = productionModules();
+if (!modules.includes('node_modules/node-pty')) {
+  throw new Error('packaging: node-pty is not installed, so this app could not open a shell. Run `npm ci`.');
+}
 console.log(
   `  packaging kubectlman ${version}: ${SHIPPED.map((p) => `packages/${p}/dist`).join(', ')} `
   + `and ${modules.length} production modules`,
@@ -194,18 +201,30 @@ module.exports = {
     // those, which `scripts/check-artifact.mjs` noticed and this comment exists to remember.
     '!**/node_modules/**/*.{md,markdown,map,ts,cts,mts,flow,tsbuildinfo}',
     '!**/node_modules/**/.*',
+    // Of node-pty, what runs: its JavaScript, and the native parts for the platform being built.
+    '!node_modules/node-pty/{src,deps,scripts,third_party,typings,build,prebuilds,binding.gyp}{,/**/*}',
+    'node_modules/node-pty/build/Release/*.node',
+    'node_modules/node-pty/prebuilds/${platform}-${arch}/*',
+    '!node_modules/node-pty/prebuilds/**/*.pdb',
+    '!node_modules/node-pty/lib/**/*.test.js',
+    // Headers for compiling it, which has been done by now.
+    '!node_modules/node-addon-api{,/**/*}',
     '!**/*.tsbuildinfo',
   ],
 
-  asar: true,
+  // Left to itself it unpacks the whole of any package that has something native in it.
+  asar: { smartUnpack: false },
   /*
     The engine runs from INSIDE the asar, as a `utilityProcess` on Electron's own Node. Verified
     rather than assumed: check-artifact.mjs asserts it on every build.
 
-    Nothing is in `asarUnpack`, and that is worth stating: an unpacked file sits in
-    `app.asar.unpacked/` and is NOT covered by the embedded asar integrity check the fuse below
-    turns on. Keeping the engine inside the archive is what makes that fuse mean something.
+    Only node-pty's native parts are unpacked, because the system loads those and it cannot look
+    inside an archive. An unpacked file is NOT covered by the embedded asar integrity check the fuse
+    below turns on, so nothing else may join them: check-artifact.mjs lists what may be there.
   */
+  asarUnpack: ['node_modules/node-pty/{build,prebuilds}/**/*'],
+  // node-pty is N-API: what was built or published for Node is what Electron loads.
+  npmRebuild: false,
 
   // Fuses, including the two that only exist once there is an asar to point them at.
   afterPack: './scripts/afterpack.cjs',

@@ -304,14 +304,14 @@ describe('POST /v1/command', () => {
  * which is worse than not having them -- so the script is run instead, which is also the only
  * place the Windows leg exercises it.
  */
-const vendorDir = fileURLToPath(new URL('../public/vendor/monaco/', import.meta.url));
-const vendorScript = fileURLToPath(new URL('../scripts/vendor-monaco.mjs', import.meta.url));
+const vendorDir = fileURLToPath(new URL('../public/vendor/', import.meta.url));
+const vendorScripts = ['monaco', 'xterm'].map((n) => fileURLToPath(new URL(`../scripts/vendor-${n}.mjs`, import.meta.url)));
 let vendored: Promise<void> | undefined;
 const ensureVendored = async (): Promise<void> => {
   vendored ??= (async () => {
-    const made = await fs.access(path.join(vendorDir, 'monaco.js')).then(() => true, () => false);
+    const made = await Promise.all(['monaco/monaco.js', 'xterm/xterm.js'].map((f) => fs.access(path.join(vendorDir, f)))).then(() => true, () => false);
     if (made) return;
-    await promisify(execFile)(process.execPath, [vendorScript]);
+    for (const script of vendorScripts) await promisify(execFile)(process.execPath, [script]);
   })();
   return vendored;
 };
@@ -402,9 +402,9 @@ describe('the served page', () => {
     `<script src>`. These tests exist because that is the ONLY thing keeping 3.9 MB of
     third-party JS from being the one unauthenticated path into this service.
   */
-  it('serves no byte of Monaco without the bearer either', async () => {
+  it('serves no byte of Monaco or xterm without the bearer either', async () => {
     await serve();
-    for (const url of ['/vendor/monaco/monaco.js', '/vendor/monaco/monaco.css']) {
+    for (const url of ['/vendor/monaco/monaco.js', '/vendor/monaco/monaco.css', '/vendor/xterm/xterm.js', '/vendor/xterm/xterm.css']) {
       const res = await app.inject({ method: 'GET', url, headers: { host: host() } });
       expect([url, res.statusCode, res.json()]).toEqual([url, 401, { error: 'unauthorized' }]);
     }
@@ -421,6 +421,15 @@ describe('the served page', () => {
     const css = await get('/vendor/monaco/monaco.css');
     expect(css.statusCode).toBe(200);
     expect(css.headers['content-type']).toContain('text/css');
+  });
+
+  it('serves the vendored xterm to a request that carries the bearer', async () => {
+    await serve();
+    const js = await get('/vendor/xterm/xterm.js');
+    expect([js.statusCode, js.headers['content-type']]).toEqual([200, 'text/javascript; charset=utf-8']);
+    expect(js.body).toContain('FitAddon');
+    expect(js.body).not.toContain('sourceMappingURL');
+    expect((await get('/vendor/xterm/xterm.css')).body).toContain('.xterm');
   });
 
   /*
@@ -1048,9 +1057,9 @@ describe('the preferences window, against the real page source', () => {
     const set: string[] = [];
     const doc = { documentElement: { setAttribute: (_k: string, v: string) => { set.push(v); } } };
     // `ed` is the editor module's state. The rule under test is the light/dark resolution, so
-    // the stub says there is no editor and the Monaco re-theme that follows is not exercised here.
-    const fn = new Function('document', 'media', 'ed', `${src}; return applyTheme;`)(
-      doc, { matches: systemIsLight }, { editor: null },
+    // the stubs say there is no editor and no terminal to give the new colours to.
+    const fn = new Function('document', 'media', 'ed', 'state', `${src}; return applyTheme;`)(
+      doc, { matches: systemIsLight }, { editor: null }, { tabs: [] },
     ) as (a: string) => void;
     return { fn, set };
   };
@@ -1479,7 +1488,7 @@ describe('vendor-monaco.mjs', () => {
   beforeAll(ensureVendored);
 
   it('produces one self-contained file that defines the editor and fetches nothing', async () => {
-    const js = await fs.readFile(path.join(vendorDir, 'monaco.js'), 'utf8');
+    const js = await fs.readFile(path.join(vendorDir, 'monaco', 'monaco.js'), 'utf8');
     // The loader, the editor and the YAML tokeniser, all defined by name in the one file, so the
     // loader resolves them from its registry instead of going to the network for them.
     expect(js).toMatch(/define\("vs\/editor\.api-[A-Za-z0-9_-]+"/);
@@ -1494,9 +1503,10 @@ describe('vendor-monaco.mjs', () => {
   });
 
   it('carries monaco-editor’s licence beside the copy', async () => {
-    const licence = await fs.readFile(path.join(vendorDir, 'LICENSE'), 'utf8');
+    const licence = await fs.readFile(path.join(vendorDir, 'monaco', 'LICENSE'), 'utf8');
     expect(licence).toContain('MIT');
     expect(licence).toContain('Microsoft');
+    expect(await fs.readFile(path.join(vendorDir, 'xterm', 'LICENSE'), 'utf8')).toContain('xterm.js authors');
   });
 });
 

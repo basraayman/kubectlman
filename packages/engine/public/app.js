@@ -327,6 +327,7 @@
     } else if (fields) describeSelectedVerb(state.caps[capsKey(fKind.value.trim())] || null);
     renderVars(view.variables);
     state.streams = view.streams === true;
+    state.terminal = view.terminal === true;
     // The dispatched word, for the Send button's one verb question. The transport answer above
     // is the engine's; this is the word cobra dispatches on, out of the same view.
     state.dispatched = view.dispatched.kind === 'name' ? view.dispatched.word : null;
@@ -337,7 +338,7 @@
    * The commands that go on until they are stopped, and the word for each. The other streaming
    * ones -- `wait`, `drain`, `rollout status` -- end when the cluster is done, so they Send.
    */
-  const ENDLESS = { logs: 'Follow', get: 'Follow', events: 'Follow', 'port-forward': 'Forward' };
+  const ENDLESS = { attach: 'Follow', logs: 'Follow', get: 'Follow', events: 'Follow', 'port-forward': 'Forward' };
 
   /**
    * What the Send button says. A command whose output arrives over time is a different act from
@@ -348,8 +349,9 @@
   function setSendMode() {
     const button = $('send');
     const endless = state.streams && ENDLESS[state.dispatched];
-    button.textContent = endless || 'Send';
-    button.title = endless ? 'Run this and show its output as it arrives, until you stop it' : '';
+    button.textContent = state.terminal ? 'Connect' : endless || 'Send';
+    button.title = state.terminal ? 'Open a terminal on this'
+      : endless ? 'Run this and show its output as it arrives, until you stop it' : '';
   }
 
   async function fromFields() {
@@ -514,6 +516,7 @@
     renderTabs();
     const front = $('tabStrip').querySelector('.on');
     if (front) front.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (tab.pane === 'response' && tab.result && tab.result.term && tab.result.live) tab.result.term.xterm.focus();
   }
 
   function activate(tab) {
@@ -552,6 +555,7 @@
   function drop(tab) {
     const { model } = tab;
     tab.model = null;
+    shutTerminal(tab.result);
     if (model && ed.editor && ed.editor.getModel() === model) ed.editor.setModel(null);
     if (model) model.dispose();
   }
@@ -2667,11 +2671,12 @@
    *   note             a line of our own above the output: `[kind, head, detail]`
    *   running          while kubectl is: `{ since, tick, say, note, id }`. `id` stops a run
    *   live             while it streams: `{ id }`, which stops a stream
+   *   term             the terminal it runs in, for a command that asked for one: see `openTerminal`
    *   tab, filter      the tab it belongs to, and what its filter box holds
    */
   const blank = (command, targetId, tab = state.tab) => ({
     tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, receipt: null, facts: null, note: null,
-    shape: null, status: { text: '', ok: null }, running: null, live: null,
+    shape: null, status: { text: '', ok: null }, running: null, live: null, term: null,
   });
 
   /** Name the command the pane is showing, or about to show. */
@@ -2726,7 +2731,7 @@
     $('filter').value = res ? res.filter : '';
     if (res) paint(res);
     else {
-      for (const id of ['resultHead', 'rows', 'viewer', 'stdout', 'stderrPart', 'stdoutNote', 'stderrNote']) $(id).hidden = true;
+      for (const id of ['resultHead', 'rows', 'viewer', 'stdout', 'terminal', 'stderrPart', 'stdoutNote', 'stderrNote']) $(id).hidden = true;
       $('nothing').hidden = false;
       $('nothing').textContent = 'Send a command, and what kubectl answers appears here.';
       $('pane-response').classList.remove('running');
@@ -2769,9 +2774,10 @@
     $('rows').hidden = !table;
     $('viewer').hidden = true;
     $('stdout').hidden = text === '' || Boolean(table);
+    paintTerminal(res);
     if (table) paintTable(res, table, want); else clear($('rows'));
     if (document_) showDocument(res, text);
-    $('filter').hidden = Boolean(document_);
+    $('filter').hidden = Boolean(document_) || res.term !== null;
     $('findIn').hidden = true;
     if (!table) {
       const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
@@ -2781,7 +2787,7 @@
     $('stderrPart').classList.toggle('alone', text === '');
 
     const nothing = $('nothing');
-    nothing.hidden = text !== '' || !$('stderrPart').hidden || !$('stdoutNote').hidden;
+    nothing.hidden = res.term !== null || text !== '' || !$('stderrPart').hidden || !$('stdoutNote').hidden;
     const streamed = res.receipt && res.receipt.stream;
     nothing.textContent = res.running ? 'Waiting for output…'
       : streamed ? 'This output was shown as it arrived and not kept: ' + streamed.lines + (streamed.lines === 1 ? ' line.' : ' lines.')
@@ -2844,8 +2850,8 @@
     $('filterCount').textContent = want === '' ? '' : shown + ' of ' + all;
   }
 
-  /** The kinds `kubectl logs` can find a pod for, in every spelling, so it needs no answer from a cluster. */
-  const HAS_LOGS = /^(po|pods?|deploy|deployments?|sts|statefulsets?|ds|daemonsets?|rs|replicasets?|jobs?)(\.|$)/;
+  /** The kinds `kubectl logs` and `kubectl exec` can find a pod for, in every spelling, so it needs no answer from a cluster. */
+  const HAS_PODS = /^(po|pods?|deploy|deployments?|sts|statefulsets?|ds|daemonsets?|rs|replicasets?|jobs?)(\.|$)/;
 
   /** What the cluster calls this kind, whichever of its spellings was used. */
   function typeNamed(word) {
@@ -2861,13 +2867,16 @@
     const name = cell.slice(slash + 1);
     const button = el('button', 'rowname', cell);
     if (!kind) { button.disabled = true; return button; }
-    const act = (verb, flags) => runOnRow(res, { verb, kind, name, namespace, flags: flags || [] });
+    const act = (verb, flags, rest) => runOnRow(res, { verb, kind, name, namespace, flags: flags || [] }, rest);
     button.setAttribute('aria-haspopup', 'menu');
     button.addEventListener('click', (e) => {
       e.stopPropagation();
       openMenu(button, [
         ['Describe', () => act('describe')],
-        ...(HAS_LOGS.test(kind) ? [['Logs', () => act('logs')]] : []),
+        ...(HAS_PODS.test(kind) ? [
+          ['Logs', () => act('logs')],
+          ['Shell', () => act('exec', ['-i', '-t'].map((flag) => ({ name: flag, enabled: true })), ' -- sh')],
+        ] : []),
         ['YAML', () => act('get', [{ name: '-o', value: 'yaml', enabled: true }])],
         ['Edit', () => editRow(res, kind, name, namespace)],
         ['Delete…', () => act('delete'), 'rm'],
@@ -2877,10 +2886,10 @@
   }
 
   /** Put the command for one row in the bar, on the cluster the row came from, and send it. */
-  async function runOnRow(res, structured) {
+  async function runOnRow(res, structured, rest = '') {
     const r = await api('POST', '/v1/command', { structured });
     if (r.status !== 200) { setStatus('that could not be built: ' + whyFailed(r), false); return; }
-    openTab({ text: r.body.text, targetId: res.targetId });
+    openTab({ text: r.body.text + rest, targetId: res.targetId });
     send();
   }
 
@@ -2939,7 +2948,8 @@
     // Through a selection and not `navigator.clipboard`, which asks for a permission that the
     // desktop window grants to nobody.
     const held = el('textarea');
-    held.value = textOf(state.tab.result, 'stdout') || textOf(state.tab.result, 'stderr');
+    held.value = state.tab.result.term ? screenOf(state.tab.result.term)
+      : textOf(state.tab.result, 'stdout') || textOf(state.tab.result, 'stderr');
     document.body.append(held);
     held.select();
     const ok = document.execCommand('copy');
@@ -2950,6 +2960,7 @@
 
   /** Make this its tab's result, and turn that tab to it. */
   function show(res) {
+    if (res.tab.result !== res) shutTerminal(res.tab.result);
     res.tab.result = res;
     res.tab.pane = 'response';
     if (res.tab === state.tab) { showTab('response'); paintTab(); }
@@ -3011,7 +3022,7 @@
     }
     // Which transport, from the engine's own answer about this text. Decided here, once, so that
     // everything below it is about one route or the other and never about both.
-    if (state.streams) return startFollow(approval);
+    if (state.streams || state.terminal) return startFollow(approval);
     const res = beginRun('running');
     const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
     const runId = crypto.randomUUID();
@@ -3266,6 +3277,7 @@
 
     let answer;
     try {
+      if (state.terminal) body.terminal = await openTerminal(res);
       answer = await fetch('/v1/stream', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json' },
@@ -3273,6 +3285,7 @@
       });
     } catch (e) {
       endRun(res);
+      shutTerminal(res);
       showFailure({ status: 0, body: { error: 'unreachable', reason: String(e && e.message) } }, res);
       return;
     }
@@ -3281,6 +3294,8 @@
       let parsed = {};
       try { parsed = await answer.json(); } catch { /* not JSON: the status is the whole answer */ }
       endRun(res);
+      shutTerminal(res);
+      paint(res);
       if (answer.status === 409) openConfirm(parsed, 'stream', tab);
       else showFailure({ status: answer.status, body: parsed }, res);
       return;
@@ -3289,6 +3304,153 @@
     res.live = { id: null };
     const ended = await readFrames(answer, res);
     if (mayChange && ended && ended.reason !== 'completed') { res.note = NOT_UNDONE; paint(res); }
+  }
+
+  /* ------------------------------------------------------------------ a terminal
+
+     For a command that asks for one: `exec -it` and its kind. xterm.js draws it, and it belongs to
+     its result, so it stays with its tab. What comes out of it is a stream like any other; what is
+     typed goes back by `POST /v1/streams/:id/input`.
+
+     `{ xterm, fit, host, typed, sending }`: `host` is the element it lives in, `typed` what has not
+     been sent yet.
+  */
+
+  let xtermLoading = null;
+  function loadXterm() {
+    xtermLoading = xtermLoading || (async () => {
+      const [css, js] = await Promise.all(['css', 'js'].map(async (kind) => {
+        const r = await fetch('/vendor/xterm/xterm.' + kind, { headers: { Authorization: 'Bearer ' + token } });
+        if (r.ok) return r.text();
+        throw new Error((await r.json()).reason || 'the service answered ' + r.status);
+      }));
+      const style = document.createElement('style');
+      style.textContent = css;
+      document.head.append(style);
+      const script = document.createElement('script');
+      script.textContent = js;
+      document.body.append(script);
+    })();
+    xtermLoading.catch(() => { xtermLoading = null; });
+    return xtermLoading;
+  }
+
+  function terminalTheme() {
+    const style = getComputedStyle(document.documentElement);
+    const colour = (name) => style.getPropertyValue(name).trim();
+    return {
+      background: colour('--bg1'), foreground: colour('--text'), cursor: colour('--accent'),
+      cursorAccent: colour('--bg1'), selectionBackground: colour('--bg3'), selectionForeground: colour('--text'),
+    };
+  }
+
+  /** Give a result a terminal; answers its size. */
+  async function openTerminal(res) {
+    await loadXterm();
+    const xterm = new window.Terminal({
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'),
+      fontSize: 12,
+      cursorBlink: true,
+      scrollback: 5000,
+      theme: terminalTheme(),
+      // Sixteen colours chosen for a dark screen also have to read on a light one.
+      minimumContrastRatio: 4.5,
+      // Whatever runs in there can print a link that says one thing and opens another.
+      linkHandler: { activate() {} },
+      disableStdin: true,
+    });
+    const fit = new window.FitAddon.FitAddon();
+    xterm.loadAddon(fit);
+    const host = el('div');
+    res.term = { xterm, fit, host, typed: '', sending: false };
+    paintOutput(res);
+    xterm.open(host);
+    fitTerminal();
+    xterm.attachCustomKeyEventHandler((e) => {
+      // Over: the keyboard belongs to the page again, Tab included.
+      if (!res.live) return false;
+      // The browser's own copy and paste, which are ⌘C and ⌘V on a Mac and these everywhere else.
+      const key = e.key.toLowerCase();
+      return /Mac/.test(navigator.platform) || !e.ctrlKey || !(key === 'v' || (key === 'c' && xterm.hasSelection()));
+    });
+    return { cols: xterm.cols, rows: xterm.rows };
+  }
+
+  function connectTerminal(res) {
+    const { term } = res;
+    const { xterm } = term;
+    const at = '/v1/streams/' + encodeURIComponent(res.live.id);
+    xterm.options.disableStdin = false;
+    xterm.onData((data) => { term.typed += data; sendTyped(res, at); });
+    xterm.onResize((size) => { if (res.live) api('POST', at + '/size', size); });
+    if (onScreen(res)) xterm.focus();
+  }
+
+  /** One request at a time, or two keys could arrive in the other order. */
+  async function sendTyped(res, at) {
+    const { term } = res;
+    if (term.sending) return;
+    term.sending = true;
+    while (term.typed !== '' && res.live) {
+      // A paste can be larger than a request may be. Never cut in the middle of a character.
+      let cut = 65536;
+      if (/[\uD800-\uDBFF]/.test(term.typed[cut - 1] || '')) cut -= 1;
+      const data = term.typed.slice(0, cut);
+      term.typed = term.typed.slice(cut);
+      await api('POST', at + '/input', { data });
+    }
+    term.sending = false;
+  }
+
+  /** The command is gone. What it left on the screen stays until the next one. */
+  function disconnectTerminal(res) {
+    const { xterm } = res.term;
+    xterm.options.disableStdin = true;
+    xterm.options.cursorBlink = false;
+    xterm.write('\x1b[?25l');
+  }
+
+  /** Let go of a result's terminal, unless something still runs in it: then its end does this. */
+  function shutTerminal(res) {
+    if (!res || !res.term || res.running) return;
+    res.term.xterm.dispose();
+    res.term.host.remove();
+    res.term = null;
+  }
+
+  function paintTerminal(res) {
+    const box = $('terminal');
+    box.hidden = res.term === null;
+    if (box.hidden || box.firstChild === res.term.host) return;
+    box.replaceChildren(res.term.host);
+  }
+
+  function fitTerminal() {
+    const res = state.tab.result;
+    if (res && res.term && res.term.xterm.element) res.term.fit.fit();
+  }
+  let fitting = 0;
+  // A divider being dragged is a hundred sizes, and the program in there draws itself for each.
+  new ResizeObserver(() => { clearTimeout(fitting); fitting = setTimeout(fitTerminal, 80); }).observe($('terminal'));
+
+  /** What a terminal holds, a line it wrapped being one line. */
+  function screenOf(term) {
+    if (term.xterm.hasSelection()) return term.xterm.getSelection();
+    const { active } = term.xterm.buffer;
+    let text = '';
+    for (let i = 0; i < active.length; i++) {
+      const next = active.getLine(i + 1);
+      const wraps = Boolean(next && next.isWrapped);
+      text += active.getLine(i).translateToString(!wraps) + (wraps ? '' : '\n');
+    }
+    return text.trimEnd() + '\n';
+  }
+
+  /** kubectl reports it as an OCI runtime error, five colons deep. */
+  function missingProgram(screen) {
+    const m = /exec: "([^"]+)": (?:executable file not found|stat .*no such file)/.exec(screen);
+    return m && ['warn', 'there is no "' + m[1] + '" in this container',
+      'many images hold only their own program. kubectl debug -it <pod> --image=busybox --target=<container> adds a container with a shell to the pod'];
   }
 
   /** Only for a command that was approved: nothing else can have changed anything. */
@@ -3317,8 +3479,12 @@
             res.live.id = frame.id;
             res.command = frame.command;
             if (onScreen(res)) paintHead(res);
+            if (res.term) connectTerminal(res);
             // Its tab was closed before there was anything to stop.
             if (!state.tabs.includes(res.tab)) stopRun(res);
+          } else if (frame.type === 'out' && res.term) {
+            // Not before it is on the screen: a page that reads ahead of itself has nowhere to put it.
+            await new Promise((done) => { res.term.xterm.write(frame.text, done); });
           } else if (frame.type === 'out') {
             res[frame.stream] += frame.text;
             if (onScreen(res)) showFrame(res, frame);
@@ -3336,6 +3502,8 @@
       setStatus('the stream stopped: ' + String(e && e.message), false, res);
     } finally {
       endRun(res);
+      if (res.term) disconnectTerminal(res);
+      if (!state.tabs.includes(res.tab)) shutTerminal(res);
       loadHistory();
     }
     return ended;
@@ -3362,7 +3530,9 @@
    * closed page, a stopped engine and the ceiling are none of them that.
    */
   function endFollow(started, ended, res) {
-    const ok = ended.reason === 'completed' ? ended.exitCode === 0 : null;
+    const inTerminal = Boolean(started && started.terminal);
+    // A shell leaves with the code of the last thing typed in it, which says nothing about the shell.
+    const ok = ended.reason !== 'completed' || (inTerminal && ended.exitCode !== 0) ? null : ended.exitCode === 0;
     // The port a forward bound, when kubectl printed its line: the frame's fact, on the line the
     // stream ends with. No line, no field, and no claim -- a stream that printed nothing says
     // nothing about a port.
@@ -3370,8 +3540,9 @@
     const after = took(ended.durationMs);
     setStatus((ended.reason === 'completed' ? 'exit ' + String(ended.exitCode) + ' · ' + after
       : (ENDED[ended.reason] || ended.reason) + ' after ' + after)
-      + ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines')
+      + (inTerminal ? '' : ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines'))
       + (ports ? ' · forwarded ' + ports : ''), ok, res);
+    if (inTerminal && ended.exitCode !== 0) res.note = missingProgram(screenOf(res.term));
     res.facts = () => showStreamReceipt(started, ended);
   }
 
@@ -3384,12 +3555,13 @@
     const argv = $('rArgv');
     argv.append(el('span', 'word binaryname', 'kubectl'));
     for (const w of (started && started.argv) || []) argv.append(el('span', 'word', w));
-    fact($('rFacts'), 'transport', 'streamed, one line at a time', 'plain');
+    const inTerminal = Boolean(started && started.terminal);
+    fact($('rFacts'), 'transport', inTerminal ? 'a terminal' : 'streamed, one line at a time', 'plain');
     fact($('rFacts'), 'ended', ENDED[ended.reason] || ended.reason, ended.reason === 'completed' ? 'plain' : 'warn');
     fact($('rFacts'), 'exit code', String(ended.exitCode), ended.exitCode === 0 ? 'good' : 'bad');
     if (ended.signal) fact($('rFacts'), 'signal', String(ended.signal), 'warn');
     fact($('rFacts'), 'duration', ended.durationMs + ' ms', 'plain');
-    fact($('rFacts'), 'lines', String(ended.lines), 'plain');
+    if (!inTerminal) fact($('rFacts'), 'lines', String(ended.lines), 'plain');
     // The same fact the ending line carries, and only when the frame carried one: the Receipt
     // tab claims no port kubectl never printed.
     if ((ended.forwards || []).length > 0) {
@@ -3398,7 +3570,8 @@
     fact($('rFacts'), 'stdout', ended.stdoutBytes + ' bytes', 'plain');
     fact($('rFacts'), 'stderr', ended.stderrBytes + ' bytes', 'plain');
     if (started && started.pid) fact($('rFacts'), 'pid', String(started.pid), 'plain');
-    for (const name of ['stdout', 'stderr']) {
+    if (inTerminal) fact($('rRedaction'), 'terminal', 'what you typed and what was on it: not stored', 'plain');
+    else for (const name of ['stdout', 'stderr']) {
       const removed = (ended.redacted && ended.redacted[name]) || [];
       fact($('rRedaction'), name,
         removed.length === 0
@@ -4285,6 +4458,7 @@
     // Monaco carries its own theme and does not read `data-theme`, so a page that re-themed
     // around a dark editor would be two half-themes rather than one.
     if (ed.editor) window.monaco.editor.setTheme(monacoTheme());
+    for (const tab of state.tabs) if (tab.result && tab.result.term) tab.result.term.xterm.options.theme = terminalTheme();
   }
   media.addEventListener('change', () => {
     if (pstate.prefs && pstate.prefs.appearance === 'system') applyTheme('system');

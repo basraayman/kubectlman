@@ -733,6 +733,9 @@ const PAGE: ReadonlyMap<string, { file: string; type: string }> = new Map([
    */
   ['/vendor/monaco/monaco.css', { file: 'vendor/monaco/monaco.css', type: 'text/css; charset=utf-8' }],
   ['/vendor/monaco/monaco.js', { file: 'vendor/monaco/monaco.js', type: 'text/javascript; charset=utf-8' }],
+  // The terminal, made the same way by `scripts/vendor-xterm.mjs`.
+  ['/vendor/xterm/xterm.css', { file: 'vendor/xterm/xterm.css', type: 'text/css; charset=utf-8' }],
+  ['/vendor/xterm/xterm.js', { file: 'vendor/xterm/xterm.js', type: 'text/javascript; charset=utf-8' }],
 ]);
 
 const publicDir = resolvePublicDir(import.meta.url);

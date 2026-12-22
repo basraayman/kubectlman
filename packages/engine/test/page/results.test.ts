@@ -35,7 +35,7 @@ describe.skipIf(!can)('a table of objects', PAGE, () => {
     await run('kubectl get pods -n shop');
     expect(await names()).toEqual(['web-1', 'web-2']);
     await w.page.click('#rows >> text=web-1');
-    expect(await w.page.$$eval('.menu button', (b) => b.map((x) => x.textContent))).toEqual(['Describe', 'Logs', 'YAML', 'Edit', 'Delete…']);
+    expect(await w.page.$$eval('.menu button', (b) => b.map((x) => x.textContent))).toEqual(['Describe', 'Logs', 'Shell', 'YAML', 'Edit', 'Delete…']);
     await w.page.click('.menu >> text=Logs');
     await w.sees('#stdout', /hello from web-1/);
     expect(await w.page.inputValue('#literal')).toBe('kubectl logs pods/web-1 -n shop');

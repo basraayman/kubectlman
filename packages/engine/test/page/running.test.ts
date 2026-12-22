@@ -75,6 +75,17 @@ describe.skipIf(!can)('a command that prints and goes on', PAGE, () => {
     await w.sees('#runStatus', /stopped/);
   });
 
+  it('follows what it attached to', async () => {
+    await open({ rules: [{ match: '^attach', lines: ['one', 'two'], hang: true }] });
+    await w.type('kubectl attach web-1');
+    await w.sees('#send', /Follow/);
+    await w.send();
+    await w.page.click('#confirmRun');
+    await w.sees('#stdout', /one\ntwo/);
+    await w.page.click('#stopFollow');
+    await w.sees('#runStatus', /stopped/);
+  });
+
   it('forwards a port until it is stopped, and says which', async () => {
     await open({ rules: [{ match: '^port-forward', stdout: 'Forwarding from 127.0.0.1:8080 -> 80\n', hang: true }] });
     await w.type('kubectl port-forward pod/web 8080:80');

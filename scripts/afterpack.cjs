@@ -67,6 +67,14 @@ module.exports = async function afterPack(context) {
   }
 
   const platform = context.electronPlatformName;
+
+  // node-pty 1.1.0 publishes the program it starts children through as not executable. Before the
+  // signature, which @electron/fuses writes below.
+  if (platform === 'darwin') {
+    const pty = path.join(binary, 'Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds');
+    for (const arch of fs.readdirSync(pty)) fs.chmodSync(path.join(pty, arch, 'spawn-helper'), 0o755);
+  }
+
   const asarIntegrity = platform === 'darwin' || platform === 'mas' || platform === 'win32';
 
   const config = {

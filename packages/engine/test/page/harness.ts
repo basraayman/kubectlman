@@ -46,6 +46,8 @@ export type Rule = {
   everyMs?: number;
   /** Apply only while this plugin is missing from the kuberc's allowlist: a refused sign-in. */
   unlessAllowed?: string;
+  /** Be a shell on a terminal: say its size, answer each line, `exit N` to leave. */
+  shell?: boolean;
   /** Never exit. What a watch, a hung cluster or a `wait` that is not satisfied looks like. */
   hang?: boolean;
 };
@@ -154,6 +156,16 @@ if (argv[0] === 'version') {
     if (rule.hang) { setInterval(() => {}, 1 << 30); return; }
     process.exitCode = rule.exit || 0;
   };
+  if (rule.shell) {
+    const size = () => (process.stdout.isTTY ? process.stdout.columns + 'x' + process.stdout.rows : 'no terminal');
+    console.log('size ' + size());
+    process.stdout.on('resize', () => console.log('now ' + size()));
+    require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => {
+      if (l.startsWith('exit ')) process.exit(Number(l.slice(5)));
+      console.log('got <' + l + '>');
+    });
+    return;
+  }
   setTimeout(() => {
     if (rule.stderr) process.stderr.write(rule.stderr);
     if (rule.stdout) process.stdout.write(rule.stdout);

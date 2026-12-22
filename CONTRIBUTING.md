@@ -43,8 +43,10 @@ don't run on Windows, because their scripted `kubectl` can't start there.
 A command goes through `resolveRun` in `service.ts`, which fills in the variables, freezes the words
 and picks the target and the kubectl. `prepareExec` in `run.ts` then classifies it, checks the
 approval and opens the proxy that records the API calls. `POST /v1/run` waits for a command to finish.
-`POST /v1/stream` passes the output on as it arrives, for commands like `logs -f` and `port-forward`.
-Both use those same two functions. Keep it that way, or a check will end up in only one of them.
+`POST /v1/stream` passes the output on as it arrives, for commands like `logs -f` and `port-forward`, and
+for shells, which run in a pseudo-terminal (`pty.ts`). `prepareExec` refuses a command that wants a
+terminal unless its caller says it has one, so the CLI can't end up waiting for keys. Both routes use
+those same two functions. Keep it that way, or a check will end up in only one of them.
 
 The page is `packages/engine/public/app.js`, plain JavaScript with no build step.
 
@@ -69,7 +71,7 @@ could turn into a verb or a flag.
 different directory.
 
 **The page stores nothing in the browser and never puts output in as HTML.** Settings go in
-`prefs.json` through the engine. A test checks both.
+`prefs.json` through the engine. A test checks both. What a shell prints is drawn by xterm.js.
 
 **Docs change in the same commit as the behaviour.** [CLAUDE.md](CLAUDE.md) says which file is for
 what. Don't add new ones. If you learned something the hard way, put it in the commit message.
@@ -109,6 +111,11 @@ the abort yourself, or a follow hangs until its hour is up.
 
 **In the sidebar, `state.expanded` says a row is open and `state.open` holds what's in it.** Change one
 without the other and the row says "Reading…" until you reload.
+
+**`node-pty` needs some care.** On a Mac, version 1.1.0 starts programs through a `spawn-helper` that it
+publishes without the executable bit, so `pty.ts` and `afterpack.cjs` set it. On Windows, its `kill()`
+forks the running program to list processes, which in the packaged app starts a second kubectlman. End
+the process by its pid instead.
 
 ## Commits and releases
 

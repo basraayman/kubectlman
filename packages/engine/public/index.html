@@ -192,10 +192,12 @@
         <button id="copyOut" class="ghost">Copy</button>
       </div>
       <div class="banner" id="stdoutNote" hidden></div>
-      <!-- One of these at a time: a table of objects, a document in colour, or the text as it is. -->
+      <!-- One of these at a time: a table of objects, a document in colour, the text as it is, or a
+           terminal. -->
       <div class="out" id="rows" hidden></div>
       <div class="out" id="viewer" hidden></div>
       <pre class="out mono" id="stdout" hidden></pre>
+      <div class="out" id="terminal" hidden></div>
       <p class="nothing" id="nothing">Send a command, and what kubectl answers appears here.</p>
       <div id="stderrPart" hidden>
         <h3>Errors and messages (stderr)</h3>

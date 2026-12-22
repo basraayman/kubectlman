@@ -391,6 +391,8 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #pane-response { display: flex; flex-direction: column; gap: .4rem; overflow: hidden; padding-bottom: .6rem; }
 #pane-response > .out { flex: 1 1 0; min-height: 4rem; max-height: none; }
 #pane-response > #viewer { padding: 0; overflow: hidden; }
+#pane-response > #terminal { overflow: hidden; white-space: normal; }
+#terminal > div { height: 100%; }
 #stderrPart { flex: 0 1 auto; max-height: 40%; min-height: 0; display: flex; flex-direction: column; }
 #stderrPart > .out { min-height: 2.4rem; }
 #stderrPart.alone { flex: 1 1 0; max-height: none; }

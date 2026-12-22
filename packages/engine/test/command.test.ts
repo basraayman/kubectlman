@@ -975,10 +975,9 @@ describe('streamsOutput', () => {
     }
   });
 
-  /* `exec` and `attach` need a terminal the gate refuses, and this transport carries none. */
-  it('is not exec or attach', () => {
+  it('is attach, which goes on for as long as the container does, and not exec', () => {
+    expect(streams('kubectl attach web-1')).toBe(true);
     expect(streams('kubectl exec web-1 -- ls')).toBe(false);
-    expect(streams('kubectl attach web-1')).toBe(false);
   });
 
   /*
