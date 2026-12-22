@@ -17,3 +17,11 @@ describe.skipIf(!can)('running a command', { timeout: 30_000 }, () => {
     expect(w.ran()).toContain('get pods');
   });
 });
+
+describe.skipIf(!can)('closing', { timeout: 30_000 }, () => {
+  /** `close()` in the harness is what looks: it fails when anything the engine started is left. */
+  it('ends the questions it was still asking the cluster', async () => {
+    await open({ rules: [{ match: '^(api-resources|auth can-i|get --raw)', hang: true }] });
+    await w.page.waitForTimeout(700);
+  });
+});

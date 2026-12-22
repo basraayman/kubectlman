@@ -133,7 +133,7 @@ Node 22 or newer, a `kubectl` on your PATH, and a kubeconfig.
 
 ```
 npm install
-npm test          # 1510 tests, engine, CLI and app
+npm test          # engine, CLI, app, and the page in a real browser
 npm run typecheck
 npm run build     # emits packages/*/dist, which is what ships
 npm run smoke     # starts the BUILT service and checks it serves its own page
@@ -155,6 +155,12 @@ npm run app:fuses
 npm run app:fuses -- --check     # read them back, change nothing
 npm run package:inspect          # what ended up in a build, and its fuses
 ```
+
+`packages/engine/test/page` starts the engine with a scripted `kubectl` and drives the page in the
+Chrome already on your machine. `launch()` in `harness.ts` is the way in. Put a test there for
+anything somebody would see: the tests that read the page's source passed while Send was outside the
+window and the delete dialog named the wrong namespace. Without Chrome they skip on your machine and
+fail in CI. They do not run on Windows, where the scripted `kubectl` cannot start.
 
 Tests that need a real kubectl or a real cluster skip cleanly when there is none, so a bare checkout
 still runs green. If you have a cluster, they will use it for read-only commands.

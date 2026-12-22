@@ -52,7 +52,7 @@ import {
   checkApproval, classify, documentationOutput, type Classification, type Grants,
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
-import { helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
+import { endWithEngine, helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
 import type { BinarySelection } from './skew.js';
 import type { StreamRecord } from './stream.js';
 import { redactArgv, redactText, type WithheldReason } from './trace.js';
@@ -449,6 +449,7 @@ function spawnChild(
     // An ENOENT or EACCES on the binary arrives here as well as in the callback; the callback
     // settles the promise, so this only keeps the event from going unhandled.
     child.on('error', () => {});
+    endWithEngine(child);
     if (stdin !== undefined) {
       // EPIPE is the NORMAL case, not an exception: kubectl that rejects the argv exits before
       // reading a byte, and an unhandled 'error' on a pipe takes the process down. The callback

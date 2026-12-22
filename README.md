@@ -41,8 +41,10 @@ coredns-589f44dc88-bbksl   1/1     Running   3          33d
 
 **The command bar** runs kubectl through a gate, writes a receipt for every run, and keeps the
 history. Verbs and resources come from the cluster in front of you and from what RBAC permits you
-there, so your CRDs appear without anyone writing them down. You can download a kubectl from the
-app and pin one per target.
+there, so your CRDs appear without anyone writing them down. It starts on your kubeconfig's current
+context, or the cluster you picked last. Type `get pods` or `k get pods` and it knows what you mean. A
+pipe or a redirect is refused, because there is no shell here to act on one. You can download a
+kubectl from the app and pin one per target.
 
 **The editor** does completion, hover and validation against schemas from the cluster's own
 `/openapi/v3`, so it offers what your server accepts, CRDs included, rather than what a bundled
@@ -56,7 +58,8 @@ completion offers the objects in that namespace. Which kind to look for comes ou
 it works for a CRD this app has never heard of.
 
 **Save** writes the editor's text back to the collection item it came from, re-reading the file
-first so a change another window made is not lost. **Apply to the cluster** sends it to the cluster
+first so a change another window made is not lost. Opening something else with unsaved text in the
+editor asks first, and so does closing the window. **Apply to the cluster** sends it to the cluster
 and asks first, saying what apply means: a field this manifest leaves out is removed from the live
 object, and there is no undo. It is a separate route from the dry run rather than a flag on it, and
 the approval is tied to the exact words being run, so a confirmation you gave to a dry run cannot
@@ -105,17 +108,12 @@ Stop ends it sooner. Stopping a command does not undo what it had already asked 
 
 Four things will bite you.
 
-**Cloud clusters need one command first.** A kubeconfig that authenticates with `exec`, which
+**Cloud clusters need your permission once.** A kubeconfig that authenticates with `exec`, which
 covers EKS, GKE, AKS and anything calling `aws eks get-token`, `gke-gcloud-auth-plugin` or
-`kubelogin`, runs no credential plugin until you grant it:
-
-```sh
-kubectlman plugins                  # what yours needs, and what granting it means
-kubectlman plugins grant aws        # then type yes
-```
-
-Until then those contexts fail with kubectl's own `policy set to "DenyAll"`. Client certificates
-and static tokens need nothing, which covers docker-desktop, kind and minikube.
+`kubelogin`, runs no credential plugin until you allow it. Pick such a cluster and the window says
+which program it needs and offers to allow it. Preferences lists them under Sign-in, where you can
+take it back. From a terminal it is `kubectlman plugins grant aws`. Client certificates and static
+tokens need nothing, which covers docker-desktop, kind and minikube.
 
 **A green CI badge does not mean it runs on your platform.** The Windows leg skips every test that
 spawns a child process, so no kubectl command has ever run there.

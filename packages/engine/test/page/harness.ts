@@ -15,7 +15,7 @@
  * suite that silently stopped opening a browser is the state this exists to end.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -295,6 +295,11 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
       const hard = setTimeout(() => child.kill('SIGKILL'), 3000);
       if (child.exitCode === null && child.signalCode === null) await gone;
       clearTimeout(hard);
+      // Checked after every test, whatever it was about: a `kubectl proxy` that outlives the engine
+      // is an open port with somebody's cluster credentials behind it.
+      const left = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).split('\n').filter((l) => l.includes(bin));
+      for (const l of left) process.kill(Number.parseInt(l, 10), 'SIGKILL');
+      if (left.length > 0) throw new Error(`the engine left ${left.length} running:\n${left.join('\n')}`);
       fs.rmSync(dir, { recursive: true, force: true });
     },
   };

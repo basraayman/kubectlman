@@ -25,7 +25,9 @@ The design that boundary rests on:
 
 - **Credentials stay where kubectl keeps them.** Nothing here stores one, copies one into a
   response, or writes one to disk. The engine owns everything that touches them; the browser and
-  the Electron renderer are clients that receive targets, receipts and redacted output.
+  the Electron renderer are clients that receive targets, receipts and a command's output. The page
+  can show that output as kubectl wrote it. What is stored is the redacted copy, or for output that
+  streams, none.
 - **The loopback service is authenticated.** A 256-bit bearer token per launch in a `0600` file,
   `Host` and `Origin` both validated, bound to `127.0.0.1` only.
 - **The gate fails closed.** argv is interpolated, classified, frozen and then executed as that
@@ -59,7 +61,9 @@ Already known and documented, so not worth a report:
 
 - Layer A of the capture proxy has no authentication of its own. It listens on loopback for the
   lifetime of one run and never holds the session secret: layer B, the capture listener, requires
-  it, and the secret is never forwarded to layer A.
+  it, and the secret is never forwarded to layer A. It ends when the engine does, except when the
+  engine itself is killed with `SIGKILL`: then a proxy that was open at that moment stays until you
+  end it.
 - Anyone who can read the `0600` token file can compute a valid approval.
 - Sigstore verification of downloaded kubectl binaries is unavailable upstream; installs are
   checksum-verified only, against a checksum served from the same origin as the binary.
