@@ -241,20 +241,25 @@ function deniedFlag(argv: readonly string[], verb?: string): string | undefined 
  * more machinery than the case is worth, and the reason names the flag it saw, so it stays true.
  */
 function terminalFlag(argv: readonly string[], verb?: string): string | undefined {
+  return terminalFlags(argv, verb)[0];
+}
+
+function terminalFlags(argv: readonly string[], verb?: string): string[] {
+  const found: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
-    if (word === '--') return undefined;
+    if (word === '--') break;
     if (!isFlag(word)) continue;
     if (word.startsWith('--')) {
       const name = longFlagName(word);
-      if (TTY_FLAGS.has(name)) return name;
+      if (TTY_FLAGS.has(name)) found.push(name);
     } else {
       for (const ch of shorthandLetters(word, verb)) {
-        if (TTY_SHORTHANDS.has(ch)) return `-${ch}`;
+        if (TTY_SHORTHANDS.has(ch)) found.push(`-${ch}`);
       }
     }
   }
-  return undefined;
+  return found;
 }
 
 /**
@@ -715,6 +720,16 @@ export function asksForTerminal(argv: readonly string[]): boolean {
   const verb = argv[at.index]!;
   if (verb !== 'run' && (verb === 'port-forward' || !SESSION_VERBS.has(verb))) return false;
   return terminalFlag(argv, verb) !== undefined || attachFlag(argv) !== undefined;
+}
+
+export const NEEDS_TERMINAL = 'this needs a terminal, and only the app’s own window has one.'
+  + ' Leave out -i and -t to run a single command, or use it there.';
+
+/** `-i` and nothing else of the kind: it reads what is sent to it, and that need not be somebody typing. */
+export function takesInput(argv: readonly string[]): boolean {
+  const at = locateCommandName(argv);
+  const flags = at.kind === 'none' ? [] : terminalFlags(argv, argv[at.index]!);
+  return flags.length > 0 && flags.every((f) => f === '-i' || f === '--stdin') && attachFlag(argv) === undefined;
 }
 
 /** True when `--raw` reads anything beyond the endpoints that are known to carry no object data. */

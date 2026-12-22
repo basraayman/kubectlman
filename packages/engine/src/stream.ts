@@ -33,8 +33,9 @@ import { kubercArgs } from './childenv.js';
 import { outputShape, quoteCommand, type OutputShape } from './command.js';
 import { endProxyChild, endWithEngine, signInRefused } from './proxy.js';
 import { loadPty, spawnInTerminal, type Child, type Size, type TerminalChild } from './pty.js';
+import { pipelineShape, pipelineText, startPipeline, type Piped } from './pipeline.js';
 import {
-  NO_REQUEST_TIMEOUT, prepareExec, provenanceOf, RefusedError, type Receipt, type RunRequest,
+  NO_REQUEST_TIMEOUT, pipeFacts, pipeStart, prepareExec, provenanceOf, RefusedError, type Receipt, type RunRequest,
 } from './run.js';
 import { asksForTerminal } from './gate.js';
 import type { TestResult } from './tests.js';
@@ -219,7 +220,12 @@ export async function startStream(
   onEnd?: (receipt: Receipt) => Promise<void> | void,
 ): Promise<LiveStream> {
   const argv = [...req.argv];
-  const size = req.output === 'verbatim' && asksForTerminal(argv) ? req.terminal : undefined;
+  const { pipe } = req;
+  // What `grep` leaves of a line cannot be cleaned as it goes by, so only a person's own screen gets it.
+  if (pipe !== undefined && req.output !== 'verbatim') {
+    throw new RefusedError('rejected', 'a line with a pipe or a redirect that goes on until it is stopped only runs in the app’s own window', argv);
+  }
+  const size = pipe === undefined && req.output === 'verbatim' && asksForTerminal(argv) ? req.terminal : undefined;
   if (size !== undefined) {
     // Before anything is started for it.
     await loadPty().catch((e: Error) => {
@@ -227,19 +233,22 @@ export async function startStream(
     });
   }
   const {
-    decision, executed, env, session, ownSession, literals, documentation,
+    decision, executed, argvs, env, session, ownSession, literals, documentation,
   } = await prepareExec(req, [NO_REQUEST_TIMEOUT, ...kubercArgs(req.kubercPath)], size !== undefined);
 
   const id = crypto.randomUUID();
   const ceilingMs = Math.min(req.ceilingMs ?? MAX_STREAM_MS, MAX_STREAM_MS);
-  const command = req.command ?? quoteCommand(argv);
+  const command = req.command ?? (pipe === undefined ? quoteCommand(argv) : pipelineText(pipe));
   const startedAt = new Date().toISOString();
   const started = performance.now();
 
   let child: Child;
   let terminal: TerminalChild | undefined;
+  let piped: Piped | undefined;
   try {
-    if (size !== undefined) {
+    if (pipe !== undefined) {
+      child = piped = await startPipeline(pipe, { ...pipeStart(req, argvs, env), live: true });
+    } else if (size !== undefined) {
       child = terminal = await spawnInTerminal(req.binary.path, executed, env, size);
       endWithEngine(child);
     } else {
@@ -261,6 +270,7 @@ export async function startStream(
     }
   } catch (e) {
     if (ownSession) await session.stop();
+    if (pipe !== undefined) throw e;
     throw new Error(`could not run ${req.binary.path} (${(e as NodeJS.ErrnoException).code ?? 'unknown'})`);
   }
   // From here on an 'error' event must not take the process down; the exit path settles everything.
@@ -385,8 +395,9 @@ export async function startStream(
         ...refused,
       });
       const receipt: Receipt = {
-        command: quoteCommand(redactArgv(argv)),
+        command: pipe === undefined ? quoteCommand(redactArgv(argv)) : pipelineText(pipe, true),
         argv: redactArgv(executed),
+        ...pipeFacts(pipe, { ...(piped && { ran: piped.ran(), wrote: piped.wrote() }) }),
         binary: req.binary,
         provenance: provenanceOf(req.binary),
         ...(req.selection !== undefined && { selection: req.selection }),
@@ -438,7 +449,7 @@ export async function startStream(
     return ending;
   }
 
-  const shape = outputShape(executed);
+  const shape = pipe === undefined ? outputShape(executed) : pipelineShape(pipe, outputShape(argv));
   child.once('close', () => { void end('completed'); });
 
   send({

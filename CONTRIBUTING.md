@@ -55,6 +55,11 @@ for shells, which run in a pseudo-terminal (`pty.ts`). `prepareExec` refuses a c
 terminal unless its caller says it has one, so the CLI can't end up waiting for keys. Both routes use
 those same two functions. Keep it that way, or a check will end up in only one of them.
 
+A line with a pipe or a redirect becomes a `Pipeline` (`pipeline.ts`): programs with their own words, and
+the files at the ends. Both routes take it along next to the first kubectl's words. `weigh` asks the gate
+about every kubectl in it, and `FILTERS` has the programs that run without a question. `startPipeline`
+starts them and looks like one child to the rest of the code.
+
 The page is `packages/engine/public/app.js`, plain JavaScript with no build step.
 
 ## Rules for a change
@@ -70,6 +75,10 @@ command is safe. "kubectl would reject it anyway" doesn't count, because the nex
 
 **Credentials stay where kubectl keeps them.** Don't store one, log one or put one in a response. If
 you add a new path for output, make sure it goes through redaction.
+
+**A program only goes into `FILTERS` if it can do nothing but print.** Read its manual for every way to
+write a file or start something: `sort -o`, `sed w` and awk's `system()` all can. If only some of its
+flags can, list the ones that can't.
 
 **Variables are filled in before the command is classified, never after.** Otherwise a `{{variable}}`
 could turn into a verb or a flag.

@@ -273,13 +273,19 @@ describe('POST /v1/command', () => {
     expect(res.json().text).toBe('kubectl get pod {{pod}} -n {{ns}}');
   });
 
-  it('reads a command without kubectl in front, and says what a pipe is', async () => {
+  it('reads a command without kubectl in front, and the first one of a line with a pipe', async () => {
     await serve();
     const bare = (await post('/v1/command', { text: 'k get pods' })).json();
     expect(bare).toMatchObject({ text: 'k get pods', argv: ['get', 'pods'], parsed: { kind: 'structured' } });
     const piped = (await post('/v1/command', { text: 'kubectl get pods | grep web' })).json();
-    expect(piped.freezeError).toMatch(/"\|" is for a shell/);
-    expect(piped.argv).toBeNull();
+    expect(piped).toMatchObject({ argv: ['get', 'pods'], parsed: { kind: 'structured', value: { kind: 'pods' } }, rest: '| grep web', streams: false });
+    const changed = (await post('/v1/command', { structured: { verb: 'get', kind: 'nodes', flags: [] }, rest: piped.rest })).json();
+    expect(changed.text).toBe('kubectl get nodes | grep web');
+    for (const [text, want] of [
+      ['get pods | kubectl logs -f web', { streams: true, endless: true }], ['cat /x | kubectl apply -f -', { manifest: false, argv: ['apply', '-f', '-'], parsed: { kind: 'unstructured' } }],
+      ['apply -f - | wc -l', { manifest: true }], ['apply -f - < /x', { manifest: false }], ['cat /x | wc -l', { argv: null, freezeError: expect.stringMatching(/no kubectl/) }],
+      ['get pods && ls', { argv: null, freezeError: expect.stringMatching(/"&&" is for a shell/) }],
+    ] as const) expect((await post('/v1/command', { text })).json(), text).toMatchObject(want);
     expect((await post('/v1/command', { text: 'kubectl logs' })).json().needs).toMatch(/name/);
   });
 

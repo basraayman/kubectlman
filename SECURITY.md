@@ -26,6 +26,10 @@ is everything the app adds:
   wrong `Host` or `Origin` are refused.
 - **What you approve is what runs.** The command is split into words, checked and frozen before you see
   the question. Your approval is only good for those exact words.
+- **A pipe is not a shell.** The app starts each program itself and passes the output on. Every kubectl
+  in the line is checked like any other. Only programs that can do nothing but print, such as `grep`,
+  run without a question. Any other one asks, and so does writing a file. An assistant can't use pipes
+  or files.
 - **Nothing can quietly switch cluster or user.** `--server`, `--kubeconfig`, `--token`, `--as`,
   `--insecure-skip-tls-verify` and similar flags are always refused.
 - **Files from other people can't change what a command does.** A variable's value stays one single
@@ -50,6 +54,8 @@ If you find a way around any of these, we want to know.
   broken download, but not a hacked server. The same goes for a newer version of the app itself, from
   GitHub. That file also doesn't carry the mark a browser puts on a download, which is what macOS and
   Windows go by when they warn you.
+- A program you say yes to in a pipe, like `xargs` or `sh`, runs as you and can do anything you can.
+  The app doesn't see what it does. If it starts kubectl, that goes to the cluster you picked.
 - Cleaning the history, and what an assistant gets, works on what looks like a credential. A short password in the middle of a log
   line can slip through.
 - A kubeconfig decides which server your commands go to, and it can name a file on your disk to send

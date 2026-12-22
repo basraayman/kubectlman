@@ -336,7 +336,7 @@ async function approve(r: Reply, { err, values, io }: Pick<Deps, 'err' | 'values
   // The argv the ENGINE froze, not what was typed: the approval binds to those words.
   err('kubectlman: this command needs confirmation.');
   err(`  why:     ${r.body.reason}`);
-  err(`  will run: kubectl ${commandText(r.body.argv)}`);
+  err(`  will run: ${r.body.command ?? `kubectl ${commandText(r.body.argv)}`}`);
   if (values.yes === true) {
     err('  --yes given: approving the command above without asking.');
     return true;

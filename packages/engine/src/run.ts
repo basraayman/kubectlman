@@ -44,16 +44,19 @@
 
 import { execFile, type ChildProcess, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 import type { Binary, ResolvedPath } from './binaries.js';
 import { childEnv, kubercArgs } from './childenv.js';
 import { copyTarget, freeze, insertFlags, locateCommandName, quoteCommand } from './command.js';
 import { assertStillVerified } from './download.js';
 import {
-  asksForTerminal, checkApproval, classify, documentationOutput, type Classification, type Grants,
+  asksForTerminal, checkApproval, classify, documentationOutput, NEEDS_TERMINAL, type Classification, type Grants,
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
 import { endWithEngine, helperLiterals, signInRefused, startProxySession, type ProxySession, type WireCall } from './proxy.js';
+import { approvalWords, isKubectl, pipelineText, startPipeline, storableLine, weigh, type Pipeline, type Ran } from './pipeline.js';
 import type { BinarySelection } from './skew.js';
 import type { StreamRecord } from './stream.js';
 import { redactArgv, redactText, type WithheldReason } from './trace.js';
@@ -153,6 +156,10 @@ export type Receipt = {
   nothingArrived?: true;
   /** The child outgrew the output buffer and was stopped; what is here is the beginning of it. */
   truncated: boolean;
+  /** For a line of more than one program: how each of them ended. `argv` is the first kubectl's. */
+  pipe?: Ran[];
+  /** The file the output went into, and how much of it there was. `stdout` is empty then. */
+  wrote?: { path: string; bytes: number };
   /**
    * How many bytes were written to the child's standard input, when any were. The FACT and the
    * size; never the content, which is the user's own document. See `RunRequest.stdin`.
@@ -208,6 +215,8 @@ export function storable(r: Receipt): Omit<Receipt, 'display'> {
     ...(r.cancelled !== undefined && { cancelled: r.cancelled }),
     ...(r.nothingArrived !== undefined && { nothingArrived: r.nothingArrived }),
     truncated: r.truncated,
+    ...(r.pipe !== undefined && { pipe: r.pipe }),
+    ...(r.wrote !== undefined && { wrote: r.wrote }),
     // The count, which is a fact about the run. The bytes are not here and never were.
     ...(r.stdinBytes !== undefined && { stdinBytes: r.stdinBytes }),
     durationMs: r.durationMs,
@@ -229,7 +238,7 @@ export function storable(r: Receipt): Omit<Receipt, 'display'> {
  */
 export function storableCommand(command: string, argv: readonly string[]): string {
   try {
-    return quoteCommand(redactArgv(freeze(command)));
+    return storableLine(command) ?? quoteCommand(redactArgv(freeze(command)));
   } catch {
     return quoteCommand(redactArgv(argv));
   }
@@ -238,6 +247,8 @@ export function storableCommand(command: string, argv: readonly string[]): strin
 export type RunRequest = {
   /** The frozen argv: interpolated, `kubectl` already removed, and not re-resolved after this. */
   argv: string[];
+  /** The whole line, when there is more to it than one kubectl. `argv` is then the first one in it. */
+  pipe?: Pipeline;
   target: Target;
   binary: Binary;
   /** Why this binary, for the receipt. The service passes `resolveBinary`'s answer through. */
@@ -260,6 +271,8 @@ export type RunRequest = {
    * `command` is rendered from the redacted argv instead. Reconstructed from the argv if absent.
    */
   command?: string;
+  /** Where the other programs of a line run. The home folder, when nobody says. */
+  cwd?: string;
   /** The parent environment: HOME, USER, TMPDIR and the user's KUBECONFIG are read from it. */
   env?: NodeJS.ProcessEnv;
   /** A proxy session to reuse. One started here is stopped here; one passed in is left alone. */
@@ -309,8 +322,6 @@ function requestTimeoutArg(timeoutMs: number): string {
   return `--request-timeout=${Math.max(1, Math.round(timeoutMs / 1000))}s`;
 }
 
-export const NEEDS_TERMINAL = 'this needs a terminal, and only the app’s own window has one.'
-  + ' Leave out -i and -t to run a single command, or use it there.';
 
 /**
  * The one case where "no timeout" is the right answer: a command whose output arrives over time.
@@ -476,6 +487,85 @@ function spawnChild(
   });
 }
 
+type PipeResult = { ran: Ran[]; source: string | undefined; wrote: number | undefined };
+
+/** What starting a line of programs takes, from what `prepareExec` made ready. */
+export const pipeStart = (req: RunRequest, argvs: string[][], env: NodeJS.ProcessEnv): Parameters<typeof startPipeline>[1] => {
+  const parent = req.env ?? process.env;
+  return {
+    kubectl: req.binary.path, argvs, cwd: req.cwd ?? os.homedir(),
+    // In which letters are letters, and in what order. A desktop app is started without one.
+    env: { ...env, LC_ALL: parent.LC_ALL || parent.LANG || 'C.UTF-8' },
+    ...(req.stdin !== undefined && { text: req.stdin }),
+  };
+};
+
+/** `spawnChild` for a line of programs: until the end of it, a deadline or a stop, whichever is first. */
+async function runPipeline(
+  pipe: Pipeline, start: Parameters<typeof startPipeline>[1], timeoutMs: number, signal?: AbortSignal,
+): Promise<ChildResult & PipeResult> {
+  const child = await startPipeline(pipe, start);
+  let ended: 'timedOut' | 'cancelled' | 'truncated' | undefined;
+  const end = (why: typeof ended): void => {
+    ended ??= why;
+    child.kill('SIGKILL');
+  };
+  const cancel = (): void => end('cancelled');
+  const deadline = setTimeout(() => end('timedOut'), timeoutMs);
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted === true) cancel();
+  const read = (from: Readable): (() => string) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    from.on('data', (chunk: Buffer) => {
+      if (size <= MAX_OUTPUT_BYTES) chunks.push(chunk);
+      size += chunk.length;
+      if (size > MAX_OUTPUT_BYTES) end('truncated');
+    });
+    return () => Buffer.concat(chunks).toString('utf8');
+  };
+  const [stdout, stderr] = [read(child.stdout!), read(child.stderr!)];
+  await new Promise<void>((resolve) => { child.once('close', () => resolve()); });
+  clearTimeout(deadline);
+  signal?.removeEventListener('abort', cancel);
+  return {
+    stdout: stdout(), stderr: stderr(), exitCode: child.exitCode, signal: child.signalCode,
+    timedOut: ended === 'timedOut', cancelled: ended === 'cancelled', truncated: ended === 'truncated',
+    ...(child.pid !== undefined && { pid: child.pid }),
+    ran: child.ran(), source: child.source(), wrote: child.wrote(),
+  };
+}
+
+/** What a receipt says about the other programs and the file. */
+export function pipeFacts(pipe: Pipeline | undefined, child: { ran?: Ran[]; wrote?: number | undefined }): Pick<Receipt, 'pipe' | 'wrote'> {
+  if (pipe === undefined) return {};
+  const file = pipe.output !== undefined && pipe.output !== 'nowhere' ? pipe.output.path : undefined;
+  return {
+    ...(child.ran !== undefined && { pipe: child.ran }),
+    ...(file !== undefined && child.wrote !== undefined && { wrote: { path: file, bytes: child.wrote } }),
+  };
+}
+
+/**
+ * What other programs made of kubectl's output. A credential in it is recognised by what stands around
+ * it, and `grep` takes that away, so it is looked for in what kubectl printed. Nothing there means
+ * nothing here. And a line that is still in the cleaned text is one that was fine.
+ */
+function redactFiltered(
+  text: string, source: string | undefined, opts: { literals: string[]; secretContext: boolean },
+): ReturnType<typeof redactText> {
+  if (opts.secretContext || text === '') return redactText(text, opts);
+  const before = source === undefined
+    ? { text: '[redacted: there was too much of it to look through]', redacted: ['oversize'], withheld: 'oversize' as const }
+    : redactText(source, opts);
+  if (before.withheld !== undefined) return before;
+  if (before.redacted.length > 0) {
+    const fine = new Set(before.text.split('\n').map((l) => l.trim()));
+    if (!text.split('\n').every((l) => fine.has(l.trim()))) return redactText(text, { ...opts, secretContext: true });
+  }
+  return redactText(text, { ...opts, documentation: true });
+}
+
 /**
  * The environment layer A runs in: the one process that reads the user's kubeconfig and the only
  * one that may run a credential plugin.
@@ -526,6 +616,8 @@ export type Prepared = {
   decision: Classification;
   /** EXACTLY what is to be executed. Nothing re-resolves it after this point. */
   executed: string[];
+  /** The same for every program of a line with more than one. */
+  argvs: string[][];
   env: NodeJS.ProcessEnv;
   session: ProxySession;
   /** True when this call started the session, so the caller must stop it. */
@@ -547,16 +639,19 @@ export type Prepared = {
 export async function prepareExec(req: RunRequest, appFlags: readonly string[], terminal = false): Promise<Prepared> {
   const argv = [...req.argv];
   const grants = req.grants ?? { plugins: [] };
-  const decision: Classification = classify(argv, grants);
+  const { pipe } = req;
+  const decision: Classification = pipe === undefined ? classify(argv, grants) : weigh(pipe, grants);
+  /** What a yes is about. */
+  const words = pipe === undefined ? argv : approvalWords(pipe);
 
   if (decision.decision === 'reject') {
-    throw new RefusedError('rejected', decision.reason, argv);
+    throw new RefusedError('rejected', decision.reason, words);
   }
   // The gate says whether it may run. Whether anybody is there to type is not in the argv.
-  const interactive = asksForTerminal(argv);
+  const interactive = pipe === undefined && asksForTerminal(argv);
   if (interactive && !terminal) throw new RefusedError('rejected', NEEDS_TERMINAL, argv);
-  if (decision.decision === 'confirm' && !approved(argv, req.approval, req.secret)) {
-    throw new RefusedError('confirmation-required', decision.reason, argv);
+  if (decision.decision === 'confirm' && !approved(words, req.approval, req.secret)) {
+    throw new RefusedError('confirmation-required', decision.reason, words);
   }
 
   // Immediately before exec, so a binary swapped after it was verified does not run.
@@ -577,10 +672,15 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   const helpers = await helperLiterals(proxyEnv);
   // The word cobra dispatches on is the verb, and it is `locateCommandName` that finds it, not
   // `locateVerb`: a flag before the verb moves the dispatched word (see command.ts).
-  const at = locateCommandName(argv);
-  const verb = at.kind === 'name' ? argv[at.index] : undefined;
-  // `cp` is tar at both ends, and the one in the container is started with exec.
-  const subresource = verb === 'exec' || verb === 'cp' ? 'exec' as const : verb === 'attach' || interactive ? 'attach' as const : undefined;
+  const doors = new Set((pipe === undefined ? [argv] : pipe.steps.filter(isKubectl).map((s) => s.argv)).map((words) => {
+    const at = locateCommandName(words);
+    const verb = at.kind === 'name' ? words[at.index] : undefined;
+    // `cp` is tar at both ends, and the one in the container is started with exec.
+    return verb === 'exec' || verb === 'cp' ? 'exec' as const : verb === 'attach' || asksForTerminal(words) ? 'attach' as const : undefined;
+  }));
+  doors.delete(undefined);
+  if (doors.size > 1) throw new RefusedError('rejected', 'exec and attach cannot be in the same line', words);
+  const [subresource] = doors;
   const ownSession = req.session === undefined;
   const session = req.session
     ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath, { ...(subresource && { subresource }) }));
@@ -589,6 +689,7 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
       decision,
       // Before the first `--`, or kubectl never sees them: see insertFlags.
       executed: insertFlags(argv, appFlags),
+      argvs: (pipe?.steps ?? []).map((s) => (isKubectl(s) ? insertFlags(s.argv, appFlags) : s.argv)),
       env: childEnv(req.resolved, req.kubercPath, session.kubeconfigPath, parentEnv),
       session,
       ownSession,
@@ -605,7 +706,7 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
       // `explain --raw` — see `documentationOutput`, which checks the flags against the generated
       // table. The `allow` guard stays as well: a confirmed explain has something in it the gate
       // wanted a human to look at, which is not a stream to pass through unreduced.
-      documentation: decision.decision === 'allow' && documentationOutput(argv),
+      documentation: pipe === undefined && decision.decision === 'allow' && documentationOutput(argv),
     };
   } catch (e) {
     // Nothing above throws today, and a session left running until the service exits is exactly
@@ -629,7 +730,7 @@ async function writtenAt(file: string): Promise<string | undefined> {
 export async function runCommand(req: RunRequest): Promise<Receipt> {
   const argv = [...req.argv];
   const {
-    decision, executed, env, session, ownSession, literals, documentation,
+    decision, executed, argvs, env, session, ownSession, literals, documentation,
   } = await prepareExec(req, [requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)]);
 
   try {
@@ -638,10 +739,13 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
     if (req.signal?.aborted === true) {
       throw new RefusedError('cancelled', 'stopped before it started, so nothing was run', argv);
     }
-    const copyTo = copyTarget(argv);
+    const { pipe } = req;
+    const copyTo = pipe === undefined ? copyTarget(argv) : undefined;
     const before = copyTo === undefined ? undefined : await writtenAt(copyTo);
     const started = performance.now();
-    const child = await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS, req.stdin, req.signal);
+    const child: ChildResult & Partial<PipeResult> = pipe === undefined
+      ? await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS, req.stdin, req.signal)
+      : await runPipeline(pipe, pipeStart(req, argvs, env), req.timeoutMs + KILL_GRACE_MS, req.signal);
     const durationMs = Math.round(performance.now() - started);
     if (child.startFailure !== undefined) {
       // A receipt would claim a run that never happened, with an exit code of null and no output.
@@ -651,15 +755,18 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
     const after = copyTo === undefined ? undefined : await writtenAt(copyTo);
     const nothingArrived = copyTo !== undefined && child.exitCode === 0 && after !== 'folder' && after === before;
 
-    const out = redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation });
+    const out = pipe === undefined || isKubectl(pipe.steps.at(-1)!)
+      ? redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation })
+      : redactFiltered(child.stdout, child.source, { literals, secretContext: decision.touchesSecrets.stdout });
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
 
     return {
       // Rendered from the redacted argv rather than redacted as text: a canonical rendering cannot
       // disagree with the argv beside it, and replacing a short value inside free text either
       // misses it or shreds the line. The user's own text is under `display`.
-      command: quoteCommand(redactArgv(argv)),
+      command: pipe === undefined ? quoteCommand(redactArgv(argv)) : pipelineText(pipe, true),
       argv: redactArgv(executed),
+      ...pipeFacts(pipe, child),
       binary: req.binary,
       provenance: provenanceOf(req.binary),
       ...(req.selection !== undefined && { selection: req.selection }),

@@ -80,9 +80,13 @@ Anything that changes your cluster or reads a Secret asks first and shows you th
 Options that would quietly point kubectl at another cluster or user, like `--server`, `--token` or
 `--as`, are refused.
 
-There's no shell behind the command line, so pipes and redirects don't work. `kubectl edit` takes one
-object at a time. `kubectl cp` doesn't work on Windows: kubectl reads the `C:` of a path as the name of
-a pod.
+The command line knows pipes and files: `get pods -A | grep web`, `get cm app -o yaml > ~/app.yaml` or
+`apply -f - < ~/app.yaml`. `grep`, `jq`, `sort` and the like run right away. Any other program asks
+first, and so does writing a file. There's no shell behind it, so `&&`, `$(...)` and `*.yaml` don't
+work. The programs are the ones on your computer, and Windows doesn't come with `grep` or `jq`.
+
+`kubectl edit` takes one object at a time. `kubectl cp` doesn't work on Windows: kubectl reads the `C:`
+of a path as the name of a pod.
 
 ## Your data
 

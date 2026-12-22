@@ -36,6 +36,12 @@ describe('the commands the bar offers', () => {
     for (const c of commandList()) expect([c.verb, readsManifest(freeze(c.example))]).toEqual([c.verb, c.manifest]);
   });
 
+  it('are offered on what kubectl finds a pod for, which no cluster says', () => {
+    for (const verb of ['logs', 'exec', 'attach', 'port-forward']) {
+      expect([verb, commandList().find((c) => c.verb === verb)!.only]).toEqual([verb, expect.arrayContaining(['deployments', 'statefulsets', 'services', 'jobs'])]);
+    }
+  });
+
   it('say which ask first', () => {
     const asks = commandList().filter((c) => c.asks).map((c) => c.verb);
     expect(asks).toEqual(expect.arrayContaining(['delete', 'exec', 'apply', 'rollout restart', 'drain']));

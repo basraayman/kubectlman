@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
@@ -93,12 +94,60 @@ describe.skipIf(!can)('the command bar', PAGE, () => {
     await open();
     await w.type('kubectl get pods');
     await w.sees('#caps', /^\s*Pod\s/);
-    await expect.poll(offered).toEqual(expect.arrayContaining(['top', 'expose', 'edit', 'attach', 'cp']));
-    expect(await offered()).not.toContain('rollout restart');
+    await expect.poll(offered).not.toContain('rollout restart');
+    expect(await offered()).toEqual(expect.arrayContaining(['top', 'expose', 'edit', 'attach', 'cp']));
     await w.type('kubectl get deployments');
     await w.sees('#caps', /^\s*Deployment\s/);
-    await expect.poll(offered).toEqual(expect.arrayContaining(['rollout restart', 'rollout undo', 'autoscale']));
-    expect(await offered()).not.toContain('top');
+    await expect.poll(offered).not.toContain('top');
+    expect(await offered()).toEqual(expect.arrayContaining(['rollout restart', 'rollout undo', 'autoscale', 'logs', 'exec', 'port-forward']));
+  });
+
+  it('keeps the pipe behind the first command, which the fields are about', async () => {
+    await open();
+    await w.type('kubectl get pods | grep web-2');
+    await expect.poll(() => w.page.inputValue('#fKind')).toBe('pods');
+    await w.sees('#syncText', /^\s*$/);
+    await w.send();
+    await w.sees('#stdout', /web-2/);
+    expect(await w.page.textContent('#stdout')).not.toContain('web-1');
+    await w.sees('#runStatus', /exit 0/);
+    await w.type('kubectl get pods | grep nothing-like-it');
+    await w.send();
+    await w.sees('#nothing', /There was no output/);
+    await w.type('kubectl get pods | grep web-2');
+    await w.page.fill('#fKind', 'nodes');
+    await w.page.press('#fKind', 'Tab');
+    await expect.poll(line).toBe('kubectl get nodes | grep web-2');
+    await w.page.waitForTimeout(100);
+    await w.type('kubectl get pods && ls');
+    await w.sees('#syncText', /"&&" is for a shell/);
+  });
+
+  it('asks about a file with the whole line in view, and says what went into it', async () => {
+    await open();
+    const file = w.dataFile('pods.txt');
+    await w.type(`kubectl get pods | sort > ${file}`);
+    await w.send();
+    await w.sees('#confirmReason', /makes the file .*pods\.txt/);
+    await w.sees('#confirmArgv', /kubectl get pods \| sort > .*pods\.txt/);
+    await w.page.click('#confirmRun');
+    await w.sees('#runStatus', /exit 0/);
+    await w.sees('#nothing', /went into .*pods\.txt/);
+    expect(fs.readFileSync(file, 'utf8')).toMatch(/^NAME[^]*web-1/);
+  });
+
+  it('shows what grep lets through while the log goes on, and ends when the last one has enough', async () => {
+    await open({ rules: [{ match: '^logs -f web-1', lines: ['one', 'two error', 'three', 'four error'], everyMs: 40, hang: true }] });
+    await w.type('kubectl logs -f web-1 | grep error');
+    await expect.poll(() => w.page.textContent('#send')).toBe('Follow');
+    await w.send();
+    await w.sees('#stdout', /two error[^]*four error/);
+    expect(await w.page.textContent('#stdout')).not.toContain('three');
+    await w.page.click('#stopFollow');
+    await w.sees('#runStatus', /stopped/);
+    await w.type('kubectl logs -f web-1 | head -1');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
   });
 
   it('says something about discovery once', async () => {

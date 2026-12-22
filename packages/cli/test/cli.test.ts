@@ -176,6 +176,14 @@ describe('run', () => {
     expect(calls[0].approval).toBeUndefined();
   });
 
+  it('shows a line that writes a file as that line, not as the words the approval is over', async () => {
+    await serve(gated([]));
+    const line = `kubectl delete pod web-1 > '${path.join(await fs.realpath(tmp), 'gone.txt')}'`;
+    expect(await main(['run', '--', line], io({ interactive: false }))).toBe(EXIT.declined);
+    expect(errOut).toContain('will run: kubectl delete pod web-1 > ');
+    expect(errOut).toContain('gone.txt');
+  });
+
   it('with --yes, re-sends with a valid approval and prints the frozen argv it approved', async () => {
     const calls: any[] = [];
     await serve(gated(calls));

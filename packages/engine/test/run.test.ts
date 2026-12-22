@@ -1104,6 +1104,80 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
 
   /* ------------------------------------------------- capability discovery */
 
+  describe('a line with pipes and redirects', () => {
+    const PATHS = { resolvedPath: () => ({ path: ['/usr/bin', '/bin'], source: 'process' as const }) };
+    const out = () => path.join(dir, 'out.txt');
+    beforeEach(async () => { await fs.rm(out(), { force: true }); });
+    const yes = async (body: { text: string } & Record<string, unknown>) => {
+      const asked = await post(body);
+      expect([body.text, asked.statusCode]).toEqual([body.text, 409]);
+      return { asked: asked.json(), r: await post({ ...body, approval: approvalToken(asked.json().argv, token) }) };
+    };
+
+    it('runs every program of it, and says how each ended', async () => {
+      await serve(PATHS);
+      const r = (await post({ text: 'kubectl get pods | grep web | wc -l' })).json();
+      expect([r.exitCode, r.display.stdout.trim(), r.stdout.trim()]).toEqual([0, '1', '1']);
+      expect(r.command).toBe('kubectl get pods | grep web | wc -l');
+      expect(r.pipe).toEqual([{ name: 'kubectl', exitCode: 0, signal: null }, { name: 'grep', exitCode: 0, signal: null }, { name: 'wc', exitCode: 0, signal: null }]);
+      expect(r.shape).toBeUndefined();
+      expect((await ranWith())[0]!.argv).toEqual(expect.arrayContaining(['get', 'pods']));
+    });
+
+    it('writes a file after a yes to that file, and asks again when it is there by then', async () => {
+      await serve(PATHS);
+      const body = { text: `kubectl get pods > ${out()}` };
+      const { asked, r } = await yes(body);
+      expect(asked).toMatchObject({ command: expect.stringContaining('> '), reason: expect.stringMatching(/makes the file .*out\.txt/), where: { targetId: target.id } });
+      expect(r.json()).toMatchObject({ exitCode: 0, display: { stdout: '' }, wrote: { bytes: 24 } });
+      expect(await fs.readFile(out(), 'utf8')).toContain('web-1');
+      const again = await post({ ...body, approval: approvalToken(asked.argv, token) });
+      expect([again.statusCode, again.json().reason]).toEqual([409, expect.stringMatching(/replaces the file/)]);
+    });
+
+    it('asks before another program, and before a kubectl anywhere in it that changes something', async () => {
+      await serve(PATHS);
+      expect((await post({ text: 'kubectl get pods | xargs echo' })).json().reason).toMatch(/runs xargs/);
+      const piped = await post({ text: 'kubectl get pods -n a | kubectl delete -n b -f -' });
+      expect([piped.statusCode, piped.json().where]).toEqual([409, expect.objectContaining({ namespaces: ['b'], from: 'command' })]);
+      expect(await ranWith()).toEqual([]);
+      expect((await yes({ text: 'kubectl get pods | xargs echo' })).r.json().display.stdout).toMatch(/web-1/);
+    });
+
+    it('does not start any of it when one part is refused', async () => {
+      await serve(PATHS);
+      for (const [text, status, why] of [
+        ['kubectl get pods | kubectl config view', 403, /config/], ['kubectl get pods | kubectl get pods --token=x', 403, /--token/],
+        ['kubectl get pods | nosuchthing', 400, /no program called/], ['kubectl get pods && ls', 400, /"&&"/], ['kubectl get pods > out.txt', 400, /which folder/],
+        ['kubectl exec -it web -- sh | grep x', 403, /terminal/], ['kubectl get pods | {{p}}', 403, /command name/],
+      ] as const) {
+        const r = await post({ text, vars: { p: 'sh' } });
+        expect([text, r.statusCode, r.json().reason]).toEqual([text, status, expect.stringMatching(why)]);
+      }
+      const r = await post({ text: 'kubectl get pods | grep x', origin: { assistant: true } });
+      expect([r.statusCode, r.json().reason]).toEqual([400, expect.stringMatching(/assistant/)]);
+      expect(await ranWith()).toEqual([]);
+    });
+
+    it('keeps nothing in the history that kubectl printed as a credential, however it was cut up', async () => {
+      const secret = 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\ndata:\n  password: aHVudGVyMg==\n';
+      await serve(PATHS);
+      await fakeKubectl({ stdout: secret });
+      // Not a command that says Secret, so only what it printed can tell.
+      const r = (await post({ text: 'kubectl get thing db -o yaml | grep pass | cut -d: -f2' })).json();
+      expect(r.display.stdout).toContain('aHVudGVyMg==');
+      expect(r.stdout).not.toContain('aHVudGVyMg');
+      expect(r.redaction.stdout.withheld).toBe('secret-context');
+      expect((await post({ text: 'kubectl get thing db -o yaml | grep name' })).json().stdout).toBe('  name: db\n');
+    });
+
+    it('keeps the lines that are fine as they are', async () => {
+      await serve(PATHS);
+      await fakeKubectl({ stdout: 'apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - image: x\n    name: one\n  - image: y\n    name: two\n' });
+      expect((await post({ text: 'kubectl get pods -o yaml | grep image' })).json().stdout).toBe('  - image: x\n  - image: y\n');
+    });
+  });
+
   describe('a command that reads a manifest', () => {
     const POD = 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n  namespace: shop\n';
 
@@ -1124,6 +1198,19 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect((await post({ text: 'kubectl apply -f -', manifest: POD })).json().warning.head).toMatch(/writes to the cluster/);
       expect((await post({ text: 'kubectl apply --dry-run=server -f -', manifest: POD })).json().warning.head).toMatch(/not a read/);
       expect((await post({ text: 'kubectl delete pod web' })).json().warning).toBeUndefined();
+    });
+
+    it('gets what was piped into it instead, when something was', async () => {
+      await serve({ resolvedPath: () => ({ path: ['/usr/bin', '/bin'], source: 'process' }) });
+      await fakeKubectl({ readStdin: true, stdout: 'pod/web created\n' });
+      const body = { text: `echo 'kind: Pod' | kubectl create -f -` };
+      const asked = await post(body);
+      expect(asked.statusCode).toBe(409);
+      expect((await post({ ...body, approval: approvalToken(asked.json().argv, token) })).json().exitCode).toBe(0);
+      expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe('kind: Pod\n');
+      expect((await post({ ...body, manifest: POD })).statusCode).toBe(400);
+      const both = await post({ text: 'kubectl create -f - | wc -l', manifest: POD });
+      expect(both.json().where).toMatchObject({ from: 'manifest' });
     });
 
     it('is not started without one, and no other command gets one', async () => {
@@ -1515,14 +1602,6 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     await serve();
     const res = await post({ text: '$ k get pods' });
     expect([res.statusCode, res.json().command]).toEqual([200, 'kubectl get pods']);
-  });
-
-  it('refuses a pipe by name, and spawns nothing', async () => {
-    await serve();
-    const res = await post({ text: 'kubectl get pods | grep web' });
-    expect([res.statusCode, res.json().error]).toEqual([400, 'bad-command']);
-    expect(res.json().reason).toMatch(/"\|" is for a shell/);
-    expect(execCalls).toHaveLength(0);
   });
 
   /** It used to reach kubectl as the namespace `{{ns}}`, and the error was about DNS labels. */

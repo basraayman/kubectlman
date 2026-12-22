@@ -7,10 +7,11 @@ import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
   editAsGet, expandHome, findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
-  outputShape, type OutputShape, parseCommand, ParseError, readsManifest, renderCommand, resolveLocalPaths, shellOperator, runsUntilStopped, stillNeeds, streamsOutput,
-  type Flag, type Parsed, type Structured, withKubectl,
+  outputShape, type OutputShape, parseCommand, ParseError, readsManifest, renderCommand, resolveLocalPaths, runsUntilStopped, splitLine, stillNeeds, streamsOutput,
+  type Flag, type Line, type Parsed, type Structured, withKubectl,
 } from './command.js';
 import { commandList } from './commands.js';
+import { isKubectl, pipelineOf, pipelineShape, pipelineText, weigh, type Pipeline } from './pipeline.js';
 import type { ReleaseList } from './download.js';
 import { asksForTerminal, classify, type Grants } from './gate.js';
 import {
@@ -644,6 +645,16 @@ function whereOf(target: Target, argv: readonly string[], manifest?: string): Wh
   return { ...at, namespaces: [target.namespace], from: 'context' };
 }
 
+/**
+ * What a question says about where it is for. For a line with more than one kubectl that is the first
+ * one that asks, and the line itself comes along as text: `argv` has marks in it that nobody can read.
+ */
+function asked(target: Target, argv: readonly string[], pipe: Pipeline | undefined, manifest?: string): { where: Where; command?: string } {
+  if (pipe === undefined) return { where: whereOf(target, argv, manifest) };
+  const asks = pipe.steps.filter(isKubectl).find((s) => classify(s.argv, { plugins: [] }).decision !== 'allow');
+  return { where: whereOf(target, asks?.argv ?? argv, manifest), command: pipelineText(pipe) };
+}
+
 /** `replace` without a version overwrites whatever is there by now, so an edit is not sent without one. */
 function notOneLiveObject(text: string): string | undefined {
   const versions = versionsIn(text);
@@ -838,6 +849,8 @@ type CommandView = {
    * `streamsOutput` is the one answer, and both routes read it.
    */
   streams: boolean;
+  /** The pipes and redirects after the first kubectl, which is what `parsed` is about. */
+  rest?: string;
   /** Whether it reads a manifest from standard input, which has to come with it then. */
   manifest: boolean;
   /** Whether somebody has to stop it. Such a command has no place in a collection that is run from top to bottom. */
@@ -849,25 +862,35 @@ type CommandView = {
 };
 
 /** A receipt with what its stdout is, worked out from the argv rather than stored beside it. */
-function shaped<T extends { argv: string[] }>(receipt: T): T & { shape?: OutputShape } {
-  const shape = outputShape(receipt.argv);
+function shaped<T extends { argv: string[]; pipe?: { name: string }[] }>(receipt: T): T & { shape?: OutputShape } {
+  const first = outputShape(receipt.argv);
+  const shape = receipt.pipe === undefined ? first : pipelineShape({ steps: receipt.pipe }, first);
   return shape === undefined ? receipt : { ...receipt, shape };
 }
-
-const noShell = (op: string): string =>
-  `"${op}" is for a shell, and this runs kubectl on its own. Take it out, or quote it if it is part of a value.`;
 
 /** `as` is what somebody typed; it is read with `kubectl` in front and shown back as it was. */
 function viewOf(as: string): CommandView {
   const text = withKubectl(as);
-  const parsed = parseCommand(text);
+  let parsed = parseCommand(text);
+  let rest = '';
+  let others: string[][] = [];
+  let fed = false;
   let argv: string[] | null = null;
   let variables: string[] = [];
   let freezeError: string | undefined;
   try {
-    const op = shellOperator(text);
-    if (op !== undefined) throw new ParseError(noShell(op));
-    argv = freeze(text);
+    const line = splitLine(text);
+    if (line === undefined) argv = freeze(text);
+    else {
+      // The fields are about the first kubectl. What comes after it stays on the line as it is.
+      const kubectls = line.parts.map((p) => p.text).filter((t) => /^kubectl(?:\s|$)/.test(t));
+      if (kubectls.length === 0) throw new ParseError('there is no kubectl in this line');
+      [argv, ...others] = kubectls.map(freeze) as [string[], ...string[][]];
+      const leads = kubectls[0] === line.parts[0]!.text;
+      parsed = leads ? parseCommand(kubectls[0]!) : { kind: 'unstructured', reason: 'it does not start with kubectl' };
+      if (leads) rest = text.slice(line.at);
+      fed = !leads || line.input !== undefined;
+    }
     // Inside the same try as `freeze`: `findVariables` scans the text too, so unbalanced quoting
     // throws out of it as well. A half-typed quote is the normal state of a line being typed, and
     // it must answer "not a command line yet", not 500.
@@ -901,10 +924,11 @@ function viewOf(as: string): CommandView {
       name.kind === 'name'
         ? { kind: 'name', index: name.index, word: words[name.index]! }
         : { kind: 'none' },
-    streams: streamsOutput(words),
-    manifest: readsManifest(words),
-    endless: runsUntilStopped(words),
-    terminal: asksForTerminal(words),
+    streams: [words, ...others].some(streamsOutput),
+    manifest: !fed && readsManifest(words),
+    endless: [words, ...others].some(runsUntilStopped),
+    terminal: rest === '' && !fed && asksForTerminal(words),
+    ...(rest !== '' && { rest }),
     ...(needs !== undefined && { needs }),
   };
 }
@@ -2580,6 +2604,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       let text: string;
       try {
         text = renderCommand(s.value);
+        if (isString(raw.rest) && raw.rest !== '') text += ` ${raw.rest}`;
       } catch (e) {
         // renderCommand refuses a field that would not survive the round trip (empty, or starting
         // with a dash, or a name with no kind). That is a message for the field, not a protocol
@@ -2625,6 +2650,11 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   type ResolvedRun = {
     /** The frozen, interpolated, path-resolved argv. Nothing re-resolves it after this. */
     argv: string[];
+    /** The whole line, when it is more than one kubectl. `argv` is then the first one in it. */
+    pipe?: Pipeline;
+    /** The gate asked about it, so it may have changed something. */
+    changes: boolean;
+    cwd?: string;
     /** The command text the argv came from, for `display.command`. */
     resolvedText: string;
     target: Target;
@@ -2687,10 +2717,12 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
     let resolvedText: string;
     let unfilled: string[];
+    let line: Line | undefined;
     try {
-      const op = shellOperator(text);
-      if (op !== undefined) throw new ParseError(noShell(op));
-      resolvedText = interpolate(text, resolvedVars);
+      line = splitLine(text);
+      if (line !== undefined && instead !== undefined) throw new ParseError('kubectl edit opens in the editor here, so there is nothing to pipe');
+      if (line !== undefined && origin?.assistant === true) throw new ParseError('an assistant gets one kubectl command at a time, without pipes or files. Use -l, -o jsonpath or --tail to get less');
+      resolvedText = line === undefined ? interpolate(text, resolvedVars) : text;
       unfilled = findVariables(text).filter((name) => !Object.hasOwn(resolvedVars, name));
     } catch (e) {
       // InterpolationError is a refusal (a variable in a verb or flag-name position); a
@@ -2708,9 +2740,18 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
 
     let argv: string[];
+    let pipe: Pipeline | undefined;
     try {
-      argv = freeze(resolvedText);
+      if (line === undefined) argv = freeze(resolvedText);
+      else {
+        pipe = await pipelineOf(line, {
+          vars: resolvedVars, home: os.homedir(), path: (await deps.resolvedPath()).path, ...(cwd !== undefined && { cwd }),
+        });
+        resolvedText = pipelineText(pipe);
+        argv = pipe.steps.find(isKubectl)!.argv;
+      }
     } catch (e) {
+      if (e instanceof InterpolationError) return { refused: reply.code(403).send({ error: 'interpolation', reason: e.message }) };
       if (e instanceof ParseError) return { refused: reply.code(400).send({ error: 'bad-command', reason: e.message }) };
       throw e;
     }
@@ -2733,7 +2774,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       argv = other.argv;
     }
     const { manifest } = parsed.body;
-    if (readsManifest(argv) !== (manifest !== undefined && manifest.trim() !== '')) {
+    const wants = pipe === undefined ? readsManifest(argv) : pipe.input === undefined && isKubectl(pipe.steps[0]!) && readsManifest(argv);
+    if (wants !== (manifest !== undefined && manifest.trim() !== '')) {
       return { refused: reply.code(400).send({
         error: 'bad-manifest',
         reason: manifest === undefined || manifest.trim() === ''
@@ -2741,8 +2783,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           : 'this command does not read a manifest from its input, and one came with it',
       }) };
     }
-    argv = expandHome(argv, os.homedir());
-    if (cwd !== undefined) argv = resolveLocalPaths(argv, cwd);
+    if (pipe === undefined) argv = expandHome(argv, os.homedir());
+    if (pipe === undefined && cwd !== undefined) argv = resolveLocalPaths(argv, cwd);
 
     const targets = await deps.targets();
     const target = targetId === undefined
@@ -2758,7 +2800,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
     const grants = deps.grants === undefined ? { plugins: [] } : await deps.grants();
     // The service's own bound wins: a caller cannot ask for a longer one.
-    const ceiling = classify(argv, grants).decision === 'allow' ? deps.timeoutMs : deps.changeTimeoutMs ?? deps.timeoutMs;
+    const changes = (pipe === undefined ? classify(argv, grants) : weigh(pipe, grants)).decision !== 'allow';
+    const ceiling = !changes ? deps.timeoutMs : deps.changeTimeoutMs ?? deps.timeoutMs;
     const timeoutMs = Math.min(parsed.body.timeoutMs ?? ceiling, ceiling);
     // Resolved here, after the target and before anything is executed. A machine with no kubectl
     // gets a reason it can act on, not a 500 -- and it stops being true the moment one is
@@ -2777,6 +2820,9 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     return {
       value: {
         argv,
+        changes,
+        ...(pipe !== undefined && { pipe }),
+        ...(cwd !== undefined && { cwd }),
         resolvedText,
         target,
         selection,
@@ -2805,7 +2851,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const resolved = await resolveRun(req.body, deps, reply, instead);
     if ('refused' in resolved) return resolved.refused;
-    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin, manifest } = resolved.value;
+    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin, manifest, changes, pipe, cwd } = resolved.value;
 
     const runId = resolved.value.runId ?? crypto.randomUUID();
     if (running.has(runId)) {
@@ -2836,6 +2882,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           timeoutMs,
           command: resolvedText,
           ...(manifest !== undefined && { stdin: manifest }),
+          ...(pipe !== undefined && { pipe }),
+          ...(cwd !== undefined && { cwd }),
           ...(deps.env !== undefined && { env: deps.env() }),
         });
       } catch (e) {
@@ -2843,7 +2891,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           const warning = manifest === undefined ? undefined : manifestWarning(argv);
           return e.kind === 'confirmation-required'
             ? reply.code(409).send({
-              error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv, manifest), ...(warning && { warning }),
+              error: e.kind, reason: e.reason, argv: [...e.argv], ...asked(target, argv, pipe, manifest), ...(warning && { warning }),
             })
             : reply.code(403).send({ error: e.kind, reason: e.reason });
         }
@@ -2856,11 +2904,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
        * about: working out which writes can alter a catalogue would be a second model of what
        * commands do, and the only cost of being coarse is one more discovery pass.
        *
-       * `classify` again, on the same frozen argv and the same grants `runCommand` was given, so the
-       * two cannot disagree. It is a pure function and it decides nothing here: invalidation only
-       * ever DROPS an answer, so this cannot widen what runs or what is shown.
+       * `changes` is the gate's answer about the same frozen words. It decides nothing here:
+       * invalidation only ever DROPS an answer, so this cannot widen what runs or what is shown.
        */
-      if (classify(argv, grants).decision !== 'allow') invalidateCapabilities(target.id);
+      if (changes) invalidateCapabilities(target.id);
 
       const tests = resolved.value.check?.(receipt);
       // The run has happened; failing to remember it must not hide its result.
@@ -2945,7 +2992,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const resolved = await resolveRun(req.body, deps, reply);
     if ('refused' in resolved) return resolved.refused;
-    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin } = resolved.value;
+    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin, manifest, changes, pipe, cwd } = resolved.value;
 
     /*
       Which channel the frames carry. The page sends the state of its own retained/verbatim
@@ -2960,8 +3007,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const output = (isRecord(req.body) && req.body.output === 'verbatim') ? 'verbatim' : 'redacted';
     const size = isRecord(req.body) ? readSize(req.body.terminal) : null;
 
-    const interactive = asksForTerminal(argv);
-    if (!interactive && !streamsOutput(argv)) {
+    const interactive = pipe === undefined && asksForTerminal(argv);
+    if (!interactive && !(pipe === undefined ? [argv] : pipe.steps.filter(isKubectl).map((s) => s.argv)).some(streamsOutput)) {
       return reply.code(400).send({
         error: 'not-a-stream',
         reason: 'this command finishes, so it runs at POST /v1/run, which bounds it with a deadline.'
@@ -3003,6 +3050,9 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         grants,
         timeoutMs,
         command: resolvedText,
+        ...(manifest !== undefined && { stdin: manifest }),
+        ...(pipe !== undefined && { pipe }),
+        ...(cwd !== undefined && { cwd }),
         output,
         ...(size !== null && { terminal: size }),
         ...(deps.env !== undefined && { env: deps.env() }),
@@ -3022,7 +3072,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     } catch (e) {
       if (e instanceof RefusedError) {
         return e.kind === 'confirmation-required'
-          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv) })
+          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], ...asked(target, argv, pipe, manifest) })
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }
       throw e;
@@ -3034,7 +3084,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
      * held for that hour because the command that might have changed it had not finished yet would
      * be the wrong way round. Same coarse rule, same pure `classify` on the same frozen argv.
      */
-    if (classify(argv, grants).decision !== 'allow') invalidateCapabilities(target.id);
+    if (changes) invalidateCapabilities(target.id);
 
     reply.hijack();
     reply.raw.socket?.setNoDelay(true);

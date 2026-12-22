@@ -24,7 +24,6 @@ import {
   resolveLocalPaths,
   shortFlagTakesValue,
   shorthandLetters,
-  shellOperator,
   stillNeeds,
   streamsOutput,
   type Structured,
@@ -1055,25 +1054,6 @@ describe('withKubectl', () => {
     for (const text of ['kubectl get pods', 'helm list', 'kget pods', 'keep', '{{x}} pods', '$HOME/bin/kubectl get pods', '']) {
       expect(withKubectl(text)).toBe(text);
     }
-  });
-});
-
-describe('shellOperator', () => {
-  it('finds what only a shell would act on', () => {
-    for (const [text, op] of [
-      ['kubectl get pods | grep web', '|'], ['kubectl get pods|grep web', '|'],
-      ['kubectl get pods && kubectl get svc', '&&'], ['kubectl get pods; ls', ';'],
-      ['kubectl get pods > out.txt', '>'], ['kubectl get pods >out.txt', '>'], ['kubectl get pods 2>/dev/null', '2>'],
-      ['kubectl apply -f - < x.yaml', '<'], ['kubectl get pods &', '&'],
-    ] as const) expect([text, shellOperator(text)]).toEqual([text, op]);
-  });
-
-  it('is quiet about the same characters inside a value', () => {
-    for (const text of [
-      "kubectl exec web -- sh -c 'ls | wc -l > /tmp/n; true'", 'kubectl get pods -l "a in (b)"',
-      "kubectl get pods -o jsonpath='{.items[?(@.x>1)].name}'", 'kubectl get pods -o jsonpath={.items[?(@.x>1||@.y)].name}',
-      'kubectl annotate pod web note=a\\|b', 'kubectl get pods', 'kubectl get "unclosed | x',
-    ]) expect([text, shellOperator(text)]).toEqual([text, undefined]);
   });
 });
 

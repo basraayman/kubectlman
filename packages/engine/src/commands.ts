@@ -15,6 +15,8 @@ type Command = {
   only?: readonly string[];
 };
 
+/** For a pod kubectl picks out of what these run. For a pod itself the cluster has the answer. */
+const HAS_PODS = ['deployments', 'replicasets', 'statefulsets', 'daemonsets', 'jobs', 'services', 'replicationcontrollers'] as const;
 const ROLLS = ['deployments', 'daemonsets', 'statefulsets'] as const;
 const command = (verb: string, rest = '', only?: readonly string[]): Command =>
   ({ verb, example: `kubectl ${verb}${rest === '' ? '' : ` ${rest}`}`, ...(only && { only }) });
@@ -22,10 +24,10 @@ const command = (verb: string, rest = '', only?: readonly string[]): Command =>
 export const COMMANDS: readonly Command[] = [
   command('get', 'pods'),
   command('describe', 'deployment web'),
-  command('logs', 'web-1 --tail=100'),
-  command('exec', '-it web-1 -- sh'),
-  command('attach', 'web-1'),
-  command('port-forward', 'service/web 8080:80'),
+  command('logs', 'web-1 --tail=100', HAS_PODS),
+  command('exec', '-it web-1 -- sh', HAS_PODS),
+  command('attach', 'web-1', HAS_PODS),
+  command('port-forward', 'service/web 8080:80', HAS_PODS),
   command('edit', 'deployment web'),
   command('delete', 'pod web-1'),
   command('scale', 'deployment web --replicas=3'),

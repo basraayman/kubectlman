@@ -156,6 +156,8 @@
     targets: [],
     /** Whether the engine has said which clusters there are. Until then, none is not an answer. */
     targetsKnown: false,
+    /** The pipes and redirects on the line, which the fields leave as they are. */
+    rest: '',
     /** Every command there is to pick, as `GET /v1/commands` lists them. */
     commands: [],
     /** Whether the command on the line reads a manifest, which is then what is in the editor. */
@@ -246,7 +248,7 @@
 
   /** Plain words for `redaction.<stream>.withheld`. Not an empty box, and not a category code. */
   const WITHHELD = {
-    'secret-context': 'it comes from a command that reads Secrets',
+    'secret-context': 'something from a Secret could be in it',
     'oversize': 'there is too much of it to search for credentials',
     'unscannable': 'it looks like a document but could not be read, so it was not searched for credentials',
     // A stream's receipt. Not a failure of any kind: the output was shown as it arrived and never
@@ -361,6 +363,7 @@
       renderTree();
     } else if (fields) describeSelectedVerb(state.caps[capsKey(fKind.value.trim())] || null);
     renderVars(view.variables);
+    state.rest = view.rest || '';
     state.streams = view.streams === true;
     state.endless = view.endless === true;
     state.terminal = view.terminal === true;
@@ -388,7 +391,7 @@
     clearTimeout(fieldTimer);
     fieldTimer = 0;
     if (binding) return;
-    const r = await api('POST', '/v1/command', { structured: currentStructured() });
+    const r = await api('POST', '/v1/command', { structured: currentStructured(), rest: state.rest });
     if (r.status !== 200) {
       setSync('bad', (r.body && r.body.reason) || 'the fields cannot be rendered');
       return;
@@ -3058,9 +3061,13 @@
     const streamed = res.receipt && res.receipt.stream;
     nothing.textContent = res.running ? 'Waiting for output…'
       : streamed ? 'This output was shown as it arrived and not kept: ' + streamed.lines + (streamed.lines === 1 ? ' line.' : ' lines.')
+        : res.receipt && res.receipt.wrote ? wentInto(res.receipt.wrote) + '.'
         : res.receipt && res.receipt.nothingArrived ? 'kubectl reported no error, but nothing arrived. Is the file there in the container?'
+        : res.receipt && (res.receipt.pipe || []).length > 1 ? 'There was no output.'
         : res.receipt || res.facts ? 'kubectl printed nothing.' : 'Nothing has run.';
   }
+
+  const wentInto = (wrote) => wrote.bytes.toLocaleString('en-US') + (wrote.bytes === 1 ? ' byte' : ' bytes') + ' went into ' + wrote.path;
 
   /**
    * kubectl's own columns, read from where its header puts them, or null when the text does not
@@ -3448,8 +3455,9 @@
     }
     const box = $('confirmArgv');
     clear(box);
-    box.append(el('span', 'word binaryname', 'kubectl'));
-    for (const w of argv) box.append(el('span', 'word', w));
+    // A line with a pipe in it reads as a line. Its words have marks in them for the approval.
+    if (body.command) box.append(el('span', 'word', body.command));
+    else for (const w of ['kubectl', ...argv]) box.append(el('span', 'word' + (box.firstChild ? '' : ' binaryname'), w));
     $('confirmTitle').textContent = title;
     renderWhere(body.where);
     dialog.returnValue = '';
@@ -4157,6 +4165,8 @@
     const f = $('rFacts');
     fact(f, 'command', r.command);
     fact(f, 'exit code', String(r.exitCode), r.exitCode === 0 ? 'good' : 'bad');
+    for (const p of r.pipe && r.pipe.length > 1 ? r.pipe : []) fact(f, p.name, p.signal ? 'ended by ' + p.signal : 'exit ' + String(p.exitCode), 'plain');
+    if (r.wrote) fact(f, 'file', wentInto(r.wrote), 'plain');
     fact(f, 'duration', r.durationMs + ' ms');
     if (r.signal) fact(f, 'signal', String(r.signal), 'bad');
     if (r.timedOut) fact(f, 'timed out', 'the deadline stopped it', 'bad');

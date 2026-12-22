@@ -263,30 +263,116 @@ export function withKubectl(text: string): string {
   return line === text ? text : line;
 }
 
+/** A line that is more than one command: what a shell would have made of its pipes and redirects. */
+export type Line = {
+  /** The text of each program, in order, `{{variables}}` and quotes still in it. */
+  parts: { text: string; errors?: 'joined' | 'dropped' }[];
+  /** The file the first one reads and the one the last one writes, as they are written on the line. */
+  input?: string;
+  output?: { to: string; append: boolean };
+  /** Where the first program ends and the rest begins. */
+  at: number;
+};
+
+const OPERATOR = /^(?:2>&1|&>>?|\|\||\|&|&&|<<<?|>>|>&|\$\(|[|;<>`])/;
+/** These only at the start of a word: `x2>y` is `x2` and `>y`, and an address can have a `&` in it. */
+const LEADING = /^(?:2>&1|[0-9]>>?|&(?![&>]))/;
+
+const noShell = (op: string): string => `"${op}" is for a shell, and there is none here. What works is | between programs,`
+  + ' > and >> to a file, < from one, 2>&1 and 2>/dev/null. Put quotes around it if it is part of a value.';
+
+type Bit = { op: string; start: number } | { word: string; start: number };
+
 /**
- * The first pipe, redirect or `;` a shell would have acted on, or undefined.
- *
- * There is no shell here, so kubectl gets the character as an argument and answers about a
- * resource called `|`. Only in a word with no quoting in it at all: quoted, it is part of a value.
- * A word that holds `{`, `(` or `=` is a JSONPath or a value typed without the quotes a shell would
- * have needed, and works here, so it is left alone.
+ * The words and the operators of a line. An operator is one that is not quoted, not escaped, and not
+ * inside brackets: a JSONPath typed without the quotes a shell would have needed works here.
  */
-export function shellOperator(text: string): string | undefined {
-  let tokens: Token[];
-  try {
-    tokens = scan(text, false);
-  } catch (e) {
-    if (e instanceof ParseError) return undefined;
-    throw e;
+function bitsOf(text: string): Bit[] {
+  const bits: Bit[] = [];
+  for (const token of scan(text, true)) {
+    let at = token.start;
+    let word = '';
+    let start = at;
+    let quoted = false;
+    let depth = 0;
+    let skip = 0;
+    const flush = (): void => { if (word !== '') bits.push({ word, start }); word = ''; };
+    for (const p of token.pieces) {
+      const here = at;
+      at += p.raw.length;
+      if (skip > 0) { skip -= p.raw.length; continue; }
+      if (p.quote) quoted = !quoted;
+      else if (!quoted && !p.variable && p.raw.length === 1) {
+        const op = depth > 0 ? undefined : ((word === '' ? LEADING.exec(text.slice(here, here + 4)) : null) ?? OPERATOR.exec(text.slice(here, here + 4)))?.[0];
+        if (op !== undefined) {
+          flush();
+          bits.push({ op, start: here });
+          skip = op.length - 1;
+          continue;
+        }
+        if ('{('.includes(p.raw)) depth++;
+        else if ('})'.includes(p.raw) && depth > 0) depth--;
+      }
+      if (word === '') start = here;
+      word += p.raw;
+    }
+    flush();
   }
-  for (const t of tokens) {
-    if (t.pieces.some((p) => p.quote || p.raw !== p.text)) continue;
+  return bits;
+}
+
+/** The programs of a line and where its input and output go, or undefined for a single command. */
+export function splitLine(text: string): Line | undefined {
+  const bits = bitsOf(text);
+  const first = bits.find((b) => 'op' in b);
+  if (first === undefined) return undefined;
+  const line: Line = { parts: [], at: first.start };
+  let words: string[] = [];
+  let errors: 'joined' | 'dropped' | undefined;
+  const done = (): void => {
+    if (words.length === 0) throw new ParseError(line.parts.length === 0 ? 'there is nothing before the |' : 'there is nothing after the |');
+    if (words[0] === 'k') words[0] = 'kubectl';
+    line.parts.push({ text: words.join(' '), ...(errors && { errors }) });
+    words = [];
+    errors = undefined;
+  };
+  for (let i = 0; i < bits.length; i++) {
+    const bit = bits[i]!;
+    if ('word' in bit) { words.push(bit.word); continue; }
+    const { op } = bit;
+    const file = (): string => {
+      const next = bits[++i];
+      if (next === undefined || 'op' in next) throw new ParseError(`"${op}" does not say which file`);
+      return next.word;
+    };
+    if (op === '|') {
+      if (line.output !== undefined) throw new ParseError('only the last program can write to a file');
+      done();
+    } else if (op === '2>&1') errors = 'joined';
+    else if (op === '2>' || op === '2>>') {
+      if (!isNowhere(file())) throw new ParseError('errors can go with the output, 2>&1, or nowhere, 2>/dev/null. Not to a file of their own.');
+      errors = 'dropped';
+    } else if (['>', '>>', '1>', '1>>'].includes(op)) {
+      if (line.output !== undefined) throw new ParseError('the output can go to one file');
+      line.output = { to: file(), append: op.endsWith('>>') };
+    } else if (op === '<') {
+      if (line.parts.length > 0 || line.input !== undefined) throw new ParseError('only the first program can read from a file, and only from one');
+      line.input = file();
+    } else throw new ParseError(noShell(op));
+  }
+  done();
+  return line;
+}
+
+/** Where output goes to be thrown away. */
+export const isNowhere = (file: string): boolean => file === '/dev/null' || file.toLowerCase() === 'nul';
+
+/** The words of a program that is not kubectl, with `~` as the home folder where a shell would read it so. */
+export function wordsIn(text: string, home?: string): string[] {
+  return scan(text, false).map((t) => {
     const word = wordOf(t);
-    const found = /^(?:\|\|?|&&?|;|&>|\d?(?:>>?|<))/.exec(word)
-      ?? (/[{(=]/.test(word) ? null : /\|\|?|;/.exec(word));
-    if (found) return found[0];
-  }
-  return undefined;
+    return home !== undefined && t.pieces[0]?.raw === '~' && (word === '~' || word.startsWith('~/')) ? home + word.slice(1) : word;
+  });
 }
 
 /** Tokenise with POSIX quoting and no expansion; drop the leading `kubectl`. */
@@ -455,8 +541,10 @@ function shellQuote(value: string): string {
  * a command cannot drift from the words that were executed.
  */
 export function quoteCommand(argv: readonly string[]): string {
-  return ['kubectl', ...argv].map(shellQuote).join(' ');
+  return quoteWords(['kubectl', ...argv]);
 }
+
+export const quoteWords = (words: readonly string[]): string => words.map(shellQuote).join(' ');
 
 /** Like shellQuote, but a template variable stays visible so the text remains a template. */
 function renderWord(value: string): string {
@@ -652,18 +740,20 @@ export function findVariables(text: string): string[] {
  * `kubectl --force events {{x}} --all` the verb is `events` and the name cobra resolves is
  * `{{x}}`, because `--force` is a boolean to the verb and eats a word at root. Both are refused,
  * so "a variable may never expand into a verb position" holds whichever rule names the verb.
+ *
+ * @param kubectl false for another program, which has no verb: there it is the name and the flags.
  */
-export function interpolate(text: string, vars: Record<string, string>): string {
+export function interpolate(text: string, vars: Record<string, string>, kubectl = true): string {
   const tokens = scan(text, true);
   // Words as written (variables as their `{{name}}` text, which never starts with a dash).
   const words = tokens.slice(1).map((t) => t.pieces.map((p) => p.text).join(''));
-  const located = locateVerb(words);
+  const located = kubectl ? locateVerb(words) : { kind: 'none' as const };
   const verbIndex = located.kind === 'verb' ? located.index + 1 : -1;
   // `+ 1`: located indices are relative to the words after `kubectl`.
   const ambiguous = new Set(
     located.kind === 'ambiguous' ? located.candidates.map((c) => c + 1) : [],
   );
-  const dispatched = locateCommandName(words);
+  const dispatched = kubectl ? locateCommandName(words) : { kind: 'none' as const };
   const nameIndex = dispatched.kind === 'name' ? dispatched.index + 1 : -1;
 
   let out = '';
