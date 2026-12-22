@@ -265,6 +265,8 @@ body.resizing * { cursor: inherit !important; }
 .icon.refresh { display: inline-flex; align-items: center; justify-content: center; gap: .3rem; flex: none;
                 min-width: 26px; height: 26px; padding: 0 .3rem; color: var(--dim); }
 .icon.refresh:hover { color: var(--accent); background: var(--bg3); }
+/* Into the margin, so that the arrow lines up with the edge and the tabs keep their room beside it. */
+h2 > .icon.refresh { min-width: 24px; padding: 0; margin-right: -.35rem; }
 .refresh[aria-busy="true"] { color: var(--accent); }
 .refresh[aria-busy="true"] .sym { animation: turn .6s linear infinite; }
 @keyframes turn { to { transform: rotate(360deg); } }
@@ -546,7 +548,7 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
   measured, at that width, with the glyph's left edge at x=261 in a 180px panel. Two short lines
   is the honest answer; at the default width they still sit on one.
 */
-.railtabs { display: flex; gap: .6rem; flex-wrap: wrap; row-gap: .15rem; min-width: 0; }
+.railtabs { display: flex; gap: .5rem; flex-wrap: wrap; row-gap: .15rem; min-width: 0; }
 .railtab { background: none; border: none; padding: 0 0 .15rem; font: inherit; font-size: 12px; letter-spacing: 0;
            text-transform: none; color: var(--faint); cursor: pointer; border-bottom: 2px solid transparent; }
 .railtab:hover { color: var(--text); }
