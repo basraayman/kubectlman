@@ -2,12 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import { spawnInTerminal, type TerminalChild } from '../src/pty.js';
 
+/** Asked for its size and not waiting to be told: Node on Windows reports a new one only to a program reading raw keys. */
 const PROGRAM = `
-  const say = () => console.log('size ' + process.stdout.columns + 'x' + process.stdout.rows + ' ' + process.env.TERM);
+  const say = () => console.log('size ' + process.stdout.getWindowSize().join('x') + ' ' + process.env.TERM);
   say();
-  process.stdout.on('resize', say);
   require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => {
     if (l === 'leave') process.exit(3);
+    if (l === 'size?') return say();
     console.log('got <' + l + '>');
   });`;
 
@@ -26,6 +27,7 @@ describe('spawnInTerminal', () => {
     child.write('héllo\r');
     await says(/got <héllo>/);
     child.resize({ cols: 120, rows: 33 });
+    child.write('size?\r');
     await says(/size 120x33/);
     child.write('leave\r');
     expect(await ended).toBe(3);
