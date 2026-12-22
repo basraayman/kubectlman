@@ -1405,6 +1405,29 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(body.display.stdout).toContain('web-1');
   });
 
+  it('runs a command typed without kubectl, and records it with', async () => {
+    await serve();
+    const res = await post({ text: '$ k get pods' });
+    expect([res.statusCode, res.json().command]).toEqual([200, 'kubectl get pods']);
+  });
+
+  it('refuses a pipe by name, and spawns nothing', async () => {
+    await serve();
+    const res = await post({ text: 'kubectl get pods | grep web' });
+    expect([res.statusCode, res.json().error]).toEqual([400, 'bad-command']);
+    expect(res.json().reason).toMatch(/"\|" is for a shell/);
+    expect(execCalls).toHaveLength(0);
+  });
+
+  /** It used to reach kubectl as the namespace `{{ns}}`, and the error was about DNS labels. */
+  it('refuses a variable nobody filled in, and names it', async () => {
+    await serve();
+    const res = await post({ text: 'kubectl get pods {{pod}} -n {{ns}}', vars: { pod: 'web' } });
+    expect([res.statusCode, res.json().error, res.json().names]).toEqual([400, 'unfilled', ['ns']]);
+    expect(res.json().reason).toMatch(/\{\{ns\}\}/);
+    expect(execCalls).toHaveLength(0);
+  });
+
   /** The dialog said the context's own namespace for every command, whatever the command said. */
   it('names the namespace the command will really act in', async () => {
     await serve();

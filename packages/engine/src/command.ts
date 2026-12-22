@@ -58,7 +58,13 @@ export const KUBECTL_VERBS: ReadonlySet<string> = new Set([
 ]);
 
 /** Verbs whose grammar is exactly `verb [kind [name]] [flags]`, which is all the model holds. */
-const STRUCTURED_VERBS: ReadonlySet<string> = new Set(['get', 'describe', 'delete', 'top']);
+const STRUCTURED_VERBS: ReadonlySet<string> = new Set([
+  'get', 'describe', 'delete', 'top', 'explain', 'wait', 'patch', 'label', 'annotate', 'scale',
+  'logs', 'exec', 'port-forward',
+]);
+
+/** The ones among them that name their object as `kind/name`, and take a bare word for a pod. */
+const SLASH_VERBS: ReadonlySet<string> = new Set(['logs', 'exec', 'port-forward']);
 
 const NAMESPACE_FLAGS: ReadonlySet<string> = new Set(['-n', '--namespace']);
 
@@ -157,6 +163,19 @@ type Token = { start: number; end: number; pieces: Piece[] };
 const VARIABLE = /\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}/y;
 const isSpace = (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r';
 
+/** The words a Go template is made of that look exactly like a variable. */
+const TEMPLATE_WORDS: ReadonlySet<string> = new Set(['end', 'else', 'break', 'continue']);
+
+/**
+ * `{{end}}` in `-o go-template='{{range .items}}…{{end}}'` belongs to the template. Beside other
+ * `{{…}}` that are not variables it is read as one of theirs; on its own it is a variable.
+ */
+function withoutTemplateWords(pieces: Piece[]): Piece[] {
+  if (!pieces.some((p) => p.variable && TEMPLATE_WORDS.has(p.variable.name))) return pieces;
+  if (!pieces.map((p) => (p.variable ? ' ' : p.raw)).join('').includes('{{')) return pieces;
+  return pieces.map((p) => (p.variable && TEMPLATE_WORDS.has(p.variable.name) ? { raw: p.raw, text: p.text } : p));
+}
+
 /**
  * POSIX-style word splitting: single quotes are literal, double quotes honour only
  * `\$ \` \" \\ \newline`, an unquoted backslash escapes one character. That is all.
@@ -219,13 +238,52 @@ function scan(text: string, variables: boolean): Token[] {
     if (ctx !== 'none') {
       throw new ParseError(`unbalanced quoting: unterminated ${ctx} quote`);
     }
-    tokens.push({ start, end: i, pieces });
+    tokens.push({ start, end: i, pieces: withoutTemplateWords(pieces) });
   }
   return tokens;
 }
 
 const wordOf = (t: Token): string => t.pieces.map((p) => p.text).join('');
 const hasQuote = (t: Token): boolean => t.pieces.some((p) => p.quote);
+
+/**
+ * The command as somebody pastes or types it, with `kubectl` in front: a prompt's `$ ` goes, the
+ * usual `k` is spelled out, and a line that starts at the verb gets the word it left off. Anything
+ * else is left as it is, for `freeze` to refuse.
+ */
+export function withKubectl(text: string): string {
+  const line = text.replace(/^\s*\$\s+/, '');
+  const first = /^\s*(\S+)/.exec(line)?.[1];
+  if (first === 'k') return line.replace(/^\s*k/, 'kubectl');
+  if (first !== undefined && first !== 'kubectl' && KUBECTL_VERBS.has(first)) return `kubectl ${line.trimStart()}`;
+  return line === text ? text : line;
+}
+
+/**
+ * The first pipe, redirect or `;` a shell would have acted on, or undefined.
+ *
+ * There is no shell here, so kubectl gets the character as an argument and answers about a
+ * resource called `|`. Only in a word with no quoting in it at all: quoted, it is part of a value.
+ * A word that holds `{`, `(` or `=` is a JSONPath or a value typed without the quotes a shell would
+ * have needed, and works here, so it is left alone.
+ */
+export function shellOperator(text: string): string | undefined {
+  let tokens: Token[];
+  try {
+    tokens = scan(text, false);
+  } catch (e) {
+    if (e instanceof ParseError) return undefined;
+    throw e;
+  }
+  for (const t of tokens) {
+    if (t.pieces.some((p) => p.quote || p.raw !== p.text)) continue;
+    const word = wordOf(t);
+    const found = /^(?:\|\|?|&&?|;|&>|\d?(?:>>?|<))/.exec(word)
+      ?? (/[{(=]/.test(word) ? null : /\|\|?|;/.exec(word));
+    if (found) return found[0];
+  }
+  return undefined;
+}
 
 /** Tokenise with POSIX quoting and no expansion; drop the leading `kubectl`. */
 export function freeze(text: string): string[] {
@@ -734,6 +792,15 @@ export function parseCommand(text: string): Parsed {
     }
   }
 
+  if (SLASH_VERBS.has(verb)) {
+    if (positional.length > 1) return unstructured('has more after the name than the fields can hold');
+    const [only] = positional;
+    if (only !== undefined) {
+      const parts = only.split('/');
+      if (parts.length > 2 || parts.includes('')) return unstructured(`${only} is not a name or a kind/name`);
+      positional.splice(0, 1, ...(parts.length === 2 ? parts : ['pods', only]));
+    }
+  }
   if (positional.length > 2) return unstructured('names more than one name, which the structured view does not model');
   const [kind, name] = positional;
   if (kind?.includes(',')) {
@@ -768,8 +835,13 @@ export function renderCommand(s: Structured): string {
   if (s.name !== undefined && s.kind === undefined) bad('a name needs a kind');
 
   const parts = ['kubectl', word('verb', s.verb)];
-  if (s.kind !== undefined) parts.push(word('kind', s.kind));
-  if (s.name !== undefined) parts.push(word('name', s.name));
+  if (SLASH_VERBS.has(s.verb)) {
+    // A kind with no name yet is left out: `kubectl logs pods` reads the logs of a pod called pods.
+    if (s.name !== undefined) parts.push(`${word('kind', s.kind!)}/${word('name', s.name)}`);
+  } else {
+    if (s.kind !== undefined) parts.push(word('kind', s.kind));
+    if (s.name !== undefined) parts.push(word('name', s.name));
+  }
   if (s.namespace !== undefined) parts.push('-n', word('namespace', s.namespace));
   for (const f of s.flags) {
     if (!f.enabled) continue;
@@ -1103,19 +1175,56 @@ const FOLLOW_FLAGS: ReadonlyMap<string, { long: readonly string[]; short: string
   ['events', { long: ['--watch'], short: 'w' }],
 ]);
 
-/** The first word after the verb that is neither a flag nor a flag's value. */
-function firstArgument(argv: readonly string[], verbIndex: number): string | undefined {
+/** What follows the verb: the words that are neither a flag nor its value, and the flags' names. */
+function argumentsAfter(argv: readonly string[], verbIndex: number): {
+  words: string[]; flags: Set<string>; separator: boolean;
+} {
   const verb = argv[verbIndex]!;
+  const words: string[] = [];
+  const flags = new Set<string>();
   for (let i = verbIndex + 1; i < argv.length; i++) {
     const word = argv[i]!;
-    if (word === '--') return undefined;
-    if (!isFlag(word)) return word;
-    if (word.startsWith('--')) {
+    if (word === '--') return { words, flags, separator: true };
+    if (!isFlag(word)) {
+      words.push(word);
+    } else if (word.startsWith('--')) {
+      flags.add(longFlagName(word));
       if (!word.includes('=') && flagArity(word, verb) === 'value') i++;
-      continue;
+    } else {
+      const letters = shorthandLetters(word, verb);
+      for (const l of letters) flags.add(`-${l}`);
+      if (shortFlagTakesValue(letters.at(-1)!, verb) && gluedValue(word, letters.length) === undefined) i++;
     }
-    const letters = shorthandLetters(word, verb);
-    if (shortFlagTakesValue(letters.at(-1)!, verb) && gluedValue(word, letters.length) === undefined) i++;
+  }
+  return { words, flags, separator: false };
+}
+
+/**
+ * What a command kubectl would refuse as it stands still needs, in words for the line under the
+ * bar, or undefined. A hint about the verbs the dropdown builds and nothing more: no command is
+ * held back for it, and kubectl's own error is still the answer when this has none.
+ */
+export function stillNeeds(argv: readonly string[]): string | undefined {
+  const at = locateCommandName(argv);
+  if (at.kind === 'none') return undefined;
+  const verb = argv[at.index]!;
+  const { words, flags, separator } = argumentsAfter(argv, at.index);
+  const has = (...names: string[]): boolean => names.some((n) => flags.has(n));
+  const selected = has('-l', '--selector', '--all', '--field-selector');
+  if (verb === 'logs') return words.length > 0 || selected ? undefined : 'a name: which pod to read';
+  if (has('-f', '--filename', '-k', '--kustomize')) return undefined;
+  if (verb === 'exec' || verb === 'port-forward') {
+    if (words.length === 0) return 'a name: which pod to use';
+    if (verb === 'exec') return separator ? undefined : 'a command to run, after -- ';
+    return words.length > 1 ? undefined : 'a port, like 8080:80';
+  }
+  if (!['delete', 'scale', 'wait', 'patch', 'label', 'annotate'].includes(verb)) return undefined;
+  if (words.length < 2 && !words[0]?.includes('/') && !selected) return 'a name';
+  if (verb === 'scale' && !has('--replicas')) return 'a count, like --replicas=3';
+  if (verb === 'wait' && !has('--for')) return 'something to wait for, like --for=condition=Ready';
+  if (verb === 'patch' && !has('-p', '--patch', '--patch-file')) return 'a patch, after -p';
+  if ((verb === 'label' || verb === 'annotate') && !has('--list') && !words.some((w) => /=|-$/.test(w))) {
+    return 'what to set, like key=value';
   }
   return undefined;
 }
@@ -1147,7 +1256,7 @@ export function streamsOutput(argv: readonly string[]): boolean {
   if (at.kind === 'none') return false;
   const verb = argv[at.index]!;
   if (STREAMING_VERBS.has(verb)) return true;
-  if (verb === 'rollout') return firstArgument(argv, at.index) === 'status';
+  if (verb === 'rollout') return argumentsAfter(argv, at.index).words[0] === 'status';
   const flag = FOLLOW_FLAGS.get(verb);
   if (flag === undefined) return false;
   for (const word of argv) {

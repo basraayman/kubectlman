@@ -1,0 +1,94 @@
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+
+const can = await canOpenAPage();
+let w: Workbench;
+const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await launch(opts));
+afterEach(async () => { await w?.close(); });
+afterAll(closeBrowser);
+
+/** WCAG contrast of an element's text on what is actually painted behind it. */
+const contrast = (selector: string): Promise<number> => w.page.$eval(selector, (node) => {
+  const read = (c: string): number[] => (c.match(/[\d.]+/g) ?? []).map(Number);
+  const light = (c: number[]): number => {
+    const [r, g, b] = c.slice(0, 3).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  let at: Element | null = node;
+  while (at && (read(getComputedStyle(at).backgroundColor)[3] ?? 1) === 0) at = at.parentElement;
+  const [a, b] = [light(read(getComputedStyle(node).color)), light(read(getComputedStyle(at!).backgroundColor))].sort((x, y) => y - x);
+  return (a! + 0.05) / (b! + 0.05);
+});
+
+describe.skipIf(!can)('what is on screen can be read', { timeout: 30_000 }, () => {
+  it.each(['light', 'dark'])('in the %s theme', async (appearance) => {
+    await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) } });
+    await w.type('kubectl get pods -n shop');
+    await w.page.click('.node.ctx .kind');
+    await w.sees('#tree', /kube-system/);
+    await w.page.click('.node.child:has-text("default")');
+    await w.sees('#caps', /Pod/);
+    expect(await w.page.getAttribute('html', 'data-theme')).toBe(appearance);
+    const low: string[] = [];
+    for (const s of [
+      '.node.ctx.on', '.node.ctx.on .kind', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server', '#railHint',
+      '#syncText', '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
+    ]) {
+      const c = await contrast(s);
+      if (c < 4.5) low.push(`${s} ${c.toFixed(2)}`);
+    }
+    expect(low).toEqual([]);
+  });
+
+  it('with Send in the window at its smallest, and room to type', async () => {
+    await open({ viewport: { width: 960, height: 600 }, contexts: [{ name: 'arn:aws:eks:eu-west-1:123456789012:cluster/production-blue' }] });
+    for (const id of ['#send', '#targetPick', '#envPick', '#literal']) {
+      const box = await w.page.locator(id).boundingBox();
+      expect([id, box!.x + box!.width <= 960, box!.y + box!.height <= 600]).toEqual([id, true, true]);
+    }
+    expect((await w.page.locator('#literal').boundingBox())!.width).toBeGreaterThan(480);
+    expect(await w.page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(960);
+  });
+});
+
+describe.skipIf(!can)('a row of history', { timeout: 30_000 }, () => {
+  it('goes back to the cluster it ran on, and says which that was', async () => {
+    await open({ contexts: [{ name: 'dev' }, { name: 'stage' }], current: 'stage' });
+    await w.type('kubectl get pods -n shop');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
+    await w.page.selectOption('#targetPick', 'dev');
+    await w.type('kubectl get nodes');
+    await w.page.click('[data-rail=history]');
+    await w.sees('#historyList', /get pods -n shop.*stage/);
+    await w.page.click('#historyList .node');
+    expect(await w.page.inputValue('#targetPick')).toBe('stage');
+    expect(await w.page.inputValue('#literal')).toBe('kubectl get pods -n shop');
+  });
+
+  it('has a date when it was not today', async () => {
+    await open();
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
+    const today = new Date();
+    await w.page.click('[data-rail=history]');
+    await w.sees('#historyList', /\d:\d\d/);
+    const month = today.toLocaleDateString('en-US', { month: 'short' });
+    expect(await w.page.textContent('#historyList')).not.toContain(month);
+    await w.page.clock.setFixedTime(new Date(today.getTime() + 5 * 86_400_000));
+    await w.page.click('#refreshRail');
+    await w.sees('#historyList', new RegExp(`${month}.*${today.getDate()}|${today.getDate()}.*${month}`));
+  });
+
+  it('does not call a stopped command a failure', async () => {
+    await open({ rules: [{ match: '^describe', hang: true }] });
+    await w.type('kubectl describe pod web');
+    await w.send();
+    await w.page.click('#stopFollow');
+    await w.sees('#runStatus', /stopped/);
+    await w.page.click('[data-rail=history]');
+    await w.sees('#historyList', /stopped/);
+    expect(await w.page.$$eval('.hist-bad', (n) => n.length)).toBe(0);
+  });
+});

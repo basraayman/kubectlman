@@ -272,6 +272,16 @@ describe('POST /v1/command', () => {
     expect(res.json().text).toBe('kubectl get pod {{pod}} -n {{ns}}');
   });
 
+  it('reads a command without kubectl in front, and says what a pipe is', async () => {
+    await serve();
+    const bare = (await post('/v1/command', { text: 'k get pods' })).json();
+    expect(bare).toMatchObject({ text: 'k get pods', argv: ['get', 'pods'], parsed: { kind: 'structured' } });
+    const piped = (await post('/v1/command', { text: 'kubectl get pods | grep web' })).json();
+    expect(piped.freezeError).toMatch(/"\|" is for a shell/);
+    expect(piped.argv).toBeNull();
+    expect((await post('/v1/command', { text: 'kubectl logs' })).json().needs).toMatch(/name/);
+  });
+
   it('answers 400 for a body that is neither text nor a structure it can render', async () => {
     await serve();
     for (const payload of [{}, { text: 42 }, { structured: { verb: 42 } }, { structured: { verb: 'get', flags: [{}] } }]) {

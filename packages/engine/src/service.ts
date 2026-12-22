@@ -6,8 +6,8 @@ import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
   findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
-  parseCommand, ParseError, renderCommand, resolveLocalPaths, streamsOutput, type Flag, type Parsed,
-  type Structured,
+  parseCommand, ParseError, renderCommand, resolveLocalPaths, shellOperator, stillNeeds, streamsOutput,
+  type Flag, type Parsed, type Structured, withKubectl,
 } from './command.js';
 import type { ReleaseList } from './download.js';
 import { classify, type Grants } from './gate.js';
@@ -782,14 +782,23 @@ type CommandView = {
    * `streamsOutput` is the one answer, and both routes read it.
    */
   streams: boolean;
+  /** What the command is still missing, in words, when that can be told: see `stillNeeds`. */
+  needs?: string;
 };
 
-function viewOf(text: string): CommandView {
+const noShell = (op: string): string =>
+  `"${op}" is for a shell, and this runs kubectl on its own. Take it out, or quote it if it is part of a value.`;
+
+/** `as` is what somebody typed; it is read with `kubectl` in front and shown back as it was. */
+function viewOf(as: string): CommandView {
+  const text = withKubectl(as);
   const parsed = parseCommand(text);
   let argv: string[] | null = null;
   let variables: string[] = [];
   let freezeError: string | undefined;
   try {
+    const op = shellOperator(text);
+    if (op !== undefined) throw new ParseError(noShell(op));
     argv = freeze(text);
     // Inside the same try as `freeze`: `findVariables` scans the text too, so unbalanced quoting
     // throws out of it as well. A half-typed quote is the normal state of a line being typed, and
@@ -807,8 +816,9 @@ function viewOf(text: string): CommandView {
   // `--force events delete --all` needs it read as `delete`'s, because that is what runs.
   const name = locateCommandName(words);
   const located = name.kind === 'name' ? locateVerb(words, words[name.index]) : locateVerb(words);
+  const needs = stillNeeds(words);
   return {
-    text,
+    text: as,
     parsed,
     variables,
     argv,
@@ -824,6 +834,7 @@ function viewOf(text: string): CommandView {
         ? { kind: 'name', index: name.index, word: words[name.index]! }
         : { kind: 'none' },
     streams: streamsOutput(words),
+    ...(needs !== undefined && { needs }),
   };
 }
 
@@ -2455,7 +2466,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   ): Promise<{ value: ResolvedRun } | { refused: FastifyReply }> {
     const parsed = readBody(body);
     if ('error' in parsed) return { refused: reply.code(400).send({ error: 'bad-request', reason: parsed.error }) };
-    const { text, vars, targetId, approval, cwd, environment } = parsed.body;
+    const { vars, targetId, approval, cwd, environment } = parsed.body;
+    const text = withKubectl(parsed.body.text);
 
     /*
      * The environment is read BEFORE interpolation and merged UNDER the request's own variables,
@@ -2490,14 +2502,25 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       : { ...parsed.body.origin, ...(environment !== undefined && { environmentId: environment }) };
 
     let resolvedText: string;
+    let unfilled: string[];
     try {
+      const op = shellOperator(text);
+      if (op !== undefined) throw new ParseError(noShell(op));
       resolvedText = interpolate(text, resolvedVars);
+      unfilled = findVariables(text).filter((name) => !Object.hasOwn(resolvedVars, name));
     } catch (e) {
       // InterpolationError is a refusal (a variable in a verb or flag-name position); a
       // ParseError is text that is not a command line at all, which is a malformed request.
       if (e instanceof InterpolationError) return { refused: reply.code(403).send({ error: 'interpolation', reason: e.message }) };
       if (e instanceof ParseError) return { refused: reply.code(400).send({ error: 'bad-command', reason: e.message }) };
       throw e;
+    }
+
+    if (unfilled.length > 0) {
+      const names = unfilled.map((name) => `{{${name}}}`).join(', ');
+      return { refused: reply.code(400).send({
+        error: 'unfilled', names: unfilled, reason: `${names} ${unfilled.length === 1 ? 'has' : 'have'} no value, so nothing was run`,
+      }) };
     }
 
     let argv: string[];

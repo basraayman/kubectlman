@@ -26,6 +26,9 @@
       <h2>Cluster <button class="icon" id="refreshTargets" title="Re-read the kubeconfig">⟳</button></h2>
       <div class="tree" id="tree"></div>
       <div class="notes" id="treeNotes"></div>
+      <!-- What the last question about the cluster could not find out. Apart, because each answer
+           replaces the one before it. -->
+      <div class="notes" id="discoveryNotes"></div>
     </section>
     <!-- Dragging this changes how the rail's height is split. role=separator with aria-valuenow
          is what a screen reader needs to say it is adjustable and where it sits. -->
@@ -127,7 +130,13 @@
         <span class="chips" id="extraFlags"></span>
       </div>
 
-      <div class="sync" id="sync"><span class="arrows">⇅</span><span id="syncText"></span></div>
+      <div class="row context">
+        <div class="sync" id="sync"><span class="arrows">⇅</span><span id="syncText"></span></div>
+        <span class="affix">on</span>
+        <select id="targetPick" class="env" title="The cluster this runs against"></select>
+        <span class="affix">with</span>
+        <select id="envPick" class="env" title="Environment: where the {{name}} values come from"></select>
+      </div>
 
       <!-- What the cluster says you can do here. Filled from POST /v1/targets/:id/capabilities;
            every word in it is server-derived and reaches the DOM as text. -->
@@ -138,8 +147,6 @@
 
       <div class="row literal">
         <input id="literal" class="cmd mono" spellcheck="false" autocomplete="off" autocapitalize="off">
-        <select id="targetPick" class="env" title="Target: the cluster a run resolves against"></select>
-        <select id="envPick" class="env" title="Environment: where the {{name}} values come from"></select>
         <button id="send" class="send">Send</button>
         <!--
           Only while something is running. `.danger` rather than a style of its own: stopping a

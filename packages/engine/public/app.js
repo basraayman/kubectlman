@@ -271,6 +271,7 @@
 
   /** Apply one `/v1/command` answer to the page. `fields` false when the fields caused it. */
   function applyView(view, fields) {
+    const before = state.structured + ' ' + fKind.value + ' ' + fNamespace.value;
     state.structured = view.parsed.kind === 'structured';
     fieldsRow.classList.toggle('off', !state.structured);
     for (const f of FIELDS) f.disabled = !state.structured;
@@ -294,7 +295,8 @@
         extraFlags.append(el('span', 'chip', f.name + (f.value !== undefined ? '=' + f.value : '')));
       }
       const dispatched = view.dispatched.kind === 'name' ? view.dispatched.word : null;
-      setSync('ok', dispatched
+      if (view.needs) setSync('warn', 'needs ' + view.needs);
+      else setSync('ok', dispatched
         ? 'in sync — kubectl will dispatch on "' + dispatched + '"'
         : 'in sync with the command line');
     } else {
@@ -308,6 +310,13 @@
       setSync(view.freezeError ? 'bad' : 'warn',
         view.freezeError ? 'not a command line: ' + view.freezeError : why);
     }
+    // The line under the bar is about the resource in the fields, so typing another one has to ask
+    // again just as picking one does, and with no fields there is nothing for it to be about.
+    if (!state.structured) capsBox.hidden = true;
+    else if (fields && before !== state.structured + ' ' + fKind.value + ' ' + fNamespace.value) {
+      refreshCapabilities();
+      renderTree();
+    } else if (fields) describeSelectedVerb(state.caps[capsKey(fKind.value.trim())] || null);
     renderVars(view.variables);
     state.streams = view.streams === true;
     // The dispatched word, for the Send button's one verb question. The transport answer above
@@ -433,7 +442,7 @@
 
   /** One line under the bar. Both halves are text nodes; neither is ever markup. */
   function setCaps(what, why, kind) {
-    capsBox.hidden = what === '' && why === '';
+    capsBox.hidden = !state.structured || (what === '' && why === '');
     capsBox.className = 'caps' + (kind ? ' ' + kind : '');
     capWhat.textContent = what;
     capWhy.textContent = why;
@@ -628,6 +637,12 @@
   /** Whether picking this verb could produce a command that runs at all. */
   const runnable = (c) => c.effect !== 'reject' && c.permission !== 'denied';
 
+  /** The verbs a kind and a name do not make a command of, and where each is done instead. */
+  const NOT_FROM_FIELDS = {
+    apply: 'in the Editor tab', create: 'in the Editor tab', replace: 'in the Editor tab',
+    diff: 'type it below', set: 'type it below', cp: 'not supported yet', attach: 'not supported yet',
+  };
+
   /**
    * Replace the verb dropdown. `keep` is the verb to re-select if it is still on offer.
    *
@@ -642,8 +657,9 @@
       for (const v of FALLBACK_VERBS) fVerb.append(new Option(v, v));
     } else {
       for (const c of caps) {
-        const o = new Option(verbLabel(c), c.verb);
-        o.disabled = !runnable(c);
+        const elsewhere = NOT_FROM_FIELDS[c.verb];
+        const o = new Option(elsewhere ? c.verb + ' · ' + elsewhere : verbLabel(c), c.verb);
+        o.disabled = !runnable(c) || Boolean(elsewhere);
         o.title = c.reason;
         fVerb.append(o);
       }
@@ -694,7 +710,8 @@
    */
   function renderCapabilityNotes(answer) {
     if (answer === null) return;
-    for (const n of answer.notes || []) $('treeNotes').append(note('warn', 'discovery', n));
+    clear($('discoveryNotes'));
+    for (const n of answer.notes || []) $('discoveryNotes').append(note('warn', 'discovery', n));
   }
 
   /** Re-ask for the kind in the bar, then rebuild the dropdown around it. */
@@ -704,6 +721,7 @@
     capsTimer = setTimeout(async () => {
       const kind = fKind.value.trim();
       const answer = await askCapabilities(kind);
+      if (kind !== fKind.value.trim()) return; // typed on: a later question answers for this one
       if (answer === null) { state.verbs = null; return; }
       renderKinds(answer.types || []);
       renderCapabilityNotes(answer);
@@ -735,6 +753,7 @@
       const wrap = el('span', 'var');
       wrap.append(el('label', null, '{{' + name + '}}'));
       const input = el('input');
+      input.dataset.name = name;
       input.value = state.vars[name] || '';
       input.spellcheck = false;
       if (Object.hasOwn(state.envValues, name)) {
@@ -2166,6 +2185,22 @@
 
   $('historyThisRequest').addEventListener('change', () => loadHistory());
 
+  /** A time today, a date and a time before that. */
+  function when(at) {
+    const d = new Date(at);
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === new Date().toDateString()) return time;
+    return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time;
+  }
+
+  /** '' for a run that worked, `failed`, or the words for one that was ended from outside. */
+  function howItEnded(run) {
+    if (run.cancelled) return 'stopped';
+    if (run.stream && run.stream.reason !== 'completed') return ENDED[run.stream.reason] || run.stream.reason;
+    if (run.timedOut) return 'gave up waiting';
+    return run.exitCode === 0 ? '' : 'failed';
+  }
+
   async function loadHistory() {
     const box = $('historyList');
     const only = state.request !== null && $('historyThisRequest').checked;
@@ -2186,21 +2221,27 @@
         : 'Nothing yet. Send a command and it appears here.'));
     }
     for (const run of runs) {
-      const b = el('button', 'node leaf');
-      const ok = run.exitCode === 0 && !run.timedOut;
-      b.append(el('span', ok ? 'hist-ok' : 'hist-bad', ok ? '●' : '✕'));
+      const b = el('button', 'node hist');
+      const how = howItEnded(run);
+      const mark = how === '' ? ['hist-ok', '●'] : how === 'failed' ? ['hist-bad', '✕'] : ['hist-off', '■'];
+      b.append(el('span', mark[0], mark[1]));
       b.append(el('span', 'hist-cmd', run.command.replace(/^kubectl\s+/, '')));
-      b.append(el('span', 'kind', new Date(run.at).toLocaleTimeString()));
       // The port a forward bound, out of the listing's own summary: the stream block travels in
       // it, so the row still says it a day later. No line, no field, and no claim.
       const forwards = (run.stream && run.stream.forwards) || [];
-      if (forwards.length > 0) {
-        b.append(el('span', 'kind', 'forwarded ' + forwards.map((f) => f.local + ' -> ' + f.remote).join(', ')));
-      }
+      b.append(el('span', 'hist-meta', [
+        targetName(run.targetId), when(run.at), how === 'failed' ? 'exit ' + String(run.exitCode) : how,
+        forwards.length > 0 ? 'forwarded ' + forwards.map((f) => f.local + ' -> ' + f.remote).join(', ') : '',
+        run.origin && run.origin.requestId ? 'saved' : '',
+      ].filter(Boolean).join(' · ')));
       b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at
         + (run.origin && run.origin.environmentId ? '\nenvironment ' + run.origin.environmentId : '');
-      if (run.origin && run.origin.requestId) b.append(el('span', 'kind', 'saved'));
-      b.addEventListener('click', () => load(run.command));
+      b.addEventListener('click', () => {
+        // With its cluster, or the same words would run somewhere else than the row says.
+        if (state.targets.some((t) => t.id === run.targetId)) selectTarget(run.targetId);
+        else setStatus('that ran on ' + run.targetId + ', which is not in your kubeconfig now', null);
+        load(run.command);
+      });
       box.append(b);
     }
   }
@@ -2378,7 +2419,13 @@
   function showFailure(r) {
     const b = r.body || {};
     const reason = b.reason || b.error || ('the service answered ' + r.status);
-    setStatus(b.error === 'cancelled' ? 'stopped before it started' : 'not run', false);
+    setStatus(b.error === 'cancelled' ? 'stopped before it started'
+      : b.error === 'unfilled' ? 'fill in ' + b.names.map((n) => '{{' + n + '}}').join(', ')
+        : 'not run', false);
+    if (b.error === 'unfilled') {
+      const box = Array.from($('varsRow').querySelectorAll('input')).find((i) => i.dataset.name === b.names[0]);
+      if (box) box.focus();
+    }
     showTab('response');
     state.receipt = null;
     for (const name of ['stdout', 'stderr']) {
@@ -2398,7 +2445,8 @@
     if (status === 403 && error === 'interpolation') return 'refused: a variable landed in a verb or flag name';
     if (error === 'cancelled') return 'stopped';
     if (status === 403) return 'refused by the gate';
-    if (status === 400) return 'the request was not a command this engine runs';
+    if (error === 'unfilled') return 'a value is missing';
+    if (status === 400) return 'this could not be run';
     if (status === 404) return 'no such target';
     if (status === 503) return 'this service was started without the ability to run commands';
     if (status === 0) return 'the service did not answer';
