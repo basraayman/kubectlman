@@ -154,6 +154,8 @@
     /** The tab in front. */
     tab: firstTab,
     targets: [],
+    /** Whether the engine has said which clusters there are. Until then, none is not an answer. */
+    targetsKnown: false,
     /** The cluster a command goes to. Null means none is picked, and nothing is sent until one is. */
     targetId: null,
     /** What to call each target on screen, and the context kubectl would use. Both the engine's. */
@@ -1045,6 +1047,7 @@
       return;
     }
     state.targets = r.body.targets || [];
+    state.targetsKnown = true;
     state.names = r.body.names || {};
     state.files = r.body.files || {};
     state.current = r.body.current || null;
@@ -1087,6 +1090,7 @@
     const held = tree.contains(document.activeElement) ? document.activeElement.dataset.namespacesOf : undefined;
     clear(tree);
     if (state.targets.length === 0) {
+      if (!state.targetsKnown) return;
       tree.append(el('div', 'hint', 'No clusters yet.'));
       const add = el('button', 'ghost', 'Add a kubeconfig…');
       add.addEventListener('click', () => { showPane('clusters'); openPrefs(); });

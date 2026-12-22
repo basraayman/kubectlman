@@ -61,6 +61,20 @@ describe.skipIf(!can)('which cluster a command goes to', PAGE, () => {
     expect(await picked()).toBe('dev');
   });
 
+  it('does not say there are no clusters while it is still looking', async () => {
+    await open({ contexts: [{ name: 'dev' }] });
+    let answer = (): void => {};
+    const asked = new Promise<void>((ok) => { answer = ok; });
+    await w.page.route('**/v1/targets', async (r) => { await asked; await r.continue(); });
+    const read = w.page.waitForResponse('**/v1/command');
+    await w.page.reload();
+    await read;
+    await w.page.waitForFunction(() => document.getElementById('sync')?.dataset.state === 'ok');
+    expect(await w.page.textContent('#tree')).toBe('');
+    answer();
+    await w.sees('#tree', /dev/);
+  });
+
   it('calls an EKS cluster by its name, with the ARN one hover away', async () => {
     await open({ contexts: [{ name: ARN('payments') }, { name: ARN('search') }], current: ARN('payments') });
     const options = await w.page.$$eval('#targetPick option', (os) => os.map((o) => o.textContent));
