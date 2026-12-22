@@ -489,9 +489,15 @@ export type Alternative = {
  *   by a live run offering `kubectl rollout` on a Pod.
  * - `top` — needs `pods.metrics.k8s.io` or `nodes.metrics.k8s.io`, which are TYPES and so appear
  *   in the catalogue on their own account.
- * - `edit` — the gate rejects it outright in this milestone.
+ *
+ * The bar does offer those, out of `commands.ts`, and says nothing about whether you may.
  */
-export type KubectlVerb = { verb: string; alternatives: Alternative[] };
+export type KubectlVerb = {
+  verb: string;
+  alternatives: Alternative[];
+  /** What the app sends first in its place, which is what the gate is asked about. */
+  startsAs?: string;
+};
 
 const on = (apiVerb: string, subresource = ''): Requirement => ({ apiVerb, subresource });
 const alt = (requires: Requirement[], note: string): Alternative => ({ requires, note });
@@ -509,6 +515,10 @@ export const KUBECTL_VERBS: readonly KubectlVerb[] = Object.freeze([
   { verb: 'diff', alternatives: [alt([on('get')], 'reads the live object to compare against a file')] },
   { verb: 'wait', alternatives: [alt([on('get'), on('watch')], 'watches the object until the condition holds')] },
   { verb: 'patch', alternatives: [alt([on('patch')], 'writes the fields you give it')] },
+  {
+    verb: 'edit', startsAs: 'get',
+    alternatives: [alt([on('get'), on('update')], 'opens the live object in the editor, and puts it back when you save')],
+  },
   {
     verb: 'apply',
     alternatives: [
@@ -693,7 +703,7 @@ export function capabilitiesFor(
     if (best === undefined) continue;
     // The gate's own verdict on a REPRESENTATIVE argv. Never executed, and never consulted to
     // decide what may run: the real argv is classified again at run time.
-    const decision = classify([kv.verb, type.name], grants);
+    const decision = classify([kv.startsAs ?? kv.verb, type.name], grants);
     out.push({
       verb: kv.verb,
       type: type.name,

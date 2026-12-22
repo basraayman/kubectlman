@@ -60,11 +60,15 @@ export const KUBECTL_VERBS: ReadonlySet<string> = new Set([
 /** Verbs whose grammar is exactly `verb [kind [name]] [flags]`, which is all the model holds. */
 const STRUCTURED_VERBS: ReadonlySet<string> = new Set([
   'get', 'describe', 'delete', 'top', 'explain', 'wait', 'patch', 'label', 'annotate', 'scale',
-  'logs', 'exec', 'port-forward',
+  'logs', 'exec', 'port-forward', 'attach', 'edit', 'expose', 'autoscale',
 ]);
 
+/** What can follow `rollout`. Each is a command of its own, and its verb is the two words. */
+const ROLLOUT: ReadonlySet<string> = new Set(['status', 'restart', 'undo', 'history', 'pause', 'resume']);
+const isRollout = (verb: string): boolean => verb.startsWith('rollout ') && ROLLOUT.has(verb.slice(8));
+
 /** The ones among them that name their object as `kind/name`, and take a bare word for a pod. */
-const SLASH_VERBS: ReadonlySet<string> = new Set(['logs', 'exec', 'port-forward']);
+const SLASH_VERBS: ReadonlySet<string> = new Set(['logs', 'exec', 'port-forward', 'attach']);
 
 const NAMESPACE_FLAGS: ReadonlySet<string> = new Set(['-n', '--namespace']);
 
@@ -739,15 +743,16 @@ export function parseCommand(text: string): Parsed {
     return unstructured('it has a quoted value');
   }
 
-  const verb = words[1]!;
+  const rollout = isRollout(`${words[1]!} ${words[2] ?? ''}`);
+  const verb = rollout ? `rollout ${words[2]!}` : words[1]!;
   if (verb.startsWith('-')) {
     return unstructured('it has flags before the verb');
   }
   if (tokens[1]!.pieces.some((p) => p.variable)) {
     return unstructured('the verb is a template variable');
   }
-  if (!KUBECTL_VERBS.has(verb)) return unstructured(`unknown verb "${verb}"`);
-  if (!STRUCTURED_VERBS.has(verb)) {
+  if (!rollout && !KUBECTL_VERBS.has(verb)) return unstructured(`unknown verb "${verb}"`);
+  if (!rollout && !STRUCTURED_VERBS.has(verb)) {
     return unstructured(`kubectl ${verb} has no fields`);
   }
 
@@ -760,7 +765,7 @@ export function parseCommand(text: string): Parsed {
     return undefined;
   };
 
-  for (let i = 2; i < words.length; i++) {
+  for (let i = rollout ? 3 : 2; i < words.length; i++) {
     const w = words[i]!;
     if (!w.startsWith('-') || w === '-') {
       positional.push(w);
@@ -801,6 +806,10 @@ export function parseCommand(text: string): Parsed {
       positional.splice(0, 1, ...(parts.length === 2 ? parts : ['pods', only]));
     }
   }
+  if (rollout && positional.length === 1) {
+    const parts = positional[0]!.split('/');
+    if (parts.length === 2 && !parts.includes('')) positional.splice(0, 1, ...parts);
+  }
   if (positional.length > 2) return unstructured('it names more than one object');
   const [kind, name] = positional;
   if (kind?.includes(',')) {
@@ -834,8 +843,10 @@ export function renderCommand(s: Structured): string {
   };
   if (s.name !== undefined && s.kind === undefined) bad('a name needs a kind');
 
-  const parts = ['kubectl', word('verb', s.verb)];
-  if (SLASH_VERBS.has(s.verb)) {
+  const parts = ['kubectl', isRollout(s.verb) ? s.verb : word('verb', s.verb)];
+  if (isRollout(s.verb) && s.name !== undefined) {
+    parts.push(`${word('kind', s.kind!)}/${word('name', s.name)}`);
+  } else if (SLASH_VERBS.has(s.verb)) {
     // A kind with no name yet is left out: `kubectl logs pods` reads the logs of a pod called pods.
     if (s.name !== undefined) parts.push(`${word('kind', s.kind!)}/${word('name', s.name)}`);
   } else {
@@ -911,6 +922,10 @@ export function filePathSites(argv: readonly string[]): FilePathSite[] {
   }
   return sites;
 }
+
+/** Whether it reads a manifest from standard input. In the app, that is what is in the Editor. */
+export const readsManifest = (argv: readonly string[]): boolean =>
+  filePathSites(argv).some((s) => s.flag === '--filename' && s.value === '-');
 
 /** A path kubectl reads from somewhere other than this machine's filesystem. */
 const REMOTE_PATH = /^(https?|ftp):\/\//i;
@@ -1267,15 +1282,23 @@ export function stillNeeds(argv: readonly string[]): string | undefined {
   const has = (...names: string[]): boolean => names.some((n) => flags.has(n));
   const selected = has('-l', '--selector', '--all', '--field-selector');
   if (verb === 'logs') return words.length > 0 || selected ? undefined : 'a name: which pod to read';
-  if (has('-f', '--filename', '-k', '--kustomize')) return undefined;
+  if (has('-f', '--filename', '-k', '--kustomize', '--raw')) return undefined;
+  if (verb === 'attach') return words.length > 0 ? undefined : 'a name: which pod to attach to';
   if (verb === 'exec' || verb === 'port-forward') {
     if (words.length === 0) return 'a name: which pod to use';
     if (verb === 'exec') return separator ? undefined : 'a command to run, after -- ';
     return words.length > 1 ? undefined : 'a port, like 8080:80';
   }
-  if (!['delete', 'scale', 'wait', 'patch', 'label', 'annotate'].includes(verb)) return undefined;
+  if (verb === 'rollout') {
+    if (!ROLLOUT.has(words[0] ?? '')) return undefined;
+    words.shift();
+  } else if (!STRUCTURED_VERBS.has(verb)) return undefined;
+  if (words.length === 0) return `a resource, like ${verb === 'rollout' ? 'deployment/web' : 'pods'}`;
+  if (['get', 'describe', 'top', 'explain'].includes(verb)) return undefined;
   if (words.length < 2 && !words[0]?.includes('/') && !selected) return 'a name';
   if (verb === 'scale' && !has('--replicas')) return 'a count, like --replicas=3';
+  if (verb === 'expose' && !has('--port')) return 'a port, like --port=80';
+  if (verb === 'autoscale' && !has('--max')) return 'a limit, like --max=5';
   if (verb === 'wait' && !has('--for')) return 'something to wait for, like --for=condition=Ready';
   if (verb === 'patch' && !has('-p', '--patch', '--patch-file')) return 'a patch, after -p';
   if ((verb === 'label' || verb === 'annotate') && !has('--list') && !words.some((w) => /=|-$/.test(w))) {

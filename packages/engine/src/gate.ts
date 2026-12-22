@@ -727,6 +727,16 @@ function rawTouchesSecrets(argv: readonly string[]): boolean {
 }
 
 /**
+ * `secret/db configured` is all these say, until a flag asks for the object or `view-last-applied`
+ * does. The flag is looked for in every spelling, `--template` included.
+ */
+function printsNames(argv: readonly string[], verb: string): boolean {
+  return ['apply', 'create', 'replace', 'delete'].includes(verb)
+    && !argv.some((word, i) => word.endsWith('-last-applied') || flagValueAt(argv, i, '--output', 'o', verb) !== undefined
+      || (isFlag(word) && longFlagName(word) === '--template'));
+}
+
+/**
  * Whether this argv's output may carry Secret material, per stream. Computed across every
  * branch the gate has, because `namesSecrets` alone misses `--raw /…/secrets/…`, `-f
  * secret.yaml`, a template format and a krew plugin, all of which the gate decides elsewhere.
@@ -755,7 +765,9 @@ function secretExposure(argv: readonly string[]): SecretExposure {
   // `kubectl create token <sa>` writes a raw service-account JWT to stdout — kubectl's own help
   // calls it "Request a service account token" — and a bare JWT has no structure to recognise.
   // An unreadable subcommand cannot be shown not to be that one.
-  const minting = verb === 'create' && ['token', 'unknown'].includes(subcommandAfterVerb(argv, at.index));
+  // With `-f` there is no subcommand, unless the word is there after all.
+  const sub = verb === 'create' ? subcommandAfterVerb(argv, at.index) : 'none';
+  const minting = sub === 'token' || (sub === 'unknown' && (fileFlag(argv) === undefined || argv.includes('token')));
   const kind = kindAfterVerb(argv, at.index);
   const stdout = attaching
     || dumping
@@ -772,7 +784,7 @@ function secretExposure(argv: readonly string[]): SecretExposure {
     // code in a redaction layer is worse than exercised code, because nothing keeps it honest,
     // and FILE_READ_VERBS above already delegates the diff hazard to redaction at capture. Every
     // other rule here still applies to diff: `-o`, a template, `--raw`, `--v`, a Secret argument.
-    || (verb !== 'diff' && fileFlag(argv) !== undefined)
+    || (verb !== 'diff' && fileFlag(argv) !== undefined && !printsNames(argv, verb))
     || rawTouchesSecrets(argv)
     // A Secret resource argument, for ANY verb: `create secret generic … -o yaml` and
     // `patch secret db … -o yaml` echo the object they wrote, data included.

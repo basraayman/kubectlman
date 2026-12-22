@@ -1104,6 +1104,38 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
 
   /* ------------------------------------------------- capability discovery */
 
+  describe('a command that reads a manifest', () => {
+    const POD = 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n  namespace: shop\n';
+
+    it('gets the text that came with it on standard input, after a yes to the objects in it', async () => {
+      await serve();
+      await fakeKubectl({ readStdin: true, stdout: 'pod/web created\n' });
+      const body = { text: 'kubectl create -f -', manifest: POD };
+      const asked = await post(body);
+      expect(asked.statusCode).toBe(409);
+      expect(asked.json().where).toMatchObject({ namespaces: ['shop'], from: 'manifest', objects: [{ kind: 'Pod', name: 'web' }] });
+      const r = await post({ ...body, approval: approvalToken(asked.json().argv, token) });
+      expect([r.statusCode, r.json().stdinBytes]).toEqual([200, POD.length]);
+      expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe(POD);
+    });
+
+    it('comes with the same warning as the button that does the same', async () => {
+      await serve();
+      expect((await post({ text: 'kubectl apply -f -', manifest: POD })).json().warning.head).toMatch(/writes to the cluster/);
+      expect((await post({ text: 'kubectl apply --dry-run=server -f -', manifest: POD })).json().warning.head).toMatch(/not a read/);
+      expect((await post({ text: 'kubectl delete pod web' })).json().warning).toBeUndefined();
+    });
+
+    it('is not started without one, and no other command gets one', async () => {
+      await serve();
+      for (const body of [{ text: 'kubectl diff -f -' }, { text: 'kubectl diff -f -', manifest: ' ' }, { text: 'kubectl get pods', manifest: POD }, { text: 'kubectl diff -f -', manifest: 7 }]) {
+        const r = await post(body);
+        expect([body, r.statusCode, r.json().reason]).toEqual([body, 400, expect.stringMatching(/manifest/)]);
+      }
+      expect(await ranWith()).toEqual([]);
+    });
+  });
+
   describe('POST /v1/targets/:id/capabilities', () => {
     const caps = (payload?: unknown, id: string = target.id) => app.inject({
       method: 'POST',

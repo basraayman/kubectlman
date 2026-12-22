@@ -490,6 +490,11 @@ describe('capabilitiesFor', () => {
     expect(cap(caps, 'attach')!.permission).toBe('denied');
   });
 
+  it('offers edit for what it is: a read, and then a change that asks on its own', () => {
+    expect(cap(capabilitiesFor(typeNamed('deployments'), admin), 'edit')).toMatchObject({ effect: 'allow', permission: 'unrestricted' });
+    expect(cap(capabilitiesFor(typeNamed('pods'), scoped), 'edit')!.permission).toBe('denied');
+  });
+
   /** A capability the server never declared is absent, not denied: it does not exist here. */
   it('offers no verb the server did not declare on the type', () => {
     const caps = capabilitiesFor(typeNamed('componentstatuses'), admin);
@@ -729,7 +734,7 @@ describe('capabilitiesFor', () => {
    */
   it('models no verb whose requirement belongs to a different resource', () => {
     const verbs = KUBECTL_VERBS.map((v) => v.verb);
-    for (const absent of ['expose', 'autoscale', 'drain', 'cordon', 'taint', 'top', 'edit', 'events']) {
+    for (const absent of ['expose', 'autoscale', 'drain', 'cordon', 'taint', 'top', 'events']) {
       expect(verbs).not.toContain(absent);
     }
   });

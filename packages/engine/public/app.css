@@ -351,7 +351,8 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .chip { border: 1px solid var(--line); border-radius: 4px; padding: .1rem .35rem; font-size: 10.5px;
         color: var(--dim); font-family: var(--mono); background: var(--bg0); }
 
-.fields.off { opacity: .4; }
+/* A command the fields cannot hold: what is left is the choice of command. */
+.fields.off > :not(#fVerb) { display: none; }
 
 .sync { display: flex; align-items: center; gap: .4rem;
         font-size: 11px; color: var(--ok); min-height: 1.1rem; }

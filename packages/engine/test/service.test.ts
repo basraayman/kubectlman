@@ -1239,10 +1239,8 @@ describe('the preferences window, against the real page source', () => {
     expect(js).toContain("c.permission === 'denied'");
     // No verb-to-danger table anywhere in the page.
     expect(js).not.toMatch(/DESTRUCTIVE|DANGEROUS|\bWRITE_VERBS\b/);
-    // The only verb list left is the fallback for when no cluster answered, and it is small.
-    const lists = [...js.matchAll(/const\s+[A-Z_]*VERBS[A-Z_]*\s*=\s*\[([^\]]*)\]/g)];
-    expect(lists).toHaveLength(1);
-    expect(lists[0]![1]!.split(',')).toHaveLength(3);
+    // Nor a list of verbs: `GET /v1/commands` has the only one.
+    expect(js).not.toMatch(/const\s+[A-Z_]*VERBS[A-Z_]*\s*=\s*\[/);
   });
 
   /* ------------------------------------------------- the editor, enhance and ingest */
@@ -1319,7 +1317,7 @@ describe('the preferences window, against the real page source', () => {
 
   it('never offers a verb RBAC refuses, and never hides it either', async () => {
     const js = await read('app.js');
-    expect(js).toContain('o.disabled = !runnable(c)');
+    expect(js).toContain('o.disabled = !runnable(here)');
     expect(js).toContain("const runnable = (c) => c.effect !== 'reject' && c.permission !== 'denied'");
   });
 

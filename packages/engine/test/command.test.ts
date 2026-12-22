@@ -94,7 +94,7 @@ describe('parseCommand', () => {
   });
 
   it('does not call a real verb unknown when the reason is something else', () => {
-    for (const text of ['kubectl rollout status deploy/web', 'kubectl config use-context dev', 'kubectl create ns shop']) {
+    for (const text of ['kubectl rollout', 'kubectl config use-context dev', 'kubectl create ns shop']) {
       expect(reasonOf(text)).not.toMatch(/unknown verb/);
       expect(reasonOf(text)).toMatch(/has no fields/);
     }
@@ -1107,10 +1107,28 @@ describe('the verbs that name one object as kind/name', () => {
   });
 });
 
+describe('rollout, whose second word says what it does', () => {
+  it('is a command of its own with each of them', () => {
+    const s: Structured = { verb: 'rollout restart', kind: 'deployment', name: 'web', namespace: 'shop', flags: [] };
+    expect(renderCommand(s)).toBe('kubectl rollout restart deployment/web -n shop');
+    for (const text of ['kubectl rollout restart deployment/web -n shop', 'kubectl rollout restart deployment web -n shop']) expect(structured(text)).toEqual(s);
+  });
+  it('reads one word as the type, which is how kubectl reads it', () => {
+    expect(structured('kubectl rollout status deployment --timeout=5s'))
+      .toEqual({ verb: 'rollout status', kind: 'deployment', flags: [{ name: '--timeout', value: '5s', enabled: true }] });
+    expect(renderCommand({ verb: 'rollout status', kind: 'deployment', flags: [] })).toBe('kubectl rollout status deployment');
+  });
+  it('is nothing else with two words', () => {
+    expect(renderCommand({ verb: 'get pods', flags: [] })).toBe("kubectl 'get pods'");
+    expect(renderCommand({ verb: 'rollout nonsense', flags: [] })).toBe("kubectl 'rollout nonsense'");
+    expect(parseCommand('kubectl rollout nonsense deployment/web').kind).toBe('unstructured');
+  });
+});
+
 describe('the other verbs the dropdown offers', () => {
   it('keep the fields, so choosing one does not lock them', () => {
     expect(structured('kubectl scale deployments web --replicas=3')).toMatchObject({ verb: 'scale', kind: 'deployments', name: 'web' });
-    for (const verb of ['explain', 'wait', 'patch', 'label', 'annotate']) {
+    for (const verb of ['explain', 'wait', 'patch', 'label', 'annotate', 'edit', 'expose', 'autoscale', 'top']) {
       expect(structured(`kubectl ${verb} pods`)).toEqual({ verb, kind: 'pods', flags: [] });
     }
   });
@@ -1171,6 +1189,12 @@ describe('stillNeeds', () => {
   const needs = (text: string) => stillNeeds(freeze(text));
   it('says what is missing from a command that cannot work yet', () => {
     expect(needs('kubectl logs')).toMatch(/name/);
+    expect(needs('kubectl attach')).toMatch(/name/);
+    for (const verb of ['get', 'describe', 'edit', 'delete', 'top', 'explain', 'rollout status', 'expose']) expect([verb, needs(`kubectl ${verb}`)]).toEqual([verb, expect.stringMatching(/resource/)]);
+    expect(needs('kubectl edit deploy')).toMatch(/name/);
+    expect(needs('kubectl rollout restart deployment')).toMatch(/name/);
+    expect(needs('kubectl expose deployment web')).toMatch(/--port/);
+    expect(needs('kubectl autoscale deployment web')).toMatch(/--max/);
     expect(needs('kubectl delete pods')).toMatch(/name/);
     expect(needs('kubectl exec pods/web')).toMatch(/-- /);
     expect(needs('kubectl port-forward pods/web')).toMatch(/8080:80/);
@@ -1181,7 +1205,8 @@ describe('stillNeeds', () => {
   });
   it('says nothing about one that can', () => {
     for (const text of [
-      'kubectl get pods', 'kubectl logs web', 'kubectl logs -l app=web', 'kubectl logs -f deploy/web', 'kubectl delete pods web',
+      'kubectl get pods', 'kubectl get -f /x.yaml', 'kubectl get --raw /version', 'kubectl rollout status deployment/web', 'kubectl rollout restart deployment web',
+      'kubectl rollout restart deployment -l a=b', 'kubectl edit svc/web', 'kubectl expose deploy web --port=80', 'kubectl attach web', 'kubectl logs web', 'kubectl logs -l app=web', 'kubectl logs -f deploy/web', 'kubectl delete pods web',
       'kubectl delete pods --all', 'kubectl delete pod/web', 'kubectl delete -f /x.yaml', 'kubectl delete pods -l a=b', 'kubectl exec web -- ls',
       'kubectl port-forward pods/web 8080:80', 'kubectl scale deployments web --replicas=3', 'kubectl wait pods web --for=delete',
       'kubectl label pods web a=b', 'kubectl label pods web a-', 'kubectl patch pods web -p {}', 'kubectl patch pods web --patch-file=/x', 'kubectl label pods --all a=b',

@@ -255,10 +255,10 @@
         <div class="seg">
           <button id="enhance" title="Strip what the cluster added, drop empty fields, add the recommended label, reformat">Enhance…</button>
           <button id="saveItem" title="Save this manifest in a collection (⌘S or Ctrl+S)">Save</button>
-          <button id="dryRun" title="Send this manifest to the cluster for a server dry run">Validate</button>
+          <button id="dryRun" title="Send this manifest to the cluster for a server dry run: kubectl apply --dry-run=server -f -">Validate</button>
           <!-- The write. Last, and named for what it does, because the two beside it do not
                change the cluster and this one does. -->
-          <button id="applyManifest" class="dangerline" title="Apply this manifest to the cluster">Apply to the cluster</button>
+          <button id="applyManifest" class="dangerline" title="Apply this manifest to the cluster: kubectl apply -f -">Apply to the cluster</button>
           <button id="saveLive" class="dangerline" title="Put this object back on the cluster it came from" hidden>Save to the cluster</button>
         </div>
       </div>

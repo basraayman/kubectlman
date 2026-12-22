@@ -122,6 +122,66 @@ describe.skipIf(!can)('sending the manifest to the cluster', PAGE, () => {
   });
 });
 
+const DIFF = ['diff -u -N /tmp/LIVE-1/v1.ConfigMap.shop.example /tmp/MERGED-1/v1.ConfigMap.shop.example',
+  '--- /tmp/LIVE-1/v1.ConfigMap.shop.example', '+++ /tmp/MERGED-1/v1.ConfigMap.shop.example', '@@ -0,0 +1,2 @@', '+data:', '+  greeting: hello', ''].join('\n');
+
+describe.skipIf(!can)('the command line above the editor', PAGE, () => {
+  const line = (): Promise<string> => w.page.inputValue('#literal');
+
+  it('says what Send does with the manifest, and does it', async () => {
+    w = await launch({ rules: [{ match: '^apply -f -', stdout: 'configmap/example created\n' }] });
+    await w.page.click('#newTab');
+    await w.page.click('[data-tab=editor]');
+    await expect.poll(line).toBe('kubectl apply -f -');
+    await expect.poll(() => w.page.inputValue('#fVerb')).toBe('apply');
+    await w.sees('#editorHost', /name:.*example/);
+    await w.send();
+    await w.sees('#confirmWhere', /ConfigMap example/);
+    await w.sees('#confirmWarning', /writes to the cluster/);
+    expect(w.ran()).toEqual([]);
+    await w.page.click('#confirmRun');
+    await w.sees('#stdout', /example created/);
+    expect(w.ran()).toEqual(['apply -f -']);
+  });
+
+  it('is where another command for it is picked, which opens the editor', async () => {
+    w = await launch({ rules: [{ match: '^diff -f -', exit: 1, stdout: DIFF }] });
+    await w.page.click('#newTab');
+    await expect.poll(() => w.page.$$eval('#fVerb option', (n) => n.length)).toBeGreaterThan(20);
+    await w.page.selectOption('#fVerb', 'diff');
+    await expect.poll(line).toBe('kubectl diff -f -');
+    await expect.poll(() => w.page.isVisible('#editorHost')).toBe(true);
+    await w.sees('#editorHost', /name:.*example/);
+    await w.send();
+    await w.sees('#stdout', /greeting/);
+  });
+
+  it('is left alone when there is something on it, and in a tab that edits a live object', async () => {
+    w = await launch({ rules: [{ match: '^get -o yaml cm app', stdout: manifest('app') }] });
+    await w.type('kubectl get pods');
+    await w.page.click('[data-tab=editor]');
+    await w.page.waitForTimeout(200);
+    expect(await line()).toBe('kubectl get pods');
+    await w.type('kubectl edit cm app');
+    await w.send();
+    await w.sees('#liveNote', /ConfigMap app/);
+    expect(await line()).toBe('');
+  });
+
+  it('saves the manifest and not the line, which means nothing without it', async () => {
+    w = await launch({ data: { [FILE]: SHOP } });
+    await w.page.click('.collhead .icon >> nth=0');
+    await w.page.click('.itemrow:has-text("one") .leaf');
+    await w.sees('#editorHost', /name:.*one/);
+    expect(await line()).toBe('kubectl apply -f -');
+    expect(await w.page.textContent('#tabStrip .reqtab.on .reqname')).toBe('one');
+    await w.page.click('#editorHost .view-lines');
+    await w.page.keyboard.type('# mine');
+    await w.page.click('#saveRequest');
+    await expect.poll(() => fs.readFileSync(w.dataFile(FILE), 'utf8')).toContain('# mine');
+  });
+});
+
 describe.skipIf(!can)('a new collection', PAGE, () => {
   it('opens empty, with a way to put the command in it', async () => {
     w = await launch();

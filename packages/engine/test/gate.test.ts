@@ -1013,8 +1013,16 @@ describe('touchesSecrets', () => {
     expect(stdout(['get', '-f', '/work/secret.yaml', '-o', 'yaml'])).toBe(true);
     expect(stdout(['get', '--filename=/work/secret.yaml'])).toBe(true);
     // `apply -f /work/secret.yaml -o yaml` really does echo the Secret's data, and -f is the only signal.
-    expect(stdout(['apply', '-f', '/work/secret.yaml'])).toBe(true);
-    expect(stdout(['apply', '-k', '/work/overlay'])).toBe(true);
+    // Without an output format these say `secret/db configured` and nothing else.
+    for (const verb of ['apply', 'create', 'replace', 'delete']) {
+      expect([verb, stdout([verb, '-f', '/work/secret.yaml'])]).toEqual([verb, false]);
+      for (const more of [['-o', 'yaml'], ['-oyaml'], ['--output=json'], ['--template={{.data}}']]) {
+        expect([verb, more, stdout([verb, '-f', '/work/secret.yaml', ...more])]).toEqual([verb, more, true]);
+      }
+    }
+    expect(stdout(['apply', 'view-last-applied', '-f', '/work/secret.yaml'])).toBe(true);
+    expect(stdout(['replace', '--raw', '/api/v1/namespaces/a/secrets/db', '-f', '/work/secret.yaml'])).toBe(true);
+    expect(stdout(['apply', '-k', '/work/overlay', '-o', 'yaml'])).toBe(true);
     expect(stdout(['describe', '-k', '/work/overlay'])).toBe(true);
   });
 

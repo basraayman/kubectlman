@@ -7,9 +7,10 @@ import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
   editAsGet, expandHome, findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
-  outputShape, type OutputShape, parseCommand, ParseError, renderCommand, resolveLocalPaths, shellOperator, runsUntilStopped, stillNeeds, streamsOutput,
+  outputShape, type OutputShape, parseCommand, ParseError, readsManifest, renderCommand, resolveLocalPaths, shellOperator, runsUntilStopped, stillNeeds, streamsOutput,
   type Flag, type Parsed, type Structured, withKubectl,
 } from './command.js';
+import { commandList } from './commands.js';
 import type { ReleaseList } from './download.js';
 import { asksForTerminal, classify, type Grants } from './gate.js';
 import {
@@ -303,6 +304,10 @@ export const DRY_RUN_WARNING: Readonly<{ head: string; points: readonly string[]
   ]),
 });
 
+/** What to say before a manifest that came with a command goes out, as its own button says it. */
+const manifestWarning = (argv: readonly string[]): typeof APPLY_WARNING | undefined =>
+  (argv.includes('--dry-run=server') ? DRY_RUN_WARNING : argv.includes('apply') ? APPLY_WARNING : undefined);
+
 /** `api/v1` -> `v1`, `apis/apps/v1` -> `apps/v1`: the apiVersion a manifest would write. */
 const apiVersionOf = (ref: SchemaDocumentRef): string =>
   ref.group === '' ? ref.version : `${ref.group}/${ref.version}`;
@@ -586,6 +591,8 @@ type Body = {
   timeoutMs?: number;
   /** The caller's own name for this run, so that it can stop it: `POST /v1/run/:id/cancel`. */
   runId?: string;
+  /** What goes in on standard input. Only for a command that has `-f -`, and then not optional. */
+  manifest?: string;
   /**
    * A stored environment to fill the `{{variables}}` from. Resolved HERE rather than by the
    * caller, for two reasons: the receipt then records which environment a run used, and the CLI
@@ -692,7 +699,11 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   // means its paths to be resolved, and resolving them against the wrong base is the failure this
   // whole seam exists to prevent. See `isUsableCwd` for why the predicate is what it is.
   if (cwd !== undefined && !isUsableCwd(cwd)) return { error: CWD_REFUSAL };
-  const { environment, origin, runId } = raw;
+  const { environment, origin, runId, manifest } = raw;
+  if (manifest !== undefined && typeof manifest !== 'string') return { error: 'the manifest must be a string' };
+  if (manifest !== undefined && manifest.length > MAX_MANIFEST_BYTES) {
+    return { error: `a manifest is sent up to ${String(MAX_MANIFEST_BYTES)} bytes` };
+  }
   if (runId !== undefined && (typeof runId !== 'string' || !RUN_ID.test(runId))) {
     return { error: 'runId must be a UUID' };
   }
@@ -712,6 +723,7 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
       ...(cwd !== undefined && { cwd }),
       ...(environment !== undefined && { environment }),
       ...(runId !== undefined && { runId }),
+      ...(manifest !== undefined && { manifest }),
       ...(read.value !== undefined && { origin: read.value }),
     },
   };
@@ -826,6 +838,8 @@ type CommandView = {
    * `streamsOutput` is the one answer, and both routes read it.
    */
   streams: boolean;
+  /** Whether it reads a manifest from standard input, which has to come with it then. */
+  manifest: boolean;
   /** Whether somebody has to stop it. Such a command has no place in a collection that is run from top to bottom. */
   endless: boolean;
   /** Whether it wants a terminal with somebody at it, so the page has to bring one: see `asksForTerminal`. */
@@ -888,6 +902,7 @@ function viewOf(as: string): CommandView {
         ? { kind: 'name', index: name.index, word: words[name.index]! }
         : { kind: 'none' },
     streams: streamsOutput(words),
+    manifest: readsManifest(words),
     endless: runsUntilStopped(words),
     terminal: asksForTerminal(words),
     ...(needs !== undefined && { needs }),
@@ -2552,6 +2567,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    * actually execute, and the only way to guarantee that without a bundler is for the page to ask
    * the engine. A second parser in JavaScript would be a second answer to "what is the verb".
    */
+  /** What the bar offers before anything is known about a cluster. The same for everybody. */
+  const offered = commandList();
+  app.get('/v1/commands', async (_req, reply) => reply.code(200).send({ commands: offered }));
+
   app.post('/v1/command', async (req, reply) => {
     const raw: unknown = req.body;
     if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
@@ -2616,6 +2635,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     approval?: string;
     origin?: RunOrigin;
     runId?: string;
+    /** What goes in on standard input, for a command that has `-f -`. */
+    manifest?: string;
     /** The tests that came with it, ready for its result. Absent when none did. */
     check?: (ran: Checked) => TestResult[];
   };
@@ -2711,6 +2732,15 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       if ('refused' in other) return { refused: reply.code(400).send({ error: 'bad-command', reason: other.refused }) };
       argv = other.argv;
     }
+    const { manifest } = parsed.body;
+    if (readsManifest(argv) !== (manifest !== undefined && manifest.trim() !== '')) {
+      return { refused: reply.code(400).send({
+        error: 'bad-manifest',
+        reason: manifest === undefined || manifest.trim() === ''
+          ? 'this command reads a manifest from its input, and none came with it'
+          : 'this command does not read a manifest from its input, and one came with it',
+      }) };
+    }
     argv = expandHome(argv, os.homedir());
     if (cwd !== undefined) argv = resolveLocalPaths(argv, cwd);
 
@@ -2756,6 +2786,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         ...(approval !== undefined && { approval }),
         ...(origin !== undefined && { origin }),
         ...(parsed.body.runId !== undefined && { runId: parsed.body.runId }),
+        ...(manifest !== undefined && { manifest }),
         ...(raw !== undefined && { check: (ran: Checked) => checkResult(tests.value, ran, resolvedVars) }),
       },
     };
@@ -2774,7 +2805,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const resolved = await resolveRun(req.body, deps, reply, instead);
     if ('refused' in resolved) return resolved.refused;
-    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin } = resolved.value;
+    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin, manifest } = resolved.value;
 
     const runId = resolved.value.runId ?? crypto.randomUUID();
     if (running.has(runId)) {
@@ -2804,12 +2835,16 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           grants,
           timeoutMs,
           command: resolvedText,
+          ...(manifest !== undefined && { stdin: manifest }),
           ...(deps.env !== undefined && { env: deps.env() }),
         });
       } catch (e) {
         if (e instanceof RefusedError) {
+          const warning = manifest === undefined ? undefined : manifestWarning(argv);
           return e.kind === 'confirmation-required'
-            ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv) })
+            ? reply.code(409).send({
+              error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv, manifest), ...(warning && { warning }),
+            })
             : reply.code(403).send({ error: e.kind, reason: e.reason });
         }
         throw e;

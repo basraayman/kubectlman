@@ -156,6 +156,10 @@
     targets: [],
     /** Whether the engine has said which clusters there are. Until then, none is not an answer. */
     targetsKnown: false,
+    /** Every command there is to pick, as `GET /v1/commands` lists them. */
+    commands: [],
+    /** Whether the command on the line reads a manifest, which is then what is in the editor. */
+    manifest: false,
     /** The cluster a command goes to. Null means none is picked, and nothing is sent until one is. */
     targetId: null,
     /** What to call each target on screen, and the context kubectl would use. Both the engine's. */
@@ -229,12 +233,6 @@
     picked: new Map(),
   };
 
-  /**
-   * What the verb dropdown offers before any cluster has answered, and what it falls back to when
-   * discovery could not be done at all. NOT the normal case: with a reachable cluster the list is
-   * whatever `POST /v1/targets/:id/capabilities` says exists on the selected resource.
-   */
-  const FALLBACK_VERBS = ['get', 'describe', 'delete'];
   const OUTPUTS = [['', 'output: default'], ['wide', '-o wide'], ['json', '-o json'],
                    ['yaml', '-o yaml'], ['name', '-o name']];
 
@@ -263,7 +261,6 @@
   const literal = $('literal'), sync = $('sync'), syncText = $('syncText');
   const fieldsRow = $('fieldsRow'), extraFlags = $('extraFlags');
 
-  for (const v of FALLBACK_VERBS) fVerb.append(new Option(v, v));
   for (const [v, label] of OUTPUTS) fOutput.append(new Option(label, v));
 
   const FIELDS = [fVerb, fKind, fName, fNamespace, fOutput];
@@ -313,7 +310,8 @@
     const before = state.structured + ' ' + fKind.value + ' ' + fNamespace.value;
     state.structured = view.parsed.kind === 'structured';
     fieldsRow.classList.toggle('off', !state.structured);
-    for (const f of FIELDS) f.disabled = !state.structured;
+    for (const f of FIELDS) f.disabled = f !== fVerb && !state.structured;
+    state.manifest = view.manifest === true;
 
     if (state.structured) {
       const s = view.parsed.value;
@@ -338,6 +336,11 @@
       else setSync('ok', '');
     } else {
       clear(extraFlags);
+      const word = view.dispatched.kind === 'name' ? view.dispatched.word : '';
+      binding = true;
+      if (word !== '') setVerbOptions(word);
+      binding = false;
+      const known = commandNamed(word);
       let why = 'the fields cannot show this one, because ' + view.parsed.reason + '. It runs as typed.';
       // Where the word that looks like the command is not the one kubectl takes.
       if (view.dispatched.kind === 'name' && view.verb.kind === 'verb' && view.verb.word !== view.dispatched.word) {
@@ -345,8 +348,10 @@
       } else if (view.verb.kind === 'ambiguous') {
         why += ' The command could be any of ' + view.verb.candidates.join(', ') + '.';
       }
-      setSync(view.freezeError ? 'bad' : 'warn',
-        view.freezeError ? 'not a command line: ' + view.freezeError : why);
+      if (view.freezeError) setSync('bad', 'not a command line: ' + view.freezeError);
+      else if (view.manifest) setSync('ok', 'sends what is in the Editor tab');
+      else if (known && !known.fields) setSync('ok', view.argv.length > 1 ? '' : 'for example: ' + known.example);
+      else setSync('warn', why);
     }
     // The line under the bar is about the resource in the fields, so typing another one has to ask
     // again just as picking one does, and with no fields there is nothing for it to be about.
@@ -426,6 +431,9 @@
     literalTimer = setTimeout(readNow, 130);
   }
 
+  /** The command that goes with a manifest until somebody picks another. */
+  const APPLY = 'kubectl apply -f -';
+
   /** What an empty line is: fields to fill in, and nothing to run. */
   const EMPTY_VIEW = {
     parsed: { kind: 'structured', value: { verb: 'get', flags: [] } }, dispatched: { kind: 'none' }, variables: [],
@@ -471,7 +479,17 @@
     await reading;
   }
 
-  for (const f of FIELDS) f.addEventListener('change', fromFields);
+  for (const f of FIELDS) if (f !== fVerb) f.addEventListener('change', fromFields);
+  /** The rest of a command that has no fields is typed, so its first words go on the line. */
+  fVerb.addEventListener('change', async () => {
+    const picked = commandNamed(fVerb.value);
+    if (!picked || picked.fields) { await fromFields(); return; }
+    literal.value = picked.manifest ? picked.example : 'kubectl ' + picked.verb + ' ';
+    renderTabs();
+    await readNow();
+    if (picked.manifest) showTab('editor');
+    else literal.focus();
+  });
   for (const f of [fKind, fName, fNamespace]) f.addEventListener('input', fromFieldsSoon);
   literal.addEventListener('input', fromLiteral);
   // The resource and the namespace both change the answer -- `auth can-i --list` is per namespace.
@@ -891,33 +909,45 @@
   /** Whether picking this verb could produce a command that runs at all. */
   const runnable = (c) => c.effect !== 'reject' && c.permission !== 'denied';
 
-  /** The verbs a kind and a name do not make a command of, and where each is done instead. */
-  const NOT_FROM_FIELDS = {
-    apply: 'in the Editor tab', create: 'in the Editor tab', replace: 'in the Editor tab',
-    diff: 'type it below', set: 'type it below', cp: 'not supported yet', attach: 'not supported yet',
-  };
+  /** One of the commands the engine lists, by its word or, for `rollout`, by the first of its two. */
+  const commandNamed = (word) => state.commands.find((c) => c.verb === word)
+    || (word !== '' && state.commands.find((c) => c.verb.startsWith(word + ' '))) || undefined;
+
+  async function loadCommands() {
+    const r = await api('GET', '/v1/commands');
+    if (r.status !== 200) return;
+    state.commands = r.body.commands;
+    if (literal.value.trim() === '') setVerbOptions();
+    else readNow();
+  }
 
   /**
    * Replace the verb dropdown. `keep` is the verb to re-select if it is still on offer.
    *
-   * With no capabilities known the fallback list is used, so the bar still works against an
-   * unreachable cluster: this feature informs the offer, it is not a gate on using the app.
+   * Every command is in it, whatever is on the line. With a resource in the fields, the ones that
+   * act on one are those the cluster offers there, and which ask or are not allowed is what the
+   * cluster said. Without one, or with a cluster that cannot be asked, it is all of them.
    */
   function setVerbOptions(keep) {
     const caps = state.verbs;
     const previous = fVerb.value;
     clear(fVerb);
-    if (caps === null || caps.length === 0) {
-      for (const v of FALLBACK_VERBS) fVerb.append(new Option(v, v));
-    } else {
-      for (const c of caps) {
-        const elsewhere = NOT_FROM_FIELDS[c.verb];
-        const o = new Option(elsewhere ? c.verb + ' · ' + elsewhere : verbLabel(c), c.verb);
-        o.disabled = !runnable(c) || Boolean(elsewhere);
-        o.title = c.reason;
-        fVerb.append(o);
+    const type = caps !== null && caps.length > 0 ? caps[0].type : null;
+    const group = (label, commands) => {
+      const box = el('optgroup');
+      box.label = label;
+      for (const c of commands) {
+        const here = type !== null && c.fields ? caps.find((x) => x.verb === c.verb) : undefined;
+        if (type !== null && c.fields && !here && !(c.only || []).includes(type)) continue;
+        const o = new Option(here ? verbLabel(here) : c.verb + (c.asks ? ' · asks first' : ''), c.verb);
+        if (here) { o.disabled = !runnable(here); o.title = here.reason; }
+        box.append(o);
       }
-    }
+      if (box.children.length > 0) fVerb.append(box);
+    };
+    group('With a resource', state.commands.filter((c) => c.fields));
+    group('With the manifest in the Editor', state.commands.filter((c) => c.manifest));
+    group('Type the rest yourself', state.commands.filter((c) => !c.fields && !c.manifest));
     const wanted = keep !== undefined ? keep : previous;
     const options = Array.from(fVerb.options);
     const hit = options.find((o) => o.value === wanted);
@@ -927,7 +957,7 @@
       // A verb the cluster does not offer still has to be shown, or the field would silently
       // disagree with the command line directly beneath it -- which is the one thing the two-way
       // binding exists to prevent.
-      const o = new Option(wanted + ' · not offered on this resource', wanted);
+      const o = new Option(wanted + (type !== null && state.structured ? ' · not offered on this resource' : ''), wanted);
       fVerb.append(o);
       fVerb.value = wanted;
     } else {
@@ -1855,7 +1885,8 @@
     if (made) ownRequest(tab, made.collectionId, made.item);
     return made !== null;
   }
-  $('saveRequest').addEventListener('click', () => saveRequest());
+  // `kubectl apply -f -` on its own says nothing. What there is to keep is the manifest.
+  $('saveRequest').addEventListener('click', () => (state.manifest ? saveManifest() : saveRequest()));
 
   /** Ask for a name and a collection, and put the item there. Null when somebody thought better of it. */
   async function askAndAdd(title, suggested, itemNamed) {
@@ -2316,7 +2347,7 @@
     const there = collectionId && tabsOf(collectionId, item.id)[0];
     if (there) { activate(there); showTab('editor'); return; }
     const tab = openTab({
-      pane: 'editor',
+      pane: 'editor', text: APPLY,
       label: item.name,
       editing: collectionId ? { collectionId, itemId: item.id, name: item.name } : null,
     });
@@ -3271,6 +3302,12 @@
       $('targetPick').focus();
       return;
     }
+    let manifest = null;
+    if (state.manifest) {
+      await openEditor();
+      if (tab !== state.tab || !tab.model) return;
+      manifest = tab.model.getValue();
+    }
     // Which transport, from the engine's own answer about this text. Decided here, once, so that
     // everything below it is about one route or the other and never about both.
     if (state.streams || state.terminal) return startFollow(approval);
@@ -3287,6 +3324,7 @@
     // is written back into the collection file.
     if (tab.request !== null) body.origin = originOf(tab);
     addTests(body, res);
+    if (manifest !== null) body.manifest = manifest;
     if (approval) body.approval = approval;
     const r = await api('POST', state.dispatched === 'edit' ? '/v1/edit' : '/v1/run', body);
     endRun(res);
@@ -4841,7 +4879,16 @@
     if (name === 'editor') openEditor();
   }
   for (const t of document.querySelectorAll('.tab')) {
-    t.addEventListener('click', () => showTab(t.dataset.tab));
+    t.addEventListener('click', () => {
+      showTab(t.dataset.tab);
+      // What Send would do with the manifest, where there is no command yet. Not a change of the tab.
+      const { tab } = state;
+      if (t.dataset.tab !== 'editor' || tab.live || literal.value.trim() !== '') return;
+      if (tab.opened === '') tab.opened = APPLY;
+      literal.value = APPLY;
+      renderTabs();
+      readNow();
+    });
   }
 
   /* ------------------------------------------------------------------ preferences */
@@ -5487,6 +5534,7 @@
     });
   });
   loadHistory();
+  loadCommands();
   api('GET', '/v1/test-kinds').then((r) => { if (r.status === 200) { testKinds = r.body; paintTests(); } });
   openTab({ text: 'kubectl get pods -n kube-system' });
   loadBinaries();
