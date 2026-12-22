@@ -25,10 +25,12 @@ export const BLOB_TIMEOUT_MS = 10 * 60_000;
 const RELEASE_BASE = 'https://dl.k8s.io/release';
 
 /** dl.k8s.io redirects to its CDN (cdn.dl.k8s.io); nothing else is trusted. */
-function assertTrustedUrl(url: string): void {
+const fromKubernetes = (host: string): boolean => host === 'dl.k8s.io' || host.endsWith('.dl.k8s.io');
+
+function assertTrustedUrl(url: string, trusted: (host: string) => boolean): void {
   let u: URL;
   try { u = new URL(url); } catch { throw new Error(`refusing untrusted download URL: ${url}`); }
-  if (u.protocol !== 'https:' || (u.hostname !== 'dl.k8s.io' && !u.hostname.endsWith('.dl.k8s.io'))) {
+  if (u.protocol !== 'https:' || !trusted(u.hostname)) {
     throw new Error(`refusing untrusted download URL: ${u.protocol}//${u.hostname}`);
   }
 }
@@ -76,6 +78,18 @@ const ARCH_NAMES: Partial<Record<NodeJS.Architecture, string>> = { x64: 'amd64',
 type Limits = { maxBytes?: number; timeoutMs?: number };
 
 async function get(fetchLike: FetchLike, url: string, { maxBytes = MAX_SMALL_BYTES, timeoutMs = SMALL_TIMEOUT_MS }: Limits = {}): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  await fetchInto(fetchLike, url, (chunk) => { chunks.push(chunk); }, { maxBytes, timeoutMs, trusted: fromKubernetes });
+  return Buffer.concat(chunks);
+}
+
+/** Hand each piece of a download to `take`, in order, waiting for it. Throws with a reason. */
+export async function fetchInto(
+  fetchLike: FetchLike,
+  url: string,
+  take: (chunk: Buffer) => void | Promise<void>,
+  { maxBytes, timeoutMs, trusted }: Required<Limits> & { trusted: (host: string) => boolean },
+): Promise<void> {
   const ac = new AbortController();
   let timer!: NodeJS.Timeout;
   // Races the whole request so a stalled origin is an error even if the fetch ignores the signal.
@@ -87,13 +101,16 @@ async function get(fetchLike: FetchLike, url: string, { maxBytes = MAX_SMALL_BYT
   });
   timeout.catch(() => {});
   try {
-    return await Promise.race([timeout, read(fetchLike, url, maxBytes, ac.signal)]);
+    await Promise.race([timeout, read(fetchLike, url, take, maxBytes, trusted, ac.signal)]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function read(fetchLike: FetchLike, url: string, maxBytes: number, signal: AbortSignal): Promise<Buffer> {
+async function read(
+  fetchLike: FetchLike, url: string, take: (chunk: Buffer) => void | Promise<void>,
+  maxBytes: number, trusted: (host: string) => boolean, signal: AbortSignal,
+): Promise<void> {
   let res: Awaited<ReturnType<FetchLike>>;
   try {
     res = await fetchLike(url, { signal });
@@ -108,7 +125,7 @@ async function read(fetchLike: FetchLike, url: string, maxBytes: number, signal:
     throw new Error(`download failed (${res.status}): ${url}`);
   }
   try {
-    if (res.url !== undefined) assertTrustedUrl(res.url);
+    if (res.url !== undefined) assertTrustedUrl(res.url, trusted);
   } catch (e) {
     await res.cancel?.().catch(() => {});
     throw e;
@@ -117,15 +134,16 @@ async function read(fetchLike: FetchLike, url: string, maxBytes: number, signal:
   if (!res.stream) {
     const all = await res.bytes();
     if (all.length > maxBytes) throw tooBig();
-    return all;
+    await take(all);
+    return;
   }
-  const chunks: Buffer[] = [];
   let total = 0;
   try {
     for await (const chunk of res.stream()) {
       total += chunk.length;
       if (total > maxBytes) throw tooBig(); // leaving the loop cancels the stream
-      chunks.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+      if (signal.aborted) return;
+      await take(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
     }
   } catch (e) {
     // The size cap is this function's own refusal and already says what it means; anything else
@@ -135,7 +153,6 @@ async function read(fetchLike: FetchLike, url: string, maxBytes: number, signal:
       `download of ${url} failed after ${total} bytes: ${describeFetchFailure(e)}`,
     );
   }
-  return Buffer.concat(chunks);
 }
 
 /** The os/arch segments of a release URL for this host, or a refusal naming the platform. */

@@ -56,7 +56,7 @@ import {
   type ItemMove, type Page, type WorkspaceErrorKind,
 } from './workspace.js';
 import { readSize } from './pty.js';
-import type { Update } from './updates.js';
+import type { Updater } from './updates.js';
 
 /**
  * What `POST /v1/run` needs in order to run anything. Supplied by whoever starts the service, so
@@ -514,12 +514,8 @@ export interface BinaryDeps {
   remove(version: string): Promise<boolean>;
 }
 
-/** This app itself: which version it is, and whether there is a newer one. */
-export interface AppDeps {
-  version: string;
-  /** Asks GitHub. Throws with a reason. */
-  check(): Promise<Update>;
-}
+/** This app itself: which version it is, whether there is a newer one, and its installer. */
+export type AppDeps = Updater;
 
 export interface ServiceOptions {
   tokenPath: string;
@@ -1131,6 +1127,34 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     } catch (e) {
       return reply.code(502).send({ error: 'update-check-failed', reason: (e as Error).message });
     }
+  });
+
+  app.get('/v1/update', async (_req, reply) => (opts.app === undefined
+    ? reply.code(503).send({ error: 'version-not-configured' })
+    : reply.code(200).send(opts.app.status())));
+
+  /*
+   * Neither takes anything from the request: what is downloaded is what the last check found, and
+   * what is opened is that same file. So no caller can name an address, a version or a path here.
+   */
+  app.post('/v1/update/download', async (_req, reply) => {
+    if (opts.app === undefined) return reply.code(503).send({ error: 'version-not-configured' });
+    try {
+      opts.app.download();
+    } catch (e) {
+      return reply.code(409).send({ error: 'nothing-to-download', reason: (e as Error).message });
+    }
+    return reply.code(202).send(opts.app.status());
+  });
+
+  app.post('/v1/update/open', async (_req, reply) => {
+    if (opts.app === undefined) return reply.code(503).send({ error: 'version-not-configured' });
+    try {
+      await opts.app.open();
+    } catch (e) {
+      return reply.code(409).send({ error: 'update-not-opened', reason: (e as Error).message });
+    }
+    return reply.code(200).send(opts.app.status());
   });
 
   /**

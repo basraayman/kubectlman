@@ -45,7 +45,9 @@ If you find a way around any of these, we want to know.
 
 - The builds aren't signed.
 - A kubectl that the app downloads is checked against a checksum from the same server. That catches a
-  broken download, but not a hacked server.
+  broken download, but not a hacked server. The same goes for a newer version of the app itself, from
+  GitHub. That file also doesn't carry the mark a browser puts on a download, which is what macOS and
+  Windows go by when they warn you.
 - Cleaning the history, and what an assistant gets, works on what looks like a credential. A short password in the middle of a log
   line can slip through.
 - Environment files are plain text. A token you put in one is a token on your disk.

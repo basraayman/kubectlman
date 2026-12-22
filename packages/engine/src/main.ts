@@ -8,6 +8,8 @@
  * is sent on every request to the page and is the first thing any logger writes down.
  */
 
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -27,12 +29,12 @@ import { readTargets, type Target } from './kubeconfig.js';
 import { defaultPrefs, readPrefs, writePrefs, type BinaryChoice } from './prefs.js';
 import { resolveBinary, type BinarySelection } from './skew.js';
 import {
-  collectionsDir, dataDir, defaultPortPath, defaultTokenPath, environmentsDir, historyDir,
+  collectionsDir, dataDir, defaultPortPath, defaultTokenPath, environmentsDir, historyDir, namesOneFile,
 } from './paths.js';
 import {
   start, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
 } from './service.js';
-import { checkForUpdate, ownVersion } from './updates.js';
+import { createUpdater, installerFor, openWith, ownVersion } from './updates.js';
 import { Sha256Verifier } from './verify.js';
 
 /** The desktop app says which program of its own it is. From source it is the built CLI. */
@@ -41,6 +43,22 @@ function assistantLauncher(): Launcher {
   const [command, ...args] = process.env.KUBECTLMAN_LAUNCHER === undefined ? fromSource : JSON.parse(process.env.KUBECTLMAN_LAUNCHER) as string[];
   const here = dataDir();
   return { command: command!, args, ...(here !== dataDir({}) && { dataDir: here }) };
+}
+
+/** Leave a file to the program for it. Not waited for: an installer runs for as long as it likes. */
+function openFile(file: string): Promise<void> {
+  const [command, args] = openWith(process.platform, file, process.env);
+  return new Promise((done, fail) => {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+    child.once('error', (e) => fail(new Error(`could not open ${file}: ${e.message}`)));
+    child.once('spawn', () => { child.unref(); done(); });
+  });
+}
+
+/** The desktop app asks the system, because on Windows and Linux this folder can be anywhere. */
+function downloadsDir(): string {
+  const told = process.env.KUBECTLMAN_DOWNLOADS;
+  return told !== undefined && namesOneFile(told) ? told : path.join(os.homedir(), 'Downloads');
 }
 
 /** kubectl's own precedence: `KUBECONFIG` when it is set, otherwise `~/.kube/config`. */
@@ -178,7 +196,17 @@ async function main(): Promise<void> {
     view,
     plugins,
     binaries: binaryDeps,
-    app: { version, check: () => checkForUpdate(defaultFetch, version) },
+    app: createUpdater({
+      version,
+      fetch: defaultFetch,
+      dir: downloadsDir(),
+      suffix: installerFor({
+        platform: process.platform, arch: process.arch, cpu: os.cpus()[0]?.model ?? '',
+        appImage: process.env.APPIMAGE !== undefined, has: existsSync,
+      }),
+      platform: process.platform,
+      open: openFile,
+    }),
     assistant: assistantLauncher(),
     prefs,
     historyDir: historyDir(),

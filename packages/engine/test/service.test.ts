@@ -18,7 +18,7 @@ import { MAX_KEEP } from '../src/store.js';
 import { provenanceOf } from '../src/run.js';
 import {
   createService, isUsableCwd,
-  type BinariesReport, type BinaryDeps, type PrefsDeps, type ServiceOptions, type ViewDeps,
+  type AppDeps, type BinariesReport, type BinaryDeps, type PrefsDeps, type ServiceOptions, type ViewDeps,
 } from '../src/service.js';
 
 const fixture = (name: string) =>
@@ -798,9 +798,14 @@ describe('GET /v1/releases', () => {
 describe('the app’s own version', () => {
   const update = { current: '0.5.0', latest: '0.6.0', newer: true, url: 'https://github.com/basraayman/kubectlman/releases/tag/v0.6.0' };
 
+  const own = (more: Partial<AppDeps>): { app: AppDeps } => ({
+    app: { version: '0.5.0', check: async () => update, status: () => ({}), download: () => {}, open: async () => {}, ...more },
+  });
+
   it('is told without asking anybody, and checked only by the route for it', async () => {
     let asked = 0;
-    await serve({ app: { version: '0.5.0', check: async () => { asked += 1; return update; } } });
+    await serve(own({ check: async () => { asked += 1; return update; } }));
+    expect((await get('/v1/update')).json()).toEqual({});
     expect((await get('/v1/version')).json()).toEqual({ version: '0.5.0' });
     expect(asked).toBe(0);
     expect((await post('/v1/update', {})).json()).toEqual(update);
@@ -808,17 +813,46 @@ describe('the app’s own version', () => {
   });
 
   it('answers 502 with the reason when GitHub does not answer', async () => {
-    await serve({ app: { version: '0.5.0', check: async () => { throw new Error('could not reach api.github.com: ENOTFOUND'); } } });
+    await serve(own({ check: async () => { throw new Error('could not reach api.github.com: ENOTFOUND'); } }));
     const r = await post('/v1/update', {});
     expect(r.statusCode).toBe(502);
     expect(r.json()).toEqual({ error: 'update-check-failed', reason: 'could not reach api.github.com: ENOTFOUND' });
   });
 
+  it('is downloaded and opened by name of nobody but the last check', async () => {
+    const did: unknown[] = [];
+    const download = { version: '0.6.0', state: 'running' as const, received: 1, size: 2 };
+    await serve(own({
+      status: () => ({ update, download }),
+      download: (...args: unknown[]) => { did.push(['download', ...args]); },
+      open: async (...args: unknown[]) => { did.push(['open', ...args]); },
+    }));
+    const started = await post('/v1/update/download', { version: '6.6.6', url: 'https://example.com/x', file: '/etc/passwd' });
+    expect([started.statusCode, started.json()]).toEqual([202, { update, download }]);
+    expect((await get('/v1/update')).json()).toEqual({ update, download });
+    expect((await post('/v1/update/open', { file: '/etc/passwd' })).statusCode).toBe(200);
+    expect(did).toEqual([['download'], ['open']]);
+  });
+
+  it('answers 409 with the reason when there is nothing to download or to open', async () => {
+    await serve(own({
+      download: () => { throw new Error('there is nothing to download'); },
+      open: async () => { throw new Error('it was changed'); },
+    }));
+    for (const [url, reason] of [['/v1/update/download', 'there is nothing to download'], ['/v1/update/open', 'it was changed']] as const) {
+      const r = await post(url, {});
+      expect([r.statusCode, r.json().reason]).toEqual([409, reason]);
+    }
+  });
+
   it('answers 503 in a service that was given none, and 401 to a stranger', async () => {
     await serve({ view });
     expect((await get('/v1/version')).statusCode).toBe(503);
-    expect((await post('/v1/update', {})).statusCode).toBe(503);
-    expect((await app.inject({ method: 'POST', url: '/v1/update', headers: { host: host() } })).statusCode).toBe(401);
+    expect((await get('/v1/update')).statusCode).toBe(503);
+    for (const url of ['/v1/update', '/v1/update/download', '/v1/update/open']) {
+      expect([url, (await post(url, {})).statusCode]).toEqual([url, 503]);
+      expect([url, (await app.inject({ method: 'POST', url, headers: { host: host() } })).statusCode]).toEqual([url, 401]);
+    }
   });
 
   it('says how to add it to an assistant, and only to who holds the token', async () => {

@@ -9,10 +9,14 @@ afterAll(closeBrowser);
 const URL_OF_IT = 'https://github.com/basraayman/kubectlman/releases/tag/v9.9.9';
 
 /** Preferences, on the pane with the button, with GitHub's answer standing in for GitHub. */
-async function about(status: number, body: object): Promise<{ asked: () => number }> {
+async function about(status: number, body: object, known: () => object = () => ({})): Promise<{ asked: () => number }> {
   let asked = 0;
   w = await launch();
-  await w.page.route('**/v1/update', (r) => { asked += 1; return r.fulfill({ status, json: body }); });
+  await w.page.route('**/v1/update', (r) => {
+    if (r.request().method() === 'GET') return r.fulfill({ json: known() });
+    asked += 1;
+    return r.fulfill({ status, json: body });
+  });
   await w.page.route('**/v1/releases', (r) => r.fulfill({ status: 502, json: { reason: 'not in a test' } }));
   await w.page.click('#openPrefs');
   await w.page.click('[data-ptab=about]');
@@ -43,6 +47,64 @@ describe.skipIf(!can)('a newer version of the app', PAGE, () => {
     await w.page.click('#checkUpdate');
     await w.sees('#updateAnswer', /could not reach api\.github\.com/);
     expect(await w.page.isEnabled('#checkUpdate')).toBe(true);
+  });
+});
+
+describe.skipIf(!can)('downloading a newer version of the app', PAGE, () => {
+  const update = { current: '0.5.0', latest: '9.9.9', newer: true, url: URL_OF_IT, installer: { name: 'k.dmg', size: 160_119_805, sha256: 'a' } };
+  const running = { version: '9.9.9', state: 'running', received: 80_000_000, size: 160_119_805 };
+  const ready = { ...running, state: 'ready', received: 160_119_805, file: '/home/me/Downloads/k.dmg', next: 'Open it and drag it.', openLabel: 'Open' };
+
+  /** The engine's side of it, by hand: `now` is what it says when asked. */
+  async function engine(): Promise<{ now: { update?: object; download?: object }; did: string[] }> {
+    const it = { now: {} as { update?: object; download?: object }, did: [] as string[] };
+    await about(200, update, () => it.now);
+    for (const what of ['download', 'open']) {
+      await w.page.route('**/v1/update/' + what, (r) => {
+        it.did.push(what);
+        if (what === 'download') it.now = { update, download: running };
+        return r.fulfill({ status: what === 'download' ? 202 : 200, json: it.now });
+      });
+    }
+    return it;
+  }
+
+  it('says how big it is, how far it is, and what to do with it', async () => {
+    const it = await engine();
+    await w.page.click('#checkUpdate');
+    await w.sees('#getUpdate', /^Download \(160 MB\)$/);
+    expect(it.did).toEqual([]);
+    // All of the address can be read.
+    expect(await w.page.$eval('#updateUrl', (i) => i.scrollWidth <= i.clientWidth)).toBe(true);
+    await w.page.click('#getUpdate');
+    await w.sees('#updateAnswer', /Downloading 9\.9\.9/);
+    expect(await w.page.$eval('#updateProgress', (p) => Math.round((p as HTMLProgressElement).position * 100))).toBe(50);
+    expect([await w.page.isVisible('#getUpdate'), await w.page.isVisible('#checkUpdate')]).toEqual([false, false]);
+    it.now = { update, download: ready };
+    await w.sees('#updateAnswer', /k\.dmg is in your Downloads folder.*Open it and drag it\./);
+    expect([await w.page.isVisible('#updateProgress'), await w.page.isVisible('#updateUrl')]).toEqual([false, false]);
+    expect(it.did).toEqual(['download']);
+    await w.page.click('#getUpdate >> text=Open');
+    await expect.poll(() => it.did).toEqual(['download', 'open']);
+  });
+
+  it('is still there when Preferences is opened again, and says why when it failed', async () => {
+    const it = await engine();
+    it.now = { update, download: running };
+    await w.page.click('#prefsClose');
+    await w.page.click('#openPrefs');
+    await w.sees('#updateAnswer', /Downloading 9\.9\.9/);
+    it.now = { update, download: { ...running, state: 'failed', reason: 'could not reach github.com: ENOTFOUND' } };
+    await w.sees('#updateAnswer', /could not reach github\.com/);
+    await w.sees('#getUpdate', /^Download \(160 MB\)$/);
+  });
+
+  it('is not offered where there is no installer, and the address is', async () => {
+    const { installer, ...none } = update;
+    await about(200, none);
+    await w.page.click('#checkUpdate');
+    await w.sees('#updateAnswer', /9\.9\.9 is out/);
+    expect([installer.name, await w.page.isVisible('#getUpdate'), await w.page.inputValue('#updateUrl')]).toEqual(['k.dmg', false, URL_OF_IT]);
   });
 });
 

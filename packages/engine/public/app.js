@@ -5198,6 +5198,7 @@
     await refreshPrefsPanes();
     const own = await api('GET', '/v1/version');
     if (own.status === 200) $('appVersion').textContent = 'kubectlman ' + own.body.version;
+    followUpdate();
     const add = await api('GET', '/v1/assistant');
     if (add.status === 200) {
       $('assistantClaude').value = add.body.claudeCode;
@@ -5212,22 +5213,56 @@
     renderKubectlPane();
   }
 
+  const refusal = (r) => (r.body && r.body.reason) || 'the service answered ' + r.status;
+
+  /** What the engine knows of a newer version. It keeps downloading while this window is closed. */
+  function paintUpdate({ update, download }) {
+    const newer = Boolean(update && update.newer);
+    const state = download ? download.state : '';
+    $('checkUpdate').hidden = newer;
+    $('getUpdate').hidden = !newer || !update.installer || state === 'running';
+    $('getUpdate').textContent = state === 'ready' ? download.openLabel
+      : newer && update.installer ? 'Download (' + Math.round(update.installer.size / 1e6) + ' MB)' : '';
+    $('getUpdate').dataset.does = state === 'ready' ? 'open' : 'download';
+    $('updateProgress').hidden = state !== 'running';
+    if (state === 'running') { $('updateProgress').max = download.size; $('updateProgress').value = download.received; }
+    // An address to copy and not a link: this window opens nothing, on purpose.
+    $('updateUrl').hidden = !newer || state === 'running' || state === 'ready';
+    if (!update) return;
+    $('updateUrl').value = update.url;
+    say($('updateAnswer'), !newer ? 'This is the newest version.'
+      : state === 'running' ? 'Downloading ' + download.version + '…'
+        : state === 'ready' ? update.installer.name + ' is in your Downloads folder. ' + download.next
+          : state === 'failed' ? download.version + ' was not downloaded: ' + download.reason
+            : update.latest + ' is out, and this is ' + update.current + '. What is new in it:');
+  }
+  /** Only when it is something else: a screen reader reads it out each time it is set. */
+  const say = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+
+  let nextLook = 0;
+  async function followUpdate() {
+    const r = await api('GET', '/v1/update');
+    if (r.status !== 200) return;
+    paintUpdate(r.body);
+    if (r.body.download && r.body.download.state === 'running' && prefsDialog.open) {
+      clearTimeout(nextLook);
+      nextLook = setTimeout(followUpdate, 500);
+    }
+  }
+
   $('checkUpdate').addEventListener('click', async () => {
     $('checkUpdate').disabled = true;
-    $('updateUrl').hidden = true;
     $('updateAnswer').textContent = 'Asking github.com…';
     const r = await api('POST', '/v1/update', {});
     $('checkUpdate').disabled = false;
-    if (r.status !== 200) {
-      $('updateAnswer').textContent = (r.body && r.body.reason) || 'the service answered ' + r.status;
-      return;
-    }
-    $('updateAnswer').textContent = r.body.newer
-      ? r.body.latest + ' is out, and this is ' + r.body.current + '. It is here:'
-      : 'This is the newest version.';
-    // An address to copy and not a link: this window opens nothing, on purpose.
-    $('updateUrl').hidden = !r.body.newer;
-    $('updateUrl').value = r.body.url;
+    if (r.status === 200) paintUpdate({ update: r.body });
+    else $('updateAnswer').textContent = refusal(r);
+  });
+  $('getUpdate').addEventListener('click', async () => {
+    const does = $('getUpdate').dataset.does;
+    const r = await api('POST', '/v1/update/' + does, {});
+    if (r.status >= 400) $('updateAnswer').textContent = refusal(r);
+    else if (does === 'download') followUpdate();
   });
   for (const id of ['updateUrl', 'assistantClaude', 'assistantConfig']) $(id).addEventListener('focus', () => $(id).select());
   copies($('copyAssistantClaude'), () => $('assistantClaude').value);

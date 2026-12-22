@@ -21,6 +21,9 @@ xattr -dr com.apple.quarantine /Applications/kubectlman.app
 
 On Windows, SmartScreen steps in. Click **More info**, then **Run anyway**.
 
+For a newer version later on, go to **Preferences > About**. The app downloads the installer for you, and
+you take it from there.
+
 This is early software. So far it's been tested by hand on a Mac with docker-desktop, and the Windows
 and Linux builds haven't been. If something breaks for you, please
 [open an issue](https://github.com/basraayman/kubectlman/issues).

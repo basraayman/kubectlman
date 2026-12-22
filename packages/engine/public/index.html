@@ -462,7 +462,9 @@
       <span class="grow"><span id="updateAnswer" role="status">Looking for a newer version asks github.com,
         and only when you press the button.</span></span>
       <button class="mini" id="checkUpdate">Check for a newer version</button>
+      <button class="mini go" id="getUpdate" hidden>Download</button>
     </div>
+    <progress id="updateProgress" aria-label="How much of it has been downloaded" hidden></progress>
     <input class="fld mono" id="updateUrl" aria-label="Address of the release" readonly hidden>
   </section>
 </dialog>

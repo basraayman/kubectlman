@@ -202,7 +202,11 @@ function startService(died: AbortController): UtilityProcess {
   const child = utilityProcess.fork(engineEntry, [], {
     serviceName: 'kubectlman engine',
     stdio: ['ignore', 'ignore', 'pipe'],
-    env: { ...process.env, ...(app.isPackaged && { KUBECTLMAN_LAUNCHER: JSON.stringify(launcher()) }) },
+    env: {
+      ...process.env,
+      KUBECTLMAN_DOWNLOADS: app.getPath('downloads'),
+      ...(app.isPackaged && { KUBECTLMAN_LAUNCHER: JSON.stringify(launcher()) }),
+    },
   });
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
