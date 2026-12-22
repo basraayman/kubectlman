@@ -1,7 +1,9 @@
 name: CI
 
 on:
+  # Branches, so not tags: a release tag is on a commit of main, which has its own run.
   push:
+    branches: ['**']
   pull_request:
 
 permissions:
@@ -9,11 +11,8 @@ permissions:
 
 # Supersede, rather than queue behind, a run nobody is waiting for any more.
 #
-# Without this every push started three more jobs and the previous run kept its place in the
-# queue. The cost is not the run -- a leg takes about a minute -- it is that GitHub's macOS ARM
-# capacity is scarce, so a macOS leg can sit queued for over ten minutes while ubuntu and windows
-# have long since finished. Three pushes in quick succession meant three macOS legs competing for
-# that capacity when only the last one's answer mattered.
+# Without this every push started more jobs and the previous run kept its place in the queue, when
+# only the last one's answer mattered. macOS runners are the scarce ones, the ARM ones above all.
 #
 # Keyed on the PR's head branch when there is one, so the `push` and `pull_request` events for the
 # same branch share a group and one cancels the other. A bare `push:` with `pull_request:` runs
