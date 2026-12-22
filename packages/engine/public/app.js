@@ -2033,16 +2033,14 @@
   /**
    * Re-read every collection file, including the ones whose rows are open.
    *
-   * Dropping `state.open` and listing again is not enough, and this is the third time that split
-   * has bitten: `state.expanded` says a row is OPEN and `state.open` holds what is drawn inside
-   * it, so a refresh that cleared the second and not the first left every expanded collection
-   * showing "Reading…" for as long as the page stayed up. Found by pressing the button.
+   * `state.expanded` says a row is open and `state.open` holds what is drawn in it. What is drawn
+   * stays until the new files are in: dropping it first left "Reading…" where the items were, and
+   * the list back at its top. The files of closed rows are dropped, and read when one is opened.
    */
   async function reopenCollections() {
-    const open = [...state.expanded];
-    state.open = {};
+    for (const id of Object.keys(state.open)) if (!state.expanded.has(id)) delete state.open[id];
     await loadCollections();
-    for (const id of open) await openCollectionFile(id);
+    for (const id of [...state.expanded]) await openCollectionFile(id, true);
     renderCollections();
   }
 
@@ -2260,16 +2258,13 @@
     await loadEnvironments();
   });
   /**
-   * Re-read every environment file, open rows included.
-   *
-   * The same split as the collection rail: an open row draws from `envOpen`, so clearing it
-   * without re-reading leaves every expanded environment on "Reading…".
+   * Re-read every environment file, open rows included. As `reopenCollections` does it, and for the
+   * same reason.
    */
   async function reopenEnvironments() {
-    const open = [...state.envExpanded];
-    state.envOpen = {};
+    for (const id of Object.keys(state.envOpen)) if (!state.envExpanded.has(id)) delete state.envOpen[id];
     await loadEnvironments();
-    for (const id of open) await openEnvironmentFile(id);
+    for (const id of [...state.envExpanded]) await openEnvironmentFile(id, true);
     renderEnvironments();
   }
 

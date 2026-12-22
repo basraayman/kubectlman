@@ -68,9 +68,9 @@ describe.skipIf(!can)('the sidebar', PAGE, () => {
   it('says that it is refreshing, long enough to be seen', async () => {
     await open();
     for (const id of ['#refreshRail', '#refreshTargets']) {
-      await w.page.click(id);
-      expect(await w.page.getAttribute(id, 'aria-busy'), id).toBe('true');
-      await expect.poll(() => w.page.getAttribute(id, 'aria-busy')).toBe('false');
+      const busy = await w.page.$eval(id, (b) => { (b as HTMLElement).click(); return b.getAttribute('aria-busy'); });
+      expect(busy, id).toBe('true');
+      await refreshed(id);
     }
   });
 
@@ -152,6 +152,8 @@ describe.skipIf(!can)('the editor', PAGE, () => {
   });
 });
 
+/** The refresh that was started is done, and what it read is on screen. */
+const refreshed = (id = '#refreshRail'): Promise<void> => expect.poll(() => w.page.getAttribute(id, 'aria-busy')).toBe('false');
 /** What the sidebar shows of the collections, a line for each row, folders with their arrow and count. */
 const tree = (): Promise<string[]> => w.page.$$eval('#collectionTree .folder, #collectionTree .itemrow .leaf', (rows) =>
   rows.filter((r) => (r as HTMLElement).offsetParent !== null).map((r) => [...r.childNodes].map((n) => n.textContent).join(' ').trim()));
@@ -178,7 +180,8 @@ describe.skipIf(!can)('the folders of a collection', PAGE, () => {
     // As they were left, after the list is read again.
     await folder('top level');
     await w.page.click('#refreshRail');
-    await expect.poll(tree).toEqual(['▸ top level 1', '▾ web 3', 'z', '▾ checks 2', 'x', 'y', '▸ web-old 1']);
+    await refreshed();
+    expect(await tree()).toEqual(['▸ top level 1', '▾ web 3', 'z', '▾ checks 2', 'x', 'y', '▸ web-old 1']);
     await w.page.focus(row('web'));
     await w.page.keyboard.press('Enter');
     expect(await tree()).toEqual(['▸ top level 1', '▸ web 3', '▸ web-old 1']);
@@ -201,6 +204,53 @@ describe.skipIf(!can)('the folders of a collection', PAGE, () => {
     await w.page.focus('[data-grip=other]');
     await w.page.keyboard.press('End');
     await expect.poll(tree).toEqual(['▾ top level 1', 'loose', '▾ api 1', 'y', '▾ web 2', '▾ checks 2', 'x', 'other']);
+  });
+});
+
+describe.skipIf(!can)('a refresh of the sidebar', PAGE, () => {
+  it('shows what changed on disk, in the collections that are open and in the ones opened later', async () => {
+    const file = (name: string, item: string): string => JSON.stringify({ schema: 1, name, items: [{ id: 'x', type: 'request', name: item, text: 'kubectl get pods', folder: '' }] });
+    await open({ data: { 'collections/a-1.yaml': file('A', 'old a'), 'collections/b-2.yaml': file('B', 'old b') } });
+    const arrow = (n: number): Promise<void> => w.page.locator('.collhead .icon:first-child').nth(n).click();
+    await arrow(0);
+    await expect.poll(tree).toEqual(['old a']);
+    await arrow(1);
+    await expect.poll(tree).toEqual(['old a', 'old b']);
+    await arrow(1);
+    await expect.poll(tree).toEqual(['old a']);
+    fs.writeFileSync(w.dataFile('collections/a-1.yaml'), file('A', 'new a'));
+    fs.writeFileSync(w.dataFile('collections/b-2.yaml'), file('B', 'new b'));
+    await w.page.click('#refreshRail');
+    await refreshed();
+    expect(await tree()).toEqual(['new a']);
+    await arrow(1);
+    await expect.poll(tree).toEqual(['new a', 'new b']);
+  });
+
+  const many = Array.from({ length: 80 }, (_, i) => `n${i}`);
+  it.each([
+    ['collections', 'collections/mine-1.yaml', { schema: 1, name: 'Mine', items: many.map((name) => ({ id: name, type: 'request', name, text: 'kubectl get pods', folder: '' })) }],
+    ['environments', 'environments/mine-1.yaml', { schema: 1, name: 'Mine', values: Object.fromEntries(many.map((name) => [name, 'x'])) }],
+  ])('leaves the %s where they are while they are read', async (list, file, content) => {
+    await open({ data: { [file]: JSON.stringify(content) } });
+    await w.page.click(`[data-rail=${list}]`);
+    await w.page.locator(`#${list} .group .icon`).first().click();
+    const look = (): Promise<{ height: number; scrolled: number; text: string }> => w.page.$eval(`#${list}`, (n) => ({ height: n.scrollHeight, scrolled: n.scrollTop, text: n.textContent ?? '' }));
+    await expect.poll(async () => (await look()).height).toBeGreaterThan(1500);
+    await w.page.$eval(`#${list}`, (n) => { n.scrollTop = 600; });
+    const before = await look();
+    expect(before.scrolled).toBe(600);
+
+    let answer = (): void => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    const asked = w.page.waitForRequest((q) => q.url().endsWith(`/v1/${list}/mine-1`));
+    await w.page.route(`**/v1/${list}/mine-1`, async (route) => { await held; await route.continue(); });
+    await w.page.click('#refreshRail');
+    await asked;
+    expect(await look()).toEqual(before);
+    answer();
+    await refreshed();
+    expect(await look()).toEqual(before);
   });
 });
 

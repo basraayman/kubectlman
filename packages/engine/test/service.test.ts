@@ -1593,24 +1593,6 @@ describe('the collection rail, against the real page source', () => {
     expect(fn).toContain('r.body.reapplied');
   });
 
-  /**
-   * The same split, in the two places that drop the cache. `state.expanded` says a row is open and
-   * `state.open` holds what is drawn in it, so emptying the second without re-reading leaves every
-   * open row on "Reading…" until the page is reloaded. That shipped once for ingest and was still
-   * there behind both refresh buttons.
-   */
-  it('re-reads the open rows when a refresh drops the cached files', async () => {
-    const js = await read('app.js');
-    const pairs = [['state.open = {}', 'openCollectionFile(id)'],
-      ['state.envOpen = {}', 'openEnvironmentFile(id)']] as const;
-    for (const [cache, reopen] of pairs) {
-      const at = js.indexOf(cache);
-      expect([cache, at]).not.toEqual([cache, -1]);
-      // The re-read is within a few lines of the clear, in the same handler.
-      expect([cache, js.slice(at, at + 400).includes(reopen)]).toEqual([cache, true]);
-    }
-  });
-
   /** A page of the directory, asked for as one, with what came back believed over what was sent. */
   it('asks for a window of the listing and pages by what the engine applied', async () => {
     const js = await read('app.js');
