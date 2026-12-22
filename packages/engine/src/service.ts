@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
-  findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
+  expandHome, findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
   outputShape, type OutputShape, parseCommand, ParseError, renderCommand, resolveLocalPaths, shellOperator, runsUntilStopped, stillNeeds, streamsOutput,
   type Flag, type Parsed, type Structured, withKubectl,
 } from './command.js';
@@ -2624,6 +2625,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
      * `--follow` and the word after it is the pod, so a resolver without the table would rewrite
      * the pod name of the most common command this app runs.
      */
+    argv = expandHome(argv, os.homedir());
     if (cwd !== undefined) argv = resolveLocalPaths(argv, cwd);
 
     const targets = await deps.targets();

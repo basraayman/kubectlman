@@ -1103,11 +1103,24 @@ export function localPathSites(argv: readonly string[]): LocalPathSite[] {
  * visible in the argv it classified.
  */
 export function resolveLocalPaths(argv: readonly string[], cwd: string): string[] {
+  return rewriteLocalPaths(argv, (value) => (isRelativeFilePath(value) ? path.resolve(cwd, value) : undefined));
+}
+
+/**
+ * The same argv with a leading `~` read as the home folder, as a shell would have done before
+ * kubectl saw it. Local paths only: `~` in a pod is the pod's business, and `~other` is nobody's.
+ */
+export function expandHome(argv: readonly string[], home: string): string[] {
+  return rewriteLocalPaths(argv, (value) => (/^~(?=$|[\\/])/.test(value) ? path.join(home, value.slice(1)) : undefined));
+}
+
+/** @param to what a local path becomes, or undefined to leave it. */
+function rewriteLocalPaths(argv: readonly string[], to: (value: string) => string | undefined): string[] {
   const out = [...argv];
   const inserts: { at: number; value: string }[] = [];
   for (const site of localPathSites(argv)) {
-    if (!isRelativeFilePath(site.value)) continue;
-    const absolute = path.resolve(cwd, site.value);
+    const absolute = to(site.value);
+    if (absolute === undefined) continue;
     if (site.implicit === true) {
       inserts.push({ at: site.index, value: absolute });
     } else if (site.inWord) {
@@ -1159,6 +1172,11 @@ export function namespaceOf(argv: readonly string[]): NamespaceScope {
     const value = gluedValue(word, letters.length) ?? argv[++i];
     if (last === 'n') name = value;
   }
+  if (verb === 'cp' && at.kind === 'name') {
+    // `shop/web:/path`: kubectl takes this one over `-n`.
+    const { words } = argumentsAfter(argv, at.index);
+    name = words.map((w) => /^([^/:]+)\/[^/:]+:/.exec(w)?.[1]).find((n) => n !== undefined) ?? name;
+  }
   if (all) return { kind: 'all' };
   return name === undefined || name === '' ? { kind: 'unset' } : { kind: 'named', name };
 }
@@ -1197,6 +1215,22 @@ function argumentsAfter(argv: readonly string[], verbIndex: number): {
     }
   }
   return { words, flags, separator: false };
+}
+
+/** Where a `cp` out of a container puts it on this machine. Undefined for every other command. */
+export function copyTarget(argv: readonly string[]): string | undefined {
+  const at = locateCommandName(argv);
+  return copyDirection(argv) === 'from' && at.kind === 'name' ? argumentsAfter(argv, at.index).words[1] : undefined;
+}
+
+/** Which way a `cp` goes: `to` a container or `from` one. Undefined for one kubectl would refuse. */
+export function copyDirection(argv: readonly string[]): 'to' | 'from' | undefined {
+  const at = locateCommandName(argv);
+  if (at.kind === 'none' || argv[at.index] !== 'cp') return undefined;
+  const { words } = argumentsAfter(argv, at.index);
+  // As in COMMAND_PATH_POSITIONALS: a colon is what makes it a path in a container.
+  const [source, target] = words.map((w) => w.includes(':'));
+  return words.length !== 2 || source === target ? undefined : source ? 'from' : 'to';
 }
 
 /**

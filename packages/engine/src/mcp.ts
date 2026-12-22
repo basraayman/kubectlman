@@ -110,8 +110,9 @@ function cut(s: string): string {
 /** One finished run. Field by field, so that what is only for the user's own screen stays there. */
 function told(r: any, more: string[] = []): CallToolResult {
   const ended = r.cancelled ? 'stopped' : r.timedOut ? 'stopped at its time limit' : `exit code ${r.exitCode ?? `none (${r.signal})`}`;
+  const copied = r.nothingArrived ? ['Nothing was copied: kubectl reported no error, but no file arrived. Check the path in the container.'] : [];
   return text(
-    [storableCommand(r.command, r.argv), `${r.target.id} · ${ended} · ${r.durationMs} ms`, ...more].join('\n'),
+    [storableCommand(r.command, r.argv), `${r.target.id} · ${ended} · ${r.durationMs} ms`, ...copied, ...more].join('\n'),
     cut(r.stdout ?? ''),
     r.stderr ? `stderr:\n${cut(r.stderr)}` : '',
   );

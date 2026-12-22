@@ -25,7 +25,7 @@ const TARGETS = [
 const YAML = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: shop\ndata:\n  colour: blue\n';
 
 type Ran = { argv: string[]; target: string; stdin?: string };
-type Answer = Partial<Pick<Receipt, 'stdout' | 'stderr' | 'exitCode'>> & { wait?: boolean };
+type Answer = Partial<Pick<Receipt, 'stdout' | 'stderr' | 'exitCode' | 'nothingArrived'>> & { wait?: boolean };
 
 let dir: string;
 let app: FastifyInstance | undefined;
@@ -65,6 +65,7 @@ async function kubectl(req: any): Promise<Receipt> {
     exitCode: a.exitCode ?? 0, signal: null, timedOut: false, truncated: false, durationMs: 12,
     stdout, stderr, redaction: { stdout: { redacted: [] }, stderr: { redacted: [] } },
     display: { command: req.command, argv: [], stdout: `raw hunter2 ${stdout}`, stderr },
+    ...(a.nothingArrived && { nothingArrived: true }),
     calls: [{ id: '1', verb: 'GET', path: '/api/v1/pods', status: 200, ms: 7, redacted: [] }],
   } as unknown as Receipt;
 }
@@ -293,6 +294,14 @@ describe('reading', () => {
 });
 
 describe('changing something', () => {
+  it('does not let a copy that brought nothing pass for one that worked', async () => {
+    await openApp();
+    answers = () => ({ stdout: '', nothingArrived: true });
+    const to = process.platform === 'win32' ? '//server/share/a' : '/tmp/a';
+    const r = await (await connect(() => YES)).call('kubectl_with_approval', { command: `cp web-1:/tmp/a ${to}` });
+    expect(r.text).toMatch(/Nothing was copied/);
+  });
+
   for (const mode of ['auto', 'legacy'] as const) {
     it(`shows a person the exact command and the cluster, and runs it when they agree (${mode})`, async () => {
       await openApp();

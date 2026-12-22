@@ -24,7 +24,7 @@
 
 import crypto from 'node:crypto';
 import {
-  filePathSites, flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, isRelativeFilePath,
+  copyDirection, filePathSites, flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, isRelativeFilePath,
   KUBECTL_VERBS, localPathSites, locateCommandName, locateVerb, longFlagName, shortFlagTakesValue,
   shorthandLetters,
 } from './command.js';
@@ -470,7 +470,6 @@ function strandedPositional(argv: readonly string[], nameIndex: number): boolean
  *   edit         dumps the live object into an editor buffer; refused for other reasons.
  *   exec, attach, debug, port-forward  both streams belong to the workload, which may print a
  *                mounted service-account token or `env` on either one.
- *   cp           `kubectl cp pod:/var/run/secrets/... -` writes container files to stdout.
  *   kustomize    renders local manifests, `secretGenerator` output included, from a directory
  *                the gate never saw and no `-f`/`-k` names.
  *
@@ -493,7 +492,8 @@ const VERB_OUTPUT: Readonly<Record<string, readonly [stdout: boolean, stderr: bo
   'completion': [false, false],
   'config': [true, true],
   'cordon': [false, false],
-  'cp': [true, false],
+  // What tar says. The file goes to a file, also with `-`, which makes one called `-`. Measured.
+  'cp': [false, false],
   'create': [false, false],
   'debug': [true, true],
   'delete': [false, false],
@@ -791,8 +791,8 @@ function secretExposure(argv: readonly string[]): SecretExposure {
  * right for a reject too: a verb this milestone refuses outright (`config view --raw`) must
  * still be marked, or un-rejecting it later would silently start retaining credentials.
  */
-export function classify(argv: readonly string[], grants: Grants): Classification {
-  return attach(decide(argv, grants), secretExposure(argv));
+export function classify(argv: readonly string[], grants: Grants, platform: NodeJS.Platform = process.platform): Classification {
+  return attach(decide(argv, grants, platform), secretExposure(argv));
 }
 
 /** Frozen, like the decisions: a caller must not be able to re-decide anyone else's answer. */
@@ -800,7 +800,7 @@ function attach(d: Decision, touchesSecrets: SecretExposure): Classification {
   return Object.freeze({ ...d, touchesSecrets: Object.freeze(touchesSecrets) }) as Classification;
 }
 
-function decide(argv: readonly string[], grants: Grants): Decision {
+function decide(argv: readonly string[], grants: Grants, platform: NodeJS.Platform): Decision {
   // The word cobra will dispatch on, which a flag before the verb can move: see
   // locateCommandName. Classifying locateVerb's answer here let `--force events delete --all`
   // allow, because `--force` is a boolean to the verb and a word-eater to root.
@@ -834,7 +834,7 @@ function decide(argv: readonly string[], grants: Grants): Decision {
   const never = REJECTED_VERBS.get(verb);
   if (never !== undefined) return reject(never);
 
-  const decided = classifyVerb(argv, at.index, verb, grants);
+  const decided = classifyVerb(argv, at.index, verb, grants, platform);
   // Every allow passes one last gate. Guarding the decision rather than each resource rule keeps
   // the position closed for the next rule that depends on what is being read, instead of closing
   // one spelling of it: moving the classification point to the dispatched word (which was right)
@@ -851,6 +851,7 @@ function classifyVerb(
   verbIndex: number,
   verb: string,
   grants: Grants,
+  platform: NodeJS.Platform,
 ): Decision {
   if (SESSION_VERBS.has(verb)) {
     // The listening socket is this app's to place, and it places it on loopback. `--address`
@@ -914,6 +915,20 @@ function classifyVerb(
       }
     }
     return ALLOW;
+  }
+
+  // kubectl splits at the first colon, so what is left of `C:\x` is a pod called C.
+  if (verb === 'cp' && platform === 'win32' && argv.some((w) => /^[a-z]:[\\/]/i.test(w))) {
+    return reject('kubectl cp takes no path with a drive letter: it reads what is before the colon as the name of a pod');
+  }
+  if (verb === 'cp' && argv.includes('-')) {
+    return reject('kubectl cp cannot read or write a stream: - would be a file with that name. Give it a path');
+  }
+  const way = copyDirection(argv);
+  if (way !== undefined) {
+    return confirm(way === 'to'
+      ? 'kubectl cp copies from this machine into the container, and replaces what has that name there'
+      : 'kubectl cp copies out of the container to this machine, and replaces what has that name here');
   }
 
   if (DESTRUCTIVE_VERBS.has(verb)) return confirm(`kubectl ${verb} can change cluster state`);

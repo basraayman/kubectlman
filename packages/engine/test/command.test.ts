@@ -2,6 +2,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
 import {
+  copyDirection,
+  expandHome,
   filePathSites,
   findVariables,
   flagArity,
@@ -1013,6 +1015,14 @@ describe('namespaceOf', () => {
     expect(of('kubectl get pods -n a -n b')).toBe('b');
   });
 
+  it('reads the one in front of the pod in a cp, which wins over -n', () => {
+    expect(of('kubectl cp shop/web:/tmp/a /tmp/a')).toBe('shop');
+    expect(of('kubectl cp /tmp/a shop/web:/tmp/a -n other')).toBe('shop');
+    expect(of('kubectl cp /tmp/a web:/tmp/a -n other')).toBe('other');
+    expect(of('kubectl cp /tmp/a web:/tmp/a')).toBe('unset');
+    expect(of('kubectl exec web -- cp shop/web:/a /b')).toBe('unset');
+  });
+
   it('lets -A win over a namespace, alone or in a cluster of letters', () => {
     for (const text of ['kubectl delete pods -A --all', 'kubectl get pods -n shop --all-namespaces', 'kubectl get pods -Aw']) {
       expect([text, of(text)]).toEqual([text, 'all']);
@@ -1103,6 +1113,37 @@ describe('the other verbs the dropdown offers', () => {
       expect(structured(`kubectl ${verb} pods`)).toEqual({ verb, kind: 'pods', flags: [] });
     }
   });
+});
+
+describe('expandHome', () => {
+  const HOME = path.resolve('/home/me');
+  it('reads ~ as the home folder where a command names a local path, as a shell would', () => {
+    for (const [argv, at, want] of [
+      [['cp', 'web:/tmp/a.txt', '~/Downloads/a.txt'], 2, path.join(HOME, 'Downloads', 'a.txt')],
+      [['cp', '~', 'web:/tmp'], 1, HOME],
+      [['apply', '-f', '~/x.yaml'], 2, path.join(HOME, 'x.yaml')],
+      [['apply', '--filename=~/x.yaml'], 1, `--filename=${path.join(HOME, 'x.yaml')}`],
+    ] as const) expect([argv, expandHome(argv, HOME)[at]]).toEqual([argv, want]);
+  });
+  it('leaves every other ~ alone', () => {
+    for (const argv of [
+      ['cp', 'web:~/a', '/tmp/a'], ['cp', '~other/a', 'web:/tmp'], ['get', 'pods', '~/x'],
+      ['exec', 'web', '--', 'ls', '~/x'], ['logs', '-f', '~/x'],
+    ]) expect(expandHome(argv, HOME)).toEqual(argv);
+  });
+});
+
+describe('copyDirection', () => {
+  it.each([
+    [['cp', '/tmp/a', 'web:/tmp/a'], 'to'],
+    [['cp', '-c', 'app', '/tmp/a', 'shop/web:/tmp/a'], 'to'],
+    [['cp', 'web:/tmp/a', '/tmp/a'], 'from'],
+    [['-n', 'shop', 'cp', 'web:/tmp/a', '/tmp/a', '--retries=2'], 'from'],
+    [['cp', 'a:/x', 'b:/x'], undefined],
+    [['cp', '/x', '/y'], undefined],
+    [['cp', 'a:/x'], undefined],
+    [['get', 'a', 'b:c'], undefined],
+  ])('of %j is %s', (argv, way) => { expect(copyDirection(argv)).toBe(way); });
 });
 
 describe('stillNeeds', () => {

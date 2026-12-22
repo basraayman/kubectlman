@@ -82,6 +82,8 @@ type Plan = {
    * runner closes an unused stdin and a child that never reads one is unaffected.
    */
   readStdin?: boolean;
+  /** A file to write, for a command whose result is one. */
+  writes?: string;
 };
 
 const controlPath = () => path.join(dir, 'plan.json');
@@ -129,6 +131,7 @@ const get = (p) => new Promise((resolve) => {
     process.exitCode = hit[2] || 0;
     return;
   }
+  if (plan.writes) fs.writeFileSync(plan.writes, 'copied');
   if (plan.stdout) process.stdout.write(plan.stdout);
   if (plan.fillBytes) process.stdout.write('a'.repeat(plan.fillBytes));
   if (plan.stderr) process.stderr.write(plan.stderr);
@@ -516,6 +519,29 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
       .toEqual(['--reject-paths=^/api/.*/pods/.*/attach']);
   });
 
+  it('opens exec, and only exec, for a cp, which copies by running tar in the container', async () => {
+    const argv = ['cp', 'pod:/tmp/a', '/tmp/a'];
+    await run({}, { argv, approval: approvalToken(argv, SECRET) });
+    expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/attach']);
+  });
+
+  // kubectl v1.36.1 ends with 0 for a file that is not in the container, and mostly says nothing.
+  it('says so when a cp that ended well brought nothing', async () => {
+    const to = path.join(dir, 'copy.txt');
+    const cp = async (plan: Plan, argv = ['cp', 'pod:/tmp/a', to]) =>
+      (await run(plan, { argv, approval: approvalToken(argv, SECRET) })).nothingArrived;
+    expect(await cp({})).toBe(true);
+    expect(await cp({ writes: to })).toBeUndefined();
+    // The one from before is still there, which is not the same as a new one.
+    expect(await cp({})).toBe(true);
+    expect(await cp({ writes: to })).toBeUndefined();
+    // Not a second verdict on a run that already failed, nor on one that goes the other way.
+    expect(await cp({ exit: 1 })).toBeUndefined();
+    expect(await cp({}, ['cp', to, 'pod:/tmp/a'])).toBeUndefined();
+    // What is new inside a folder that was there already cannot be told from outside it.
+    expect(await cp({}, ['cp', 'pod:/tmp', dir])).toBeUndefined();
+  });
+
   it('refuses a command that asks for a terminal before anything is started, approved or not', async () => {
     const argv = ['exec', '-it', 'pod', '--', 'sh'];
     await expect(run({}, { argv, approval: approvalToken(argv, SECRET) })).rejects.toThrow(/needs a terminal/);
@@ -539,6 +565,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     [['logs', 'exec', '-c', 'exec']],
     [['-n', 'exec', 'describe', 'pod', 'web']],
     [['delete', 'pod', 'exec']],
+    [['delete', 'pod', 'cp']],
     [['port-forward', 'pod/exec', '8080:80']],
   ])('does not open it for %j', async (argv) => {
     await run({}, { argv, approval: approvalToken(argv, SECRET) });
@@ -1585,6 +1612,9 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     const res = await post({ text: 'kubectl cp ./local pod:/remote', cwd: '/work/app' });
     expect(res.statusCode).toBe(409);
     expect(res.json().argv).toEqual(['cp', '/work/app/local', 'pod:/remote']);
+    // The page has no folder to stand in, but the home folder is the same for everybody here.
+    const home = await post({ text: 'kubectl cp pod:/tmp/a ~/Downloads/a' });
+    expect([home.statusCode, home.json().argv]).toEqual([409, ['cp', 'pod:/tmp/a', path.join(os.homedir(), 'Downloads/a')]]);
     // Bare `kubectl kustomize` renders the directory the process stands in, so the caller's is
     // spliced in where kubectl would have defaulted to its own.
     const bare = await post({ text: 'kubectl kustomize', cwd: '/work/app' });

@@ -150,6 +150,19 @@ describe.skipIf(!can)('reading a result', PAGE, () => {
     await w.sees('#nothing', /printed nothing/);
   });
 
+  it('does not call a copy that brought nothing a success', async () => {
+    await open({ rules: [{ match: '^cp ', stdout: '' }] });
+    await w.type('kubectl cp shop/web-1:/tmp/a.txt /nowhere-at-all/a.txt');
+    await w.send();
+    await w.sees('#confirmWhere', /shop/);
+    await w.page.click('#confirmRun');
+    await w.sees('#nothing', /nothing arrived/);
+    expect(await w.page.textContent('#runStatus')).toMatch(/nothing copied/);
+    expect(await w.page.$$eval('#runStatus .bad', (n) => n.length)).toBe(1);
+    await w.page.click('text=History');
+    await w.sees('#historyList', /nothing copied/);
+  });
+
   it('does not say a command printed nothing when it never ran', async () => {
     await open();
     await w.type('kubectl delete pod web-1');

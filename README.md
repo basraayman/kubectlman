@@ -75,8 +75,9 @@ Anything that changes your cluster or reads a Secret asks first and shows you th
 Options that would quietly point kubectl at another cluster or user, like `--server`, `--token` or
 `--as`, are refused.
 
-`kubectl cp` and `kubectl edit` don't work yet. There's no shell behind the command line, so pipes and
-redirects don't work either.
+`kubectl edit` doesn't work yet. There's no shell behind the command line, so pipes and redirects don't
+work either. `kubectl cp` works, but not on Windows: kubectl reads the `C:` of a path as the name of a
+pod.
 
 ## Your data
 

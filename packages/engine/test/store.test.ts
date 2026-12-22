@@ -59,6 +59,14 @@ describe('run history store', () => {
     expect((await listRuns(dir, 10))[0]!.cancelled).toBe(true);
   });
 
+  it('lists a copy that brought nothing as one, also after the index has to be rebuilt', async () => {
+    const dir = path.join(tmp, 'runs');
+    const id = await appendRun(dir, receipt({ nothingArrived: true }));
+    expect([(await readRun(dir, id)).nothingArrived, (await listRuns(dir, 10))[0]!.nothingArrived]).toEqual([true, true]);
+    for (const f of await fs.readdir(dir)) if (!/^\d{13}-/.test(f)) await fs.rm(path.join(dir, f));
+    expect((await listRuns(dir, 10))[0]!.nothingArrived).toBe(true);
+  });
+
   it('puts the history under dataDir() on every platform, never under the working directory or repo', () => {
     const home = '/h';
     // Built with `path.join`, as `dataDir`'s own tests in auth.test.ts are: the `platform`

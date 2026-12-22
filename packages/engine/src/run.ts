@@ -43,10 +43,11 @@
  */
 
 import { execFile, type ChildProcess, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Binary, ResolvedPath } from './binaries.js';
 import { childEnv, kubercArgs } from './childenv.js';
-import { freeze, insertFlags, locateCommandName, quoteCommand } from './command.js';
+import { copyTarget, freeze, insertFlags, locateCommandName, quoteCommand } from './command.js';
 import { assertStillVerified } from './download.js';
 import {
   asksForTerminal, checkApproval, classify, documentationOutput, type Classification, type Grants,
@@ -145,6 +146,11 @@ export type Receipt = {
    * cluster to do is not undone.
    */
   cancelled?: true;
+  /**
+   * A copy out of a container that ended well and brought nothing. kubectl v1.36.1 ends with 0 for a
+   * file that isn't there, and mostly says nothing either.
+   */
+  nothingArrived?: true;
   /** The child outgrew the output buffer and was stopped; what is here is the beginning of it. */
   truncated: boolean;
   /**
@@ -198,6 +204,7 @@ export function storable(r: Receipt): Omit<Receipt, 'display'> {
     signal: r.signal,
     timedOut: r.timedOut,
     ...(r.cancelled !== undefined && { cancelled: r.cancelled }),
+    ...(r.nothingArrived !== undefined && { nothingArrived: r.nothingArrived }),
     truncated: r.truncated,
     // The count, which is a fact about the run. The bytes are not here and never were.
     ...(r.stdinBytes !== undefined && { stdinBytes: r.stdinBytes }),
@@ -570,7 +577,8 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   // `locateVerb`: a flag before the verb moves the dispatched word (see command.ts).
   const at = locateCommandName(argv);
   const verb = at.kind === 'name' ? argv[at.index] : undefined;
-  const subresource = verb === 'exec' ? 'exec' as const : verb === 'attach' || interactive ? 'attach' as const : undefined;
+  // `cp` is tar at both ends, and the one in the container is started with exec.
+  const subresource = verb === 'exec' || verb === 'cp' ? 'exec' as const : verb === 'attach' || interactive ? 'attach' as const : undefined;
   const ownSession = req.session === undefined;
   const session = req.session
     ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath, { ...(subresource && { subresource }) }));
@@ -605,6 +613,12 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   }
 }
 
+/** Which writing of a file this is, to tell a new one from the one before. A folder says nothing about what is in it. */
+async function writtenAt(file: string): Promise<string | undefined> {
+  const st = await fs.stat(file, { bigint: true }).catch(() => undefined);
+  return st === undefined ? undefined : st.isDirectory() ? 'folder' : `${st.ino} ${st.mtimeNs} ${st.size}`;
+}
+
 /**
  * Run a classified command and return its receipt. Throws `RefusedError` instead of running when
  * the gate rejects the argv, when a command needing confirmation has no valid approval, or when
@@ -622,6 +636,8 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
     if (req.signal?.aborted === true) {
       throw new RefusedError('cancelled', 'stopped before it started, so nothing was run', argv);
     }
+    const copyTo = copyTarget(argv);
+    const before = copyTo === undefined ? undefined : await writtenAt(copyTo);
     const started = performance.now();
     const child = await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS, req.stdin, req.signal);
     const durationMs = Math.round(performance.now() - started);
@@ -629,6 +645,9 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       // A receipt would claim a run that never happened, with an exit code of null and no output.
       throw new Error(`could not run ${req.binary.path} (${child.startFailure})`);
     }
+
+    const after = copyTo === undefined ? undefined : await writtenAt(copyTo);
+    const nothingArrived = copyTo !== undefined && child.exitCode === 0 && after !== 'folder' && after === before;
 
     const out = redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation });
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
@@ -651,6 +670,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       signal: child.signal,
       timedOut: child.timedOut,
       ...(child.cancelled && { cancelled: true as const }),
+      ...(nothingArrived && { nothingArrived: true as const }),
       truncated: child.truncated,
       ...(req.stdin !== undefined && { stdinBytes: Buffer.byteLength(req.stdin, 'utf8') }),
       durationMs,

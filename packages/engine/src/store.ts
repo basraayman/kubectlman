@@ -45,6 +45,8 @@ export type RunSummary = {
   timedOut: boolean;
   /** Somebody stopped it, so its exit code says nothing about whether it worked. */
   cancelled?: true;
+  /** A copy that ended well and brought nothing: see `Receipt`. */
+  nothingArrived?: true;
   durationMs: number;
   callCount: number;
   origin?: RunOrigin;
@@ -105,6 +107,7 @@ export async function appendRun(
   const summary: RunSummary = {
     id, at: stored.at, command: stored.command, targetId: stored.target.id, exitCode: stored.exitCode,
     timedOut: stored.timedOut, ...(stored.cancelled && { cancelled: true as const }),
+    ...(stored.nothingArrived && { nothingArrived: true as const }),
     durationMs: stored.durationMs, callCount: stored.calls.length,
     ...(origin !== undefined && { origin }),
     ...(stored.stream !== undefined && { stream: stored.stream }),
@@ -203,6 +206,7 @@ const isSummary = (v: unknown, id: string): v is RunSummary => {
     && typeof s.durationMs === 'number' && typeof s.callCount === 'number'
     && (s.exitCode === null || typeof s.exitCode === 'number')
     && (s.cancelled === undefined || s.cancelled === true)
+    && (s.nothingArrived === undefined || s.nothingArrived === true)
     && isOrigin(s.origin) && isStream(s.stream);
 };
 
@@ -251,6 +255,7 @@ export async function listRuns(dir: string, limit: number, where: RunFilter = {}
       const rebuilt: RunSummary = {
         id, at: r.at, command: r.command, targetId: r.target.id, exitCode: r.exitCode,
         timedOut: r.timedOut, ...(r.cancelled === true && { cancelled: true as const }),
+        ...(r.nothingArrived === true && { nothingArrived: true as const }),
         durationMs: r.durationMs, callCount: r.calls.length,
         ...(isOrigin(r.origin) && r.origin !== undefined && { origin: r.origin }),
         ...(isStream(r.stream) && r.stream !== undefined && { stream: r.stream }),

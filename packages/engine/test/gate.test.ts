@@ -18,6 +18,9 @@ const NO_GRANTS: { plugins: string[] } = { plugins: [] };
 const abs = (p: string): string =>
   process.platform === 'win32' ? `C:${p.replace(/\//g, '\\')}` : p;
 
+/** A local path `cp` can use on every system. It takes no drive letter: see its own test. */
+const LOCAL = process.platform === 'win32' ? '\\\\server\\share\\x' : '/work/x';
+
 function decisionOf(argv: string[], grants = NO_GRANTS): Classification['decision'] {
   return classify(argv, grants).decision;
 }
@@ -99,8 +102,27 @@ describe('destructive verbs', () => {
   // `cp` is swept separately because its arguments are PATHS, not a resource: a bare `x` is a
   // relative local path, which the gate refuses before it ever reaches the verb's own policy.
   it('confirms cp, whose arguments are file specs rather than a resource', () => {
-    expect(decisionOf(['cp', abs('/work/x'), 'pod:/remote'])).toBe('confirm');
-    expect(decisionOf(['cp', 'pod:/remote', abs('/work/x')])).toBe('confirm');
+    expect(decisionOf(['cp', LOCAL, 'pod:/remote'])).toBe('confirm');
+    expect(decisionOf(['cp', 'pod:/remote', LOCAL])).toBe('confirm');
+  });
+
+  it('says which way cp copies, because one way writes to this machine', () => {
+    expect(reasonOf(['cp', LOCAL, 'pod:/remote'])).toMatch(/from this machine into the container/);
+    expect(reasonOf(['cp', 'pod:/remote', LOCAL])).toMatch(/to this machine.*replaces/);
+  });
+
+  it('refuses a - in cp, where it is a file with that name and not a stream', () => {
+    for (const argv of [['cp', 'pod:/remote', '-'], ['cp', '-', 'pod:/remote']]) {
+      expect([decisionOf(argv), reasonOf(argv)]).toEqual(['reject', expect.stringMatching(/stream/)]);
+    }
+  });
+
+  it('refuses a drive letter in cp on Windows, where kubectl reads it as the name of a pod', () => {
+    for (const argv of [['cp', 'C:\\work\\x', 'pod:/remote'], ['cp', 'pod:/remote', 'c:/work/x']]) {
+      expect(classify(argv, NO_GRANTS, 'win32')).toMatchObject({ decision: 'reject', reason: expect.stringMatching(/drive letter/) });
+    }
+    // Anywhere else a pod may well be called c.
+    expect(classify(['cp', 'c:/work/x', '/work/x'], NO_GRANTS, 'linux').decision).toBe('confirm');
   });
 });
 
@@ -585,9 +607,8 @@ describe('local paths that no file flag names', () => {
 
   it('leaves alone what a working directory cannot change', () => {
     for (const argv of [
-      ['cp', abs('/work/local'), 'pod:/remote'],
-      ['cp', 'pod:/remote', abs('/work/local')],
-      ['cp', '-', 'pod:/remote'],                    // not stdin, and not a path to resolve either
+      ['cp', LOCAL, 'pod:/remote'],
+      ['cp', 'pod:/remote', LOCAL],
       ['cp', 'pod:/a', 'pod2:/b'],                   // kubectl's own error, not the gate's business
       ['kustomize', abs('/work/overlay')],
       ['kustomize', 'github.com/kubernetes-sigs/kustomize/examples/helloWorld'],
@@ -898,6 +919,10 @@ describe('approval binding', () => {
 
 describe('touchesSecrets', () => {
   const touches = (argv: string[], grants = NO_GRANTS) => classify(argv, grants).touchesSecrets;
+
+  it('is no for cp, which prints what tar says and never the file', () => {
+    expect(touches(['cp', 'web:/var/run/secrets/token', LOCAL])).toEqual({ stdout: false, stderr: false });
+  });
   const stdout = (argv: string[]) => touches(argv).stdout;
   const stderr = (argv: string[]) => touches(argv).stderr;
 
@@ -913,7 +938,7 @@ describe('touchesSecrets', () => {
     'apply': [false, false], 'attach': [true, true], 'auth': [false, false],
     'autoscale': [false, false], 'certificate': [false, false], 'cluster-info': [false, false],
     'completion': [false, false], 'config': [true, true], 'cordon': [false, false],
-    'cp': [true, false], 'create': [false, false], 'debug': [true, true],
+    'cp': [false, false], 'create': [false, false], 'debug': [true, true],
     'delete': [false, false], 'describe': [false, false], 'diff': [false, false],
     'drain': [false, false], 'edit': [true, true], 'events': [false, false],
     'exec': [true, true], 'explain': [false, false], 'expose': [false, false],

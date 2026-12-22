@@ -2628,6 +2628,7 @@
     if (run.cancelled) return 'stopped';
     if (run.stream && run.stream.reason !== 'completed') return ENDED[run.stream.reason] || run.stream.reason;
     if (run.timedOut) return 'gave up waiting';
+    if (run.nothingArrived) return 'nothing copied';
     return (run.tests ? testCount(run).failed === 0 : run.exitCode === 0) ? '' : 'failed';
   }
 
@@ -2981,6 +2982,7 @@
     const streamed = res.receipt && res.receipt.stream;
     nothing.textContent = res.running ? 'Waiting for output…'
       : streamed ? 'This output was shown as it arrived and not kept: ' + streamed.lines + (streamed.lines === 1 ? ' line.' : ' lines.')
+        : res.receipt && res.receipt.nothingArrived ? 'kubectl reported no error, but nothing arrived. Is the file there in the container?'
         : res.receipt || res.facts ? 'kubectl printed nothing.' : 'Nothing has run.';
   }
 
@@ -3437,6 +3439,7 @@
       : receipt.timedOut ? { text: 'gave up after ' + after + ': no answer from the cluster', ok: false }
         : {
             text: 'exit ' + String(receipt.exitCode) + ' · ' + after + (receipt.truncated ? ' · output cut short' : '')
+              + (receipt.nothingArrived ? ' · nothing copied' : '')
               + (tested ? ' · ' + tested : ''),
             ok: howItEnded(receipt) === '' ? true : receipt.stream && receipt.stream.reason !== 'completed' ? null : false,
           };
