@@ -30,7 +30,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { kubercArgs } from './childenv.js';
-import { quoteCommand } from './command.js';
+import { outputShape, quoteCommand, type OutputShape } from './command.js';
 import { endProxyChild, endWithEngine } from './proxy.js';
 import { loadPty, spawnInTerminal, type Child, type Size, type TerminalChild } from './pty.js';
 import {
@@ -104,6 +104,8 @@ export type StreamFrame =
     ceilingMs: number;
     /** It has a terminal, so it can be typed into. */
     terminal?: true;
+    /** What its stdout is, for whoever draws it: see `outputShape`. */
+    shape?: OutputShape;
   }
   | { type: 'out'; stream: 'stdout' | 'stderr'; text: string }
   | {
@@ -431,6 +433,7 @@ export async function startStream(
     return ending;
   }
 
+  const shape = outputShape(executed);
   child.once('close', () => { void end('completed'); });
 
   send({
@@ -441,6 +444,7 @@ export async function startStream(
     ...(child.pid !== undefined && { pid: child.pid }),
     ceilingMs,
     ...(terminal !== undefined && { terminal: true as const }),
+    ...(shape !== undefined && { shape }),
   });
 
   return {

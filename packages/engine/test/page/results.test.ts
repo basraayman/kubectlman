@@ -95,7 +95,7 @@ describe.skipIf(!can)('reading a result', PAGE, () => {
     await run('kubectl logs web-1');
     expect(await w.page.inputValue('#filter')).toBe('');
     await w.page.fill('#filter', '200');
-    await w.sees('#stdout', /^GET \/a 200\nGET \/c 200$/);
+    await w.sees('#stdout', /^GET \/a 200\nGET \/c 200\n$/);
     await w.page.fill('#filter', '');
     await w.sees('#stdout', /500/);
   });

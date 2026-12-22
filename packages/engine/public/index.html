@@ -197,6 +197,10 @@
         <!-- Which command, on which cluster, everything below came from. Not the command bar's
              business: that holds whatever is being typed next. -->
         <div class="ranline mono" id="ranLine"></div>
+        <label class="pick" id="wrapChoice" hidden>
+          <input type="checkbox" id="wrapLogs" checked>
+          <span>Wrap lines</span>
+        </label>
         <span class="hint" id="filterCount"></span>
         <input id="filter" class="fld" placeholder="filter" spellcheck="false" autocomplete="off"
                aria-label="Show only the lines that contain this">

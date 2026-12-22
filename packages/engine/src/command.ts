@@ -1231,7 +1231,7 @@ export function stillNeeds(argv: readonly string[]): string | undefined {
 
 /** What a command's stdout is, for whoever draws it. `kind` is absent when each row names its own. */
 export type OutputShape =
-  | { format: 'json' | 'yaml' }
+  | { format: 'json' | 'yaml' | 'log' }
   | { format: 'table'; kind?: string; namespace?: string };
 
 /**
@@ -1247,6 +1247,7 @@ export function outputShape(argv: readonly string[]): OutputShape | undefined {
   for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
     output = flagValueAt(argv, i, '--output', 'o', verb) ?? output;
   }
+  if (verb === 'logs') return { format: 'log' };
   if (flags.has('--raw')) return { format: 'json' };
   if (output === 'json' || output === 'yaml') return { format: output };
   if ((verb !== 'get' && verb !== 'top') || flags.has('--no-headers')) return undefined;

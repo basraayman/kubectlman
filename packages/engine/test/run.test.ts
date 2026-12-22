@@ -1433,7 +1433,8 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     await serve();
     expect((await post({ text: 'kubectl get pods -n shop' })).json().shape).toEqual({ format: 'table', kind: 'pods', namespace: 'shop' });
     expect((await post({ text: 'kubectl get pods -o yaml' })).json().shape).toEqual({ format: 'yaml' });
-    expect((await post({ text: 'kubectl logs web' })).json().shape).toBeUndefined();
+    expect((await post({ text: 'kubectl logs web' })).json().shape).toEqual({ format: 'log' });
+    expect((await post({ text: 'kubectl describe pod web' })).json().shape).toBeUndefined();
   });
 
   it('runs a command typed without kubectl, and records it with', async () => {

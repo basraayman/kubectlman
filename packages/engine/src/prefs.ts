@@ -111,6 +111,8 @@ export type Prefs = {
    * kubeconfig is ignored by the page and kept here, because kubeconfigs come and go.
    */
   target: string | null;
+  /** Whether a long line of a log goes on on the next one, or off the side of the pane. */
+  wrapLogs: boolean;
 };
 
 export const PREFS_FILE = 'prefs.json';
@@ -120,6 +122,7 @@ export function defaultPrefs(): Prefs {
   return {
     schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
     ingestLimit: 'all', panels: { rail: PANEL_BOUNDS.rail.default, cluster: PANEL_BOUNDS.cluster.default },
+    wrapLogs: true,
   };
 }
 
@@ -203,6 +206,7 @@ export function parsePrefs(
     out.environment = raw.environment;
   }
   if (isTargetId(raw.target)) out.target = raw.target;
+  if (typeof raw.wrapLogs === 'boolean') out.wrapLogs = raw.wrapLogs;
   // Clamped rather than refused, the way `keep` is: a width outside the bounds is a stale or
   // hand-edited file, and the nearest usable size is a better answer than discarding the rest of
   // the preferences. A non-finite value (NaN, Infinity) falls through to the default.

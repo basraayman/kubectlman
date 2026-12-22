@@ -1144,8 +1144,13 @@ describe('outputShape', () => {
     }
     expect(shape('kubectl apply -f /x.yaml -o yaml')).toEqual({ format: 'yaml' });
   });
+  it('knows a log, followed or not', () => {
+    for (const text of ['kubectl logs web', 'kubectl logs -f deploy/web -c app', 'kubectl -n shop logs -l app=web --prefix']) {
+      expect([text, shape(text)]).toEqual([text, { format: 'log' }]);
+    }
+  });
   it('is plain text for the rest', () => {
-    for (const text of ['kubectl logs web', 'kubectl get pods -o name', 'kubectl get pods --no-headers', 'kubectl describe pod web', 'kubectl exec web -- cat x -o json']) {
+    for (const text of ['kubectl get pods -o name', 'kubectl get pods --no-headers', 'kubectl describe pod web', 'kubectl exec web -- cat x -o json']) {
       expect([text, shape(text)]).toEqual([text, undefined]);
     }
   });

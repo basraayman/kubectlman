@@ -43,6 +43,8 @@ export type Rule = {
   delayMs?: number;
   /** Print these one at a time, `everyMs` apart, instead of `stdout`. */
   lines?: string[];
+  /** The same, with nothing added: what kubectl prints does not arrive in whole lines. */
+  chunks?: string[];
   everyMs?: number;
   /** Apply only while this plugin is missing from the kuberc's allowlist: a refused sign-in. */
   unlessAllowed?: string;
@@ -169,11 +171,12 @@ if (argv[0] === 'version') {
   setTimeout(() => {
     if (rule.stderr) process.stderr.write(rule.stderr);
     if (rule.stdout) process.stdout.write(rule.stdout);
-    if (!rule.lines) return finish();
+    const parts = rule.chunks || (rule.lines && rule.lines.map((l) => l + '\\n'));
+    if (!parts) return finish();
     let n = 0;
     const tick = () => {
-      if (n < rule.lines.length) process.stdout.write(rule.lines[n++] + '\\n');
-      if (n < rule.lines.length) setTimeout(tick, rule.everyMs || 30); else finish();
+      if (n < parts.length) process.stdout.write(parts[n++]);
+      if (n < parts.length) setTimeout(tick, rule.everyMs || 30); else finish();
     };
     tick();
   }, rule.delayMs || 0);

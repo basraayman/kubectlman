@@ -211,6 +211,7 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     expect(first?.type).toBe('started');
     expect((first as { id: string }).id).toBe(live.id);
     expect((first as { command: string }).command).toBe('kubectl logs -f web-1');
+    expect((first as { shape: unknown }).shape).toEqual({ format: 'log' });
     await live.done;
   });
 

@@ -946,7 +946,7 @@ describe('the preferences routes', () => {
   });
 
   it('serve the stored document', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } }, environment: null, target: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 42, kubectl: { prod: { kind: 'latest' } }, environment: null, target: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 }, wrapLogs: true });
     await serve({ view, prefs: s });
     expect((await get('/v1/prefs')).json()).toEqual({ ...s.held, ingestLimitEffective: MAX_INGEST_CEILING });
   });
@@ -978,8 +978,8 @@ describe('the preferences routes', () => {
     };
     const r = await put('/v1/prefs', sent);
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toEqual({ ...sent, ingestLimit: 'all', ingestLimitEffective: MAX_INGEST_CEILING });
-    expect(s.held).toEqual({ ...sent, ingestLimit: 'all' });
+    expect(r.json()).toEqual({ ...sent, ingestLimit: 'all', wrapLogs: true, ingestLimitEffective: MAX_INGEST_CEILING });
+    expect(s.held).toEqual({ ...sent, ingestLimit: 'all', wrapLogs: true });
   });
 
   /** The answer is what was stored, so a client cannot end up believing something the file denies. */
@@ -1013,7 +1013,7 @@ describe('the preferences routes', () => {
   });
 
   it('allow a per-target choice to be removed, which PATCH semantics could not express', async () => {
-    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } }, environment: null, target: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 } });
+    const s = store({ schema: 1, appearance: 'dark', keep: 5, kubectl: { prod: { kind: 'latest' }, dev: { kind: 'latest' } }, environment: null, target: null, ingestLimit: 'all', panels: { rail: 264, cluster: 55 }, wrapLogs: true });
     await serve({ view, prefs: s });
     await put('/v1/prefs', { ...s.held, kubectl: { prod: { kind: 'latest' } } });
     expect(Object.keys(s.held.kubectl)).toEqual(['prod']);

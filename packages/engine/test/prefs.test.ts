@@ -19,7 +19,7 @@ describe('defaultPrefs', () => {
   it('follows the system theme and keeps the store default', () => {
     expect(defaultPrefs()).toEqual({
       schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
-      ingestLimit: 'all', panels: { rail: 264, cluster: 55 },
+      ingestLimit: 'all', panels: { rail: 264, cluster: 55 }, wrapLogs: true,
     });
   });
 });
@@ -92,10 +92,10 @@ describe('parsePrefs', () => {
   it('reads a whole document', () => {
     expect(parsePrefs({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5 },
+      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5 }, wrapLogs: false,
     })).toEqual({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5 }, ingestLimit: 'all',
+      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5 }, ingestLimit: 'all', wrapLogs: false,
     });
   });
 
@@ -131,7 +131,12 @@ describe('parsePrefs', () => {
 
   it('copies no unknown top-level field', () => {
     const p = parsePrefs({ schema: 1, appearance: 'dark', telemetry: true, token: 'secret' }) as Record<string, unknown>;
-    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'ingestLimit', 'keep', 'kubectl', 'panels', 'schema', 'target']);
+    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'ingestLimit', 'keep', 'kubectl', 'panels', 'schema', 'target', 'wrapLogs']);
+  });
+
+  it('wraps the lines of a log until somebody says not to', () => {
+    expect(parsePrefs({ schema: 1, wrapLogs: false }).wrapLogs).toBe(false);
+    for (const raw of [undefined, 'no', 0, null]) expect(parsePrefs({ schema: 1, wrapLogs: raw }).wrapLogs).toBe(true);
   });
 
   /**
