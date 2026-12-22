@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -29,7 +29,7 @@ const MIXED = [
   '',
 ].join('\n');
 
-describe.skipIf(!can)('a table of objects', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a table of objects', PAGE, () => {
   it('offers what you can do to a row, and does it to that row', async () => {
     await open({ rules: [{ match: '^logs', stdout: 'hello from web-1\n' }, { match: '^describe', stdout: 'Name: web-1\n' }] });
     await run('kubectl get pods -n shop');
@@ -85,7 +85,7 @@ describe.skipIf(!can)('a table of objects', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('reading a result', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('reading a result', PAGE, () => {
   it('can be filtered, a table by row and text by line', async () => {
     await open({ rules: [{ match: '^logs', stdout: 'GET /a 200\nGET /b 500\nGET /c 200\n' }] });
     await run('kubectl get pods');
@@ -176,7 +176,7 @@ describe.skipIf(!can)('reading a result', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('the room a result has', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('the room a result has', PAGE, () => {
   it('is all that is left of the window', async () => {
     await open({ rules: [{ match: '^logs', stdout: 'line\n'.repeat(400) }] });
     for (const [command, id] of [['kubectl get pods', '#rows'], ['kubectl logs web-1', '#stdout']] as const) {
@@ -198,7 +198,7 @@ describe.skipIf(!can)('the room a result has', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('a result from history', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a result from history', PAGE, () => {
   it('opens as it was, without running anything', async () => {
     await open({ rules: [{ match: '^get nodes', stdout: 'NAME   STATUS\nn1     Ready\n' }] });
     await run('kubectl get pods -n shop');

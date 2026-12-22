@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -38,7 +38,7 @@ const shut = (name: string): Promise<void> => w.page.click(`#tabStrip .reqtab:ha
 const bar = (): Promise<string> => w.page.inputValue('#literal');
 const file = (): string => fs.readFileSync(w.dataFile(FILE), 'utf8');
 
-describe.skipIf(!can)('request tabs', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('request tabs', PAGE, () => {
   it('open a saved request beside the one that was run, and keep both results', async () => {
     await open();
     await item('shop pods');
@@ -160,7 +160,7 @@ describe.skipIf(!can)('request tabs', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('manifests in tabs', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('manifests in tabs', PAGE, () => {
   it('each keep their own text and their own undo', async () => {
     await open();
     await item('one');
@@ -198,7 +198,7 @@ describe.skipIf(!can)('manifests in tabs', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('saving a request', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('saving a request', PAGE, () => {
   it('writes a changed one back, by button or by key', async () => {
     await open();
     await item('shop pods');
@@ -249,7 +249,7 @@ describe.skipIf(!can)('saving a request', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('a saved item', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a saved item', PAGE, () => {
   const act = async (name: string, what: string): Promise<void> => {
     await w.page.hover(`.itemrow:has-text("${name}")`);
     await w.page.click(`.itemrow:has-text("${name}") .more`);

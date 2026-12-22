@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -7,12 +7,14 @@ const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await laun
 afterEach(async () => { await w?.close(); });
 afterAll(closeBrowser);
 
-describe.skipIf(!can)('while a command runs', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('while a command runs', PAGE, () => {
   it('says how long it has been, and stops on Stop', async () => {
     await open({ rules: [{ match: '^describe pod', hang: true, stdout: 'Name: web\n' }] });
     await w.type('kubectl describe pod web');
     await w.send();
     await w.sees('#runStatus', /running.*[1-9] s/);
+    // Not before kubectl has started and said something, or there is nothing to keep.
+    await expect.poll(() => w.ran(), { timeout: 20_000 }).toContain('describe pod web');
     await w.page.click('#stopFollow');
     await w.sees('#runStatus', /stopped after/);
     await w.sees('#stdout', /Name: web/);
@@ -61,7 +63,7 @@ describe.skipIf(!can)('while a command runs', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('a command that prints and goes on', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a command that prints and goes on', PAGE, () => {
   it('shows a watch as it happens and keeps going until it is stopped', async () => {
     await open({ rules: [{ match: '^get pods -w', lines: ['NAME READY', 'web-1 0/1', 'web-1 1/1'], everyMs: 150, hang: true }] });
     await w.type('kubectl get pods -w');

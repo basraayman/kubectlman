@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -20,7 +20,7 @@ const contrast = (selector: string): Promise<number> => w.page.$eval(selector, (
   return (a! + 0.05) / (b! + 0.05);
 });
 
-describe.skipIf(!can)('what is on screen can be read', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
   it.each(['light', 'dark'])('in the %s theme', async (appearance) => {
     await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) } });
     await w.type('kubectl get pods -n shop');
@@ -56,7 +56,7 @@ describe.skipIf(!can)('what is on screen can be read', { timeout: 30_000 }, () =
   });
 });
 
-describe.skipIf(!can)('a row of history', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a row of history', PAGE, () => {
   it('goes back to the cluster it ran on, and says which that was', async () => {
     await open({ contexts: [{ name: 'dev' }, { name: 'stage' }], current: 'stage' });
     await w.type('kubectl get pods -n shop');

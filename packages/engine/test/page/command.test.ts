@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -7,7 +7,7 @@ const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await laun
 afterEach(async () => { await w?.close(); });
 afterAll(closeBrowser);
 
-describe.skipIf(!can)('the command bar', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('the command bar', PAGE, () => {
   it('asks for a value it does not have, and puts the cursor there', async () => {
     await open();
     await w.type('kubectl get pods -n {{ns}}');

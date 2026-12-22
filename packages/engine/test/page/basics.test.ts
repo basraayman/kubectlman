@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -7,7 +7,7 @@ const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await laun
 afterEach(async () => { await w?.close(); });
 afterAll(closeBrowser);
 
-describe.skipIf(!can)('running a command', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('running a command', PAGE, () => {
   it('shows what the command printed', async () => {
     await open();
     await w.type('kubectl get pods');
@@ -18,7 +18,7 @@ describe.skipIf(!can)('running a command', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('closing', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('closing', PAGE, () => {
   /** `close()` in the harness is what looks: it fails when anything the engine started is left. */
   it('ends the questions it was still asking the cluster', async () => {
     await open({ rules: [{ match: '^(api-resources|auth can-i|get --raw)', hang: true }] });

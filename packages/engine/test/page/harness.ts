@@ -22,6 +22,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
+/**
+ * How long to wait for something to appear. Only ever the cost of a failure: a GitHub runner can
+ * take several seconds to start one of the processes behind a click.
+ */
+const PATIENCE = process.env.CI ? 25_000 : 8_000;
+/** The options every page test is declared with. */
+export const PAGE = { timeout: process.env.CI ? 90_000 : 30_000 };
+
 const engineDir = fileURLToPath(new URL('../..', import.meta.url));
 
 /** One scripted answer. The first rule whose `match` is found in the argv, space-joined, wins. */
@@ -247,7 +255,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
   if (chrome === undefined) throw new Error('no browser');
   const context = await chrome.newContext({ viewport: opts.viewport ?? { width: 1280, height: 820 }, colorScheme: 'light' });
   const page = await context.newPage();
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(PATIENCE);
 
   const ready = async (): Promise<void> => {
     await page.waitForFunction(() => /in sync/.test(document.getElementById('syncText')?.textContent ?? '')
@@ -279,7 +287,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
     send: async () => { await page.click('#send'); },
     sees: async (selector, text) => {
       const read = (): Promise<string> => page.$eval(selector, (n) => n.textContent ?? '');
-      const until = Date.now() + 8000;
+      const until = Date.now() + PATIENCE;
       for (;;) {
         const said = await read().catch(() => '(no such element)');
         if (text.test(said)) return;

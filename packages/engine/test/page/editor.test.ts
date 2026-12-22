@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -27,7 +27,7 @@ async function edited(): Promise<void> {
   await w.sees('#editorHost', /#\smine/);
 }
 
-describe.skipIf(!can)('edits that were not saved', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('edits that were not saved', PAGE, () => {
   const shut = (): Promise<void> => w.page.click('#tabStrip .reqtab.on .reqclose');
 
   it('are asked about before their tab closes, and Cancel keeps them', async () => {
@@ -80,7 +80,7 @@ describe.skipIf(!can)('edits that were not saved', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('removing something saved', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('removing something saved', PAGE, () => {
   const remove = async (): Promise<void> => {
     // Hovered first: the scroll that brings the row into view would close the menu.
     await w.page.hover('.itemrow:has-text("one")');
@@ -104,7 +104,7 @@ describe.skipIf(!can)('removing something saved', { timeout: 30_000 }, () => {
   });
 });
 
-describe.skipIf(!can)('a new collection', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a new collection', PAGE, () => {
   it('opens empty, with a way to put the command in it', async () => {
     w = await launch();
     await w.type('kubectl get pods -n shop');

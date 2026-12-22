@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Rule, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Rule, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -16,7 +16,7 @@ const DENIED: Rule = {
 const EKS: LaunchOptions = { contexts: [{ name: 'my-eks', exec: 'aws-stub' }], rules: [DENIED] };
 
 /** A cloud cluster signs in with a helper program, and nothing runs until somebody allows it. */
-describe.skipIf(!can)('a cluster that signs in with a helper program', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a cluster that signs in with a helper program', PAGE, () => {
   it('says which program and for which cluster, instead of that the cluster has no pods', async () => {
     await open(EKS);
     await w.sees('#signIn', /my-eks/);
