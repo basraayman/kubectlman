@@ -1210,7 +1210,10 @@
     if (!file) { box.append(el('p', 'hint', 'Reading…')); return box; }
     const items = file.collection.items;
     if (items.length === 0) {
-      box.append(el('p', 'hint', 'Empty. Press + to save the command in the bar.'));
+      box.append(el('p', 'hint', 'Nothing in it yet.'));
+      const add = el('button', 'ghost', 'Save the command in the bar');
+      add.addEventListener('click', () => addCurrentCommand(id));
+      box.append(add);
       return box;
     }
     const folders = new Map();
@@ -1276,6 +1279,7 @@
     const del = el('button', 'icon rm', '×');
     del.title = 'Remove this from the collection';
     del.addEventListener('click', async () => {
+      if (!confirm('Remove "' + item.name + '" from ' + file.collection.name + '?')) return;
       const kept = file.collection.items.filter((i) => i.id !== item.id);
       await saveCollection(id, { ...file.collection, items: kept }, 'the removal');
       renderCollections();
@@ -1446,6 +1450,7 @@
       return;
     }
     state.expanded.add(r.body.id);
+    await openCollectionFile(r.body.id);
     await showCollection(r.body.id);
   }
 
@@ -1836,12 +1841,16 @@
     manifest opened straight off an ingest before it was filed.
   */
   async function openManifest(item, collectionId) {
+    if (!await mayReplaceEdits()) return;
     showTab('editor');
     await openEditor();
     if (!ed.editor) return;
     state.editing = collectionId ? { collectionId, itemId: item.id, name: item.name } : null;
     updateSaveButton();
     ed.editor.getModel().setValue(item.text);
+    // Read back rather than taken from the item: the model may have changed the line endings.
+    ed.saved = ed.editor.getModel().getValue();
+    showUnsaved();
     ed.editor.setPosition({ lineNumber: 1, column: 1 });
     ed.editor.focus();
     if (item.notes.length > 0) banner($('schemaNote'), '', 'ingested from ' + item.apiVersion, item.notes.join(' · '));
@@ -2961,7 +2970,8 @@
       provideCompletionItems: provideCompletions,
     });
     window.monaco.languages.registerHoverProvider('yaml', { provideHover });
-    ed.editor.onDidChangeModelContent(() => scheduleCheck());
+    ed.saved = ed.editor.getModel().getValue();
+    ed.editor.onDidChangeModelContent(() => { showUnsaved(); scheduleCheck(); });
     scheduleCheck(0);
   }
 
@@ -3362,6 +3372,41 @@
   }
   $('applyManifest').addEventListener('click', () => applyManifest());
 
+  /* What the editor holds is in no file until it is saved, and `ed.saved` is the text it was last
+     the same as: what was opened, or what was written back. */
+
+  const unsaved = () => Boolean(ed.editor) && ed.editor.getModel().getValue() !== ed.saved;
+
+  function showUnsaved() {
+    const tab = document.querySelector('[data-tab="editor"]');
+    tab.textContent = unsaved() ? 'Editor •' : 'Editor';
+    tab.title = unsaved() ? 'Has changes that are not saved' : '';
+  }
+
+  /** Whether the editor's text may be replaced, asking when that would lose something. */
+  async function mayReplaceEdits() {
+    if (!unsaved()) return true;
+    const dialog = $('unsavedDialog');
+    $('unsavedTitle').textContent = state.editing
+      ? 'Save your changes to ' + state.editing.name + '?'
+      : 'Discard what is in the editor?';
+    // Text that came from no collection has nowhere to be saved to.
+    $('unsavedSave').hidden = !state.editing;
+    $('unsavedDiscard').textContent = state.editing ? "Don't save" : 'Discard';
+    dialog.returnValue = '';
+    dialog.showModal();
+    // Escape closes it with no answer, which is Cancel.
+    await new Promise((resolve) => { dialog.addEventListener('close', resolve, { once: true }); });
+    if (dialog.returnValue === 'discard') return true;
+    return dialog.returnValue === 'save' && await saveEditedItem();
+  }
+  $('unsavedCancel').addEventListener('click', () => $('unsavedDialog').close(''));
+  $('unsavedDiscard').addEventListener('click', () => $('unsavedDialog').close('discard'));
+  $('unsavedSave').addEventListener('click', () => $('unsavedDialog').close('save'));
+
+  // The browser asks in its own words. The desktop window has none, so it asks in `main.ts`.
+  window.addEventListener('beforeunload', (e) => { if (unsaved()) e.preventDefault(); });
+
   /** Save is only meaningful when the editor is holding something that came from a collection. */
   function updateSaveButton() {
     const b = $('saveItem');
@@ -3376,30 +3421,33 @@
     Write the editor's text back to the item it came from. Re-reads the collection first rather
     than trusting the copy the rail holds, because another window may have written it since: the
     store compares revisions and refuses a stale write, and losing somebody's edit to save yours
-    is the one outcome worth a round trip to avoid.
+    is the one outcome worth a round trip to avoid. Answers whether it was written.
   */
   async function saveEditedItem() {
-    if (!state.editing || !ed.editor) return;
+    if (!state.editing || !ed.editor) return false;
     const { collectionId, itemId } = state.editing;
     const btn = $('saveItem');
     btn.disabled = true;
     try {
       const file = await openCollectionFile(collectionId, true);
-      if (!file) return;
+      if (!file) return false;
       const items = file.collection.items;
       const found = items.find((i) => i.id === itemId);
       if (!found) {
         banner($('schemaNote'), 'err', 'that item is no longer in the collection',
           'It was removed since you opened it. Nothing was written.');
-        return;
+        return false;
       }
       const text = ed.editor.getModel().getValue();
       const next = items.map((i) => (i.id === itemId ? { ...i, text } : i));
       const ok = await saveCollection(collectionId, { ...file.collection, items: next }, 'the change');
-      if (ok !== false) {
-        banner($('schemaNote'), '', 'saved to ' + state.editing.name, 'The collection file now holds this text.');
-        renderCollections();
-      }
+      if (ok === false) return false;
+      // The text that was sent, not what the editor holds by now: somebody may have typed on.
+      ed.saved = text;
+      showUnsaved();
+      banner($('schemaNote'), '', 'saved to ' + state.editing.name, 'The collection file now holds this text.');
+      renderCollections();
+      return true;
     } finally {
       updateSaveButton();
     }
