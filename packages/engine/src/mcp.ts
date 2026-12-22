@@ -149,11 +149,14 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
   };
 
   /** Anything but a result, in words. */
+  /** Some of the service's reasons are a phrase, and some are whole sentences. */
+  const sentence = (reason: unknown): string => `${visible(String(reason)).replace(/\.$/, '')}.`;
+
   async function refused(r: Reply): Promise<Problem> {
     const { error, reason } = r.body;
     if (error === 'target-required') return new Problem(`Say which cluster. There is: ${await clusters()}.`);
     if (error === 'unknown-target') return new Problem(`There is no such cluster. There is: ${await clusters()}.`);
-    return new Problem(`${visible(String(reason ?? error))}. Nothing was run.`);
+    return new Problem(`${sentence(reason ?? error)} Nothing was run.`);
   }
 
   /** Why a command cannot be run for somebody who only gets to see it once it has ended. */
@@ -332,7 +335,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
       await endsByItself(args.command);
       const r = await run(ctx, await runBody(args));
       notSecrets(r);
-      if (r.status === 409) throw new Problem(`${visible(r.body.reason)}. Nothing was run. The user has to approve that: use kubectl_with_approval.`);
+      if (r.status === 409) throw new Problem(`${sentence(r.body.reason)} Nothing was run. The user has to approve that: use kubectl_with_approval.`);
       if (r.status !== 200) throw await refused(r);
       return told(r.body);
     });
@@ -347,7 +350,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
       await endsByItself(args.command);
       const body = await runBody(args);
       const r = await withApproval(ctx, server, body, (approval) => run(ctx, { ...body, ...(approval !== undefined && { approval }) }), ({ body: b }) =>
-        [`${visible(b.reason)}.`, ...(b.where.from === 'context' ? [`Namespace, where one applies: ${visible(b.where.namespaces.join(', '))}`] : [])].join('\n'));
+        [sentence(b.reason), ...(b.where.from === 'context' ? [`Namespace, where one applies: ${visible(b.where.namespaces.join(', '))}`] : [])].join('\n'));
       if (!('status' in r)) return r as InputRequiredResult;
       const reply = r as Reply;
       if (reply.status !== 200) throw await refused(reply);

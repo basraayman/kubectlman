@@ -224,12 +224,18 @@ describe('reading', () => {
   it('runs nothing that changes a cluster, and asks nobody', async () => {
     await openApp();
     const { call } = await connect(() => YES);
-    for (const command of ['delete pod web-1', 'scale deploy web --replicas=0', 'apply -f /tmp/x.yaml']) {
+    for (const command of ['delete pod web-1', 'scale deploy web --replicas=0', `apply -f ${process.platform === 'win32' ? 'C:' : ''}/tmp/x.yaml`]) {
       const r = await call('kubectl_read', { command });
       expect(r, command).toEqual({ failed: true, text: expect.stringContaining('kubectl_with_approval') });
     }
     expect(ran).toEqual([]);
     expect(asked).toEqual([]);
+  });
+
+  it('says what is wrong with a file it cannot place', async () => {
+    await openApp();
+    const { text } = await (await connect(() => YES)).call('kubectl_read', { command: 'apply -f x.yaml' });
+    expect(text).toMatch(/needs an absolute path.*[^.]\. Nothing was run\.$/s);
   });
 
   it('passes on a refusal', async () => {
