@@ -2361,12 +2361,29 @@
     clear(box);
     box.append(el('span', 'word binaryname', 'kubectl'));
     for (const w of pendingArgv) box.append(el('span', 'word', w));
-    const t = state.targets.find((x) => x.id === state.targetId);
-    $('confirmTarget').textContent = t
-      ? 'Against ' + t.context + ' · ' + t.namespace + ' · ' + t.server
-      : '';
+    $('confirmTitle').textContent = pendingKind === 'apply' ? 'Apply this to the cluster?'
+      : pendingKind === 'dry-run' ? 'Send this for a dry run?' : 'Run this command?';
+    renderWhere(body.where);
     setStatus('waiting for confirmation', null);
     $('confirmDialog').showModal();
+  }
+
+  /** The cluster, the namespace and the objects, out of the engine's answer. */
+  function renderWhere(where) {
+    const box = $('confirmWhere');
+    clear(box);
+    box.hidden = !where;
+    if (!where) return;
+    fact(box, 'cluster', targetName(where.targetId) + ' · ' + where.server);
+    fact(box, 'namespace', where.from === 'everywhere' ? 'every namespace' : where.namespaces.join(', ')
+      + (where.from === 'context' ? ' — the command names none, so this context\'s own applies' : ''),
+      where.from === 'everywhere' ? 'bad' : undefined);
+    const objects = where.objects || [];
+    if (objects.length > 0) {
+      const shown = objects.slice(0, 12).map((o) => o.kind + ' ' + (o.name || '(unnamed)'));
+      if (objects.length > shown.length) shown.push('and ' + (objects.length - shown.length) + ' more');
+      fact(box, objects.length === 1 ? 'object' : 'objects', shown.join(', '));
+    }
   }
 
   $('confirmCancel').addEventListener('click', () => {

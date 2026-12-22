@@ -246,17 +246,18 @@
 </main>
 
 <dialog id="confirmDialog">
-  <h2>The engine will not run this without a confirmation</h2>
+  <h2 id="confirmTitle">Run this command?</h2>
   <p class="reason" id="confirmReason"></p>
+  <!-- The cluster and the namespace it will act in, worked out by the engine from the words that
+       will run. This is what somebody has to read before pressing Run. -->
+  <div class="facts where" id="confirmWhere"></div>
   <!--
     Filled only when the engine's 409 carried a warning, which a server dry-run's does. It is the
     engine's own words, at the moment a person is asked, and there is no preference that skips it.
   -->
   <ul class="warning" id="confirmWarning" hidden></ul>
-  <p class="hint">The engine froze these words and will run exactly them. The approval is an
-     HMAC over this argv and this launch only.</p>
   <div class="argv mono" id="confirmArgv"></div>
-  <p class="hint" id="confirmTarget"></p>
+  <p class="hint">Exactly these words run, once. The next one asks again.</p>
   <div class="dialog-actions">
     <button id="confirmCancel" class="ghost">Cancel</button>
     <button id="confirmRun" class="danger">Run it</button>

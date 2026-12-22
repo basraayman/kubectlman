@@ -152,6 +152,8 @@ export type ManifestDocument = {
   /** `v1`, `apps/v1`, or `''` when the document does not say. Never guessed. */
   apiVersion: string;
   kind: string;
+  /** `metadata.name`, or `''`. */
+  name: string;
   /** `metadata.namespace`, or `''`. The namespace a reference in this document resolves in. */
   namespace: string;
   errors: Diagnostic[];
@@ -206,7 +208,8 @@ export function documentsIn(text: string): ManifestDocument[] {
     end: doc.range?.[2] ?? text.length,
     apiVersion: topScalar(doc, 'apiVersion'),
     kind: topScalar(doc, 'kind'),
-    namespace: metaNamespace(doc),
+    name: metaScalar(doc, 'name'),
+    namespace: metaScalar(doc, 'namespace'),
     errors: [
       ...doc.errors.map((e) => fromYaml(text, e, 'error')),
       ...doc.warnings.map((e) => fromYaml(text, e, 'warning')),
@@ -215,19 +218,20 @@ export function documentsIn(text: string): ManifestDocument[] {
 }
 
 /**
- * `metadata.namespace`, for a caller resolving a reference this document makes.
+ * `metadata.namespace` or `metadata.name`: what a reference this document makes resolves against,
+ * and what the document is called.
  *
  * Read the same way `topScalar` reads a top-level key and for the same reason: a `namespace:` key
  * anywhere else belongs to something else, and the one under a pod template's metadata is not the
  * object's own.
  */
-function metaNamespace(doc: Document.Parsed): string {
+function metaScalar(doc: Document.Parsed, key: 'name' | 'namespace'): string {
   const contents = doc.contents;
   if (!isMap(contents)) return '';
   for (const pair of contents.items) {
     if (!isScalar(pair.key) || pair.key.value !== 'metadata' || !isMap(pair.value)) continue;
     for (const inner of pair.value.items) {
-      if (!isScalar(inner.key) || inner.key.value !== 'namespace') continue;
+      if (!isScalar(inner.key) || inner.key.value !== key) continue;
       return isScalar(inner.value) && typeof inner.value.value === 'string' ? inner.value.value : '';
     }
   }

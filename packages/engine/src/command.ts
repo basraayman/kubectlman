@@ -1051,6 +1051,46 @@ export function resolveLocalPaths(argv: readonly string[], cwd: string): string[
   return out;
 }
 
+/* ------------------------------------------------------------ where a command acts */
+
+/** The namespace an argv names: one, all of them, or none, which leaves it to the context. */
+export type NamespaceScope = { kind: 'named'; name: string } | { kind: 'all' } | { kind: 'unset' };
+
+/**
+ * Which namespace this argv acts in, as kubectl will read it: the last `-n` wins, `-A` wins over
+ * any of them, and everything after `--` belongs to another program.
+ *
+ * For telling a person, before they approve it, where a command will land. It decides nothing
+ * about whether the command may run.
+ */
+export function namespaceOf(argv: readonly string[]): NamespaceScope {
+  const at = locateCommandName(argv);
+  const verb = at.kind === 'name' ? argv[at.index] : undefined;
+  let name: string | undefined;
+  let all = false;
+  for (let i = 0; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (word === '--') break;
+    if (!isFlag(word)) continue;
+    if (word.startsWith('--')) {
+      const flag = longFlagName(word);
+      const value = word.includes('=') ? word.slice(flag.length + 1) : undefined;
+      if (flag === '--all-namespaces') all = value !== 'false';
+      else if (flag === '--namespace') name = value ?? argv[++i];
+      else if (value === undefined && flagArity(flag, verb) === 'value') i++;
+      continue;
+    }
+    const letters = shorthandLetters(word, verb);
+    const last = letters.at(-1)!;
+    if (letters.includes('A')) all = true;
+    if (!shortFlagTakesValue(last, verb)) continue;
+    const value = gluedValue(word, letters.length) ?? argv[++i];
+    if (last === 'n') name = value;
+  }
+  if (all) return { kind: 'all' };
+  return name === undefined || name === '' ? { kind: 'unset' } : { kind: 'named', name };
+}
+
 /* ------------------------------------------------------------ output that arrives over time */
 
 /**

@@ -4,7 +4,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
-  findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb,
+  findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
   parseCommand, ParseError, renderCommand, resolveLocalPaths, streamsOutput, type Flag, type Parsed,
   type Structured,
 } from './command.js';
@@ -565,6 +565,37 @@ type Body = {
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * What a command waiting for a confirmation is about to touch, sent with the 409 that asks.
+ *
+ * Worked out here, from the argv that will run, because the page has no parser: it used to print
+ * the context's default namespace under every command, `delete pod web -n kube-system` included.
+ */
+type Where = {
+  targetId: string;
+  context: string;
+  server: string;
+  /** Empty only when `from` is `everywhere`. */
+  namespaces: string[];
+  /** Whether the command named it, the manifest did, or the context's default applies. */
+  from: 'command' | 'context' | 'everywhere' | 'manifest';
+  /** What a manifest would write. A namespace is where it lands if its kind has one at all. */
+  objects?: { kind: string; name: string; namespace: string }[];
+};
+
+function whereOf(target: Target, argv: readonly string[], manifest?: string): Where {
+  const at = { targetId: target.id, context: target.context, server: target.server };
+  if (manifest !== undefined) {
+    const objects = documentsIn(manifest).filter((d) => d.kind !== '')
+      .map(({ kind, name, namespace }) => ({ kind, name, namespace: namespace || target.namespace }));
+    return { ...at, namespaces: [...new Set(objects.map((o) => o.namespace))], from: 'manifest', objects };
+  }
+  const scope = namespaceOf(argv);
+  if (scope.kind === 'all') return { ...at, namespaces: [], from: 'everywhere' };
+  if (scope.kind === 'named') return { ...at, namespaces: [scope.name], from: 'command' };
+  return { ...at, namespaces: [target.namespace], from: 'context' };
+}
 
 /** The refusal text, in one place so the route and its tests cannot disagree about it. */
 export const CWD_REFUSAL =
@@ -2308,7 +2339,9 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         return e.kind === 'confirmation-required'
           // The warning goes WITH the 409, which is the moment a person is asked. It is not a
           // field anybody can turn off, and there is no second route that skips it.
-          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], warning: action.warning })
+          ? reply.code(409).send({
+            error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv, text), warning: action.warning,
+          })
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }
       throw e;
@@ -2546,7 +2579,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     } catch (e) {
       if (e instanceof RefusedError) {
         return e.kind === 'confirmation-required'
-          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv] })
+          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv) })
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }
       throw e;
@@ -2689,7 +2722,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     } catch (e) {
       if (e instanceof RefusedError) {
         return e.kind === 'confirmation-required'
-          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv] })
+          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv) })
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }
       throw e;

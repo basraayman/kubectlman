@@ -1385,12 +1385,28 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(body.display.stdout).toContain('web-1');
   });
 
+  /** The dialog said the context's own namespace for every command, whatever the command said. */
+  it('names the namespace the command will really act in', async () => {
+    await serve();
+    const where = async (text: string, vars = {}): Promise<unknown> => {
+      const { namespaces, from } = (await post({ text, vars })).json().where;
+      return [namespaces, from];
+    };
+    expect(await where('kubectl delete pod web -n kube-system')).toEqual([['kube-system'], 'command']);
+    expect(await where('kubectl delete pod web -n {{ns}}', { ns: 'shop' })).toEqual([['shop'], 'command']);
+    expect(await where('kubectl delete pods --all -A')).toEqual([[], 'everywhere']);
+    expect(await where('kubectl delete pod web')).toEqual([[target.namespace], 'context']);
+  });
+
   it('answers 409 for a verb needing confirmation and no approval, naming the argv to approve', async () => {
     await serve();
     const res = await post({ text: 'kubectl delete ns prod' });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ error: 'confirmation-required', argv: ['delete', 'ns', 'prod'] });
     expect(res.json().reason).toMatch(/change cluster state/);
+    expect(res.json().where).toEqual({
+      targetId: target.id, context: target.context, server: target.server, namespaces: [target.namespace], from: 'context',
+    });
     // The approval itself is never handed out: the holder of the launch token computes it.
     expect(JSON.stringify(res.json())).not.toContain(approvalToken(['delete', 'ns', 'prod'], token));
     expect(execCalls).toHaveLength(0);
@@ -2464,6 +2480,18 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect(points).toContain('removed from the live object');
       expect(points).toContain('no undo');
       expect(await ranWith()).toEqual([]);
+    });
+
+    it('says which objects would be written, and in which namespaces', async () => {
+      await serveApply();
+      const two = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  namespace: shop\n---\n'
+        + 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n';
+      const { where } = (await apply({ text: two })).json();
+      expect(where).toMatchObject({ namespaces: ['shop', target.namespace], from: 'manifest' });
+      expect(where.objects).toEqual([
+        { kind: 'ConfigMap', name: 'a', namespace: 'shop' },
+        { kind: 'ConfigMap', name: 'b', namespace: target.namespace },
+      ]);
     });
 
     /*

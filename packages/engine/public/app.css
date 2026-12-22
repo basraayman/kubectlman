@@ -433,6 +433,7 @@ dialog {
 dialog::backdrop { background: rgba(0,0,0,.6); }
 :root[data-theme="light"] dialog::backdrop { background: rgba(0,0,0,.28); }
 dialog h2 { margin: 0 0 .4rem; font-size: 14px; color: var(--warn); }
+.where { margin: 0 0 .7rem; grid-template-columns: 6.5rem 1fr; }
 dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .9rem; }
 .ghost { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 5px;

@@ -4,22 +4,23 @@ import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
 import {
   filePathSites,
   findVariables,
-  freeze,
   flagArity,
+  freeze,
   insertFlags,
+  interpolate,
+  InterpolationError,
   isRelativeFilePath,
   localPathSites,
-  resolveLocalPaths,
-  interpolate,
   locateCommandName,
   locateVerb,
-  shortFlagTakesValue,
-  shorthandLetters,
-  streamsOutput,
-  InterpolationError,
+  namespaceOf,
   parseCommand,
   ParseError,
   renderCommand,
+  resolveLocalPaths,
+  shortFlagTakesValue,
+  shorthandLetters,
+  streamsOutput,
   type Structured,
 } from '../src/command.js';
 
@@ -971,5 +972,41 @@ describe('streamsOutput', () => {
   it('answers false for an argv with no command name at all', () => {
     expect(streamsOutput([])).toBe(false);
     expect(streamsOutput(['--follow'])).toBe(false);
+  });
+});
+
+describe('namespaceOf', () => {
+  const of = (text: string): string | undefined => {
+    const where = namespaceOf(freeze(text));
+    return where.kind === 'named' ? where.name : where.kind;
+  };
+
+  it('reads every spelling of -n, on either side of the verb', () => {
+    for (const text of [
+      'kubectl delete pod web -n shop', 'kubectl delete pod web -nshop', 'kubectl delete pod web -n=shop',
+      'kubectl delete pod web --namespace shop', 'kubectl delete pod web --namespace=shop',
+      'kubectl -n shop delete pod web',
+    ]) expect([text, of(text)]).toEqual([text, 'shop']);
+  });
+
+  it('takes the last one, as kubectl does', () => {
+    expect(of('kubectl get pods -n a -n b')).toBe('b');
+  });
+
+  it('lets -A win over a namespace, alone or in a cluster of letters', () => {
+    for (const text of ['kubectl delete pods -A --all', 'kubectl get pods -n shop --all-namespaces', 'kubectl get pods -Aw']) {
+      expect([text, of(text)]).toEqual([text, 'all']);
+    }
+    expect(of('kubectl get pods -n shop --all-namespaces=false')).toBe('shop');
+  });
+
+  it('says when the command names none, and does not read past --', () => {
+    expect(of('kubectl delete pod web')).toBe('unset');
+    expect(of('kubectl exec web -- tool -n shop -A')).toBe('unset');
+  });
+
+  it('does not take another flag\'s value for a namespace', () => {
+    expect(of('kubectl get pods -l -n')).toBe('unset');
+    expect(of('kubectl logs web -c -A')).toBe('unset');
   });
 });
