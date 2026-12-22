@@ -642,16 +642,14 @@ function assess(
 function explain(
   verb: string, note: string, permission: Permission, existence: Existence, names: string[],
 ): string {
-  const head = permission === 'permitted' ? `you may run kubectl ${verb} here`
-    : permission === 'unrestricted' ? `RBAC does not restrict kubectl ${verb} here`
-      : permission === 'denied' ? `RBAC does not permit kubectl ${verb} here`
-        : `whether you may run kubectl ${verb} here could not be determined`;
-  const scope = names.length > 0 ? `, and only on ${names.join(', ')}` : '';
+  // What it does, and after it only what stands in the way: "you may" is what silence means.
+  const but = permission === 'denied' ? '. Your access to this cluster does not allow it'
+    : permission === 'unknown' ? '. Whether you may could not be determined'
+      : names.length > 0 ? `, and you may only on ${names.join(', ')}` : '';
   const caveat = existence === 'unconfirmed'
-    ? '. It needs a subresource, and this cluster\'s schema for that group was not read, so'
-      + ' whether the subresource is served here is unconfirmed'
+    ? '. Whether this cluster supports it for this type is unconfirmed: its schema was not read'
     : '';
-  return `${head}${scope}: ${note}${caveat}`;
+  return `${verb}: ${note}${but}${caveat}`;
 }
 
 /**

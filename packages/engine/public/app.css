@@ -182,8 +182,10 @@ body {
 .brand { font-weight: 700; letter-spacing: .02em; color: var(--accent); }
 .brand .sub { color: var(--faint); font-weight: 400; margin-left: .45rem; letter-spacing: .14em;
                text-transform: uppercase; font-size: 10px; }
-.binary { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden;
+.sync.quiet { visibility: hidden; }
+.binary { background: none; border: none; cursor: pointer; padding: .2rem .4rem; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden;
           text-overflow: ellipsis; }
+.binary:hover { color: var(--text); }
 .binary .flag { color: var(--warn); }
 
 /*
@@ -238,7 +240,7 @@ body.resizing * { cursor: inherit !important; }
 .rail-sec { display: flex; flex-direction: column; min-height: 0; padding: .5rem .55rem .6rem; }
 /* The cluster panel's height is what the drag sets; collections takes the rest. The border moved
    to the separator, which is now the thing between them. */
-.rail-sec.cluster { flex: 0 0 var(--cluster-h, 55%); min-height: 3.2rem; }
+.rail-sec.cluster { flex: 0 0 var(--cluster-h, auto); max-height: var(--cluster-h, 55%); min-height: 3.2rem; }
 .rail-sec.collections { flex: 1 1 auto; min-height: 3.2rem; }
 .rail-sec h2 {
   margin: .1rem 0 .4rem;
@@ -506,8 +508,8 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
   is the honest answer; at the default width they still sit on one.
 */
 .railtabs { display: flex; gap: .6rem; flex-wrap: wrap; row-gap: .15rem; min-width: 0; }
-.railtab { background: none; border: none; padding: 0 0 .15rem; font: inherit; letter-spacing: inherit;
-           text-transform: inherit; color: var(--faint); cursor: pointer; border-bottom: 2px solid transparent; }
+.railtab { background: none; border: none; padding: 0 0 .15rem; font: inherit; font-size: 12px; letter-spacing: 0;
+           text-transform: none; color: var(--faint); cursor: pointer; border-bottom: 2px solid transparent; }
 .railtab:hover { color: var(--text); }
 .railtab.on { color: var(--text); border-bottom-color: var(--accent); }
 .hist-ok { color: var(--ok); font-size: 9px; }
@@ -729,7 +731,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
   its placeholder, its only label, unreadable. A basis of its own keeps it readable and leaves
   the buttons enough to hold their labels.
 */
-#fBrowseNamespace { flex: 1 1 6rem; }
+#fBrowseNamespace { flex: 1 1 100%; }
 /* The limit readout is a sentence, not a button label: let it have the bar's second line. */
 #cluster .clusterbar { flex-wrap: wrap; }
 #ingestLimitHint { flex: 1 0 100%; color: var(--faint); font-size: 10.5px; line-height: 1.3; }

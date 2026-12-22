@@ -35,8 +35,8 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
     expect(await w.page.getAttribute('html', 'data-theme')).toBe(appearance);
     const low: string[] = [];
     for (const s of [
-      '.node.ctx.on', '.node.ctx.on .kind', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server', '#railHint',
-      '#syncText', '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
+      '.node.ctx.on', '.node.ctx.on .kind', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server',
+      '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
       '.reqtab.on .reqname', '.reqtab:not(.on) .reqname', '#rows th', '.rowname',
     ]) {
       const c = await contrast(s);

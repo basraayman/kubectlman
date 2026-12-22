@@ -208,23 +208,12 @@
   const OUTPUTS = [['', 'output: default'], ['wide', '-o wide'], ['json', '-o json'],
                    ['yaml', '-o yaml'], ['name', '-o name']];
 
-  const COLLECTIONS = [
-    {
-      name: 'Incident runbook',
-      items: [
-        { label: 'pods in kube-system', text: 'kubectl get pods -n kube-system' },
-        { label: 'describe a node', text: 'kubectl describe node {{node}}' },
-        { label: 'recent logs', text: 'kubectl logs {{pod}} -n {{ns}} --tail=20' },
-      ],
-    },
-    {
-      name: 'What the gate does',
-      items: [
-        { label: 'read a Secret · withheld', text: 'kubectl get secret -n kube-system -o yaml' },
-        { label: 'delete a pod · confirm', text: 'kubectl delete pod {{pod}} -n {{ns}}' },
-        { label: 'a denied flag · refused', text: 'kubectl get pods --token abc' },
-      ],
-    },
+  /** What a fresh install shows, until there is a collection. In no file. */
+  const EXAMPLES = [
+    { label: 'pods in kube-system', text: 'kubectl get pods -n kube-system' },
+    { label: 'describe a node', text: 'kubectl describe node {{node}}' },
+    { label: 'recent logs', text: 'kubectl logs {{pod}} -n {{ns}} --tail=20' },
+    { label: 'delete a pod, which asks first', text: 'kubectl delete pod {{pod}} -n {{ns}}' },
   ];
 
   /** Plain words for `redaction.<stream>.withheld`. Not an empty box, and not a category code. */
@@ -284,7 +273,8 @@
   }
 
   function setSync(kind, text) {
-    sync.className = 'sync' + (kind === 'ok' ? '' : ' ' + kind);
+    sync.dataset.state = kind;
+    sync.className = 'sync' + (kind === 'ok' ? '' : ' ' + kind) + (text === '' ? ' quiet' : '');
     syncText.textContent = text;
   }
 
@@ -313,19 +303,17 @@
         if (isOutputFlag(f)) continue;
         extraFlags.append(el('span', 'chip', f.name + (f.value !== undefined ? '=' + f.value : '')));
       }
-      const dispatched = view.dispatched.kind === 'name' ? view.dispatched.word : null;
-      if (view.needs) setSync('warn', 'needs ' + view.needs);
-      else setSync('ok', dispatched
-        ? 'in sync — kubectl will dispatch on "' + dispatched + '"'
-        : 'in sync with the command line');
       if (literal.value.trim() === '') setSync('ok', 'type a command, or fill in the fields');
+      else if (view.needs) setSync('warn', 'needs ' + view.needs);
+      else setSync('ok', '');
     } else {
       clear(extraFlags);
-      let why = 'fields unavailable: ' + view.parsed.reason;
-      if (view.dispatched.kind === 'name') {
-        why += ' · kubectl will dispatch on "' + view.dispatched.word + '"';
+      let why = 'the fields cannot show this one, because ' + view.parsed.reason + '. It runs as typed.';
+      // Where the word that looks like the command is not the one kubectl takes.
+      if (view.dispatched.kind === 'name' && view.verb.kind === 'verb' && view.verb.word !== view.dispatched.word) {
+        why += ' kubectl reads it as "' + view.dispatched.word + '".';
       } else if (view.verb.kind === 'ambiguous') {
-        why += ' · the verb position is ambiguous (' + view.verb.candidates.join(', ') + ')';
+        why += ' The command could be any of ' + view.verb.candidates.join(', ') + '.';
       }
       setSync(view.freezeError ? 'bad' : 'warn',
         view.freezeError ? 'not a command line: ' + view.freezeError : why);
@@ -681,6 +669,24 @@
     return r.body;
   }
 
+  /** Which question the name list answers, and when it was asked. */
+  let namesFor = { key: '', at: 0 };
+
+  /** The objects there are, for the name box: asked when somebody goes to type in it. */
+  async function offerNames() {
+    const kind = fKind.value.trim();
+    const ns = namespaceToAsk();
+    const key = [state.targetId, ns, kind].join('\u0000');
+    if (state.targetId === null || signInNeeded(state.targetId) || !typeNamed(kind)) return;
+    if (key === namesFor.key && Date.now() - namesFor.at < 30000) return;
+    namesFor = { key, at: Date.now() };
+    clear($('names'));
+    const r = await api('POST', clusterUrl('inventory'), { types: [kind], ...(ns && { namespace: ns }) });
+    if (r.status !== 200 || key !== namesFor.key) return;
+    for (const o of r.body.objects.slice(0, 500)) $('names').append(new Option(o.name, o.name));
+  }
+  fName.addEventListener('focus', offerNames);
+
   /* ------------------------------------------------------------------ signing in
 
      A cloud cluster's kubeconfig names a program that fetches a credential. The engine runs none
@@ -870,12 +876,7 @@
       return;
     }
     const chosen = (state.verbs || []).find((c) => c.verb === fVerb.value);
-    const head = answer.permissions.kind === 'unrestricted'
-      ? 'RBAC does not narrow what you may do here'
-      : answer.permissions.kind === 'unknown'
-        ? 'your permissions here could not be read'
-        : answer.permissions.reason;
-    setCaps(answer.type.kind + ' · ' + head, chosen ? chosen.reason : '',
+    setCaps(answer.type.kind, chosen ? chosen.reason : '',
       chosen && !runnable(chosen) ? 'warn' : '');
   }
 
@@ -1087,7 +1088,16 @@
     // A different cluster serves different types and answers can-i differently, so nothing the
     // page learned about the last one carries over. The engine's own cache is keyed by target
     // too; this clears the page's copy so it asks again.
-    if (changed) { state.caps = {}; state.types = []; state.verbs = null; refreshCapabilities(); }
+    if (!changed) return;
+    state.caps = {};
+    state.types = [];
+    state.verbs = null;
+    // Above all not what was ticked: ingesting it would ask this cluster for the other one's objects.
+    state.inventory = null;
+    state.picked = new Map();
+    renderInventory();
+    if (!$('cluster').hidden && id !== null) browseCluster();
+    refreshCapabilities();
   }
 
   function renderTargetPicker() {
@@ -1318,10 +1328,10 @@
   function renderCollections() {
     const box = $('collectionTree');
     clear(box);
-    for (const c of COLLECTIONS) {
+    if ((state.collections || []).length === 0) {
       const group = el('div', 'group');
-      group.append(el('div', 'label', '▾ ' + c.name + ' · examples, not saved'));
-      for (const item of c.items) {
+      group.append(el('div', 'label', 'Examples'));
+      for (const item of EXAMPLES) {
         const b = el('button', 'node leaf');
         b.append(el('span', null, item.label));
         b.title = item.text;
@@ -2236,8 +2246,9 @@
   }
 
   async function browseCluster() {
+    const asked = state.targetId;
     const got = await loadInventory();
-    if (!got) return;
+    if (!got || asked !== state.targetId) return;
     state.inventory = got;
     state.picked = new Map();
     renderInventory();
@@ -2268,7 +2279,6 @@
       const headRow = el('div', 'group-head');
       const head = el('button', 'node');
       head.append(el('span', null, '▸ ' + t.name));
-      head.append(el('span', 'kind', t.kind));
       if (!t.ingestable) {
         // The reason, not a hidden row: a type left out silently reads as "this cluster has none".
         head.append(el('span', 'withheld', 'withheld'));
@@ -2388,7 +2398,8 @@
     $('ingestSelected').disabled = state.picked.size === 0;
     const limit = pstate.prefs && typeof pstate.prefs.ingestLimitEffective === 'number' ? pstate.prefs.ingestLimitEffective : null;
     const hint = $('ingestLimitHint');
-    if (limit === null) {
+    // Not before anything is ticked: a number with nothing beside it says nothing.
+    if (limit === null || state.picked.size === 0) {
       hint.hidden = true;
       hint.textContent = '';
     } else {
@@ -2591,6 +2602,7 @@
     $('cluster').hidden = which !== 'cluster';
     $('history').hidden = which !== 'history';
     if (which === 'history') loadHistory();
+    if (which === 'cluster' && !state.inventory && state.targetId !== null) browseCluster();
   }
   for (const t of document.querySelectorAll('.railtab')) {
     t.addEventListener('click', () => showRail(t.dataset.rail));
@@ -2602,6 +2614,7 @@
     const line = $('binaryLine');
     const r = await api('GET', '/v1/binaries');
     clear(line);
+    line.title = 'Open the kubectl preferences';
     if (r.status !== 200) {
       line.append(el('span', 'flag', 'binaries: the service answered ' + r.status));
       return;
@@ -2616,7 +2629,8 @@
       chosen.managed ? 'managed · signature ' + (chosen.signature || 'not-recorded') : 'found on PATH, never verified',
       'PATH from ' + r.body.resolved.source];
     if (list.length > 1) bits.push('+' + (list.length - 1) + ' more');
-    line.append(document.createTextNode(bits.join('  ·  ')));
+    line.textContent = 'kubectl ' + chosen.version;
+    line.title = bits.slice(1).join('\n');
   }
 
   /* ------------------------------------------------------------------ sending */
@@ -3634,7 +3648,7 @@
       engine's own reason is shown instead -- on its own line, not in the schema banner, which is
       about the document and would otherwise flip back and forth as someone types.
     */
-    if (c.items.length === 0 && c.status !== 'cluster') {
+    if (c.items.length === 0 && c.status !== 'cluster' && c.reason !== '') {
       banner($('completionNote'), '', 'no suggestions here', c.reason);
     } else {
       $('completionNote').hidden = true;
@@ -3773,19 +3787,15 @@
    */
   function renderSchemaNote(answer) {
     const docs = answer.documents || [];
-    if (docs.length === 0) {
-      banner($('schemaNote'), '', 'nothing to check yet', 'this buffer holds no document');
-      return;
-    }
     const checked = docs.filter((d) => d.status === 'cluster');
     const other = docs.filter((d) => d.status !== 'cluster');
-    const head = checked.length === docs.length
-      ? 'checked against this cluster’s own schemas'
-      : checked.length === 0
+    const head = checked.length === 0
         ? 'not checked against any schema'
         : checked.length + ' of ' + docs.length + ' documents checked against this cluster';
     const why = other.map((d) => (d.kind || 'a document') + ': ' + d.reason).join(' · ');
-    banner($('schemaNote'), '', head, why);
+    // Only when something was NOT checked. What was is on the Problems line, where the answer is.
+    if (other.length === 0) $('schemaNote').hidden = true;
+    else banner($('schemaNote'), '', head, why);
     // Each note ONCE. This runs on a debounced keystroke, so appending unconditionally would
     // stack the same sentence about an unreadable schema document a hundred times in a minute.
     for (const n of answer.notes || []) {
@@ -3800,7 +3810,8 @@
     clear(box);
     const list = answer.diagnostics || [];
     $('problemCount').textContent = list.length === 0
-      ? (answer.local ? 'nothing the parser could object to; no schema was consulted' : 'none')
+      ? (answer.local ? 'nothing the parser could object to; no schema was consulted'
+        : 'none' + ((answer.documents || []).length > 0 ? ', checked against this cluster’s own schemas' : ''))
       : list.length + (answer.truncated ? '+ (more than this were found)' : '');
     for (const d of list) {
       const row = el('div', 'problem ' + d.severity);
@@ -4130,9 +4141,11 @@
     return v;
   }
 
+  /** CLUSTER_DEFAULT is not a height somebody chose: it is as tall as the clusters need, up to that. */
   function setClusterHeight(pct) {
     const v = clamp(Math.round(pct * 10) / 10, CLUSTER_MIN, CLUSTER_MAX);
-    document.documentElement.style.setProperty('--cluster-h', v + '%');
+    if (v === CLUSTER_DEFAULT) document.documentElement.style.removeProperty('--cluster-h');
+    else document.documentElement.style.setProperty('--cluster-h', v + '%');
     const h = $('splitRail');
     if (h) h.setAttribute('aria-valuenow', String(Math.round(v)));
     return v;
@@ -4559,6 +4572,7 @@
   }
 
   $('openPrefs').addEventListener('click', openPrefs);
+  $('binaryLine').addEventListener('click', openPrefs);
   $('prefsClose').addEventListener('click', () => prefsDialog.close());
   document.addEventListener('keydown', (e) => {
     if (e.key === ',' && (e.metaKey || e.ctrlKey)) {

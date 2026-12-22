@@ -733,22 +733,22 @@ export function parseCommand(text: string): Parsed {
   if (words[0] !== 'kubectl') return unstructured('the command does not start with kubectl');
   if (words.length === 1) return unstructured('there is no verb after kubectl');
   if (words.includes('--')) {
-    return unstructured('contains an argument separator (--), which the structured view does not model');
+    return unstructured('it has a -- in it');
   }
   if (tokens.some(hasQuote)) {
-    return unstructured('contains a quoted value, which the structured view does not model');
+    return unstructured('it has a quoted value');
   }
 
   const verb = words[1]!;
   if (verb.startsWith('-')) {
-    return unstructured('has flags before the verb, which the structured view does not model');
+    return unstructured('it has flags before the verb');
   }
   if (tokens[1]!.pieces.some((p) => p.variable)) {
     return unstructured('the verb is a template variable');
   }
   if (!KUBECTL_VERBS.has(verb)) return unstructured(`unknown verb "${verb}"`);
   if (!STRUCTURED_VERBS.has(verb)) {
-    return unstructured(`kubectl ${verb} is not modelled by the structured view`);
+    return unstructured(`kubectl ${verb} has no fields`);
   }
 
   const positional: string[] = [];
@@ -801,13 +801,13 @@ export function parseCommand(text: string): Parsed {
       positional.splice(0, 1, ...(parts.length === 2 ? parts : ['pods', only]));
     }
   }
-  if (positional.length > 2) return unstructured('names more than one name, which the structured view does not model');
+  if (positional.length > 2) return unstructured('it names more than one object');
   const [kind, name] = positional;
   if (kind?.includes(',')) {
-    return unstructured('names multiple resource types (comma-joined), which the structured view does not model');
+    return unstructured('it names several resource types');
   }
   if (positional.some((p) => p.includes('/'))) {
-    return unstructured('uses the kind/name form, which the structured view does not model');
+    return unstructured('it writes the object as kind/name');
   }
 
   // Absent fields are omitted, not undefined, so structures compare cleanly.

@@ -24,9 +24,9 @@ describe.skipIf(!can)('the command bar', PAGE, () => {
   it('describes the resource that was typed, not the last one that was picked', async () => {
     await open();
     await w.type('kubectl get nodes');
-    await w.sees('#caps', /^\s*Node /);
+    await w.sees('#caps', /^\s*Node\s/);
     await w.type('kubectl delete pod web');
-    await w.sees('#caps', /^\s*Pod /);
+    await w.sees('#caps', /^\s*Pod\s/);
     await w.type('kubectl api-resources');
     await expect.poll(() => w.page.isVisible('#caps')).toBe(false);
   });
@@ -41,7 +41,7 @@ describe.skipIf(!can)('the command bar', PAGE, () => {
     expect(await w.page.inputValue('#fKind')).toBe('pods');
     await w.page.fill('#fName', 'web-1');
     await expect.poll(() => w.page.inputValue('#literal')).toBe('kubectl logs pods/web-1');
-    await w.sees('#syncText', /in sync/);
+    await w.sees('#syncText', /^\s*$/);
   });
 
   it('does not offer to build a command the fields cannot hold', async () => {

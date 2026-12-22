@@ -80,8 +80,8 @@ describe('parseCommand', () => {
   });
 
   it.each([
-    ['kubectl exec pod -- sh -c "a && b"', /argument separator/],
-    ['kubectl get pods,svc', /multiple resource types/],
+    ['kubectl exec pod -- sh -c "a && b"', /a -- in it/],
+    ['kubectl get pods,svc', /several resource types/],
     ["kubectl get -o jsonpath='{.items[*].metadata.name}'", /quoted/],
     ['kubectl node-shell node-1', /unknown verb/],
   ])('falls back to unstructured for %s', (text, reason) => {
@@ -93,16 +93,16 @@ describe('parseCommand', () => {
   it('does not call a real verb unknown when the reason is something else', () => {
     for (const text of ['kubectl rollout status deploy/web', 'kubectl config use-context dev', 'kubectl create ns shop']) {
       expect(reasonOf(text)).not.toMatch(/unknown verb/);
-      expect(reasonOf(text)).toMatch(/not modelled/);
+      expect(reasonOf(text)).toMatch(/has no fields/);
     }
     // `exec` with `--` is blamed on the separator, not on the verb.
-    expect(reasonOf('kubectl exec web-1 -- ls')).not.toMatch(/unknown verb|not modelled/);
+    expect(reasonOf('kubectl exec web-1 -- ls')).not.toMatch(/unknown verb|has no fields/);
   });
 
   it.each([
     ['kubectl get pods --frobnicate', /--frobnicate/],
     ['kubectl get pod/web-1', /kind\/name/],
-    ['kubectl get pods a b', /more than one name/],
+    ['kubectl get pods a b', /more than one object/],
     ['kubectl -n prod get pods', /before the verb/],
     ['kubectl get pods -n a -n b', /namespace.*more than once/],
     ['kubectl get pods -n', /needs a value/],

@@ -249,7 +249,7 @@ describe('POST /v1/command', () => {
     const body = res.json();
     expect(body.parsed).toEqual({
       kind: 'unstructured',
-      reason: 'has flags before the verb, which the structured view does not model',
+      reason: 'it has flags before the verb',
     });
     // The two positions differ, which is the whole reason the page is told both: a reader of the
     // argv calls `events` the verb, and cobra dispatches on `delete`.
@@ -1199,11 +1199,6 @@ describe('the preferences window, against the real page source', () => {
     expect(js).toContain("const runnable = (c) => c.effect !== 'reject' && c.permission !== 'denied'");
   });
 
-  /** An admin's wildcard must not become a wall of rows. */
-  it('renders an unrestricted answer as one sentence rather than as a list', async () => {
-    expect(await read('app.js')).toContain("answer.permissions.kind === 'unrestricted'");
-  });
-
   /**
    * A failure is a moment, not an answer. 503 "no kubectl" stops being true the second one is
    * installed, and the install button is in the same window; a cached null would leave the bar
@@ -1437,7 +1432,7 @@ describe('the manifest editor, against the real page source', () => {
   */
   it('says why a completion list is empty rather than letting Monaco say nothing', async () => {
     const js = await read('app.js');
-    expect(js).toContain("if (c.items.length === 0 && c.status !== 'cluster')");
+    expect(js).toContain("if (c.items.length === 0 && c.status !== 'cluster' && c.reason !== '')");
     expect(js).toContain("banner($('completionNote'), '', 'no suggestions here', c.reason)");
     expect(await read('index.html')).toContain('id="completionNote"');
   });

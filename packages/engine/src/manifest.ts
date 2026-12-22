@@ -523,7 +523,8 @@ export function completeAt(
   const where = locate(text, offset);
   const empty = (status: SchemaStatus, reason: string): CompletionAnswer =>
     ({ items: [], status, reason, wordStart: where.wordStart, word: where.word });
-  if (where.where === 'none') return empty('no-kind', 'there is nothing to suggest at this position');
+  // No reason: a comment is not a place where something is missing.
+  if (where.where === 'none') return empty('no-kind', '');
   if (text.length > MAX_MANIFEST_BYTES) return empty('no-kind', 'this document is too large to analyse');
 
   const docs = documentsIn(text);

@@ -258,7 +258,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
   page.setDefaultTimeout(PATIENCE);
 
   const ready = async (): Promise<void> => {
-    await page.waitForFunction(() => /in sync/.test(document.getElementById('syncText')?.textContent ?? '')
+    await page.waitForFunction(() => document.getElementById('sync')?.dataset.state === 'ok'
       && (document.getElementById('targetPick') as HTMLSelectElement | null)?.options.length !== 0);
   };
   await page.goto(url);
