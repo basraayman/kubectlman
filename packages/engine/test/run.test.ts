@@ -1171,6 +1171,17 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect((await post({ text: 'kubectl get thing db -o yaml | grep name' })).json().stdout).toBe('  name: db\n');
     });
 
+    it('keeps no credential in the history that a program read from a file', async () => {
+      await serve(PATHS);
+      const file = path.join(dir, 'other-config');
+      await fs.writeFile(file, 'apiVersion: v1\nkind: Config\nusers:\n- name: me\n  user:\n    token: c2VjcmV0LXRva2Vu\n    client-key-data: S0VZREFUQQ==\n    password: hunter2hunter2\n');
+      for (const text of [`kubectl get pods | cat - ${file}`, `kubectl get pods | grep -h : - ${file}`, `kubectl get pods | grep -h data ${file}`, `kubectl get pods | grep -h data ${file} | cut -d: -f2`]) {
+        const r = (await post({ text })).json();
+        expect([text, r.exitCode, r.display.stdout.includes('S0VZREFUQQ')]).toEqual([text, 0, true]);
+        for (const value of ['c2VjcmV0LXRva2Vu', 'S0VZREFUQQ', 'hunter2hunter2']) expect([text, r.stdout.includes(value)]).toEqual([text, false]);
+      }
+    });
+
     it('keeps the lines that are fine as they are', async () => {
       await serve(PATHS);
       await fakeKubectl({ stdout: 'apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - image: x\n    name: one\n  - image: y\n    name: two\n' });

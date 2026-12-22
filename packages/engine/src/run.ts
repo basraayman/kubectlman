@@ -56,7 +56,7 @@ import {
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
 import { endWithEngine, helperLiterals, signInRefused, startProxySession, type ProxySession, type WireCall } from './proxy.js';
-import { approvalWords, isKubectl, pipelineText, startPipeline, storableLine, weigh, type Pipeline, type Ran } from './pipeline.js';
+import { approvalWords, isKubectl, pipelineText, readsOtherFiles, startPipeline, storableLine, weigh, type Pipeline, type Ran } from './pipeline.js';
 import type { BinarySelection } from './skew.js';
 import type { StreamRecord } from './stream.js';
 import { redactArgv, redactText, type WithheldReason } from './trace.js';
@@ -742,6 +742,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
     const { pipe } = req;
     const copyTo = pipe === undefined ? copyTarget(argv) : undefined;
     const before = copyTo === undefined ? undefined : await writtenAt(copyTo);
+    const otherFiles = pipe !== undefined && await readsOtherFiles(pipe, req.cwd ?? os.homedir());
     const started = performance.now();
     const child: ChildResult & Partial<PipeResult> = pipe === undefined
       ? await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS, req.stdin, req.signal)
@@ -757,7 +758,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
 
     const out = pipe === undefined || isKubectl(pipe.steps.at(-1)!)
       ? redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation })
-      : redactFiltered(child.stdout, child.source, { literals, secretContext: decision.touchesSecrets.stdout });
+      : redactFiltered(child.stdout, child.source, { literals, secretContext: decision.touchesSecrets.stdout || otherFiles });
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
 
     return {

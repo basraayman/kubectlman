@@ -115,9 +115,17 @@ async function place(raw: string, o: Reading, platform: NodeJS.Platform): Promis
 const anything = (): boolean => true;
 const only = (allowed: RegExp) => (args: readonly string[]): boolean => args.every((a) => allowed.test(a));
 
+/**
+ * A pattern up to `end`. Inside brackets a `/` ends nothing, so `s/[/]/;s/w x/g` is one command that
+ * writes a file. Brackets with the delimiter, a `[` or a leading `]` in them are read in more than one
+ * way, and are not accepted.
+ */
+const sedPattern = (end: string): string =>
+  `(?:(?!${end})[^\\\\\\[\\n]|\\\\.|\\[(?!\\^?\\])(?:\\[:[a-z]+:\\]|\\\\(?!${end})[^\\[\\]\\n]|(?!${end})[^\\\\\\[\\]\\n])+\\])*`;
 /** `s/a/b/g`, `/a/d`, `2,5p` and `3q`. Another command of sed can write a file or start a program. */
-const SED_COMMAND = new RegExp('^(?:s([/|#,:])(?:(?!\\1)[^\\\\\\n]|\\\\.)*\\1(?:(?!\\1)[^\\\\\\n]|\\\\.)*\\1[gpIi\\d]*'
-  + '|(?:(?:\\d+|\\$)(?:,(?:\\d+|\\$))?|/(?:[^\\\\/\\n]|\\\\.)*/I?)?!?[pdq=])$');
+const SED_COMMAND = `(?:s(?:${['/', '\\|', '#', ',', ':'].map((d) => `${d}${sedPattern(d)}${d}(?:(?!${d})[^\\\\\\n]|\\\\.)*${d}`).join('|')})[gpIi\\d]*`
+  + `|(?:(?:\\d+|\\$)(?:,(?:\\d+|\\$))?|/${sedPattern('/')}/I?)?!?[pdq=])`;
+const SED_SCRIPT = new RegExp(`^\\s*${SED_COMMAND}(?:\\s*;\\s*${SED_COMMAND})*\\s*$`);
 
 function sedOnlyReads(args: readonly string[]): boolean {
   const scripts: string[] = [];
@@ -129,7 +137,7 @@ function sedOnlyReads(args: readonly string[]): boolean {
     else if (!/^-[nEr]+$/.test(a)) return false;
   }
   if (scripts.length === 0) scripts.push(rest[0] ?? '');
-  return scripts.every((s) => s.split(';').every((c) => SED_COMMAND.test(c.trim())));
+  return scripts.every((s) => SED_SCRIPT.test(s));
 }
 
 /** In awk, `>` and `|` write a file and start a program when they come after a `print`. Before one, `>` compares. */
@@ -165,6 +173,26 @@ export function onlyReads(name: string, args: readonly string[], platform: NodeJ
     if (args.some((a) => /^[\\/]{2}/.test(a)) || (name === 'sort' && args.length > 0)) return false;
   }
   return Object.hasOwn(FILTERS, name) && FILTERS[name]!(args);
+}
+
+/**
+ * Whether what comes out can be from another file than what kubectl printed: `grep : - ~/.kube/config`.
+ * A word that is a file counts as one, which at worst keeps too little.
+ */
+export async function readsOtherFiles(p: Pipeline, cwd: string): Promise<boolean> {
+  const isFile = async (word: string): Promise<boolean> =>
+    word !== '' && !word.includes('\0') && (await fs.stat(path.resolve(cwd, word)).catch(() => undefined))?.isDirectory() === false;
+  for (const { name, argv } of p.steps.slice(p.steps.findLastIndex(isKubectl) + 1)) {
+    // These go through a folder, or make up the name of the file in their own language.
+    if (/^[ef]?grep$/.test(name) && argv.some((a) => /^-(?:[a-zA-Z]*[rRd]|-(?:dereference-)?recursive|-directories)/.test(a))) return true;
+    if (name === 'diff' || (name === 'findstr' && argv.some((a) => /^[-/]/.test(a) && /[sfgd]/i.test(a)))) return true;
+    if (name === 'awk' && argv.some((a) => a.includes('ARG'))) return true;
+    if (name === 'jq' && argv.some((a) => /\b(?:import|include)\b/.test(a))) return true;
+    for (const a of argv) {
+      if (await isFile(a) || (a.startsWith('-') && (await isFile(a.slice(2)) || await isFile(a.slice(a.indexOf('=') + 1))))) return true;
+    }
+  }
+  return false;
 }
 
 /** What the whole line needs: the gate's answer for every kubectl in it, the other programs and the file. */

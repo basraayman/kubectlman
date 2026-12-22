@@ -56,8 +56,9 @@ If you find a way around any of these, we want to know.
   Windows go by when they warn you.
 - A program you say yes to in a pipe, like `xargs` or `sh`, runs as you and can do anything you can.
   The app doesn't see what it does. If it starts kubectl, that goes to the cluster you picked.
-- Cleaning the history, and what an assistant gets, works on what looks like a credential. A short password in the middle of a log
-  line can slip through.
+- Cleaning the history, and what an assistant gets, works on what looks like a credential. A short
+  password in the middle of a log line can slip through. If a program in a pipe reads a file of its own,
+  none of the output is kept.
 - A kubeconfig decides which server your commands go to, and it can name a file on your disk to send
   there as a token. Only add one from somebody you trust.
 - Environment files are plain text. A token you put in one is a token on your disk.

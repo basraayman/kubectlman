@@ -68,11 +68,12 @@ export const COMMANDS: readonly Command[] = [
 ];
 
 /** The list as the page gets it: what is true of each comes from the parser and the gate. */
-export function commandList(): (Command & { fields: boolean; manifest: boolean; asks: boolean })[] {
-  return COMMANDS.map((c) => ({
+export function commandList(platform: NodeJS.Platform = process.platform): (Command & { fields: boolean; manifest: boolean; asks: boolean })[] {
+  // On Windows every path has a colon in it, and `kubectl cp` reads what is before that as a pod.
+  return COMMANDS.filter((c) => c.verb !== 'cp' || platform !== 'win32').map((c) => ({
     ...c,
     fields: parseCommand(`kubectl ${c.verb} pods`).kind === 'structured',
     manifest: readsManifest(freeze(c.example)),
-    asks: classify(freeze(c.example), { plugins: [] }).decision === 'confirm',
+    asks: classify(freeze(c.example), { plugins: [] }, platform).decision === 'confirm',
   }));
 }

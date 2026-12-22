@@ -374,8 +374,8 @@ function fileFlag(argv: readonly string[]): string | undefined {
  * the directory `kustomize` defaults to when none is named. Making an exception of any of them
  * would rebuild the inconsistency the file-flag fix removed.
  */
-function relativeLocalPath(argv: readonly string[]): string | undefined {
-  return localPathSites(argv).find((s) => isRelativeFilePath(s.value))?.what;
+function relativeLocalPath(argv: readonly string[], platform: NodeJS.Platform): string | undefined {
+  return localPathSites(argv).find((s) => isRelativeFilePath(s.value, platform))?.what;
 }
 
 /** True when the resource argument names Secrets, in any of kubectl's spellings. */
@@ -849,7 +849,7 @@ function decide(argv: readonly string[], grants: Grants, platform: NodeJS.Platfo
     return reject(`${denied} is rejected for every caller; the app supplies the target and its credentials`);
   }
 
-  const relative = relativeLocalPath(argv);
+  const relative = relativeLocalPath(argv, platform);
   if (relative !== undefined) {
     return reject(
       `${relative} needs an absolute path: a relative one would be read from the service's own`

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InterpolationError, ParseError, splitLine } from '../src/command.js';
-import { approvalWords, onlyReads, pipelineOf, pipelineText, startPipeline, weigh, type Pipeline } from '../src/pipeline.js';
+import { approvalWords, onlyReads, pipelineOf, pipelineText, readsOtherFiles, startPipeline, weigh, type Pipeline } from '../src/pipeline.js';
 
 const parts = (text: string) => splitLine(text)?.parts.map((p) => p.text);
 const NODE = process.execPath;
@@ -54,7 +54,7 @@ describe('what a program may do without a question', () => {
       ['grep', '-i', 'web'], ['grep', '-f', '/x'], ['head', '-5'], ['wc', '-l'], ['jq', '-r', '.items[].metadata.name'], ['cut', '-d', ' ', '-f1'], ['cat', '/tmp/x.yaml'],
       ['sort', '-k2', '-t', ',', '-rn'], ['sort'], ['uniq', '-c'], ['base64', '-d'], ['tr', '-d', 'a'], ['echo', 'hi'],
       ['awk', '{print $1}'], ['awk', '-F,', '$4 > 3 {print $1}'], ['awk', '-F', ':', '-v', 'a=b', 'NR > 1 || a'],
-      ['sed', 's/web/app/g'], ['sed', '-n', '2,5p'], ['sed', '-E', 's|a/b|c|'], ['sed', '/error/d;s/a/b/'], ['sed', '-n', '-e', '/x/p'],
+      ['sed', 's/web/app/g'], ['sed', '-n', '2,5p'], ['sed', '-E', 's|a/b|c|'], ['sed', '/error/d;s/a/b/'], ['sed', '-n', '-e', '/x/p'], ['sed', 's/[[:space:]][^,;]*/ /g'], ['sed', '/[a-z]\\/x/d'], ['sed', 's|[/]|.|'], ['sed', 's/\\[/(/'],
     ]) expect([name, args, free(name!, ...args)]).toEqual([name, args, true]);
   });
   it('is not writing a file, starting a program, or anything we do not know', () => {
@@ -63,9 +63,30 @@ describe('what a program may do without a question', () => {
       ['sort', '-o', '/tmp/x'], ['sort', '-ro/tmp/x'], ['sort', '--output=/tmp/x'], ['sort', '--compress-program=sh'], ['uniq', '/a', '/b'], ['base64', '-i', '/a', '-o', '/b'],
       ['awk', '{print > "/tmp/x"}'], ['awk', '{print | "sh"}'], ['awk', 'BEGIN{system("ls")}'], ['awk', '-f', '/x'], ['awk', '"ls" | getline'], ['awk', '-i', 'inplace', '1'], ['awk'],
       ['sed', '-i', 's/a/b/', '/x'], ['sed', 's/a/b/w /tmp/x'], ['sed', 's/a/b/e'], ['sed', 'w /tmp/x'], ['sed', '-n', 'p', '-i'], ['sed', '1e ls'], ['sed', '-f', '/x'], ['sed', 's/a/b/;w x'],
+      // Inside brackets a `/` ends nothing, so all of these are one command with a `w` at its end.
+      ['sed', 's/[/]/;s/w /tmp/g'], ['sed', 's/[^/]/;s/w /tmp/g'], ['sed', 's/[]/]/;s/w /tmp/g'], ['sed', 's/[[:space:]/]/;s/w /tmp/g'], ['sed', 's/[\\/]/;s/w /tmp/g'], ['sed', '/[/]/p;s/w /tmp/g'],
+      ['sed', 's/[/]/;/w x/p'], ['sed', 's|[|]|;s|w x|g'],
     ]) expect([name, args, free(name!, ...args)]).toEqual([name, args, false]);
     expect(onlyReads('sort', ['/O', 'x'], 'win32')).toBe(false);
     expect(onlyReads('cat', ['\\\\host\\share\\x'], 'win32')).toBe(false);
+  });
+});
+
+describe('a file that a program reads by itself', () => {
+  it('is noticed in every way it can be named, and an ordinary filter is none', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'reads-'));
+    const file = path.join(dir, 'config');
+    await fs.writeFile(file, 'token: x\n');
+    const reads = (...words: string[]) => readsOtherFiles({ steps: [{ name: 'kubectl', argv: ['get', 'pods'] }, { name: words[0]!, file: `/bin/${words[0]}`, argv: words.slice(1) }] }, dir);
+    try {
+      for (const w of [['cat', '-', file], ['cat', 'config'], ['grep', '-h', ':', '-', './config'], ['grep', `-f${file}`], ['grep', `--file=${file}`], ['grep', '-hr', 'x', '.'], ['grep', '--recursive', 'x'],
+        ['diff', '-', '/x'], ['jq', '--rawfile', 'a', file, '$a'], ['jq', 'import "a" as $a; .'], ['awk', 'BEGIN{ARGV[1]="config";ARGC=2}{print}'], ['findstr', '/S', 'x', '*'], ['sort', '-', file]]) {
+        expect([w, await reads(...w as [string])]).toEqual([w, true]);
+      }
+      for (const w of [['grep', '-i', 'web'], ['cut', '-d.', '-f1'], ['cut', '-d', '/', '-f2'], ['tr', '/', '.'], ['jq', '-r', '.items[].metadata.name'], ['awk', '{print $1}'], ['wc', '-l'], ['head', '-3'], ['sort', '-k2']]) {
+        expect([w, await reads(...w as [string])]).toEqual([w, false]);
+      }
+    } finally { await fs.rm(dir, { recursive: true, force: true }); }
   });
 });
 

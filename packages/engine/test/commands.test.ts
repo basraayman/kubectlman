@@ -14,13 +14,18 @@ describe('the commands the bar offers', () => {
   });
 
   it('each come with an example of that command, which needs nothing more and is not refused', () => {
-    for (const { verb, example } of COMMANDS) {
+    for (const platform of ['linux', 'win32'] as const) for (const { verb, example } of commandList(platform)) {
       expect(example.startsWith(`kubectl ${verb}`), example).toBe(true);
       const argv = freeze(example);
       expect([example, stillNeeds(argv)]).toEqual([example, undefined]);
       // `edit` never reaches the gate as itself: see `editAsGet`.
-      if (verb !== 'edit') expect([example, classify(argv, { plugins: [] }, 'linux').decision]).not.toEqual([example, 'reject']);
+      if (verb !== 'edit') expect([example, classify(argv, { plugins: [] }, platform).decision]).not.toEqual([example, 'reject']);
     }
+  });
+
+  it('leave out cp on Windows, where kubectl takes no path for it', () => {
+    const verbs = (platform: NodeJS.Platform) => commandList(platform).map((c) => c.verb);
+    expect(verbs('darwin').filter((v) => !verbs('win32').includes(v))).toEqual(['cp']);
   });
 
   it('say which of them the fields can hold, and that is true', () => {
