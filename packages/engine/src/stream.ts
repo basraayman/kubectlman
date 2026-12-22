@@ -1,6 +1,5 @@
 /**
- * Commands whose output arrives over time: `kubectl logs -f` and `kubectl port-forward` today,
- * and the shape anything long-lived would use.
+ * Commands whose output arrives over time: whatever `streamsOutput` in command.ts says yes to.
  *
  * `run.ts` is execFile-and-wait. It cannot express a follow at all — the command does not finish,
  * so there is nothing to build a receipt from and nothing to show until there is. This file runs

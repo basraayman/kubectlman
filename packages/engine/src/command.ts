@@ -1093,21 +1093,32 @@ export function namespaceOf(argv: readonly string[]): NamespaceScope {
 
 /* ------------------------------------------------------------ output that arrives over time */
 
-/**
- * The flag-driven half of "output that arrives over time": the verbs whose output streams because
- * a flag asks for it, and the flag itself.
- *
- * Two shapes reach the streaming transport. This map is the flag-driven one — `logs --follow`.
- * The verb-driven one needs no entry: `port-forward` IS the stream, and `streamsOutput` answers
- * true for it before this map is consulted. `exec` and `attach` are long-lived too and are NOT
- * here: they need a terminal the gate refuses, so routing them here would claim a capability that
- * does not exist. `get -w` is absent for a different reason — a watch is a stream, but it is a
- * different flag on a verb whose output the page renders as a document, and a second answer to
- * "what is a stream" built on a second flag is the kind of thing that drifts.
- */
-const FOLLOW_FLAG: ReadonlyMap<string, { long: string; short: string }> = new Map([
-  ['logs', { long: '--follow', short: 'f' }],
+/** Verbs that print as they go and end when the cluster, or the user, says so. */
+const STREAMING_VERBS: ReadonlySet<string> = new Set(['port-forward', 'wait', 'drain']);
+
+/** Verbs that do so when a flag asks for it, and the flags that ask. */
+const FOLLOW_FLAGS: ReadonlyMap<string, { long: readonly string[]; short: string }> = new Map([
+  ['logs', { long: ['--follow'], short: 'f' }],
+  ['get', { long: ['--watch', '--watch-only'], short: 'w' }],
+  ['events', { long: ['--watch'], short: 'w' }],
 ]);
+
+/** The first word after the verb that is neither a flag nor a flag's value. */
+function firstArgument(argv: readonly string[], verbIndex: number): string | undefined {
+  const verb = argv[verbIndex]!;
+  for (let i = verbIndex + 1; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (word === '--') return undefined;
+    if (!isFlag(word)) return word;
+    if (word.startsWith('--')) {
+      if (!word.includes('=') && flagArity(word, verb) === 'value') i++;
+      continue;
+    }
+    const letters = shorthandLetters(word, verb);
+    if (shortFlagTakesValue(letters.at(-1)!, verb) && gluedValue(word, letters.length) === undefined) i++;
+  }
+  return undefined;
+}
 
 /**
  * True when this frozen argv's output arrives over time, so it needs the streaming transport
@@ -1117,6 +1128,10 @@ const FOLLOW_FLAG: ReadonlyMap<string, { long: string; short: string }> = new Ma
  * argv and answers exactly as it would without this, and the route that uses it runs the gate
  * first like every other caller. What it buys is that the engine and the page agree about which
  * shape streams, instead of the page looking for an `-f` with a rule of its own.
+ *
+ * Three shapes. A verb that is long-lived by itself; `rollout status`, which is one subcommand of
+ * a verb that otherwise finishes; and a verb a flag makes long-lived. `exec` and `attach` are
+ * long-lived too and are not here: they need a terminal the gate refuses.
  *
  * The flag is read with the DISPATCHED command's own arity, which is the whole reason this lives
  * beside the flag table: on `logs`, `-f` is `--follow`, and on `get` the same letter names a file.
@@ -1131,16 +1146,15 @@ export function streamsOutput(argv: readonly string[]): boolean {
   const at = locateCommandName(argv);
   if (at.kind === 'none') return false;
   const verb = argv[at.index]!;
-  // The verb-driven shape: a forward IS the stream, so no flag asks for it and the scan below,
-  // which stays logs-specific, is never consulted.
-  if (verb === 'port-forward') return true;
-  const flag = FOLLOW_FLAG.get(verb);
+  if (STREAMING_VERBS.has(verb)) return true;
+  if (verb === 'rollout') return firstArgument(argv, at.index) === 'status';
+  const flag = FOLLOW_FLAGS.get(verb);
   if (flag === undefined) return false;
   for (const word of argv) {
     if (word === '--') return false;
     if (!isFlag(word)) continue;
     if (word.startsWith('--')) {
-      if (longFlagName(word) === flag.long) return true;
+      if (flag.long.includes(longFlagName(word))) return true;
     } else if (shorthandLetters(word, verb).includes(flag.short)) {
       return true;
     }

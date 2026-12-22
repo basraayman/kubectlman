@@ -948,14 +948,31 @@ describe('streamsOutput', () => {
   });
 
   /*
-   * A watch is not this. `get -w` streams too, and routing it here would be a second answer to
-   * "what is a stream" built on a different flag; it is listed in the README as not built.
-   * `exec` and `attach` are session verbs the transport does not carry: they need a terminal
-   * the gate refuses.
+   * Everything that prints and then goes on. Run to its end, a watch showed nothing for thirty
+   * seconds and was then killed and reported as a success; a `wait` or a rollout longer than that
+   * was killed before it could answer.
    */
-  it('is not a watch, and not exec or attach', () => {
-    expect(streams('kubectl get pods -w')).toBe(false);
-    expect(streams('kubectl get pods --watch')).toBe(false);
+  it('is a watch, on get and on events, in every spelling', () => {
+    for (const text of [
+      'kubectl get pods -w', 'kubectl get pods --watch', 'kubectl get pods --watch-only',
+      'kubectl get pods -Aw', 'kubectl events -w', 'kubectl events --watch',
+    ]) expect([text, streams(text)]).toEqual([text, true]);
+    expect(streams('kubectl get pods -owide')).toBe(false);
+    expect(streams('kubectl get pods -l w')).toBe(false);
+  });
+
+  it('is a command that waits for the cluster', () => {
+    expect(streams('kubectl wait --for=condition=Ready pod/web-1 --timeout=5m')).toBe(true);
+    expect(streams('kubectl drain node-1 --ignore-daemonsets')).toBe(true);
+    expect(streams('kubectl rollout status deployment/web')).toBe(true);
+    expect(streams('kubectl rollout -n shop status deployment/web')).toBe(true);
+    for (const text of ['kubectl rollout restart deployment/status', 'kubectl rollout history deployment/web', 'kubectl rollout']) {
+      expect([text, streams(text)]).toEqual([text, false]);
+    }
+  });
+
+  /* `exec` and `attach` need a terminal the gate refuses, and this transport carries none. */
+  it('is not exec or attach', () => {
     expect(streams('kubectl exec web-1 -- ls')).toBe(false);
     expect(streams('kubectl attach web-1')).toBe(false);
   });

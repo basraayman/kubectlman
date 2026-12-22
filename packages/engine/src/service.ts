@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -83,8 +84,14 @@ export interface RunDeps {
   grants?(): Promise<Grants> | Grants;
   /** The parent environment the child environment is built from. Defaults to `process.env`. */
   env?(): NodeJS.ProcessEnv;
-  /** The ceiling for one run, and the default when a request asks for none. */
+  /** The ceiling for one read, and the default when a request asks for none. */
   timeoutMs: number;
+  /**
+   * The ceiling for a command the gate asks about first; `timeoutMs` when absent. Longer, because
+   * a delete waiting out a grace period or a finalizer is working rather than stuck, and killing
+   * kubectl there reports a failure for a change the cluster goes on making.
+   */
+  changeTimeoutMs?: number;
   /** Seam for tests; defaults to `runCommand`. */
   run?: typeof runCommand;
 }
@@ -546,6 +553,8 @@ type Body = {
   targetId?: string;
   approval?: string;
   timeoutMs?: number;
+  /** The caller's own name for this run, so that it can stop it: `POST /v1/run/:id/cancel`. */
+  runId?: string;
   /**
    * A stored environment to fill the `{{variables}}` from. Resolved HERE rather than by the
    * caller, for two reasons: the receipt then records which environment a run used, and the CLI
@@ -626,6 +635,8 @@ export function isUsableCwd(
   return typeof cwd === 'string' && namesOneFile(cwd, platform);
 }
 
+const RUN_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 /** Validate the request body by hand: it arrives from a client and nothing here may be assumed. */
 function readBody(raw: unknown): { body: Body } | { error: string } {
   if (!isRecord(raw)) return { error: 'the body must be a JSON object' };
@@ -643,7 +654,10 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   // means its paths to be resolved, and resolving them against the wrong base is the failure this
   // whole seam exists to prevent. See `isUsableCwd` for why the predicate is what it is.
   if (cwd !== undefined && !isUsableCwd(cwd)) return { error: CWD_REFUSAL };
-  const { environment, origin } = raw;
+  const { environment, origin, runId } = raw;
+  if (runId !== undefined && (typeof runId !== 'string' || !RUN_ID.test(runId))) {
+    return { error: 'runId must be a UUID' };
+  }
   // The id names a FILE, so it is checked against the one predicate that decides that question.
   if (environment !== undefined && (typeof environment !== 'string' || !isWorkspaceId(environment))) {
     return { error: 'environment must be the id of a stored environment' };
@@ -659,6 +673,7 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
       ...(timeoutMs !== undefined && { timeoutMs }),
       ...(cwd !== undefined && { cwd }),
       ...(environment !== undefined && { environment }),
+      ...(runId !== undefined && { runId }),
       ...(read.value !== undefined && { origin: read.value }),
     },
   };
@@ -2432,6 +2447,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     grants: Grants;
     approval?: string;
     origin?: RunOrigin;
+    runId?: string;
   };
 
   async function resolveRun(
@@ -2518,8 +2534,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       };
     }
 
+    const grants = deps.grants === undefined ? { plugins: [] } : await deps.grants();
     // The service's own bound wins: a caller cannot ask for a longer one.
-    const timeoutMs = Math.min(parsed.body.timeoutMs ?? deps.timeoutMs, deps.timeoutMs);
+    const ceiling = classify(argv, grants).decision === 'allow' ? deps.timeoutMs : deps.changeTimeoutMs ?? deps.timeoutMs;
+    const timeoutMs = Math.min(parsed.body.timeoutMs ?? ceiling, ceiling);
     // Resolved here, after the target and before anything is executed. A machine with no kubectl
     // gets a reason it can act on, not a 500 -- and it stops being true the moment one is
     // installed, with no restart.
@@ -2542,12 +2560,20 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         selection,
         binary: selection.binary,
         timeoutMs,
-        grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
+        grants,
         ...(approval !== undefined && { approval }),
         ...(origin !== undefined && { origin }),
+        ...(parsed.body.runId !== undefined && { runId: parsed.body.runId }),
       },
     };
   }
+
+  /**
+   * The runs in flight at `POST /v1/run`, by the id their caller gave them or one made up here.
+   * Held so that a run can be stopped, and so that closing the service does not leave a kubectl
+   * behind it or wait out a ten-minute ceiling for one.
+   */
+  const running = new Map<string, { stop: AbortController; done: Promise<void> }>();
 
   app.post('/v1/run', async (req, reply) => {
     const deps = opts.run;
@@ -2556,50 +2582,78 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if ('refused' in resolved) return resolved.refused;
     const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin } = resolved.value;
 
-    const run = deps.run ?? runCommand;
-    let receipt: Receipt;
-    try {
-      receipt = await run({
-        argv,
-        target,
-        binary,
-        selection,
-        resolved: await deps.resolvedPath(),
-        kubercPath: await deps.kubercPath(target),
-        kubeconfigPaths: await deps.kubeconfigPaths(),
-        // The approval is an HMAC keyed by the launch token, which is also the bearer: the
-        // holder of the token file computes it, so no endpoint hands one out.
-        secret: token,
-        ...(approval !== undefined && { approval }),
-        grants,
-        timeoutMs,
-        command: resolvedText,
-        ...(deps.env !== undefined && { env: deps.env() }),
-      });
-    } catch (e) {
-      if (e instanceof RefusedError) {
-        return e.kind === 'confirmation-required'
-          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv) })
-          : reply.code(403).send({ error: e.kind, reason: e.reason });
-      }
-      throw e;
+    const runId = resolved.value.runId ?? crypto.randomUUID();
+    if (running.has(runId)) {
+      return reply.code(400).send({ error: 'bad-request', reason: 'a run with that runId is already in flight' });
     }
-    /*
-     * A command the gate did not classify as a plain read may have changed what this cluster
-     * serves or what this user may do -- a CRD applied, a RoleBinding bound, an APIService
-     * registered. The cached capability snapshot for this target is dropped rather than reasoned
-     * about: working out which writes can alter a catalogue would be a second model of what
-     * commands do, and the only cost of being coarse is one more discovery pass.
-     *
-     * `classify` again, on the same frozen argv and the same grants `runCommand` was given, so the
-     * two cannot disagree. It is a pure function and it decides nothing here: invalidation only
-     * ever DROPS an answer, so this cannot widen what runs or what is shown.
-     */
-    if (classify(argv, grants).decision !== 'allow') invalidateCapabilities(target.id);
+    const stop = new AbortController();
+    let ended!: () => void;
+    running.set(runId, { stop, done: new Promise((resolve) => { ended = resolve; }) });
 
-    // The run has happened; failing to remember it must not hide its result.
-    await remember(receipt, origin);
-    return reply.code(200).send(receipt);
+    try {
+      const run = deps.run ?? runCommand;
+      let receipt: Receipt;
+      try {
+        receipt = await run({
+          signal: stop.signal,
+          argv,
+          target,
+          binary,
+          selection,
+          resolved: await deps.resolvedPath(),
+          kubercPath: await deps.kubercPath(target),
+          kubeconfigPaths: await deps.kubeconfigPaths(),
+          // The approval is an HMAC keyed by the launch token, which is also the bearer: the
+          // holder of the token file computes it, so no endpoint hands one out.
+          secret: token,
+          ...(approval !== undefined && { approval }),
+          grants,
+          timeoutMs,
+          command: resolvedText,
+          ...(deps.env !== undefined && { env: deps.env() }),
+        });
+      } catch (e) {
+        if (e instanceof RefusedError) {
+          return e.kind === 'confirmation-required'
+            ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv) })
+            : reply.code(403).send({ error: e.kind, reason: e.reason });
+        }
+        throw e;
+      }
+      /*
+       * A command the gate did not classify as a plain read may have changed what this cluster
+       * serves or what this user may do -- a CRD applied, a RoleBinding bound, an APIService
+       * registered. The cached capability snapshot for this target is dropped rather than reasoned
+       * about: working out which writes can alter a catalogue would be a second model of what
+       * commands do, and the only cost of being coarse is one more discovery pass.
+       *
+       * `classify` again, on the same frozen argv and the same grants `runCommand` was given, so the
+       * two cannot disagree. It is a pure function and it decides nothing here: invalidation only
+       * ever DROPS an answer, so this cannot widen what runs or what is shown.
+       */
+      if (classify(argv, grants).decision !== 'allow') invalidateCapabilities(target.id);
+
+      // The run has happened; failing to remember it must not hide its result.
+      await remember(receipt, origin);
+      return reply.code(200).send(receipt);
+    } finally {
+      // Last, once the run is in history: closing the service waits for this.
+      running.delete(runId);
+      ended();
+    }
+  });
+
+  /**
+   * Stop one run. The run's own request answers with the receipt, `cancelled` and all; this only
+   * says the signal was delivered. 404 once it has ended, which a caller that was a moment too
+   * late should read as "it finished".
+   */
+  app.post('/v1/run/:id/cancel', async (req, reply) => {
+    const held = running.get((req.params as { id: string }).id);
+    if (held === undefined) return reply.code(404).send({ error: 'not-found', reason: 'no run with that id is in flight' });
+    held.stop.abort();
+    await held.done;
+    return reply.code(200).send({ stopped: true });
   });
 
   /* ------------------------------------------------------------ output over time */
@@ -2671,8 +2725,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       return reply.code(400).send({
         error: 'not-a-stream',
         reason: 'this command finishes, so it runs at POST /v1/run, which bounds it with a deadline.'
-          + ' Only commands whose output arrives over time run here -- today: kubectl logs --follow'
-          + ' and kubectl port-forward.',
+          + ' Only commands whose output arrives over time run here: logs --follow, get and events'
+          + ' --watch, wait, rollout status, drain and port-forward.',
       });
     }
 
@@ -2789,7 +2843,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    * before this resolves.
    */
   app.addHook('preClose', async () => {
-    await streams.stopAll('service-stopped');
+    for (const held of running.values()) held.stop.abort();
+    await Promise.all([streams.stopAll('service-stopped'), ...[...running.values()].map((held) => held.done)]);
   });
 
   /**

@@ -886,6 +886,15 @@ function classifyVerb(
       : confirm('only kubectl auth can-i is read-only; the other auth subcommands write RBAC');
   }
 
+  if (verb === 'rollout' && ['status', 'history'].includes(subcommandAfterVerb(argv, verbIndex))) {
+    // `fileFlag` cannot answer here: `-f` belongs to rollout's subcommands and the table holds
+    // rollout's own flags. So anything that could spell one asks, a glued `-nfoo` included.
+    const file = argv.some((w) => /^--(filename|kustomize)\b/.test(w) || /^-[^-]*[fk]/.test(w));
+    return !file
+      ? ALLOW
+      : confirm('the resource comes from a file, so what is being read cannot be known');
+  }
+
   if (READ_VERBS.has(verb) || WRITES_NOTHING.has(verb)) {
     // Plain `cluster-info` is the only form that reads: `dump` emits every namespace's logs and
     // writes them where `--output-directory` says. Inverted on purpose, so that a subcommand the

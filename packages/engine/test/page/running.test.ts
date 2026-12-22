@@ -1,0 +1,123 @@
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+
+const can = await canOpenAPage();
+let w: Workbench;
+const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await launch(opts));
+afterEach(async () => { await w?.close(); });
+afterAll(closeBrowser);
+
+describe.skipIf(!can)('while a command runs', { timeout: 30_000 }, () => {
+  it('says how long it has been, and stops on Stop', async () => {
+    await open({ rules: [{ match: '^describe pod', hang: true, stdout: 'Name: web\n' }] });
+    await w.type('kubectl describe pod web');
+    await w.send();
+    await w.sees('#runStatus', /running.*[1-9] s/);
+    await w.page.click('#stopFollow');
+    await w.sees('#runStatus', /stopped after/);
+    await w.sees('#stdout', /Name: web/);
+    expect(await w.page.isEnabled('#send')).toBe(true);
+    expect(await w.page.isVisible('#stopFollow')).toBe(false);
+  });
+
+  it('takes the last result away when the next command starts, and names the one that is running', async () => {
+    await open({ rules: [{ match: '^describe', hang: true }] });
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#stdout', /web-1/);
+    await w.sees('#ranLine', /kubectl get pods\b.*dev/);
+    await w.type('kubectl describe pod web');
+    await w.send();
+    await w.sees('#ranLine', /describe pod web/);
+    expect(await w.page.textContent('#stdout')).toBe('');
+  });
+
+  it('keeps naming the command a result came from while the next one is typed', async () => {
+    await open();
+    await w.type('kubectl get pods -n shop');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
+    await w.type('kubectl delete pod web');
+    await w.sees('#ranLine', /get pods -n shop/);
+  });
+
+  it('answers a second Enter instead of ignoring it', async () => {
+    await open({ rules: [{ match: '^describe', hang: true }] });
+    await w.type('kubectl describe pod web');
+    await w.send();
+    await w.sees('#runStatus', /running/);
+    await w.page.press('#literal', 'Enter');
+    await w.sees('#runStatus', /still running/);
+    await expect.poll(() => w.ran()).toEqual(['describe pod web']);
+  });
+
+  it('says a stopped change may still be happening', async () => {
+    await open({ rules: [{ match: '^delete', hang: true, stdout: 'pod "web" deleted\n' }] });
+    await w.type('kubectl delete pod web');
+    await w.send();
+    await w.page.click('#confirmRun');
+    await w.page.click('#stopFollow');
+    await w.sees('#stdoutNote', /not undone/);
+  });
+});
+
+describe.skipIf(!can)('a command that prints and goes on', { timeout: 30_000 }, () => {
+  it('shows a watch as it happens and keeps going until it is stopped', async () => {
+    await open({ rules: [{ match: '^get pods -w', lines: ['NAME READY', 'web-1 0/1', 'web-1 1/1'], everyMs: 150, hang: true }] });
+    await w.type('kubectl get pods -w');
+    await w.sees('#send', /Follow/);
+    await w.send();
+    await w.sees('#stdout', /web-1 1\/1/);
+    await w.page.click('#stopFollow');
+    await w.sees('#runStatus', /stopped/);
+  });
+
+  it('forwards a port until it is stopped, and says which', async () => {
+    await open({ rules: [{ match: '^port-forward', stdout: 'Forwarding from 127.0.0.1:8080 -> 80\n', hang: true }] });
+    await w.type('kubectl port-forward pod/web 8080:80');
+    await w.sees('#send', /Forward/);
+    await w.send();
+    await w.page.click('#confirmRun');
+    await w.sees('#runStatus', /forwarding/);
+    await w.sees('#stdout', /8080 -> 80/);
+    await w.page.click('#stopFollow');
+    await w.sees('#runStatus', /stopped.*forwarded 8080 -> 80/);
+  });
+
+  /**
+   * On screen a stream is what kubectl printed. It used to follow a toggle that starts on the
+   * redacted side, so a forward's one line of output came out as a sentence about Secrets.
+   */
+  it('shows a followed log as it was written, and offers no other copy of it', async () => {
+    await open({ rules: [{ match: '^logs', lines: ['Authorization: Bearer abc123.def456.ghi789', 'ready'], everyMs: 100, hang: true }] });
+    await w.type('kubectl logs -f web-1');
+    await w.send();
+    await w.sees('#stdout', /Bearer abc123\.def456\.ghi789\nready/);
+    expect(await w.page.isVisible('#viewToggle')).toBe(false);
+    await w.page.click('#stopFollow');
+    await w.sees('#runStatus', /stopped/);
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#stdout', /web-1/);
+    expect(await w.page.isVisible('#viewToggle')).toBe(true);
+  });
+
+  it('says that stopping a drain does not put back what it did', async () => {
+    await open({ rules: [{ match: '^drain', lines: ['node/n1 cordoned'], hang: true }] });
+    await w.type('kubectl drain n1');
+    await w.send();
+    await w.page.click('#confirmRun');
+    await w.sees('#stdout', /cordoned/);
+    await w.page.click('#stopFollow');
+    await w.sees('#stdoutNote', /not undone/);
+  });
+
+  it('shows a rollout as it progresses and then its result', async () => {
+    await open({ rules: [{ match: '^rollout status', lines: ['Waiting for 1 of 2…', 'successfully rolled out'], everyMs: 300 }] });
+    await w.type('kubectl rollout status deployment/web');
+    await w.sees('#send', /Send/);
+    await w.send();
+    await w.sees('#stdout', /successfully rolled out/);
+    await w.sees('#runStatus', /exit 0/);
+  });
+});

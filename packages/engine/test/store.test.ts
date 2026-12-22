@@ -51,6 +51,14 @@ describe('run history store', () => {
     });
   });
 
+  it('lists a stopped run as stopped, also after the index has to be rebuilt', async () => {
+    const dir = path.join(tmp, 'runs');
+    await appendRun(dir, receipt({ exitCode: null, cancelled: true }));
+    expect((await listRuns(dir, 10))[0]!.cancelled).toBe(true);
+    for (const f of await fs.readdir(dir)) if (!/^\d{13}-/.test(f)) await fs.rm(path.join(dir, f));
+    expect((await listRuns(dir, 10))[0]!.cancelled).toBe(true);
+  });
+
   it('puts the history under dataDir() on every platform, never under the working directory or repo', () => {
     const home = '/h';
     // Built with `path.join`, as `dataDir`'s own tests in auth.test.ts are: the `platform`

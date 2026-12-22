@@ -200,7 +200,9 @@ export async function main(args: string[], io: Io): Promise<number> {
         method,
         headers: { authorization: `Bearer ${token}`, ...(body !== undefined && { 'content-type': 'application/json' }) },
         ...(body !== undefined && { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(120_000),
+        // Past the engine's own ceiling for a command that changes something, so it is the engine
+        // that gives up on a slow delete, with a receipt, and not this.
+        signal: AbortSignal.timeout(11 * 60_000),
       });
     } catch (e) {
       throw new Unreachable((e as Error).message);

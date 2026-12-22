@@ -119,6 +119,11 @@
     stream: 'retained',
     sending: false,
     /**
+     * The command in flight, while one is: `{ since, tick, note }`, plus `id` for one that runs to
+     * its end. What it is waiting on is the engine; this is only what the clock and Stop need.
+     */
+    running: null,
+    /**
      * Whether the text in the bar runs at `POST /v1/stream` rather than at `POST /v1/run`. The
      * ENGINE's answer, out of `POST /v1/command`: there is no second rule for it in this file,
      * because `-f` is a follow on `logs` and a filename on `get` and this page has no parser.
@@ -210,7 +215,7 @@
     'unscannable': 'not retained: the stream looked like a document and could not be read',
     // A stream's receipt. Not a failure of any kind: the output was shown as it arrived and never
     // collected, so there was nothing to keep. See `stream.ts`.
-    'streamed': 'not retained: shown as it arrived and never collected',
+    'streamed': 'not kept: shown as it arrived and never collected',
   };
 
   /* ------------------------------------------------------------------ the command bar */
@@ -312,6 +317,12 @@
   }
 
   /**
+   * The commands that go on until they are stopped, and the word for each. The other streaming
+   * ones -- `wait`, `drain`, `rollout status` -- end when the cluster is done, so they Send.
+   */
+  const ENDLESS = { logs: 'Follow', get: 'Follow', events: 'Follow', 'port-forward': 'Forward' };
+
+  /**
    * What the Send button says. A command whose output arrives over time is a different act from
    * one that finishes: it runs until you stop it, and the button should say so before it is
    * pressed rather than after. A forward is a different act from a follow, and the verb word
@@ -319,12 +330,9 @@
    */
   function setSendMode() {
     const button = $('send');
-    button.textContent = state.streams
-      ? (state.dispatched === 'port-forward' ? 'Forward' : 'Follow')
-      : 'Send';
-    button.title = state.streams
-      ? 'Run this and show its output as it arrives, until you stop it'
-      : '';
+    const endless = state.streams && ENDLESS[state.dispatched];
+    button.textContent = endless || 'Send';
+    button.title = endless ? 'Run this and show its output as it arrives, until you stop it' : '';
   }
 
   async function fromFields() {
@@ -2241,7 +2249,68 @@
 
   /* ------------------------------------------------------------------ sending */
 
+  /** `900 ms`, `4.2 s`, `3 min 5 s`. */
+  function took(ms) {
+    if (ms < 1000) return ms + ' ms';
+    if (ms < 60000) return (ms / 1000).toFixed(1) + ' s';
+    return Math.floor(ms / 60000) + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
+  }
+
+  /** Name the command the pane is showing, or about to show. */
+  function showRan(command, targetId) {
+    const line = $('ranLine');
+    clear(line);
+    line.hidden = false;
+    line.append(el('span', 'rancmd', command));
+    if (targetId !== null && targetId !== undefined) line.append(' ', el('span', 'ranon', 'on ' + targetName(targetId)));
+  }
+
+  /**
+   * A command has gone out: take the last result away, name this one, and start the clock.
+   *
+   * The old output used to stay until the new arrived, so for as long as a slow command ran the
+   * page showed one command's result under another's name.
+   */
+  function beginRun(doing) {
+    const since = performance.now();
+    const say = () => {
+      const s = Math.floor((performance.now() - since) / 1000);
+      setStatus((state.running.note || doing) + (s > 0 ? ' ' + s + ' s' : '…'), null);
+      state.running.note = null;
+    };
+    state.running = { since, tick: setInterval(say, 1000), id: null, note: null };
+    state.sending = true;
+    state.receipt = null;
+    $('send').disabled = true;
+    for (const name of ['stdout', 'stderr']) {
+      $(name).textContent = '';
+      $(name + 'Note').hidden = true;
+    }
+    $('pane-response').classList.add('running');
+    showRan(literal.value, state.targetId);
+    showTab('response');
+    say();
+    // Not for the first moment: most commands are back before anyone could have pressed it, and a
+    // button that flashes past on every Send is worse than none.
+    setTimeout(() => { if (state.running && state.running.since === since) $('stopFollow').hidden = false; }, 400);
+  }
+
+  function endRun() {
+    if (state.running) clearInterval(state.running.tick);
+    state.running = null;
+    state.sending = false;
+    $('stopFollow').hidden = true;
+    $('stopFollow').disabled = false;
+    $('pane-response').classList.remove('running');
+    checkUnstored();
+  }
+
   const send = async (approval) => {
+    if (state.running) {
+      state.running.note = 'still running: stop it first, or wait.';
+      setStatus(state.running.note, null);
+      return;
+    }
     if (state.sending || checkUnstored()) return;
     if (state.targetId === null && state.targets.length > 0) {
       setStatus('pick a cluster to send this to', false);
@@ -2251,10 +2320,11 @@
     // Which transport, from the engine's own answer about this text. Decided here, once, so that
     // everything below it is about one route or the other and never about both.
     if (state.streams) return startFollow(approval);
-    state.sending = true;
-    $('send').disabled = true;
-    setStatus('running…', null);
-    const body = { text: literal.value, vars: state.vars };
+    beginRun('running');
+    const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
+    const runId = crypto.randomUUID();
+    state.running.id = runId;
+    const body = { text: literal.value, vars: state.vars, runId };
     if (state.targetId !== null) body.targetId = state.targetId;
     // The environment's ID, never its values: the engine merges them under `vars` just before
     // interpolation, which is the one place a variable is checked for what it may become.
@@ -2264,11 +2334,11 @@
     if (state.request !== null) body.origin = state.request;
     if (approval) body.approval = approval;
     const r = await api('POST', '/v1/run', body);
-    state.sending = false;
-    checkUnstored();
+    endRun();
 
     if (r.status === 200) {
       showReceipt(r.body);
+      if (r.body.cancelled && mayChange) warnNotUndone();
       loadHistory();
       const need = signInNeeded(state.targetId);
       if (r.body.exitCode !== 0 && need && need.resolved !== undefined) askSignIn(need, () => send());
@@ -2299,7 +2369,7 @@
   function showFailure(r) {
     const b = r.body || {};
     const reason = b.reason || b.error || ('the service answered ' + r.status);
-    setStatus('refused · ' + r.status, false);
+    setStatus(b.error === 'cancelled' ? 'stopped before it started' : 'not run', false);
     showTab('response');
     state.receipt = null;
     for (const name of ['stdout', 'stderr']) {
@@ -2317,6 +2387,7 @@
 
   function labelFor(status, error) {
     if (status === 403 && error === 'interpolation') return 'refused: a variable landed in a verb or flag name';
+    if (error === 'cancelled') return 'stopped';
     if (status === 403) return 'refused by the gate';
     if (status === 400) return 'the request was not a command this engine runs';
     if (status === 404) return 'no such target';
@@ -2428,9 +2499,15 @@
     // Every run starts on the retained view. Seeing the child's own bytes is a deliberate act for
     // the run in front of you, not a mode that quietly carries over to the next one.
     setStreamView('retained');
-    const ok = receipt.exitCode === 0;
-    setStatus('exit ' + String(receipt.exitCode) + ' · ' + receipt.durationMs + ' ms'
-      + (receipt.timedOut ? ' · timed out' : '') + (receipt.truncated ? ' · truncated' : ''), ok);
+    $('viewToggle').hidden = false;
+    showRan(receipt.display ? receipt.display.command : receipt.command, receipt.target.id);
+    const after = took(receipt.durationMs);
+    if (receipt.cancelled) setStatus('stopped after ' + after, null);
+    else if (receipt.timedOut) setStatus('gave up after ' + after + ': no answer from the cluster', false);
+    else {
+      setStatus('exit ' + String(receipt.exitCode) + ' · ' + after
+        + (receipt.truncated ? ' · output cut short' : ''), receipt.exitCode === 0);
+    }
     renderStreams();
     renderReceipt();
   }
@@ -2489,16 +2566,13 @@
   };
 
   async function startFollow(approval) {
-    if (state.live) return;
-    // Disabled before the request, not after it answers: the window between the two is a window in
-    // which a second click would start a second stream against the same page.
-    $('send').disabled = true;
-    const body = { text: literal.value, vars: state.vars };
-    // The same switch that decides how a finished run is SHOWN decides how this one arrives. A
-    // stream has one channel and cannot carry both the child's bytes and a redacted copy the way
-    // a finished run does, so the choice is made here, at the start, which is why the toggle is
-    // disabled while one is running.
-    body.output = state.stream === 'verbatim' ? 'verbatim' : 'redacted';
+    // Before the request and not after it answers: in between, a second click would start a second
+    // stream against the same page.
+    beginRun(state.dispatched === 'port-forward' ? 'forwarding' : ENDLESS[state.dispatched] ? 'following' : 'running');
+    const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
+    // As kubectl wrote it: this is the user's own screen, and nothing of a stream is stored. It
+    // has to be asked for, because the route answers a caller that says nothing with a redacted one.
+    const body = { text: literal.value, vars: state.vars, output: 'verbatim' };
     if (state.targetId !== null) body.targetId = state.targetId;
     if (state.environmentId !== null) body.environment = state.environmentId;
     if (state.request !== null) body.origin = state.request;
@@ -2514,19 +2588,19 @@
         signal: control.signal,
       });
     } catch (e) {
-      $('send').disabled = false;
+      endRun();
       showFailure({ status: 0, body: { error: 'unreachable', reason: String(e && e.message) } });
       return;
     }
     if (res.status === 409) {
-      $('send').disabled = false;
+      endRun();
       openConfirm(await res.json(), 'stream');
       return;
     }
     if (res.status !== 200) {
       // Every refusal arrives before the first frame, as an ordinary JSON body, so the shared
       // failure view works here unchanged.
-      $('send').disabled = false;
+      endRun();
       let parsed = {};
       try { parsed = await res.json(); } catch { /* not JSON: the status is the whole answer */ }
       showFailure({ status: res.status, body: parsed });
@@ -2534,24 +2608,20 @@
     }
 
     state.live = { id: null, control };
-    $('stopFollow').hidden = false;
-    state.receipt = null;
-    // A stream has no verbatim copy to toggle to: nothing of it was ever kept.
-    for (const o of $('viewToggle').children) o.disabled = true;
-    for (const name of ['stdout', 'stderr']) {
-      $(name).textContent = '';
-      $(name + 'Note').hidden = true;
-    }
-    showTab('response');
-    setStatus(state.dispatched === 'port-forward' ? 'forwarding…' : 'following…', null);
-    banner($('stdoutNote'), 'warn', 'shown as it arrives, redacted on the way through',
-      'nothing of this stream is stored: the receipt in run history carries the counts and the'
-      + ' reason it ended, and none of the output');
-    await readFrames(res);
+    // There is one copy of a stream, the one going past, so there is nothing to toggle between.
+    $('viewToggle').hidden = true;
+    const ended = await readFrames(res);
+    if (mayChange && ended && ended.reason !== 'completed') warnNotUndone();
+  }
+
+  /** Only for a command that was approved: nothing else can have changed anything. */
+  function warnNotUndone() {
+    banner($('stdoutNote'), 'warn', 'stopped, not undone',
+      'kubectl is gone, and anything it had already asked the cluster to do still happens');
   }
 
   /**
-   * Read the NDJSON body to its end, applying each frame. Split on newlines, because a read
+   * Read the NDJSON body to its end, applying each frame; answers the `ended` one. Split on newlines, because a read
    * boundary falls wherever the network put it and half a line is not a frame.
    */
   async function readFrames(res) {
@@ -2559,6 +2629,7 @@
     const decoder = new TextDecoder();
     let buffer = '';
     let started = null;
+    let ended = null;
     try {
       for (;;) {
         const step = await reader.read();
@@ -2569,11 +2640,14 @@
           if (frame.type === 'started') {
             started = frame;
             if (state.live) state.live.id = frame.id;
+            showRan(frame.command, state.targetId);
           } else if (frame.type === 'out') {
             // textContent, appended: this is a command's output and nothing in it is markup.
             $(frame.stream).textContent += frame.text;
             $(frame.stream).scrollTop = $(frame.stream).scrollHeight;
           } else if (frame.type === 'ended') {
+            ended = frame;
+            endRun();
             endFollow(started, frame);
           }
         }
@@ -2582,14 +2656,14 @@
     } catch (e) {
       // The body stopped arriving: the engine went away, or this page aborted it. Either way the
       // stream is over and the controls have to come back.
+      endRun();
       setStatus('the stream stopped: ' + String(e && e.message), false);
     } finally {
       state.live = null;
-      $('send').disabled = false;
-      $('stopFollow').hidden = true;
-      for (const o of $('viewToggle').children) o.disabled = false;
+      if (state.running) endRun();
       loadHistory();
     }
+    return ended;
   }
 
   /**
@@ -2605,9 +2679,10 @@
     // stream ends with. No line, no field, and no claim -- a stream that printed nothing says
     // nothing about a port.
     const ports = (ended.forwards || []).map((f) => f.local + ' -> ' + f.remote).join(', ');
-    setStatus('streamed · ' + (ENDED[ended.reason] || ended.reason)
-      + ' · exit ' + String(ended.exitCode) + ' · ' + ended.lines + ' lines · '
-      + (ended.stdoutBytes + ended.stderrBytes) + ' bytes · ' + ended.durationMs + ' ms'
+    const after = took(ended.durationMs);
+    setStatus((ended.reason === 'completed' ? 'exit ' + String(ended.exitCode) + ' · ' + after
+      : (ENDED[ended.reason] || ended.reason) + ' after ' + after)
+      + ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines')
       + (ports ? ' · forwarded ' + ports : ''), ok);
     showStreamReceipt(started, ended);
   }
@@ -2641,8 +2716,8 @@
       const removed = (ended.redacted && ended.redacted[name]) || [];
       fact($('rRedaction'), name,
         removed.length === 0
-          ? 'nothing matched on the way through'
-          : removed.length + ' removal(s): ' + removed.join(', '),
+          ? 'nothing that looks like a credential'
+          : 'shown on your screen, not stored: ' + removed.join(', '),
         removed.length === 0 ? 'plain' : 'warn');
     }
     fact($('rProvenance'), 'the full receipt', 'in run history: no output, the counts, and why it ended', 'plain');
@@ -2650,6 +2725,14 @@
 
   $('stopFollow').addEventListener('click', async () => {
     const live = state.live;
+    if (!live && state.running && state.running.id) {
+      $('stopFollow').disabled = true;
+      state.running.note = 'stopping';
+      // The run's own request answers with the receipt. A 404 means it finished first, and that
+      // request is about to say so.
+      await api('POST', '/v1/run/' + state.running.id + '/cancel');
+      return;
+    }
     if (!live || !live.id) return;
     $('stopFollow').disabled = true;
     // By id, through the engine, so the stream ends the way every other stop does: the child is
