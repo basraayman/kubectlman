@@ -259,6 +259,7 @@
           <!-- The write. Last, and named for what it does, because the two beside it do not
                change the cluster and this one does. -->
           <button id="applyManifest" class="dangerline" title="Apply this manifest to the cluster">Apply to the cluster</button>
+          <button id="saveLive" class="dangerline" title="Put this object back on the cluster it came from" hidden>Save to the cluster</button>
         </div>
       </div>
 
@@ -280,6 +281,8 @@
         <div class="groups" id="enhanceGroups"></div>
         <div class="diffhost" id="diffHost"></div>
       </div>
+      <!-- For kubectl edit: which live object this is, and how saving it went. -->
+      <div class="banner" id="liveNote" role="status" hidden></div>
       <!-- What the suggestions and the problems below are derived from, and what they are not. -->
       <div class="banner" id="schemaNote" hidden></div>
       <!--

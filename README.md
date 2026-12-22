@@ -51,7 +51,8 @@ sign-in program so far, so reports from real accounts are very welcome.
   if it did. **Run all its commands** in a collection's menu checks the whole lot.
 - **Environments:** put `{{namespace}}` in a command and switch its value per environment.
 - **Editor:** write manifests with completion and checks that come from your cluster, CRDs included. Do
-  a dry run against the cluster, then apply.
+  a dry run against the cluster, then apply. `kubectl edit`, or **Edit** on a row of a result, opens the
+  live object here and saves it back to the cluster.
 - **Browse:** see what's on a cluster and copy objects into a collection, as manifests you can apply
   again, in folders by namespace and type. Enhance suggests fixes to a manifest and shows you each
   change before you take it.
@@ -75,9 +76,9 @@ Anything that changes your cluster or reads a Secret asks first and shows you th
 Options that would quietly point kubectl at another cluster or user, like `--server`, `--token` or
 `--as`, are refused.
 
-`kubectl edit` doesn't work yet. There's no shell behind the command line, so pipes and redirects don't
-work either. `kubectl cp` works, but not on Windows: kubectl reads the `C:` of a path as the name of a
-pod.
+There's no shell behind the command line, so pipes and redirects don't work. `kubectl edit` takes one
+object at a time. `kubectl cp` doesn't work on Windows: kubectl reads the `C:` of a path as the name of
+a pod.
 
 ## Your data
 

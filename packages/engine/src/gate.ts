@@ -76,7 +76,7 @@ const REJECTED_VERBS: ReadonlyMap<string, string> = new Map([
   ['proxy', 'the app runs its own proxy chain; a caller-launched proxy would open a second, unauthenticated loopback listener'],
   ['plugin', 'kubectl plugin runs a third-party binary, outside the verified-binary boundary'],
   ['kubectl', 'kubectl is the help alias, not a verb; the argv must not include the binary name'],
-  ['edit', 'kubectl edit needs an editor on a terminal, which it cannot have here; patch, replace and apply do the same job'],
+  ['edit', 'kubectl edit opens in the editor of the app, so send it from its window. Anywhere else, patch, replace and apply do the same job'],
 ]);
 
 /**

@@ -35,7 +35,7 @@ describe.skipIf(!can)('a table of objects', PAGE, () => {
     await run('kubectl get pods -n shop');
     expect(await names()).toEqual(['web-1', 'web-2']);
     await w.page.click('#rows >> text=web-1');
-    expect(await w.page.$$eval('.menu button', (b) => b.map((x) => x.textContent))).toEqual(['Describe', 'Logs', 'Shell', 'YAML', 'Edit', 'Delete…']);
+    expect(await w.page.$$eval('.menu button', (b) => b.map((x) => x.textContent))).toEqual(['Describe', 'Logs', 'Shell', 'YAML', 'Edit', 'Clean copy', 'Delete…']);
     await w.page.click('.menu >> text=Logs');
     await w.sees('#stdout', /hello from web-1/);
     expect(await w.page.inputValue('#literal')).toBe('kubectl logs pods/web-1 -n shop');
@@ -56,7 +56,7 @@ describe.skipIf(!can)('a table of objects', PAGE, () => {
     await run('kubectl get pods,svc -n shop');
     expect(await names()).toEqual(['pod/web-1', 'service/web']);
     await w.page.click('#rows >> text=service/web');
-    expect(await w.page.$$eval('.menu button', (b) => b.map((x) => x.textContent))).toEqual(['Describe', 'YAML', 'Edit', 'Delete…']);
+    expect(await w.page.$$eval('.menu button', (b) => b.map((x) => x.textContent))).toEqual(['Describe', 'YAML', 'Edit', 'Clean copy', 'Delete…']);
     await w.page.click('.menu >> text=Delete');
     await w.sees('#confirmArgv', /kubectldeleteservicesweb|kubectldeleteserviceweb/);
     await w.sees('#confirmWhere', /shop/);
@@ -72,7 +72,7 @@ describe.skipIf(!can)('a table of objects', PAGE, () => {
     await open({ rules: [{ match: '^get pods/web-1 .*-o (json|yaml)', stdout: JSON.stringify(pod) }] });
     await run('kubectl get pods -n shop');
     await w.page.click('#rows >> text=web-1');
-    await w.page.click('.menu >> text=Edit');
+    await w.page.click('.menu >> text=Clean copy');
     await w.sees('#editorHost .view-lines', /image:.nginx/);
     expect(await w.page.textContent('#editorHost .view-lines')).not.toMatch(/resourceVersion|phase/);
   });

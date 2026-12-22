@@ -185,7 +185,7 @@ describe.skipIf(!can)('manifests in tabs', PAGE, () => {
     await open({ rules: [{ match: '^get pods/web-1 .*-o (json|yaml)', stdout: JSON.stringify(pod) }] });
     await run('kubectl get pods -n shop');
     await w.page.click('#rows >> text=web-1');
-    await w.page.click('.menu >> text=Edit');
+    await w.page.click('.menu >> text=Clean copy');
     await w.sees('#editorHost', /nginx/);
     await w.sees('#schemaNote', /./);
     await w.page.click('#saveItem');

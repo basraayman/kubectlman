@@ -132,3 +132,100 @@ describe.skipIf(!can)('a new collection', PAGE, () => {
     await w.sees('.itemrow', /get pods -n shop/);
   });
 });
+
+describe.skipIf(!can)('kubectl edit', PAGE, () => {
+  const live = (version: number, value: string): string =>
+    `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n  namespace: shop\n  resourceVersion: "${version}"\ndata:\n  a: ${value}\n`;
+  const lines = (): Promise<string | null> => w.page.textContent('#editorHost .view-lines');
+  async function editing(replaced: object, contexts = [{ name: 'dev' }]): Promise<void> {
+    w = await launch({ contexts, current: 'dev', rules: [{ match: '^get -o yaml cm app', stdout: live(7, 'old') }, { match: '^replace', ...replaced }] });
+    await w.type('kubectl edit cm app -n shop');
+    await w.send();
+    await w.sees('#editorHost .view-lines', /old/);
+  }
+  const type = async (text: string): Promise<void> => {
+    await w.page.click('#editorHost .view-lines');
+    await w.page.keyboard.press('ControlOrMeta+Home');
+    await w.page.keyboard.type(text);
+  };
+
+  it('opens the live object, and puts it back when somebody says yes', async () => {
+    await editing({ stdout: live(8, 'new') });
+    expect(await w.page.textContent('#tabStrip')).toMatch(/app/);
+    await w.sees('#liveNote', /ConfigMap app.*shop/);
+    expect(await w.page.isVisible('#applyManifest')).toBe(false);
+    await type('# mine\n');
+    await w.sees('[data-tab=editor]', /Editor •/);
+    await w.page.click('#saveLive');
+    await w.sees('#confirmWhere', /ConfigMap app/);
+    expect(w.ran().filter((c) => c.startsWith('replace'))).toEqual([]);
+    await w.page.click('#confirmRun');
+    await w.sees('#liveNote', /Saved/);
+    // What the cluster made of it, with the version the next change needs.
+    await expect.poll(lines).toMatch(/8/);
+    expect(await lines()).toMatch(/new/);
+    await w.sees('[data-tab=editor]', /^Editor$/);
+    expect(w.ran().filter((c) => c.startsWith('replace'))).toEqual(['replace -o yaml -f -']);
+  });
+
+  it('keeps what was typed when the cluster says no, and says why', async () => {
+    await editing({ exit: 1, stderr: 'Error from server (Conflict): the object has been modified; please apply your changes to the latest version\n' });
+    await type('# mine\n');
+    await w.page.click('#saveLive');
+    await w.page.click('#confirmRun');
+    await w.sees('#liveNote', /Somebody changed it.*still here/);
+    expect(await lines()).toMatch(/#\smine/);
+    await w.sees('[data-tab=editor]', /Editor •/);
+  });
+
+  it('sends nothing when nothing was changed, and asks what to do with changes before the tab closes', async () => {
+    await editing({ stdout: live(8, 'new') });
+    await w.page.click('#saveLive');
+    await w.sees('#liveNote', /Nothing was changed/);
+    await type('# mine\n');
+    await w.page.click('#tabStrip .reqtab.on .reqclose');
+    await w.page.click('#unsavedSave');
+    // To the cluster, where it came from, and not to a collection.
+    await w.page.click('#confirmRun');
+    await expect.poll(() => w.page.$$eval('#tabStrip .reqname', (b) => b.map((x) => x.textContent))).toEqual(['edit cm app -n shop']);
+    expect(w.ran().filter((c) => c.startsWith('replace'))).toHaveLength(1);
+  });
+
+  it('goes back to the cluster it came from, whatever is picked by then', async () => {
+    await editing({ stdout: live(8, 'new') }, [{ name: 'dev' }, { name: 'prod' }]);
+    await type('# mine\n');
+    await w.page.selectOption('#targetPick', { label: 'prod · default' });
+    await w.page.click('#saveLive');
+    await w.sees('#confirmWhere', /cluster\s*dev/);
+    await w.page.click('#confirmCancel');
+    await w.sees('#liveNote', /Not saved/);
+    expect(w.ran().filter((c) => c.startsWith('replace'))).toEqual([]);
+  });
+
+  it('is what Edit on a row does, with only the buttons that fit a live object', async () => {
+    w = await launch({ rules: [
+      { match: '^get cm -n shop', stdout: 'NAME   DATA   AGE\napp    1      3d\n' },
+      { match: '^get -o yaml (cm|configmaps?)[ /]app -n shop', stdout: live(7, 'old') },
+    ] });
+    await w.type('kubectl get cm -n shop');
+    await w.send();
+    await w.page.click('#rows >> text=app');
+    await w.page.click('.menu >> text="Edit"');
+    await w.sees('#liveNote', /ConfigMap app.*shop/);
+    await w.sees('#editorHost .view-lines', /resourceVersion/);
+    const shown = (id: string): Promise<boolean> => w.page.isVisible(id);
+    expect(await Promise.all(['#saveLive', '#dryRun', '#applyManifest', '#saveItem', '#enhance'].map(shown))).toEqual([true, true, false, false, false]);
+    await w.page.click('#tabStrip >> text=get cm');
+    await w.page.click('[data-tab=editor]');
+    await expect.poll(() => Promise.all(['#saveLive', '#applyManifest', '#saveItem', '#enhance'].map(shown))).toEqual([false, true, true, true]);
+    expect(await shown('#liveNote')).toBe(false);
+  });
+
+  it('shows what kubectl says when there is no such object', async () => {
+    w = await launch({ rules: [{ match: '^get -o yaml cm app', stderr: 'Error from server (NotFound): configmaps "app" not found\n', exit: 1 }] });
+    await w.type('kubectl edit cm app');
+    await w.send();
+    await w.sees('#stderr', /not found/);
+    expect(await w.page.isVisible('#pane-editor')).toBe(false);
+  });
+});

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
 import {
   copyDirection,
+  editAsGet,
   expandHome,
   filePathSites,
   findVariables,
@@ -1130,6 +1131,26 @@ describe('expandHome', () => {
       ['cp', 'web:~/a', '/tmp/a'], ['cp', '~other/a', 'web:/tmp'], ['get', 'pods', '~/x'],
       ['exec', 'web', '--', 'ls', '~/x'], ['logs', '-f', '~/x'],
     ]) expect(expandHome(argv, HOME)).toEqual(argv);
+  });
+});
+
+describe('editAsGet', () => {
+  it('is the get that reads the one object an edit is about', () => {
+    for (const [text, want] of [
+      ['kubectl edit deploy/web', 'get -o yaml deploy/web'],
+      ['kubectl edit deploy web -n shop', 'get -o yaml deploy web -n shop'],
+      ['kubectl -n shop edit cm app -o yaml', '-n shop get cm app -o yaml'],
+      ['kubectl edit svc/web --output=yaml', 'get svc/web --output=yaml'],
+    ] as const) expect([text, editAsGet(freeze(text))]).toEqual([text, { argv: want.split(' ') }]);
+  });
+  it('refuses what it would do differently from kubectl, and names it', () => {
+    for (const [text, why] of [
+      ['kubectl edit', /which object/], ['kubectl edit deploy', /which object/], ['kubectl edit deploy web api', /one object/],
+      ['kubectl edit deploy/web svc/web', /one object/], ['kubectl edit deploy,svc web', /one object/],
+      ['kubectl edit -f /tmp/x.yaml', /-f/], ['kubectl edit deploy web --save-config', /--save-config/],
+      ['kubectl edit deploy web --subresource=status', /--subresource/], ['kubectl edit deploy web -o json', /YAML/],
+      ['kubectl get deploy web', /kubectl edit/],
+    ] as const) expect([text, editAsGet(freeze(text))]).toEqual([text, { refused: expect.stringMatching(why) }]);
   });
 });
 

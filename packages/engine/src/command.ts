@@ -1217,6 +1217,27 @@ function argumentsAfter(argv: readonly string[], verbIndex: number): {
   return { words, flags, separator: false };
 }
 
+/**
+ * `kubectl edit` without its editor: the `get` that reads the one object it is about. The editor is
+ * the page's, and `replace` puts the object back. Refused is what would not be the same as kubectl.
+ */
+export function editAsGet(argv: readonly string[]): { argv: string[] } | { refused: string } {
+  const at = locateCommandName(argv);
+  if (at.kind === 'none' || argv[at.index] !== 'edit') return { refused: 'this opens what kubectl edit names, and nothing else' };
+  const { words, flags } = argumentsAfter(argv, at.index);
+  const known = new Set(['-n', '--namespace', '-o', '--output']);
+  const other = [...flags].find((f) => !known.has(f));
+  if (other !== undefined) return { refused: `kubectl edit works here with a type, a name and a namespace. It doesn't take ${other}` };
+  const [first = ''] = words;
+  if (words.length === 0 || (words.length === 1 && !first.includes('/'))) return { refused: 'which object? Like kubectl edit deploy/web' };
+  if (words.length > (first.includes('/') ? 1 : 2) || first.includes(',')) return { refused: 'kubectl edit works here on one object at a time' };
+  let output: string | undefined;
+  for (let i = 0; i < argv.length; i++) output = flagValueAt(argv, i, '--output', 'o', 'edit') ?? output;
+  if (output !== undefined && output !== 'yaml') return { refused: 'kubectl edit works here in YAML only: leave out -o' };
+  const get = argv.map((word, i) => (i === at.index ? 'get' : word));
+  return { argv: output === undefined ? insertFlags(get, ['-o', 'yaml']) : get };
+}
+
 /** Where a `cp` out of a container puts it on this machine. Undefined for every other command. */
 export function copyTarget(argv: readonly string[]): string | undefined {
   const at = locateCommandName(argv);

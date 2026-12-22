@@ -655,11 +655,11 @@ describe('interactive sessions', () => {
     [[]],
   ])('needs none for %j', (argv) => expect(asksForTerminal(argv)).toBe(false));
 
-  it('rejects edit, which hangs on the same pipe and has no non-interactive form', () => {
+  it('rejects edit, which needs the editor of the page, and says where it works', () => {
     // No EDITOR in the minimal child environment, so kubectl falls back to vi against a pipe
     // nothing is attached to. patch, replace and apply do the same job without the hang.
     expect(decisionOf(['edit', 'deploy/web'])).toBe('reject');
-    expect(reasonOf(['edit', 'deploy/web'])).toMatch(/needs an editor on a terminal/);
+    expect(reasonOf(['edit', 'deploy/web'])).toMatch(/opens in the editor of the app/);
     expect(decisionOf(['edit', 'configmap', 'app', '-n', 'prod'])).toBe('reject');
   });
 

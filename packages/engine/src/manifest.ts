@@ -217,6 +217,10 @@ export function documentsIn(text: string): ManifestDocument[] {
   }));
 }
 
+/** The version of the object that each document was read at, or '' for one that does not say. */
+export const versionsIn = (text: string): string[] =>
+  parseAllDocuments(text).slice(0, MAX_DOCUMENTS).map((doc) => metaScalar(doc, 'resourceVersion'));
+
 /**
  * `metadata.namespace` or `metadata.name`: what a reference this document makes resolves against,
  * and what the document is called.
@@ -225,7 +229,7 @@ export function documentsIn(text: string): ManifestDocument[] {
  * anywhere else belongs to something else, and the one under a pod template's metadata is not the
  * object's own.
  */
-function metaScalar(doc: Document.Parsed, key: 'name' | 'namespace'): string {
+function metaScalar(doc: Document.Parsed, key: 'name' | 'namespace' | 'resourceVersion'): string {
   const contents = doc.contents;
   if (!isMap(contents)) return '';
   for (const pair of contents.items) {

@@ -2615,6 +2615,75 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
    * exactly these words, and the 409 that asks for one carries the warning. There is no second
    * route and no flag that skips it.
    */
+  describe('kubectl edit: POST /v1/edit and /v1/targets/:id/manifest/replace', () => {
+    const LIVE = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n  namespace: shop\n  resourceVersion: "7"\ndata:\n  a: b\n';
+    let binary!: Binary;
+    const serveEdit = async (plan: Plan): Promise<void> => {
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary, reason: 'r' }) });
+      binary = await fakeKubectl(plan);
+    };
+    const post = (url: string, payload: unknown) => app.inject({
+      method: 'POST', url, headers: { host: host(), authorization: `Bearer ${token}` }, payload: payload as object,
+    });
+    const replace = (payload: unknown, how = 'replace') => post(`/v1/targets/${target.id}/manifest/${how}`, payload);
+
+    it('reads the object, and says which one it is', async () => {
+      await serveEdit({ stdout: LIVE });
+      const r = await post('/v1/edit', { text: 'edit cm {{name}} -n shop', vars: { name: 'app' } });
+      expect(r.statusCode).toBe(200);
+      expect(r.json().editing).toEqual({ kind: 'ConfigMap', name: 'app', namespace: 'shop' });
+      expect(r.json().display.stdout).toBe(LIVE);
+      expect((await ranWith())[0]?.argv.filter((a) => !a.startsWith('--'))).toEqual(['get', '-o', 'yaml', 'cm', 'app', '-n', 'shop']);
+    });
+
+    it('asks before it reads a Secret, like the get that it is', async () => {
+      await serveEdit({ stdout: LIVE });
+      const r = await post('/v1/edit', { text: 'kubectl edit secret app' });
+      expect([r.statusCode, r.json().argv]).toEqual([409, ['get', '-o', 'yaml', 'secret', 'app']]);
+      expect(await ranWith()).toEqual([]);
+    });
+
+    it('refuses one it cannot do, and says nothing is being edited when the get failed', async () => {
+      await serveEdit({ stderr: 'not found', exit: 1 });
+      const r = await post('/v1/edit', { text: 'kubectl edit -f /tmp/x.yaml' });
+      expect([r.statusCode, r.json().reason]).toEqual([400, expect.stringContaining('-f')]);
+      const missing = await post('/v1/edit', { text: 'kubectl edit cm app' });
+      expect([missing.statusCode, missing.json().exitCode, missing.json().editing]).toEqual([200, 1, undefined]);
+      // Only the page has an editor. Anybody else who runs it is told.
+      expect((await post('/v1/run', { text: 'kubectl edit cm app' })).json().reason).toMatch(/editor/);
+    });
+
+    it('puts it back with replace, once somebody has said yes to exactly that', async () => {
+      await serveEdit({ readStdin: true, stdout: LIVE });
+      const asked = await replace({ text: LIVE });
+      expect([asked.statusCode, asked.json().argv]).toEqual([409, ['replace', '-o', 'yaml', '-f', '-']]);
+      expect(asked.json().where.objects).toEqual([{ kind: 'ConfigMap', name: 'app', namespace: 'shop' }]);
+      expect(asked.json().warning.points.join(' ')).toMatch(/removed.*somebody.*changed/s);
+      expect((await replace({ text: LIVE, approval: approvalToken(['apply', '-f', '-'], token) })).statusCode).toBe(409);
+      expect(await ranWith()).toEqual([]);
+      const r = await replace({ text: LIVE, approval: approvalToken(asked.json().argv, token) });
+      expect([r.statusCode, r.json().display.stdout]).toEqual([200, LIVE]);
+      expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe(LIVE);
+      // What it prints is the object, which may be a Secret.
+      expect(r.json().stdout).not.toContain('a: b');
+    });
+
+    it('tries it as a server dry run', async () => {
+      await serveEdit({ readStdin: true });
+      expect((await replace({ text: LIVE }, 'replace-dry-run')).json().argv).toEqual(['replace', '--dry-run=server', '-f', '-']);
+    });
+
+    it('sends nothing without the version that says what was changed, or with a second object', async () => {
+      await serveEdit({});
+      for (const [text, why] of [
+        [LIVE.replace('  resourceVersion: "7"\n', ''), /resourceVersion/], [`${LIVE}---\n${LIVE}`, /one object/],
+      ] as const) {
+        const r = await replace({ text });
+        expect([r.statusCode, r.json().reason]).toEqual([400, expect.stringMatching(why)]);
+      }
+    });
+  });
+
   describe('POST /v1/targets/:id/manifest/apply', () => {
     const POD = 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n';
 
@@ -2642,8 +2711,9 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect(b.argv).toEqual(['apply', '-f', '-']);
       expect(b.warning.head).toContain('writes to the cluster');
       const points = (b.warning.points as string[]).join(' ');
-      // The field-removal behaviour is the part of apply that surprises people.
-      expect(points).toContain('removed from the live object');
+      // The part of apply that surprises people. Measured: on an object that apply never touched,
+      // a field that is left out stays.
+      expect(points).toContain('only removed when an earlier apply put it there');
       expect(points).toContain('no undo');
       expect(await ranWith()).toEqual([]);
     });

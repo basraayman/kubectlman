@@ -133,6 +133,8 @@
     tests: [],
     /** The saved request in the bar: `{ collectionId, requestId, name, text, tests }`, as the file has it. */
     request: null,
+    /** Set on a tab that edits a live object: `{ targetId, kind, name, namespace, note }`. See `openLive`. */
+    live: null,
     /** Set on a tab that runs a whole collection instead of one command: see `openRunner`. */
     runner: null,
     /** What the Response and Receipt panes show. See `blank` for what is in one. */
@@ -536,6 +538,7 @@
     paintTests();
     paintTab();
     if (tab.runner) paintRunner(tab);
+    paintLive();
     renderTabs();
     const front = $('tabStrip').querySelector('.on');
     if (front) front.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -609,7 +612,8 @@
     // Taken even when there is nothing to do: the desktop menu presses any it sees go unused again.
     e.preventDefault();
     if (document.querySelector('dialog[open]')) return;
-    if (key === 's') (state.tab.pane === 'editor' ? saveManifest : saveRequest)(e.shiftKey);
+    if (key === 's' && state.tab.live && state.tab.pane === 'editor') saveLive();
+    else if (key === 's') (state.tab.pane === 'editor' ? saveManifest : saveRequest)(e.shiftKey);
     else if (key === 't') newTab();
     else closeTab(state.tab);
   });
@@ -2281,16 +2285,22 @@
       label: item.name,
       editing: collectionId ? { collectionId, itemId: item.id, name: item.name } : null,
     });
+    if (!await fill(tab, item.text)) return;
+    if (item.notes.length > 0) banner($('schemaNote'), '', 'ingested from ' + item.apiVersion, item.notes.join(' · '));
+  }
+
+  /** Put a text in the editor of a tab that was just opened. True when that tab is still in front. */
+  async function fill(tab, text) {
     await openEditor();
-    if (!ed.editor) return;
-    tab.model.setValue(item.text);
+    if (!ed.editor) return false;
+    tab.model.setValue(text);
     // Read back rather than taken from the item: the model may have changed the line endings.
     tab.saved = tab.model.getValue();
     renderTabs();
-    if (tab !== state.tab) return;
+    if (tab !== state.tab) return false;
     ed.editor.setPosition({ lineNumber: 1, column: 1 });
     ed.editor.focus();
-    if (item.notes.length > 0) banner($('schemaNote'), '', 'ingested from ' + item.apiVersion, item.notes.join(' · '));
+    return true;
   }
 
   /* ------------------------------------------------------------------ the cluster browser */
@@ -3070,7 +3080,8 @@
           ['Shell', () => act('exec', ['-i', '-t'].map((flag) => ({ name: flag, enabled: true })), ' -- sh')],
         ] : []),
         ['YAML', () => act('get', [{ name: '-o', value: 'yaml', enabled: true }])],
-        ['Edit', () => editRow(res, kind, name, namespace)],
+        ['Edit', () => act('edit')],
+        ['Clean copy', () => copyRow(res, kind, name, namespace)],
         ['Delete…', () => act('delete'), 'rm'],
       ]);
     });
@@ -3086,7 +3097,7 @@
   }
 
   /** One object into the editor, cleaned the way an ingest cleans it. In no file until it is saved. */
-  async function editRow(res, kind, name, namespace) {
+  async function copyRow(res, kind, name, namespace) {
     if (res.targetId !== state.targetId) selectTarget(res.targetId);
     if (!typeNamed(kind)) await askCapabilities('');
     const type = typeNamed(kind);
@@ -3242,12 +3253,13 @@
     if (tab.request !== null) body.origin = originOf(tab);
     addTests(body, res);
     if (approval) body.approval = approval;
-    const r = await api('POST', '/v1/run', body);
+    const r = await api('POST', state.dispatched === 'edit' ? '/v1/edit' : '/v1/run', body);
     endRun(res);
 
     if (r.status === 200) {
       if (r.body.cancelled && mayChange) res.note = NOT_UNDONE;
       showReceipt(r.body, res);
+      if (r.body.editing) openLive(r.body);
       loadHistory();
       const need = tab === state.tab && signInNeeded(state.targetId);
       if (r.body.exitCode !== 0 && need && need.resolved !== undefined) askSignIn(need, () => send());
@@ -4624,7 +4636,9 @@
     const btn = $('dryRun');
     btn.disabled = true;
     try {
-      const url = '/v1/targets/' + encodeURIComponent(state.targetId) + '/manifest/dry-run';
+      const url = tab.live
+        ? '/v1/targets/' + encodeURIComponent(tab.live.targetId) + '/manifest/replace-dry-run'
+        : '/v1/targets/' + encodeURIComponent(state.targetId) + '/manifest/dry-run';
       const r = await api('POST', url, {
         text: ed.editor.getModel().getValue(),
         ...(approval ? { approval } : {}),
@@ -4668,6 +4682,68 @@
   }
   $('applyManifest').addEventListener('click', () => applyManifest());
 
+  /*
+    kubectl edit. The engine reads the object, this editor stands in for vi, and `replace` puts it
+    back on the cluster it came from, whichever one is picked by then. Not `apply`: that leaves a
+    field you took out where it was, unless an earlier apply put it there.
+  */
+  function openLive({ editing, target, display }) {
+    fill(openTab({ pane: 'editor', label: editing.name, targetId: target.id, live: { ...editing, targetId: target.id, note: null } }), display.stdout);
+  }
+
+  function paintLive() {
+    const { live } = state.tab;
+    // What a collection keeps is cleaned first. This is the object itself, and it goes back as it is.
+    for (const id of ['applyManifest', 'saveItem', 'enhance']) $(id).hidden = live !== null;
+    $('saveLive').hidden = live === null;
+    $('liveNote').hidden = live === null;
+    if (live) {
+      banner($('liveNote'), ...(live.note || ['', live.kind + ' ' + live.name + (live.namespace ? ' in ' + live.namespace : ''),
+        'the live object on ' + targetName(live.targetId) + '. Save to the cluster puts your changes back.']));
+    }
+  }
+
+  /** True when there is nothing left to save. */
+  async function saveLive() {
+    const { tab } = state;
+    const say = (...note) => { tab.live.note = note; paintLive(); };
+    if (!manifestChanged(tab)) { say('', 'Nothing was changed', 'so there is nothing to save.'); return true; }
+    const text = tab.model.getValue();
+    const url = '/v1/targets/' + encodeURIComponent(tab.live.targetId) + '/manifest/replace';
+    $('saveLive').disabled = true;
+    try {
+      let r = await api('POST', url, { text });
+      if (r.status === 409) {
+        const approval = await askApproval(r.body, 'Save this to the cluster?', tab);
+        if (!approval) { say('', 'Not saved', 'Your changes are still here.'); return false; }
+        r = await api('POST', url, { text, approval });
+      }
+      if (r.status !== 200) { say('err', 'Not saved', whyFailed(r)); return false; }
+      loadHistory();
+      const { exitCode, display } = r.body;
+      if (exitCode !== 0) {
+        say('err', 'Not saved', /object has been modified/.test(display.stderr)
+          ? 'Somebody changed it after you opened it. Your text is still here: open the object again, and put your change in that one.'
+          : display.stderr.trim() || howItEnded(r.body));
+        return false;
+      }
+      tab.saved = text;
+      // What the cluster made of it, with the version that the next change has to name.
+      if (tab.model && tab.model.getValue() === text) {
+        const view = tab === state.tab ? ed.editor.saveViewState() : null;
+        tab.model.setValue(display.stdout);
+        tab.saved = tab.model.getValue();
+        if (view) ed.editor.restoreViewState(view);
+      }
+      say('', 'Saved to ' + targetName(tab.live.targetId), 'This is the object as it is there now.');
+      renderTabs();
+      return true;
+    } finally {
+      $('saveLive').disabled = false;
+    }
+  }
+  $('saveLive').addEventListener('click', () => saveLive());
+
   /** Ask about what is in no file before its tab goes. Whether it may go, after saving if asked to. */
   async function maySaveFirst(tab) {
     const dialog = $('unsavedDialog');
@@ -4678,7 +4754,7 @@
     await new Promise((resolve) => { dialog.addEventListener('close', resolve, { once: true }); });
     if (dialog.returnValue === 'discard') return true;
     return dialog.returnValue === 'save'
-      && (!manifestChanged(tab) || await saveManifest())
+      && (!manifestChanged(tab) || await (tab.live ? saveLive() : saveManifest()))
       && (!requestChanged(tab) || await saveRequest());
   }
   $('unsavedCancel').addEventListener('click', () => $('unsavedDialog').close(''));

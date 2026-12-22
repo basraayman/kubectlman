@@ -6,7 +6,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
-  expandHome, findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
+  editAsGet, expandHome, findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
   outputShape, type OutputShape, parseCommand, ParseError, renderCommand, resolveLocalPaths, shellOperator, runsUntilStopped, stillNeeds, streamsOutput,
   type Flag, type Parsed, type Structured, withKubectl,
 } from './command.js';
@@ -35,7 +35,7 @@ import {
 import { stringify as stringifyYaml } from 'yaml';
 import { enhance, TRANSFORMS, type TransformId } from './enhance.js';
 import {
-  completeAt, documentsIn, hoverAt, MAX_MANIFEST_BYTES, namesAnObject, referenceAt, validate,
+  completeAt, documentsIn, hoverAt, MAX_MANIFEST_BYTES, namesAnObject, referenceAt, validate, versionsIn,
   type LiveValues,
   type Resolve,
 } from './manifest.js';
@@ -263,12 +263,23 @@ const LIVE_VALUES_TTL_MS = 30_000;
 export const APPLY_WARNING: Readonly<{ head: string; points: readonly string[] }> = Object.freeze({
   head: 'This writes to the cluster. What the manifest describes is what the cluster will have.',
   points: Object.freeze([
-    'An object that does not exist is created. One that does is updated to match this manifest,'
-      + ' and a field this manifest leaves out is removed from the live object.',
+    'An object that does not exist is created, and one that does is updated to match this manifest.',
+    'A field this manifest leaves out is only removed when an earlier apply put it there. kubectl'
+      + ' edit removes it either way.',
     'The whole manifest goes to the API server, including anything sensitive in it.',
     'Admission webhooks run, and they are arbitrary code written by whoever installed them.',
     'There is no undo here. Reverting means applying the previous manifest, which you need to'
       + ' still have.',
+  ]),
+});
+
+export const REPLACE_WARNING: Readonly<{ head: string; points: readonly string[] }> = Object.freeze({
+  head: 'This writes to the cluster. It puts back the object you opened, with your changes.',
+  points: Object.freeze([
+    'A field you took out is removed from the live object.',
+    'Nothing is saved when somebody else changed the object after you opened it.',
+    'Admission webhooks run, and they are arbitrary code written by whoever installed them.',
+    'There is no undo here.',
   ]),
 });
 
@@ -616,6 +627,13 @@ function whereOf(target: Target, argv: readonly string[], manifest?: string): Wh
   if (scope.kind === 'all') return { ...at, namespaces: [], from: 'everywhere' };
   if (scope.kind === 'named') return { ...at, namespaces: [scope.name], from: 'command' };
   return { ...at, namespaces: [target.namespace], from: 'context' };
+}
+
+/** `replace` without a version overwrites whatever is there by now, so an edit is not sent without one. */
+function notOneLiveObject(text: string): string | undefined {
+  const versions = versionsIn(text);
+  if (versions.length !== 1) return 'this puts back the one object you opened. Take the other documents out';
+  return versions[0] === '' ? 'the resourceVersion line under metadata is gone. It tells the cluster which version you changed: put it back, or open the object again' : undefined;
 }
 
 /** The refusal text, in one place so the route and its tests cannot disagree about it. */
@@ -2383,6 +2401,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     argv: readonly string[];
     command: string;
     warning: Readonly<{ head: string; points: readonly string[] }>;
+    /** Why this text cannot be sent this way, if it cannot. */
+    refuse?: (text: string) => string | undefined;
   }>;
   const DRY_RUN_ACTION: ManifestAction = Object.freeze({
     // Built here, word by word. Not assembled from anything the caller sent, and `-f -` is why
@@ -2395,6 +2415,19 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     argv: Object.freeze(['apply', '-f', '-']),
     command: 'kubectl apply -f -',
     warning: APPLY_WARNING,
+  });
+  // What `kubectl edit` ends with. It prints the object, whose new version the next change needs.
+  const REPLACE_ACTION: ManifestAction = Object.freeze({
+    argv: Object.freeze(['replace', '-o', 'yaml', '-f', '-']),
+    command: 'kubectl replace -o yaml -f -',
+    warning: REPLACE_WARNING,
+    refuse: notOneLiveObject,
+  });
+  const REPLACE_DRY_RUN_ACTION: ManifestAction = Object.freeze({
+    argv: Object.freeze(['replace', '--dry-run=server', '-f', '-']),
+    command: 'kubectl replace --dry-run=server -f -',
+    warning: DRY_RUN_WARNING,
+    refuse: notOneLiveObject,
   });
 
   const manifestRoute = (action: ManifestAction) => async (req: FastifyRequest, reply: FastifyReply) => {
@@ -2409,6 +2442,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (text.length > MAX_MANIFEST_BYTES) {
       return reply.code(400).send({ error: 'too-large', reason: `a manifest is sent up to ${String(MAX_MANIFEST_BYTES)} bytes` });
     }
+    const no = action.refuse?.(text);
+    if (no !== undefined) return reply.code(400).send({ error: 'bad-manifest', reason: no });
     if (approval !== undefined && typeof approval !== 'string') {
       return reply.code(400).send({ error: 'bad-request', reason: 'approval must be a string' });
     }
@@ -2461,6 +2496,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   // The write. Separate route, separate warning, and `apply` is a confirm-first verb at the gate,
   // so reaching the cluster from here still costs a confirmation the caller cannot pre-set.
   app.post('/v1/targets/:id/manifest/apply', manifestRoute(APPLY_ACTION));
+  app.post('/v1/targets/:id/manifest/replace', manifestRoute(REPLACE_ACTION));
+  app.post('/v1/targets/:id/manifest/replace-dry-run', manifestRoute(REPLACE_DRY_RUN_ACTION));
 
   /**
    * Parse a command line into fields, or render fields into a command line — whichever the body
@@ -2540,7 +2577,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   };
 
   async function resolveRun(
-    body: unknown, deps: RunDeps, reply: FastifyReply,
+    body: unknown, deps: RunDeps, reply: FastifyReply, instead?: typeof editAsGet,
   ): Promise<{ value: ResolvedRun } | { refused: FastifyReply }> {
     const parsed = readBody(body);
     if ('error' in parsed) return { refused: reply.code(400).send({ error: 'bad-request', reason: parsed.error }) };
@@ -2625,6 +2662,11 @@ export function createService(opts: ServiceOptions): FastifyInstance {
      * `--follow` and the word after it is the pod, so a resolver without the table would rewrite
      * the pod name of the most common command this app runs.
      */
+    if (instead !== undefined) {
+      const other = instead(argv);
+      if ('refused' in other) return { refused: reply.code(400).send({ error: 'bad-command', reason: other.refused }) };
+      argv = other.argv;
+    }
     argv = expandHome(argv, os.homedir());
     if (cwd !== undefined) argv = resolveLocalPaths(argv, cwd);
 
@@ -2682,10 +2724,11 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    */
   const running = new Map<string, { stop: AbortController; done: Promise<void> }>();
 
-  app.post('/v1/run', async (req, reply) => {
+  /** @param instead what runs in place of what was typed: see `editAsGet`. */
+  const runRoute = (instead?: typeof editAsGet) => async (req: FastifyRequest, reply: FastifyReply) => {
     const deps = opts.run;
     if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
-    const resolved = await resolveRun(req.body, deps, reply);
+    const resolved = await resolveRun(req.body, deps, reply, instead);
     if ('refused' in resolved) return resolved.refused;
     const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin } = resolved.value;
 
@@ -2743,13 +2786,20 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       const tests = resolved.value.check?.(receipt);
       // The run has happened; failing to remember it must not hide its result.
       await remember(receipt, origin, tests);
-      return reply.code(200).send({ ...shaped(receipt), ...(tests !== undefined && { tests }) });
+      const [read] = instead !== undefined && receipt.exitCode === 0 ? documentsIn(receipt.display.stdout) : [];
+      return reply.code(200).send({
+        ...shaped(receipt), ...(tests !== undefined && { tests }),
+        ...(read !== undefined && { editing: { kind: read.kind, name: read.name, namespace: read.namespace } }),
+      });
     } finally {
       // Last, once the run is in history: closing the service waits for this.
       running.delete(runId);
       ended();
     }
-  });
+  };
+  app.post('/v1/run', runRoute());
+  /** `kubectl edit`, up to the editor. The page has one, and sends the text to `manifest/replace`. */
+  app.post('/v1/edit', runRoute(editAsGet));
 
   /**
    * Stop one run. The run's own request answers with the receipt, `cancelled` and all; this only
