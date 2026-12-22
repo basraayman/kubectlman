@@ -37,6 +37,10 @@ and Linux builds haven't been. If something breaks for you, please
 Click any name in the result to describe it, read its logs, open a shell in it, see its YAML, edit it or
 delete it.
 
+Is your kubeconfig a separate file, like one you downloaded? Add it under **Preferences > Clusters**.
+Every file you add is used for its own clusters only. When its token runs out the app tells you, and
+you put the new file in place of the old one.
+
 On EKS, GKE or AKS, the app first asks if it may run the sign-in program from your kubeconfig, such as
 `aws` or `gke-gcloud-auth-plugin`. Allow it once and you're set. That has only been tested with a fake
 sign-in program so far, so reports from real accounts are very welcome.

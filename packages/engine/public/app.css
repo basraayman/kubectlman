@@ -599,6 +599,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .prow .grow { flex: 1; min-width: 0; }
 .prow .grow .sub { display: block; color: var(--faint); font-size: 11px;
                    overflow: hidden; text-overflow: ellipsis; }
+.prow .grow .sub.bad { color: var(--bad); }
 .prow select, .prow input[type="number"] {
   background: var(--bg0); color: var(--text); border: 1px solid var(--line);
   border-radius: 4px; padding: .22rem .35rem; font: inherit; max-width: 18rem; }

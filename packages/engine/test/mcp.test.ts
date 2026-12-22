@@ -71,13 +71,13 @@ async function kubectl(req: any): Promise<Receipt> {
 }
 
 /** Open the app: a service on a port of its own, with its token and port where the app puts them. */
-async function openApp(targets = [TARGETS[0]!]): Promise<void> {
+async function openApp(targets = [TARGETS[0]!], more = {}): Promise<void> {
   const tokenPath = path.join(dir, 'token');
   await issueToken(tokenPath);
   app = createService({
     tokenPath, bindHost: '127.0.0.1', historyDir: path.join(dir, 'runs'),
     workspace: { collectionsDir: path.join(dir, 'collections'), environmentsDir: path.join(dir, 'environments') },
-    view: { targets: async () => ({ targets, warnings: [], refusedContexts: [], fileErrors: [], credentialPlugins: [], current: 'dev' }) } as any,
+    view: { targets: async () => ({ targets, warnings: [], refusedContexts: [], fileErrors: [], credentialPlugins: [], current: 'dev', ...more }) } as any,
     run: {
       targets: () => targets, resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
       binaryFor: () => ({ choice: { kind: 'latest' as const }, reason: 'test', binary: { path: '/k', version: 'v1.36.1', managed: false } }) as any,
@@ -188,6 +188,15 @@ describe('what is there', () => {
     });
     expect(text).not.toContain('hunter2');
     expect(text).not.toContain('10.0.0.1');
+  });
+
+  it('says what the user calls a cluster where that is something else, and which sign-in it waits for', async () => {
+    await openApp([TARGETS[0]!, { ...TARGETS[0]!, id: 'dev~1a2b3c4d' }], { files: { 'dev~1a2b3c4d': '/home/me/lab.conf' } });
+    const { call } = await connect();
+    expect(JSON.parse((await call('overview')).text).clusters).toEqual([
+      { cluster: 'dev', namespace: 'default', current: true },
+      { cluster: 'dev~1a2b3c4d', name: 'dev (lab.conf)', namespace: 'default' },
+    ]);
   });
 });
 

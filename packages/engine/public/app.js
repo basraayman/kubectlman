@@ -159,6 +159,10 @@
     /** What to call each target on screen, and the context kubectl would use. Both the engine's. */
     names: {},
     current: null,
+    /** The kubeconfig of each cluster that came out of a file somebody added. */
+    files: {},
+    /** The clusters that did not accept the sign-in, the last time one was asked anything. */
+    refused: new Set(),
     /** The sign-in programs this kubeconfig needs, as `GET /v1/plugins` reports them. */
     plugins: { plugins: [], unusedGrants: [] },
     /** Namespaces learned per context by running `kubectl get ns -o name`. */
@@ -686,7 +690,9 @@
     if (state.caps[key] !== undefined) return state.caps[key];
     const ns = namespaceToAsk();
     const body = { ...(ns ? { namespace: ns } : {}), ...(kind ? { type: kind } : {}) };
-    const r = await api('POST', `/v1/targets/${encodeURIComponent(state.targetId)}/capabilities`, body);
+    const asked = state.targetId;
+    const r = await api('POST', `/v1/targets/${encodeURIComponent(asked)}/capabilities`, body);
+    if (r.status === 200) heardOfSignIn(asked, r.body);
     if (r.status !== 200) {
       // A reason, never a blank. 503 is the ordinary "no kubectl yet" case and says so.
       const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
@@ -738,12 +744,32 @@
     renderSignIn();
   }
 
+  /**
+   * What an answer says about signing in: the cluster refused it, or let it in. One from the
+   * engine's memory says nothing, because the token can have run out since.
+   */
+  function heardOfSignIn(id, body) {
+    if (body.signInRefused) state.refused.add(id);
+    else if (body.cached === false
+      || (Array.isArray(body.calls) && body.calls.some((c) => c.status >= 200 && c.status < 500))) state.refused.delete(id);
+    renderSignIn();
+  }
+
   function renderSignIn() {
     const need = signInNeeded(state.targetId);
-    $('signIn').hidden = need === undefined;
-    if (need === undefined) return;
+    const refused = need === undefined && state.refused.has(state.targetId);
+    $('signIn').hidden = need === undefined && !refused;
+    if ($('signIn').hidden) return;
     const text = $('signInText');
     clear(text);
+    if (refused) {
+      const file = state.files[state.targetId];
+      text.append(el('b', null, targetName(state.targetId) + ' does not accept your sign-in'));
+      text.append(document.createTextNode('. It has expired or is wrong. '
+        + (file ? 'Put a new version of ' + file + ' in its place' : 'Sign in again the way you usually do') + ', then send again.'));
+      $('signInAllow').hidden = true;
+      return;
+    }
     text.append(el('b', null, targetName(state.targetId) + ' signs in with ' + need.command));
     text.append(document.createTextNode(need.resolved === undefined
       ? ', and ' + need.command + ' could not be found on this machine. Install it, then reload.'
@@ -1020,6 +1046,7 @@
     }
     state.targets = r.body.targets || [];
     state.names = r.body.names || {};
+    state.files = r.body.files || {};
     state.current = r.body.current || null;
     if (!state.targets.some((t) => t.id === state.targetId)) state.targetId = targetToStartOn();
     renderTree();
@@ -1060,7 +1087,10 @@
     const held = tree.contains(document.activeElement) ? document.activeElement.dataset.namespacesOf : undefined;
     clear(tree);
     if (state.targets.length === 0) {
-      tree.append(el('div', 'hint', 'No usable context in the kubeconfig.'));
+      tree.append(el('div', 'hint', 'No clusters yet.'));
+      const add = el('button', 'ghost', 'Add a kubeconfig…');
+      add.addEventListener('click', () => { showPane('clusters'); openPrefs(); });
+      tree.append(add);
       return;
     }
     for (const t of state.targets) {
@@ -1115,6 +1145,7 @@
       $('treeNotes').append(note('warn', t.context, 'could not list namespaces (' + r.status + ')'));
       return;
     }
+    heardOfSignIn(t.id, r.body);
     const names = String(r.body.stdout || '')
       .split('\n')
       .map((line) => line.trim().replace(/^namespace\//, ''))
@@ -3259,6 +3290,7 @@
     if (r.status === 200) {
       if (r.body.cancelled && mayChange) res.note = NOT_UNDONE;
       showReceipt(r.body, res);
+      heardOfSignIn(res.targetId, r.body);
       if (r.body.editing) openLive(r.body);
       loadHistory();
       const need = tab === state.tab && signInNeeded(state.targetId);
@@ -3951,6 +3983,7 @@
             ended = frame;
             endFollow(started, frame, res);
             endRun(res);
+            heardOfSignIn(res.targetId, frame);
           }
         }
         if (step.done) break;
@@ -5043,10 +5076,10 @@
 
     const targets = $('prefTargets');
     clear(targets);
-    if (state.targets.length === 0) targets.append(el('p', 'hint', 'No targets yet: import a kubeconfig.'));
+    if (state.targets.length === 0) targets.append(el('p', 'hint', 'No clusters yet. Add a kubeconfig under Clusters.'));
     for (const t of state.targets) {
       const choice = prefs.kubectl[t.id] || { kind: 'latest' };
-      const row = prow(t.context, t.namespace + ' · ' + t.server);
+      const row = prow(targetName(t.id), t.namespace + ' · ' + t.server);
       const sel = el('select');
       sel.append(new Option('latest (newest installed)', 'latest'));
       for (const b of installed) sel.append(new Option('pin ' + b.version, 'version:' + b.version));
@@ -5262,6 +5295,7 @@
     renderKubectlPane();
     renderSignInPane();
     renderStoragePane();
+    renderKubeconfigs();
     // The header line names the binary a run would use, which an install or a pin just changed.
     loadBinaries();
   }
@@ -5347,6 +5381,50 @@
   copies($('copyAssistantClaude'), () => $('assistantClaude').value);
   copies($('copyAssistantConfig'), () => $('assistantConfig').value);
 
+  /** Which kubeconfig files there are, and what is wrong with one that gives no clusters. */
+  async function renderKubeconfigs() {
+    const r = await api('GET', '/v1/kubeconfigs');
+    if (r.status !== 200) return;
+    const box = $('prefKubeconfigs');
+    clear(box);
+    const row = ({ file, clusters, problem }, own) => {
+      const it = prow(file.replace(/^.*[\\/]/, ''), file);
+      it.firstChild.append(el('span', 'sub' + (problem && own ? ' bad' : ''),
+        (problem || clusters + (clusters === 1 ? ' cluster' : ' clusters')) + (own ? '' : ' · what kubectl itself uses')));
+      return it;
+    };
+    for (const f of r.body.usual) box.append(row(f, false));
+    for (const f of r.body.added) {
+      const it = row(f, true);
+      const out = el('button', 'mini rm', 'Remove');
+      out.title = 'Stop using this file. The file itself stays.';
+      out.addEventListener('click', () => changeKubeconfigs('/remove', { file: f.file }));
+      it.append(out);
+      box.append(it);
+    }
+    $('chooseKubeconfig').hidden = !r.body.canChoose;
+  }
+
+  /** Add one or take one out, and then everything that depended on which clusters there are. */
+  async function changeKubeconfigs(what, body) {
+    prefsStatus('');
+    const r = await api('POST', '/v1/kubeconfigs' + what, body);
+    if (r.status !== 200) { prefsStatus(refusal(r), true); return false; }
+    if (r.body.cancelled) return false;
+    const was = state.targetId;
+    await Promise.all([loadTargets(), loadPlugins()]);
+    if (state.targetId !== was) readClusterAnew();
+    await refreshPrefsPanes();
+    return true;
+  }
+
+  async function addTyped() {
+    if (await changeKubeconfigs('', { file: $('kubeconfigPath').value })) $('kubeconfigPath').value = '';
+  }
+  $('addKubeconfig').addEventListener('click', addTyped);
+  $('kubeconfigPath').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addTyped(); } });
+  $('chooseKubeconfig').addEventListener('click', () => changeKubeconfigs('/choose', {}));
+
   $('openPrefs').addEventListener('click', openPrefs);
   $('binaryLine').addEventListener('click', openPrefs);
   $('prefsClose').addEventListener('click', () => prefsDialog.close());
@@ -5356,14 +5434,13 @@
       if (!prefsDialog.open) openPrefs();
     }
   });
-  for (const t of document.querySelectorAll('.ptab')) {
-    t.addEventListener('click', () => {
-      for (const x of document.querySelectorAll('.ptab')) x.classList.toggle('on', x === t);
-      for (const name of ['kubectl', 'signin', 'assistant', 'appearance', 'storage', 'about']) {
-        $('ppane-' + name).hidden = name !== t.dataset.ptab;
-      }
-    });
+  function showPane(name) {
+    for (const t of document.querySelectorAll('.ptab')) {
+      t.classList.toggle('on', t.dataset.ptab === name);
+      $('ppane-' + t.dataset.ptab).hidden = t.dataset.ptab !== name;
+    }
   }
+  for (const t of document.querySelectorAll('.ptab')) t.addEventListener('click', () => showPane(t.dataset.ptab));
   for (const r of $('prefTheme').querySelectorAll('input')) {
     r.addEventListener('change', () => {
       if (r.checked) savePrefs({ ...pstate.prefs, appearance: r.value });

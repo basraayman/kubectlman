@@ -20,10 +20,9 @@
  * it can validate field by field and drops the rest, so one bad entry does not discard the others.
  */
 
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { namesOneFile } from './paths.js';
+import { namesOneFile, replaceFile } from './paths.js';
 import { isWorkspaceId } from './workspace.js';
 import { MAX_KEEP } from './store.js';
 
@@ -243,20 +242,7 @@ export async function readPrefs(dir: string): Promise<Prefs> {
   }
 }
 
-/**
- * Replace the preferences. Written through a temp file in the same directory and renamed, so a
- * crash mid-write leaves the previous file rather than a truncated one — the same shape run
- * history uses, for the same reason.
- */
+/** Replace the preferences. */
 export async function writePrefs(dir: string, prefs: Prefs): Promise<void> {
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, PREFS_FILE);
-  const tmp = `${file}.${randomBytes(3).toString('hex')}.tmp`;
-  try {
-    await fs.writeFile(tmp, `${JSON.stringify(prefs, null, 2)}\n`, { mode: 0o600 });
-    await fs.rename(tmp, file);
-  } catch (e) {
-    await fs.rm(tmp, { force: true }).catch(() => undefined);
-    throw e;
-  }
+  await replaceFile(path.join(dir, PREFS_FILE), `${JSON.stringify(prefs, null, 2)}\n`);
 }

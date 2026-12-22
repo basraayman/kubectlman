@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Rule, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, PODS, type LaunchOptions, type Rule, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -83,5 +83,48 @@ describe.skipIf(!can)('a cluster that signs in with a helper program', PAGE, () 
     await w.sees('#prefPlugins', /not allowed/i);
     await w.page.click('#prefsClose');
     await w.sees('#signIn', /aws-stub/);
+  });
+});
+
+/** A kubeconfig with a token in it works until the token runs out. */
+describe.skipIf(!can)('a sign-in that the cluster no longer accepts', PAGE, () => {
+  const REFUSED: Rule = { match: '.', refused: true, stderr: 'error: You must be logged in to the server (Unauthorized)\n', exit: 1 };
+  const FINE: Rule = { match: '^get pods', stdout: PODS };
+
+  it('is said in plain words, until it works again', async () => {
+    await open({ contexts: [{ name: 'lab' }], rules: [REFUSED] });
+    await w.sees('#signIn', /lab does not accept your sign-in.*expired/);
+    expect(await w.page.isVisible('#signInAllow')).toBe(false);
+    await w.sees('#discoveryNotes', /^discovery — The cluster did not accept your sign-in$/);
+    w.rules([FINE]);
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+  });
+
+  it('is noticed in the middle of the work, and is about that one cluster', async () => {
+    await open({ contexts: [{ name: 'lab' }, { name: 'home' }], current: 'lab', rules: [FINE] });
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
+    expect(await w.page.isVisible('#signIn')).toBe(false);
+    w.rules([REFUSED]);
+    await w.send();
+    await w.sees('#runStatus', /exit 1/);
+    await w.sees('#signIn', /lab does not accept/);
+    w.rules([FINE]);
+    await w.page.selectOption('#targetPick', 'home');
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+  });
+
+  it('is noticed in something that is followed', async () => {
+    await open({ contexts: [{ name: 'lab' }], rules: [FINE] });
+    await w.type('kubectl logs -f web-1');
+    await w.page.waitForTimeout(400);
+    expect(await w.page.isVisible('#signIn')).toBe(false);
+    w.rules([{ ...REFUSED, match: '^logs' }]);
+    await w.send();
+    await w.sees('#signIn', /lab does not accept/);
   });
 });

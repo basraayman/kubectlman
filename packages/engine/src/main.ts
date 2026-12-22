@@ -25,7 +25,8 @@ import {
 import {
   allowedCommandsFor, grantPlugin, pluginReport, readPluginGrants, revokePlugin,
 } from './grants.js';
-import { readTargets, type Target } from './kubeconfig.js';
+import type { Target } from './kubeconfig.js';
+import { createKubeconfigs } from './kubeconfigs.js';
 import { defaultPrefs, readPrefs, writePrefs, type BinaryChoice } from './prefs.js';
 import { resolveBinary, type BinarySelection } from './skew.js';
 import {
@@ -67,6 +68,20 @@ export function kubeconfigPaths(env: NodeJS.ProcessEnv = process.env, home = os.
   return fromEnv.length > 0 ? fromEnv : [path.join(home, '.kube', 'config')];
 }
 
+/**
+ * The desktop app starts this as a child of its own, and shows a file dialog when asked. The page
+ * can't ask it anything, on purpose, so the engine does. Undefined for anybody else's engine.
+ */
+function dialogOfTheApp(): (() => Promise<string | undefined>) | undefined {
+  type Port = { postMessage(m: unknown): void; once(e: 'message', then: (m: { data?: { chosen?: unknown } }) => void): void };
+  const { parentPort } = process as { parentPort?: Port };
+  if (parentPort === undefined) return undefined;
+  return () => new Promise((resolve) => {
+    parentPort.once('message', ({ data }) => resolve(typeof data?.chosen === 'string' ? data.chosen : undefined));
+    parentPort.postMessage({ ask: 'kubeconfig' });
+  });
+}
+
 /** The ceiling for one read, and for one command that changes something. See `RunDeps`. */
 const TIMEOUT_MS = 30_000;
 const CHANGE_TIMEOUT_MS = 10 * 60_000;
@@ -92,6 +107,8 @@ async function main(): Promise<void> {
     selected = pickBinary(binaries);
   };
   const files = kubeconfigPaths();
+  const choose = dialogOfTheApp();
+  const kubeconfigs = createKubeconfigs({ dir, usual: files, home: os.homedir(), ...(choose && { choose }) });
 
   /**
    * The managed kuberc for one run: the credential plugin THIS target needs, and only if the user
@@ -108,9 +125,9 @@ async function main(): Promise<void> {
    * effect would be a grant the user could not trust they had made.
    */
   const kubercFor = async (target: Target): Promise<string> => {
-    const { credentialPlugins } = await readTargets(files);
+    const { credentialPlugins } = await kubeconfigs.report();
     const { granted } = await readPluginGrants(dir);
-    return managedKuberc(dir, allowedCommandsFor(target.context, credentialPlugins, granted, resolved.path));
+    return managedKuberc(dir, allowedCommandsFor(target.id, credentialPlugins, granted, resolved.path));
   };
 
   /**
@@ -120,7 +137,7 @@ async function main(): Promise<void> {
    */
   const plugins = {
     report: async () => {
-      const { credentialPlugins } = await readTargets(files);
+      const { credentialPlugins } = await kubeconfigs.report();
       const { granted, dropped } = await readPluginGrants(dir);
       return { ...pluginReport(credentialPlugins, granted, resolved.path), dropped };
     },
@@ -153,7 +170,7 @@ async function main(): Promise<void> {
 
   const view: ViewDeps = {
     // Re-read per request, so the tree answers a kubeconfig that changed under it.
-    targets: () => readTargets(files),
+    targets: () => kubeconfigs.report(),
     // Built per request from the cached discovery, so an install that refreshed it is visible
     // without a restart. Nothing re-runs `kubectl version --client` here.
     binaries: (): BinariesReport => ({
@@ -195,6 +212,7 @@ async function main(): Promise<void> {
     port: Number(process.env.KUBECTLMAN_PORT ?? 0) || 0,
     view,
     plugins,
+    kubeconfigs,
     binaries: binaryDeps,
     app: createUpdater({
       version,
@@ -228,7 +246,7 @@ async function main(): Promise<void> {
       binaryFor,
       resolvedPath: () => resolved,
       kubercPath: kubercFor,
-      kubeconfigPaths: () => files,
+      kubeconfigPaths: (target) => kubeconfigs.pathsFor(target),
       timeoutMs: TIMEOUT_MS,
       changeTimeoutMs: CHANGE_TIMEOUT_MS,
     },

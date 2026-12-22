@@ -319,10 +319,13 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
       const [collections, environments] = [await list('collections'), await list('environments')];
       return json({
         clusters: targets.body.targets.map((t: { id: string; context: string; namespace: string }) => {
-          const needs = waiting.find((p) => p.contexts.includes(t.context));
+          const needs = waiting.find((p) => p.contexts.includes(t.id));
           return {
-            cluster: t.id, namespace: t.namespace,
-            ...(targets.body.current === t.context && { current: true }),
+            cluster: t.id,
+            // What the user reads on screen, and so what they will call it.
+            ...(targets.body.names[t.id] !== t.id && { name: targets.body.names[t.id] }),
+            namespace: t.namespace,
+            ...(targets.body.current === t.id && { current: true }),
             ...(needs && { notYet: `the user has to allow the sign-in program ${needs.command} in kubectlman first` }),
           };
         }),

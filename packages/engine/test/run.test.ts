@@ -209,6 +209,7 @@ beforeEach(async () => {
   upstreamSeen = [];
   upstream = http.createServer((req, res) => {
     upstreamSeen.push(req.url ?? '');
+    if (/refused/.test(req.url ?? '')) res.statusCode = 401;
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ kind: 'PodList', apiVersion: 'v1', items: [] }));
   });
@@ -245,6 +246,13 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     // Provenance must not overstate what was checked: this binary was found, never verified.
     expect(r.provenance).toMatchObject({ source: 'path', digest: 'not-recorded', signature: 'not-recorded' });
     expect(r.provenance.summary).toMatch(/never verified/i);
+  });
+
+  it('says when the cluster did not accept the sign-in, from its answer and not from the words of kubectl', async () => {
+    expect((await run({ calls: ['/api?refused'], exit: 1 })).signInRefused).toBe(true);
+    expect((await run({ stderr: 'error: You must be logged in to the server (Unauthorized)', exit: 1 })).signInRefused).toBeUndefined();
+    // An application behind the cluster has a sign-in of its own, which is not this one.
+    expect((await run({ calls: ['/api/v1/namespaces/a/services/b/proxy/refused'] })).signInRefused).toBeUndefined();
   });
 
   it('always passes an explicit --request-timeout where kubectl parses flags', async () => {
@@ -1140,9 +1148,9 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
 
     /** Reassignable, so a test can change which kubectl this target resolves to mid-flight. */
     let capsBinary!: Binary;
-    const serveCaps = async (answers = ANSWERS): Promise<void> => {
+    const serveCaps = async (answers = ANSWERS, plan: Plan = {}): Promise<void> => {
       await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: capsBinary, reason: 'r' }) });
-      capsBinary = await fakeKubectl({ answers, stdout: '' });
+      capsBinary = await fakeKubectl({ answers, stdout: '', ...plan });
     };
 
     it('asks the cluster the three questions, through the ordinary pipeline', async () => {
@@ -1309,6 +1317,13 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const b = (await caps()).json();
       expect(b.types).toEqual([]);
       expect(b.notes.join(' ')).toContain('api-resources');
+    });
+
+    it('says once that the sign-in was not accepted, and not what each question ran into', async () => {
+      await serveCaps([['api-resources', '', 1], ['--raw /apis', '', 1], ['can-i', '', 1]], { calls: ['/api?refused'] });
+      const b = (await caps()).json();
+      expect(b.signInRefused).toBe(true);
+      expect(b.notes).toEqual(['The cluster did not accept your sign-in']);
     });
 
     it('reports a subresource as unconfirmed when the schema could not be read', async () => {

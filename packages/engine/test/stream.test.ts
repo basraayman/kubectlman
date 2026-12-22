@@ -39,6 +39,8 @@ type Plan = {
   exit?: number;
   /** Write these to stderr before the first tick. */
   stderr?: string;
+  /** Ask the cluster for this first, through the capture proxy. */
+  asks?: string;
   /** Ignore SIGTERM, which is what the SIGKILL backstop exists for. */
   ignoreTerm?: boolean;
   /** Write these exact chunks to stdout, with no newline added, one per tick. */
@@ -77,6 +79,10 @@ if (plan.shell) {
     console.log('got <' + l + '>');
   });
   return;
+}
+if (plan.asks) {
+  const server = /server:\\s*(\\S+)/.exec(fs.readFileSync(process.env.KUBECONFIG, 'utf8'))[1];
+  require('node:http').get(server + plan.asks, (res) => { res.resume(); });
 }
 if (plan.ignoreTerm) process.on('SIGTERM', () => {});
 if (plan.stderr) process.stderr.write(plan.stderr);
@@ -172,6 +178,7 @@ async function stillRunning(): Promise<number> {
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'streamtest-'));
   upstream = http.createServer((req, res) => {
+    if (/refused/.test(req.url ?? '')) res.statusCode = 401;
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ kind: 'PodList', apiVersion: 'v1', items: [] }));
   });
@@ -455,6 +462,13 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
    * of the stream, and the frame is the page's window into the receipt's end facts: what the
    * redactors removed travels on it for exactly this reason.
    */
+  it('says on the ended frame that the cluster did not accept the sign-in', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ lines: 3, asks: '/api?refused', exit: 1 }), {}), s.send);
+    const receipt = await live.done;
+    expect([s.ended()?.signInRefused, receipt.signInRefused]).toEqual([true, true]);
+  });
+
   it('sends the forwarded port on the ended frame', async () => {
     const s = sink();
     const live = await startStream(request(await fakeKubectl({

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -154,4 +155,21 @@ export function defaultPortPath(
   home: string = os.homedir(),
 ): string {
   return path.join(dataDir(env, platform, home), 'port');
+}
+
+/**
+ * Write a small file whole: to a temporary one beside it, then renamed over it, so a crash in the
+ * middle leaves the previous file and not half of the new one. Only the user can read it.
+ */
+export async function replaceFile(file: string, text: string): Promise<void> {
+  const dir = path.dirname(file);
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmp = path.join(dir, `.${path.basename(file)}.${randomBytes(6).toString('hex')}.tmp`);
+  try {
+    await fs.promises.writeFile(tmp, text, { mode: 0o600, flag: 'wx' });
+    await fs.promises.rename(tmp, file);
+  } catch (e) {
+    await fs.promises.rm(tmp, { force: true });
+    throw e;
+  }
 }

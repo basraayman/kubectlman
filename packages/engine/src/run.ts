@@ -53,7 +53,7 @@ import {
   asksForTerminal, checkApproval, classify, documentationOutput, type Classification, type Grants,
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
-import { endWithEngine, helperLiterals, startProxySession, type ProxySession, type WireCall } from './proxy.js';
+import { endWithEngine, helperLiterals, signInRefused, startProxySession, type ProxySession, type WireCall } from './proxy.js';
 import type { BinarySelection } from './skew.js';
 import type { StreamRecord } from './stream.js';
 import { redactArgv, redactText, type WithheldReason } from './trace.js';
@@ -166,6 +166,8 @@ export type Receipt = {
   /** NOT for storage: see `Display`. */
   display: Display;
   calls: WireCall[];
+  /** The cluster did not accept the sign-in. Absent when it did. */
+  signInRefused?: true;
   /**
    * Present only for a run whose output arrived over time: why it ended and how much came through.
    * The output itself is NOT here and was never collected -- `stdout`/`stderr` carry a marker and
@@ -687,6 +689,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
         stderr: child.stderr,
       },
       calls: session.calls(),
+      ...(signInRefused(session.calls()) && { signInRefused: true as const }),
     };
   } finally {
     if (ownSession) await session.stop();

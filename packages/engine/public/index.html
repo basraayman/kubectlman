@@ -380,6 +380,7 @@
 
   <nav class="prefs-tabs">
     <button class="ptab on" data-ptab="kubectl">kubectl</button>
+    <button class="ptab" data-ptab="clusters">Clusters</button>
     <button class="ptab" data-ptab="signin">Sign-in</button>
     <button class="ptab" data-ptab="assistant">Assistant</button>
     <button class="ptab" data-ptab="appearance">Appearance</button>
@@ -400,6 +401,21 @@
     <h3>Available to install</h3>
     <p class="prefs-note" id="prefVerification"></p>
     <div id="prefReleases"></div>
+  </section>
+
+  <section class="prefs-pane" id="ppane-clusters" hidden>
+    <h3>Kubeconfig files</h3>
+    <p class="hint">Your clusters come from these. A file you add is kept apart from the others, so
+       what is in it signs you in to its own clusters only.</p>
+    <div id="prefKubeconfigs"></div>
+    <div class="prow">
+      <input class="fld" id="kubeconfigPath" aria-label="Kubeconfig file to add" placeholder="~/Downloads/cluster.conf" autocomplete="off" spellcheck="false">
+      <button class="mini go" id="addKubeconfig">Add</button>
+      <button class="mini" id="chooseKubeconfig" hidden>Choose a file…</button>
+    </div>
+    <p class="hint">Leave the file where it is: kubectlman remembers the path and copies nothing. When
+       its token runs out, put the new file in its place. Only add files from people you trust, since
+       a kubeconfig decides which server you send your commands to.</p>
   </section>
 
   <section class="prefs-pane" id="ppane-signin" hidden>

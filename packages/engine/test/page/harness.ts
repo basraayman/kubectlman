@@ -50,6 +50,8 @@ export type Rule = {
   unlessAllowed?: string;
   /** Be a shell on a terminal: say its size, answer each line, `exit N` to leave. */
   shell?: boolean;
+  /** The cluster answers 401 to it, as it does to a token that has expired. */
+  refused?: boolean;
   /** Never exit. What a watch, a hung cluster or a `wait` that is not satisfied looks like. */
   hang?: boolean;
 };
@@ -71,6 +73,8 @@ export type Workbench = {
   rules(rules: Rule[]): void;
   /** Every command the fake was given, app flags removed, oldest first. Discovery is left out. */
   ran(): string[];
+  /** The kubeconfig that each connection to a cluster was made with, oldest first. */
+  signedInWith(): string[];
   /** The scratch directory: `data/` is the app's, `bin/` holds the fake kubectl. */
   dir: string;
   dataFile(name: string): string;
@@ -143,7 +147,8 @@ const here = __dirname;
 if (argv[0] === 'version') {
   console.log(JSON.stringify({ clientVersion: { gitVersion: 'v1.36.1' } }));
 } else if (argv[0] === 'proxy') {
-  const s = http.createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end('{}'); });
+  fs.appendFileSync(path.join(here, 'proxies.log'), process.env.KUBECONFIG + '\\n');
+  const s = http.createServer((q, r) => { if (/refused/.test(q.url)) r.statusCode = 401; r.setHeader('content-type', 'application/json'); r.end('{}'); });
   s.listen(0, '127.0.0.1', () => console.log('Starting to serve on 127.0.0.1:' + s.address().port));
 } else {
   const words = argv.filter((w) => !w.startsWith('--kuberc=') && !w.startsWith('--request-timeout='));
@@ -168,7 +173,11 @@ if (argv[0] === 'version') {
     });
     return;
   }
-  setTimeout(() => {
+  if (rule.refused) {
+    const server = /server:\\s*(\\S+)/.exec(fs.readFileSync(process.env.KUBECONFIG, 'utf8'))[1];
+    http.get(server + '/api?refused', (r) => { r.resume(); r.on('end', answer); });
+  } else answer();
+  function answer() { setTimeout(() => {
     if (rule.stderr) process.stderr.write(rule.stderr);
     if (rule.stdout) process.stdout.write(rule.stdout);
     const parts = rule.chunks || (rule.lines && rule.lines.map((l) => l + '\\n'));
@@ -179,7 +188,7 @@ if (argv[0] === 'version') {
       if (n < parts.length) setTimeout(tick, rule.everyMs || 30); else finish();
     };
     tick();
-  }, rule.delayMs || 0);
+  }, rule.delayMs || 0); }
 }
 `;
 
@@ -276,7 +285,8 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
 
   const ready = async (): Promise<void> => {
     await page.waitForFunction(() => document.getElementById('sync')?.dataset.state === 'ok'
-      && (document.getElementById('targetPick') as HTMLSelectElement | null)?.options.length !== 0);
+      && ((document.getElementById('targetPick') as HTMLSelectElement | null)?.options.length !== 0
+        || /No (cluster|usable)/.test(document.getElementById('tree')?.textContent ?? '')));
   };
   await page.goto(url);
   await ready();
@@ -301,6 +311,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
     rules,
     dir,
     dataFile: (name) => path.join(data, name),
+    signedInWith: () => fs.readFileSync(path.join(bin, 'proxies.log'), 'utf8').split('\n').filter(Boolean),
     ran,
     asked: async (command) => {
       const until = Date.now() + PATIENCE;

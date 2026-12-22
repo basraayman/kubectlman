@@ -205,9 +205,19 @@ describe('the context kubectl itself would use', () => {
 
 describe('displayNames', () => {
   const names = (...ids: string[]): string[] => {
-    const all = displayNames(ids);
+    const all = displayNames(ids.map((id) => ({ id, context: id })));
     return ids.map((id) => all[id]!);
   };
+
+  it('tells two files apart that call a cluster the same, by the name of the file', () => {
+    expect(displayNames([
+      { id: 'admin', context: 'admin' }, { id: 'admin~1', context: 'admin', file: '/home/me/one.conf' },
+      { id: 'admin~2', context: 'admin', file: '/home/me/two.conf' }, { id: 'admin~3', context: 'admin', file: '/tmp/two.conf' },
+      { id: 'lab~1', context: 'lab', file: '/home/me/one.conf' },
+    ])).toEqual({
+      admin: 'admin', 'admin~1': 'admin (one.conf)', 'admin~2': 'admin (/home/me/two.conf)', 'admin~3': 'admin (/tmp/two.conf)', 'lab~1': 'lab',
+    });
+  });
 
   it('shows the cluster name of an EKS or GKE context', () => {
     expect(names('arn:aws:eks:eu-west-1:111122223333:cluster/payments', 'gke_my-project_europe-west4-a_search', 'dev'))

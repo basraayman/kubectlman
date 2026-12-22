@@ -18,7 +18,9 @@ read your kubeconfig without our help, so that isn't something we can defend aga
 is everything the app adds:
 
 - **Your credentials stay where kubectl keeps them.** The app doesn't store them, and the page never
-  gets them. The page does show you a command's output, which can contain a Secret if you asked for one.
+  gets them. Of a kubeconfig you add it remembers the path, and it signs in with that file to the
+  clusters in it and no others. The page does show you a command's output, which can contain a Secret if
+  you asked for one.
 - **Only you can talk to the local service.** It listens on `127.0.0.1` and wants a random 256-bit
   token that changes at every launch. The token is in a file only your user can read. Requests with a
   wrong `Host` or `Origin` are refused.
@@ -50,6 +52,8 @@ If you find a way around any of these, we want to know.
   Windows go by when they warn you.
 - Cleaning the history, and what an assistant gets, works on what looks like a credential. A short password in the middle of a log
   line can slip through.
+- A kubeconfig decides which server your commands go to, and it can name a file on your disk to send
+  there as a token. Only add one from somebody you trust.
 - Environment files are plain text. A token you put in one is a token on your disk.
 - Anyone who can read the token file can use the service, and approve commands, as you. That includes an
   assistant that you let run programs in a terminal.

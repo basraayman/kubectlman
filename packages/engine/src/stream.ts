@@ -31,7 +31,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { kubercArgs } from './childenv.js';
 import { outputShape, quoteCommand, type OutputShape } from './command.js';
-import { endProxyChild, endWithEngine } from './proxy.js';
+import { endProxyChild, endWithEngine, signInRefused } from './proxy.js';
 import { loadPty, spawnInTerminal, type Child, type Size, type TerminalChild } from './pty.js';
 import {
   NO_REQUEST_TIMEOUT, prepareExec, provenanceOf, RefusedError, type Receipt, type RunRequest,
@@ -125,6 +125,8 @@ export type StreamFrame =
      * without the receipt. The receipt's fact, by the same scan: no line, no field here either.
      */
     forwards?: Array<{ local: number; remote: string }>;
+    /** The cluster did not accept the sign-in. */
+    signInRefused?: true;
     /** How the tests that came with it went. */
     tests?: TestResult[];
   };
@@ -366,6 +368,7 @@ export async function startStream(
       const lines = counts.stdout.lines + counts.stderr.lines;
       const durationMs = Math.round(performance.now() - started);
       const redacted = { stdout: redactors.stdout.categories(), stderr: redactors.stderr.categories() };
+      const refused = signInRefused(session.calls()) ? { signInRefused: true as const } : {};
       send({
         type: 'ended',
         id,
@@ -379,6 +382,7 @@ export async function startStream(
         redacted,
         // No line, no field, as on the receipt: the frame claims only what kubectl printed.
         ...(forwards.found.length > 0 && { forwards: [...forwards.found] }),
+        ...refused,
       });
       const receipt: Receipt = {
         command: quoteCommand(redactArgv(argv)),
@@ -414,6 +418,7 @@ export async function startStream(
           stderr: streamedMarker(counts.stderr, verbatim),
         },
         calls: session.calls(),
+        ...refused,
         stream: {
           reason,
           stdoutBytes: counts.stdout.bytes,

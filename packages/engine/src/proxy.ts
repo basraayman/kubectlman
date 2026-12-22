@@ -56,6 +56,13 @@ export type WireCall = {
    */
   warnings?: string[];
 };
+
+/**
+ * Whether the cluster answered that it does not know who is asking: a token that has run out, or a
+ * wrong one. Not an application's own 401, which reaches kubectl through the cluster's `/proxy/`.
+ */
+export const signInRefused = (calls: readonly Pick<WireCall, 'status' | 'path'>[]): boolean =>
+  calls.some((c) => c.status === 401 && !/\/proxy(\/|$)/.test(c.path));
 export type ProxySession = {
   capturePort: number;
   kubeconfigPath: string;

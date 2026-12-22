@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { canOpenAPage, closeBrowser, launch, PAGE, type Workbench } from './harness.js';
 
@@ -125,5 +127,76 @@ describe.skipIf(!can)('connecting an assistant', PAGE, () => {
     await w.page.focus('#literal');
     await w.page.keyboard.press('ControlOrMeta+v');
     expect(await w.page.inputValue('#literal')).toMatch(line);
+  });
+});
+
+describe.skipIf(!can)('kubeconfig files', PAGE, () => {
+  const config = (name: string, server: string): string => JSON.stringify({
+    apiVersion: 'v1', kind: 'Config', clusters: [{ name, cluster: { server } }],
+    contexts: [{ name, context: { cluster: name, user: name } }], users: [{ name, user: { token: 'other' } }],
+  });
+  const clusters = (): Promise<string[]> => w.page.$$eval('#tree .ctxname', (n) => n.map((x) => x.textContent ?? ''));
+  const add = async (file: string): Promise<void> => { await w.page.fill('#kubeconfigPath', file); await w.page.click('#addKubeconfig'); };
+  async function open(): Promise<string> {
+    w = await launch({ contexts: [{ name: 'dev' }], rules: [{ match: '^get pods', stdout: 'NAME\nweb\n' }] });
+    await w.page.route('**/v1/releases', (r) => r.fulfill({ status: 502, json: { reason: 'not in a test' } }));
+    const file = path.join(w.dir, 'lab.conf');
+    fs.writeFileSync(file, config('dev', 'https://lab.invalid:6443'));
+    await w.page.click('#openPrefs');
+    await w.page.click('[data-ptab=clusters]');
+    await w.sees('#prefKubeconfigs', /kubeconfig.*1 cluster/s);
+    return file;
+  }
+
+  it('can be added, used and taken out, and each is read on its own', async () => {
+    const file = await open();
+    await add('~/lab.conf');
+    await w.sees('#prefKubeconfigs', /lab\.conf.*1 cluster/s);
+    expect(await w.page.inputValue('#kubeconfigPath')).toBe('');
+    await w.page.click('#prefsClose');
+    expect(await clusters()).toEqual(['dev', 'dev (lab.conf)']);
+    await w.page.click('#tree .ctxname >> text=dev (lab.conf)');
+    await w.type('kubectl get pods');
+    const before = w.signedInWith().length;
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
+    expect(new Set(w.signedInWith().slice(before))).toEqual(new Set([file]));
+    await w.page.click('#openPrefs');
+    await w.page.click('#prefKubeconfigs >> text=Remove');
+    await expect.poll(clusters).toEqual(['dev']);
+    // The app forgets where it is. The file is not the app's to delete.
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  it('says what is wrong with one, and keeps what was typed', async () => {
+    await open();
+    await add('~/nothing.conf');
+    await w.sees('#prefsStatus', /no such file/);
+    expect(await w.page.inputValue('#kubeconfigPath')).toBe('~/nothing.conf');
+    // Only the desktop app has a dialog to choose one in.
+    expect(await w.page.isVisible('#chooseKubeconfig')).toBe(false);
+  });
+
+  it('offers to add one when there is no cluster at all', async () => {
+    w = await launch({ contexts: [] });
+    await w.sees('#tree', /No cluster/);
+    await w.page.click('#tree >> text=Add a kubeconfig');
+    expect(await w.page.isVisible('#kubeconfigPath')).toBe(true);
+  });
+
+  it('is picked in a dialog in the desktop app', async () => {
+    const file = await open();
+    await w.page.click('#prefsClose');
+    await w.page.route('**/v1/kubeconfigs', async (r) => {
+      const got = await r.fetch();
+      return r.fulfill({ json: { ...await got.json(), canChoose: true } });
+    });
+    await w.page.route('**/v1/kubeconfigs/choose', async (r) => {
+      const url = r.request().url().replace('/choose', '');
+      return r.fulfill({ response: await r.fetch({ url, postData: JSON.stringify({ file }) }) });
+    });
+    await w.page.click('#openPrefs');
+    await w.page.click('#chooseKubeconfig');
+    await w.sees('#prefKubeconfigs', /lab\.conf/);
   });
 });

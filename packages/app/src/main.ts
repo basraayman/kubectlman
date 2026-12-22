@@ -208,6 +208,12 @@ function startService(died: AbortController): UtilityProcess {
       ...(app.isPackaged && { KUBECTLMAN_LAUNCHER: JSON.stringify(launcher()) }),
     },
   });
+  // The one thing the service can ask of the window: which file somebody means. Its page has no way
+  // to ask, and what comes back is a path the person picked, which the service then judges.
+  child.on('message', (m: { ask?: unknown } | null) => {
+    if (m?.ask !== 'kubeconfig') return;
+    void chooseKubeconfig().then((chosen) => child.postMessage({ chosen }), () => child.postMessage({}));
+  });
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
     stderrTail = (stderrTail + chunk).slice(-4000);
@@ -219,6 +225,15 @@ function startService(died: AbortController): UtilityProcess {
     died.abort();
   });
   return child;
+}
+
+/** `~/.kube` is where they usually are, and it is hidden. */
+async function chooseKubeconfig(): Promise<string | undefined> {
+  const options: Electron.OpenDialogOptions = {
+    title: 'Add a kubeconfig', buttonLabel: 'Add', properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
+  };
+  const { filePaths } = await (mainWindow === null ? dialog.showOpenDialog(options) : dialog.showOpenDialog(mainWindow, options));
+  return filePaths[0];
 }
 
 let stderrTail = '';

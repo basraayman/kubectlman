@@ -606,6 +606,47 @@ describe('the page’s copy of the approval encoding', () => {
   });
 });
 
+describe('the kubeconfig routes', () => {
+  const calls: unknown[] = [];
+  const serveFiles = async (over: object = {}): Promise<void> => {
+    calls.length = 0;
+    const tokenPath = path.join(tmp, 'token');
+    token = await issueToken(tokenPath);
+    app = createService({
+      tokenPath, bindHost: '127.0.0.1', view,
+      kubeconfigs: {
+        list: async () => ({ usual: [], added: [], canChoose: false }),
+        add: async (file: string) => { calls.push(['add', file]); return file === '/no' ? { refused: 'there is no such file' } : { file, clusters: 2 }; },
+        remove: async (file: string) => { calls.push(['remove', file]); return file !== '/no'; },
+        ...over,
+      },
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+  };
+
+  it('list, add and take out, and say why not', async () => {
+    await serveFiles();
+    expect((await get('/v1/kubeconfigs')).json()).toEqual({ usual: [], added: [], canChoose: false });
+    expect((await post('/v1/kubeconfigs', { file: '/a.conf' })).json()).toEqual({ file: '/a.conf', clusters: 2 });
+    const no = await post('/v1/kubeconfigs', { file: '/no' });
+    expect([no.statusCode, no.json()]).toEqual([400, { error: 'bad-kubeconfig', reason: 'there is no such file' }]);
+    expect((await post('/v1/kubeconfigs/remove', { file: '/a.conf' })).statusCode).toBe(200);
+    expect((await post('/v1/kubeconfigs/remove', { file: '/no' })).statusCode).toBe(404);
+    for (const body of [{}, { file: 7 }]) expect((await post('/v1/kubeconfigs', body)).statusCode).toBe(400);
+    expect(calls).toHaveLength(4);
+  });
+
+  it('open a dialog only where there is one, and are closed to anybody without the token', async () => {
+    await serveFiles();
+    expect((await post('/v1/kubeconfigs/choose', {})).statusCode).toBe(503);
+    expect((await get('/v1/kubeconfigs', { authorization: 'Bearer wrong' })).statusCode).toBe(401);
+    expect((await post('/v1/kubeconfigs', { file: '/a' }, { host: 'evil.example' })).statusCode).toBe(403);
+    await app.close();
+    await serveFiles({ choose: async () => ({ cancelled: true }) });
+    expect((await post('/v1/kubeconfigs/choose', {})).json()).toEqual({ cancelled: true });
+  });
+});
+
 describe('the credential-plugin routes', () => {
   let granted: string[];
   const needs = () => readTargets([fixture('exec-mixed.yaml')]);

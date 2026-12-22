@@ -51,6 +51,8 @@ export type TargetsReport = {
    * here, so a page never starts on a guess.
    */
   current?: string;
+  /** The file each cluster came from, by its id, for those out of a file that was added. */
+  files?: Record<string, string>;
 };
 
 type Obj = Record<string, unknown>;
@@ -233,8 +235,14 @@ export async function readTargets(kubeconfigPaths: string[]): Promise<TargetsRep
   };
 }
 
+/** The spellings of one cluster's name, shortest first. Those of an added file end in its path. */
+function spellings(context: string, file?: string): string[] {
+  const own = ofContext(context);
+  return file === undefined ? own : [...own, `${own[0]!} (${file.replace(/^.*[\\/]/, '')})`, `${own[0]!} (${file})`];
+}
+
 /** The spellings of one context name, shortest first and always ending in the name itself. */
-function spellings(context: string): string[] {
+function ofContext(context: string): string[] {
   // What `aws eks update-kubeconfig` writes. Every context in an account starts with the same
   // forty characters, so a list of them cut to a sidebar's width is a list of identical rows.
   const eks = /^arn:aws[a-z-]*:eks:([^:]+):(\d+):cluster\/(.+)$/.exec(context);
@@ -247,20 +255,20 @@ function spellings(context: string): string[] {
 }
 
 /**
- * What to call each context on screen, keyed by the context name.
+ * What to call each cluster on screen, keyed by its id.
  *
  * For reading only. A run names its target by id, and the full name stays one hover away, because
  * two clusters called `app` are exactly the pair somebody must not confuse: names that collide get
- * longer until they do not. The last spelling is the context's own name, which is unique.
+ * longer until they do not. The last spelling is unique: a context's own name, or its file.
  */
-export function displayNames(contexts: readonly string[]): Record<string, string> {
-  const all = contexts.map((context) => ({ context, spellings: spellings(context), at: 0 }));
+export function displayNames(targets: readonly { id: string; context: string; file?: string }[]): Record<string, string> {
+  const all = targets.map(({ id, context, file }) => ({ id, spellings: spellings(context, file), at: 0 }));
   for (;;) {
     const seen = new Map<string, typeof all>();
     for (const c of all) seen.set(c.spellings[c.at]!, [...(seen.get(c.spellings[c.at]!) ?? []), c]);
     const clashing = [...seen.values()].filter((g) => g.length > 1).flat()
       .filter((c) => c.at < c.spellings.length - 1);
-    if (clashing.length === 0) return Object.fromEntries(all.map((c) => [c.context, c.spellings[c.at]!]));
+    if (clashing.length === 0) return Object.fromEntries(all.map((c) => [c.id, c.spellings[c.at]!]));
     for (const c of clashing) c.at++;
   }
 }

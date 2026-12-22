@@ -16,10 +16,11 @@ import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
 import { displayNames, type Target, type TargetsReport } from './kubeconfig.js';
+import type { Added, Kubeconfigs } from './kubeconfigs.js';
 import { connection, type Launcher } from './connection.js';
 import { namesOneFile, resolvePublicDir } from './paths.js';
 import { defaultPrefs, effectiveIngestLimit, parsePrefs, type Prefs } from './prefs.js';
-import type { ProxySession } from './proxy.js';
+import { signInRefused, type ProxySession } from './proxy.js';
 import {
   openSession, provenanceOf, RefusedError, runCommand, type Receipt, type SessionRequest,
 } from './run.js';
@@ -84,8 +85,11 @@ export interface RunDeps {
    * kuberc written once at launch would instead hand every run the union of the user's decisions.
    */
   kubercPath(target: Target): Promise<string> | string;
-  /** The user's kubeconfig file(s). Read by the proxy's layer A, never by the command's child. */
-  kubeconfigPaths(): Promise<readonly string[]> | readonly string[];
+  /**
+   * The kubeconfig file(s) this target signs in with. Read by the proxy's layer A, never by the
+   * command's child. Per target, because an added file is read alone: see `kubeconfigs.ts`.
+   */
+  kubeconfigPaths(target: Target): Promise<readonly string[]> | readonly string[];
   grants?(): Promise<Grants> | Grants;
   /** The parent environment the child environment is built from. Defaults to `process.env`. */
   env?(): NodeJS.ProcessEnv;
@@ -197,6 +201,8 @@ type CapabilitySnapshot = {
   advertised: string[];
   missing: string[];
   permissions: Permissions;
+  /** The cluster did not accept the sign-in, so none of this is an answer. */
+  signInRefused?: true;
   /** Everything this pass could not establish, in this app's own words. */
   notes: string[];
   /** HTTP requests the capture proxy recorded across the pass. */
@@ -544,6 +550,8 @@ export interface ServiceOptions {
   view?: ViewDeps;
   /** Omit and the credential-plugin routes answer 503: nothing can be granted or listed. */
   plugins?: PluginDeps;
+  /** The kubeconfig files that somebody added. Absent, and the ones kubectl reads are all there is. */
+  kubeconfigs?: Omit<Kubeconfigs, 'report' | 'pathsFor'>;
   /**
    * Omit and the three kubectl-download routes answer 503. A service configured without this
    * cannot reach the network at all, which is what every release up to 0.1.0 shipped.
@@ -1020,7 +1028,39 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const view = opts.view;
     if (view === undefined) return reply.code(503).send({ error: 'views-not-configured' });
     const { credentialPlugins: _omitted, ...rest } = await view.targets();
-    return reply.code(200).send({ ...rest, names: displayNames(rest.targets.map((t) => t.context)) });
+    return reply.code(200).send({ ...rest, names: displayNames(rest.targets.map(({ id, context }) => ({ id, context, ...(rest.files?.[id] !== undefined && { file: rest.files[id] }) }))) });
+  });
+
+  /** The kubeconfig files: which are read, and adding one or taking it out. Paths only, never what is in them. */
+  app.get('/v1/kubeconfigs', async (_req, reply) => (opts.kubeconfigs === undefined
+    ? reply.code(503).send({ error: 'kubeconfigs-not-configured' })
+    : reply.code(200).send(await opts.kubeconfigs.list())));
+
+  const answerAdded = (reply: FastifyReply, got: Added | { cancelled: true }): FastifyReply => ('refused' in got
+    ? reply.code(400).send({ error: 'bad-kubeconfig', reason: got.refused }) : reply.code(200).send(got));
+  const fileIn = (body: unknown): string | undefined => (isRecord(body) && typeof body.file === 'string' ? body.file : undefined);
+
+  app.post('/v1/kubeconfigs', async (req, reply) => {
+    if (opts.kubeconfigs === undefined) return reply.code(503).send({ error: 'kubeconfigs-not-configured' });
+    const file = fileIn(req.body);
+    if (file === undefined) return reply.code(400).send({ error: 'bad-request', reason: 'file must be a string' });
+    return answerAdded(reply, await opts.kubeconfigs.add(file));
+  });
+
+  app.post('/v1/kubeconfigs/remove', async (req, reply) => {
+    if (opts.kubeconfigs === undefined) return reply.code(503).send({ error: 'kubeconfigs-not-configured' });
+    const file = fileIn(req.body);
+    if (file === undefined) return reply.code(400).send({ error: 'bad-request', reason: 'file must be a string' });
+    return await opts.kubeconfigs.remove(file)
+      ? reply.code(200).send({ removed: file })
+      : reply.code(404).send({ error: 'unknown-kubeconfig', reason: 'that file is not one you added' });
+  });
+
+  /** Opens the system's own dialog, so it answers when somebody has chosen, or has not. */
+  app.post('/v1/kubeconfigs/choose', async (_req, reply) => {
+    const choose = opts.kubeconfigs?.choose;
+    if (choose === undefined) return reply.code(503).send({ error: 'no-dialog', reason: 'only the desktop app can open a dialog' });
+    return answerAdded(reply, await choose());
   });
 
   /**
@@ -1319,7 +1359,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         selection,
         resolved: await deps.resolvedPath(),
         kubercPath: await deps.kubercPath(target),
-        kubeconfigPaths: await deps.kubeconfigPaths(),
+        kubeconfigPaths: await deps.kubeconfigPaths(target),
         secret: token,
         grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
         timeoutMs: Math.min(SKEW_TIMEOUT_MS, deps.timeoutMs),
@@ -1511,7 +1551,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       binary,
       resolved: await deps.resolvedPath(),
       kubercPath: await deps.kubercPath(target),
-      kubeconfigPaths: await deps.kubeconfigPaths(),
+      kubeconfigPaths: await deps.kubeconfigPaths(target),
       ...(deps.env !== undefined && { env: deps.env() }),
     };
     const notes: string[] = [];
@@ -1525,6 +1565,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         `kubectl auth can-i --list -n ${namespace}`,
       );
       calls = session.calls().length;
+      const refused = signInRefused(session.calls());
 
       for (const p of [types.problem, groups.problem, can.problem]) if (p !== undefined) notes.push(p);
 
@@ -1565,7 +1606,9 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         advertised: advertised ?? [],
         missing,
         permissions,
-        notes,
+        // One reason for all of it, instead of what each question ran into because of it.
+        notes: refused ? ['The cluster did not accept your sign-in'] : notes,
+        ...(refused && { signInRefused: true as const }),
         calls,
         binary: binary.path,
         fetchedAt: Date.now(),
@@ -1634,7 +1677,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       binary,
       resolved: await deps.resolvedPath(),
       kubercPath: await deps.kubercPath(target),
-      kubeconfigPaths: await deps.kubeconfigPaths(),
+      kubeconfigPaths: await deps.kubeconfigPaths(target),
       ...(deps.env !== undefined && { env: deps.env() }),
     };
     const session = reuse?.session ?? await openSession(base);
@@ -1658,7 +1701,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       binary,
       resolved: await deps.resolvedPath(),
       kubercPath: await deps.kubercPath(target),
-      kubeconfigPaths: await deps.kubeconfigPaths(),
+      kubeconfigPaths: await deps.kubeconfigPaths(target),
       ...(deps.env !== undefined && { env: deps.env() }),
     };
     return { base, session: await openSession(base) };
@@ -1741,6 +1784,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       missingGroups: snapshot.missing,
       permissions: snapshot.permissions,
       notes,
+      ...(snapshot.signInRefused && { signInRefused: true }),
       calls: snapshot.calls,
       fetchedAt: new Date(snapshot.fetchedAt).toISOString(),
       cached,
@@ -2467,7 +2511,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         selection,
         resolved: await deps.resolvedPath(),
         kubercPath: await deps.kubercPath(target),
-        kubeconfigPaths: await deps.kubeconfigPaths(),
+        kubeconfigPaths: await deps.kubeconfigPaths(target),
         secret: token,
         ...(typeof approval === 'string' && { approval }),
         grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
@@ -2752,7 +2796,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           selection,
           resolved: await deps.resolvedPath(),
           kubercPath: await deps.kubercPath(target),
-          kubeconfigPaths: await deps.kubeconfigPaths(),
+          kubeconfigPaths: await deps.kubeconfigPaths(target),
           // The approval is an HMAC keyed by the launch token, which is also the bearer: the
           // holder of the token file computes it, so no endpoint hands one out.
           secret: token,
@@ -2916,7 +2960,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         selection,
         resolved: await deps.resolvedPath(),
         kubercPath: await deps.kubercPath(target),
-        kubeconfigPaths: await deps.kubeconfigPaths(),
+        kubeconfigPaths: await deps.kubeconfigPaths(target),
         // The approval is an HMAC keyed by the launch token, which is also the bearer: the
         // holder of the token file computes it, so no endpoint hands one out.
         secret: token,
