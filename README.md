@@ -44,27 +44,26 @@ sign-in program so far, so reports from real accounts are very welcome.
   Linux). A command keeps running while you work in another tab.
 - **Collections:** save commands and manifests, and export them for somebody else. Each collection is a
   YAML file, so you can keep them in git.
-- **Tests:** say what a command's result should be, like `.status.readyReplicas` is 3, and see after
-  each run what passed. **Run all its commands** in a collection's menu checks the whole lot.
+- **Tests:** say what a command should return, like `.status.readyReplicas` is 3, and every run tells you
+  if it did. **Run all its commands** in a collection's menu checks the whole lot.
 - **Environments:** put `{{namespace}}` in a command and switch its value per environment.
 - **Editor:** write manifests with completion and checks that come from your cluster, CRDs included. Do
   a dry run against the cluster, then apply.
 - **Browse:** see what's on a cluster and copy objects into a collection as manifests you can apply
   again. Enhance suggests fixes to a manifest and shows you each change before you take it.
-- **Live output:** `logs -f`, `get -w` and `port-forward` run until you hit Stop, for an hour at most.
-- **Shells:** `kubectl exec -it web-1 -- sh` opens a terminal in the tab.
+- **Shells and live output:** `kubectl exec -it web-1 -- sh` opens a terminal in the tab. `logs -f`,
+  `get -w` and `port-forward` run until you hit Stop, for an hour at most.
 - **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl
   made. Live output and shells aren't kept.
 
-## Let an assistant use it
+## Let your assistant at it
 
-Claude Code, or anything else that speaks MCP, can work with your clusters and collections through the
-app. Go to **Preferences > Assistant**, copy the line there and run it once in a terminal. The assistant
-finds out by itself what it can do.
+Claude Code, or anything else that speaks MCP, can use your clusters and collections through the app.
+Copy the line from **Preferences > Assistant**, run it once in a terminal, and leave the app open. The
+assistant works out the rest.
 
-It can read right away, except from Secrets. Before it changes a cluster, you see the exact command and
-have to approve it. What it reads goes to the company that runs the assistant. The app has to be open,
-and what an assistant ran is in your History.
+It can read whatever you can, except Secrets, and what it reads goes to the company that runs the
+assistant. If it wants to change a cluster, you get to see the exact command and say yes or no.
 
 ## What it won't do
 
@@ -77,7 +76,7 @@ redirects don't work either.
 
 ## Your data
 
-The app keeps everything on your machine, in one folder:
+The app keeps everything in one folder on your machine:
 
 - macOS: `~/Library/Application Support/kubectlman`
 - Linux: `~/.local/share/kubectlman`, or under `$XDG_DATA_HOME` if you set it
@@ -85,34 +84,28 @@ The app keeps everything on your machine, in one folder:
 
 Set `KUBECTLMAN_DATA` to an absolute path to put it somewhere else.
 
-`collections/` is made to be shared, but read a file before you send it. A manifest you copied from a
-cluster still has all its settings in it, including the ones you never looked at. If you add comments
-to a file by hand, saving it from the app drops them. `environments/` is plain text, so don't put
-passwords or tokens in there. `runs/` is your history, without Secrets or anything that looked like a
-credential.
+`collections/` is made to be shared, but read a file before you send it: a manifest you copied from a
+cluster still has all its settings in it. Comments you add to a file by hand are gone once you save it
+from the app. `environments/` is plain text, so don't put passwords or tokens in there. `runs/` is your
+history, without Secrets or anything that looked like a credential.
 
 The app doesn't phone home. Besides your clusters, it contacts `dl.k8s.io` for the list of kubectl
 versions when you open Preferences, and GitHub when you press the button that checks for a new version.
 
-## The CLI
+## The command line, and running from source
 
-It comes with the app and talks to it, so leave the app open. On a Mac, add this to your `~/.zshrc`:
+The app comes with a CLI, which needs the app to be open. On a Mac, put this in your `~/.zshrc`. On
+Windows and Linux, look in `resources/bin` where the app is installed.
 
 ```sh
 alias kubectlman=/Applications/kubectlman.app/Contents/Resources/bin/kubectlman
 ```
 
-On Windows and Linux it's in `resources/bin`, in the folder where the app is installed.
+`kubectlman run -- kubectl get pods -A` runs a command, and `kubectlman test "Cluster checks"` runs a
+collection and exits with 1 if something fails.
 
-```sh
-kubectlman run -- kubectl get pods -A
-kubectlman test "Cluster checks"   # run a collection, exit 1 if something fails
-kubectlman --help
-```
-
-## Running from source
-
-With Node 22 or newer:
+To run the source you need Node 22 or newer. On Linux, shells also need `python3`, `make` and a C++
+compiler when you install.
 
 ```sh
 git clone https://github.com/basraayman/kubectlman && cd kubectlman
@@ -120,9 +113,6 @@ npm install
 npm run app                      # the desktop app
 npm run build && npm run serve   # or in your browser
 ```
-
-On Linux, have `python3`, `make` and a C++ compiler around when you install. Without them you get
-everything except shells.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) is for working on the code. [SECURITY.md](SECURITY.md) explains how
 your credentials are handled and how to report a problem.
