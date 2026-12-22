@@ -1229,6 +1229,37 @@ export function stillNeeds(argv: readonly string[]): string | undefined {
   return undefined;
 }
 
+/** What a command's stdout is, for whoever draws it. `kind` is absent when each row names its own. */
+export type OutputShape =
+  | { format: 'json' | 'yaml' }
+  | { format: 'table'; kind?: string; namespace?: string };
+
+/**
+ * What this argv asked kubectl to print, or undefined for plain text. For drawing it and nothing
+ * else: a page that is wrong about this shows a plainer picture of the same bytes.
+ */
+export function outputShape(argv: readonly string[]): OutputShape | undefined {
+  const at = locateCommandName(argv);
+  if (at.kind === 'none') return undefined;
+  const verb = argv[at.index]!;
+  const { words, flags } = argumentsAfter(argv, at.index);
+  let output: string | undefined;
+  for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
+    output = flagValueAt(argv, i, '--output', 'o', verb) ?? output;
+  }
+  if (flags.has('--raw')) return { format: 'json' };
+  if (output === 'json' || output === 'yaml') return { format: output };
+  if ((verb !== 'get' && verb !== 'top') || flags.has('--no-headers')) return undefined;
+  if (output !== undefined && output !== 'wide') return undefined;
+  const kind = words[0]?.split('/')[0];
+  const where = namespaceOf(argv);
+  return {
+    format: 'table',
+    ...(kind !== undefined && kind !== 'all' && !kind.includes(',') && { kind }),
+    ...(where.kind === 'named' && { namespace: where.name }),
+  };
+}
+
 /**
  * True when this frozen argv's output arrives over time, so it needs the streaming transport
  * rather than one `execFile` and a receipt.

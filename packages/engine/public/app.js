@@ -113,16 +113,12 @@
     flags: [],
     structured: false,
     vars: {},
-    receipt: null,
+    /** Every type the chosen cluster serves, from the last answer that named them. */
+    types: [],
+    /** What the Response and Receipt tabs show. See `blank` for what is in one. */
+    result: null,
     /** Which collection item the editor is holding, so Save knows where to write it back. */
     editing: null,
-    stream: 'retained',
-    sending: false,
-    /**
-     * The command in flight, while one is: `{ since, tick, note }`, plus `id` for one that runs to
-     * its end. What it is waiting on is the engine; this is only what the clock and Stop need.
-     */
-    running: null,
     /**
      * Whether the text in the bar runs at `POST /v1/stream` rather than at `POST /v1/run`. The
      * ENGINE's answer, out of `POST /v1/command`: there is no second rule for it in this file,
@@ -210,12 +206,12 @@
 
   /** Plain words for `redaction.<stream>.withheld`. Not an empty box, and not a category code. */
   const WITHHELD = {
-    'secret-context': 'not retained: output of a command that reads Secrets',
-    'oversize': 'not retained: the stream was larger than the scan cap',
-    'unscannable': 'not retained: the stream looked like a document and could not be read',
+    'secret-context': 'it comes from a command that reads Secrets',
+    'oversize': 'there is too much of it to search for credentials',
+    'unscannable': 'it looks like a document but could not be read, so it was not searched for credentials',
     // A stream's receipt. Not a failure of any kind: the output was shown as it arrived and never
     // collected, so there was nothing to keep. See `stream.ts`.
-    'streamed': 'not kept: shown as it arrived and never collected',
+    'streamed': 'it was shown as it arrived and never collected',
   };
 
   /* ------------------------------------------------------------------ the command bar */
@@ -369,7 +365,7 @@
   function checkUnstored() {
     const hit = literal.value.includes(MARKER);
     literal.classList.toggle('unstored-field', hit);
-    $('send').disabled = hit || state.sending;
+    $('send').disabled = hit || Boolean(state.result && state.result.running);
     const n = $('unstored');
     n.hidden = !hit;
     n.textContent = hit
@@ -503,7 +499,7 @@
     }
     // An answer that names no types is a cluster that could not be asked, not one with nothing on
     // it. The engine does not keep those either: see `keepSnapshot`.
-    if ((r.body.types || []).length > 0) state.caps[key] = r.body;
+    if ((r.body.types || []).length > 0) { state.caps[key] = r.body; state.types = r.body.types; }
     return r.body;
   }
 
@@ -690,7 +686,9 @@
     }
     if (answer.type === null || answer.type === undefined) {
       const name = fKind.value.trim();
-      setCaps(name ? 'this cluster serves no resource called "' + name + '"' : '', '', 'warn');
+      // `all` is a category and `pods,svc` is two types. Neither is one the cluster fails to serve.
+      const one = name !== 'all' && !name.includes(',');
+      setCaps(name && one ? 'this cluster serves no resource called "' + name + '"' : '', '', 'warn');
       return;
     }
     const chosen = (state.verbs || []).find((c) => c.verb === fVerb.value);
@@ -911,7 +909,7 @@
     // A different cluster serves different types and answers can-i differently, so nothing the
     // page learned about the last one carries over. The engine's own cache is keyed by target
     // too; this clears the page's copy so it asks again.
-    if (changed) { state.caps = {}; state.verbs = null; refreshCapabilities(); }
+    if (changed) { state.caps = {}; state.types = []; state.verbs = null; refreshCapabilities(); }
   }
 
   function renderTargetPicker() {
@@ -972,6 +970,51 @@
     if (anchor.isConnected) anchor.setAttribute('aria-expanded', 'false');
   }
 
+  /** Open this menu under this button, or close it when it is the one already open. */
+  function openMenu(button, items) {
+    const mine = openMenuNode && openMenuNode.anchor === button;
+    closeMenu();
+    if (mine) return;
+    const menu = el('div', 'menu');
+    menu.setAttribute('role', 'menu');
+    const buttons = items.map(([text, run, cls]) => {
+      const b = el('button', cls || null, text);
+      b.setAttribute('role', 'menuitem');
+      b.addEventListener('click', () => { closeMenu(); button.focus(); run(); });
+      menu.append(b);
+      return b;
+    });
+    menu.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); closeMenu(); button.focus(); return; }
+      if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+      ev.preventDefault();
+      const at = buttons.indexOf(document.activeElement);
+      const next = ev.key === 'ArrowDown' ? at + 1 : at - 1;
+      buttons[(next + buttons.length) % buttons.length].focus();
+    });
+    /*
+      Measured, then placed. The menu's width is its content's, so computing a position from a
+      guess at it put the last 20px off the right edge; and a row near the bottom of a long
+      tree -- which is every row once the rail is scrolled -- opened a menu below the window.
+      So: append it, read what the browser made of it, and clamp both axes to the viewport.
+    */
+    menu.style.visibility = 'hidden';
+    document.body.append(menu);
+    const box = button.getBoundingClientRect();
+    const size = menu.getBoundingClientRect();
+    const below = box.bottom + 2;
+    menu.style.top = Math.round(below + size.height <= window.innerHeight - 4
+      ? below
+      : Math.max(4, box.top - size.height - 2)) + 'px';
+    menu.style.left = Math.round(
+      Math.min(Math.max(4, button.classList.contains('more') ? box.right - size.width : box.left), window.innerWidth - size.width - 4),
+    ) + 'px';
+    menu.style.visibility = '';
+    button.setAttribute('aria-expanded', 'true');
+    openMenuNode = { node: menu, anchor: button };
+    buttons[0].focus();
+  }
+
   /**
    * A `⋯` button that opens a menu of actions.
    *
@@ -985,50 +1028,7 @@
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-haspopup', 'menu');
     button.setAttribute('aria-expanded', 'false');
-    button.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const mine = openMenuNode && openMenuNode.anchor === button;
-      closeMenu();
-      if (mine) return;
-      const menu = el('div', 'menu');
-      menu.setAttribute('role', 'menu');
-      const buttons = items.map(([text, run, cls]) => {
-        const b = el('button', cls || null, text);
-        b.setAttribute('role', 'menuitem');
-        b.addEventListener('click', () => { closeMenu(); button.focus(); run(); });
-        menu.append(b);
-        return b;
-      });
-      menu.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape') { ev.preventDefault(); closeMenu(); button.focus(); return; }
-        if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
-        ev.preventDefault();
-        const at = buttons.indexOf(document.activeElement);
-        const next = ev.key === 'ArrowDown' ? at + 1 : at - 1;
-        buttons[(next + buttons.length) % buttons.length].focus();
-      });
-      /*
-        Measured, then placed. The menu's width is its content's, so computing a position from a
-        guess at it put the last 20px off the right edge; and a row near the bottom of a long
-        tree -- which is every row once the rail is scrolled -- opened a menu below the window.
-        So: append it, read what the browser made of it, and clamp both axes to the viewport.
-      */
-      menu.style.visibility = 'hidden';
-      document.body.append(menu);
-      const box = button.getBoundingClientRect();
-      const size = menu.getBoundingClientRect();
-      const below = box.bottom + 2;
-      menu.style.top = Math.round(below + size.height <= window.innerHeight - 4
-        ? below
-        : Math.max(4, box.top - size.height - 2)) + 'px';
-      menu.style.left = Math.round(
-        Math.min(Math.max(4, box.right - size.width), window.innerWidth - size.width - 4),
-      ) + 'px';
-      menu.style.visibility = '';
-      button.setAttribute('aria-expanded', 'true');
-      openMenuNode = { node: menu, anchor: button };
-      buttons[0].focus();
-    });
+    button.addEventListener('click', (e) => { e.stopPropagation(); openMenu(button, items); });
     return button;
   }
 
@@ -2236,14 +2236,28 @@
       ].filter(Boolean).join(' · ')));
       b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at
         + (run.origin && run.origin.environmentId ? '\nenvironment ' + run.origin.environmentId : '');
-      b.addEventListener('click', () => {
-        // With its cluster, or the same words would run somewhere else than the row says.
-        if (state.targets.some((t) => t.id === run.targetId)) selectTarget(run.targetId);
-        else setStatus('that ran on ' + run.targetId + ', which is not in your kubeconfig now', null);
-        load(run.command);
-      });
+      b.addEventListener('click', () => openRun(run));
       box.append(b);
     }
+  }
+
+  /** One run as it was: its command back in the bar, and what it printed below. Runs nothing. */
+  async function openRun(run) {
+    if (state.result && state.result.running) {
+      state.result.running.note = 'still running: stop it first, or wait.';
+      state.result.running.say();
+      return;
+    }
+    // With its cluster, or the same words would run somewhere else than the row says.
+    const known = state.targets.some((t) => t.id === run.targetId);
+    if (known) selectTarget(run.targetId);
+    load(run.command);
+    const r = await api('GET', '/v1/runs/' + encodeURIComponent(run.id));
+    if (r.status !== 200) { setStatus('that run could not be read: ' + whyFailed(r), false); return; }
+    const res = blank(run.command, run.targetId);
+    if (!known) res.note = ['warn', 'This ran somewhere else', run.targetId + ' is not in your kubeconfig now'];
+    showReceipt({ ...r.body, at: run.at }, res);
+    show(res);
   }
 
   /**
@@ -2306,13 +2320,276 @@
     return Math.floor(ms / 60000) + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
   }
 
+  /* ------------------------------------------------------------------ the result on screen */
+
+  /**
+   * One command and what came of it. A run writes into the one it started, and `paint` puts the
+   * one being looked at on the screen, so output can never land under another command's name.
+   *
+   *   stdout, stderr   what a stream has printed so far; a finished run's text is in `receipt`
+   *   raw              show the receipt's own bytes where something in them was hidden
+   *   facts            fills the Receipt tab
+   *   note             a line of our own above the output: `[kind, head, detail]`
+   *   running          while kubectl is: `{ since, tick, say, note, id }`. `id` stops a run
+   *   live             while it streams: `{ id }`, which stops a stream
+   */
+  const blank = (command, targetId) => ({
+    command, targetId, at: null, stdout: '', stderr: '', raw: false, receipt: null, facts: null, note: null,
+    shape: null, status: { text: '', ok: null }, running: null, live: null,
+  });
+
   /** Name the command the pane is showing, or about to show. */
-  function showRan(command, targetId) {
+  function paintHead(res) {
+    $('resultHead').hidden = false;
     const line = $('ranLine');
     clear(line);
-    line.hidden = false;
-    line.append(el('span', 'rancmd', command));
-    if (targetId !== null && targetId !== undefined) line.append(' ', el('span', 'ranon', 'on ' + targetName(targetId)));
+    line.append(el('span', 'rancmd', res.command));
+    const where = [res.targetId ? 'on ' + targetName(res.targetId) : '', res.at ? when(res.at) : ''].filter(Boolean).join(' · ');
+    if (where) line.append(' ', el('span', 'ranon', where));
+  }
+
+  /** What one stream of this result says, or '' when it was kept back. */
+  function textOf(res, name) {
+    const r = res.receipt;
+    if (!r) return res[name];
+    if (res.raw && r.display) return r.display[name];
+    return hiddenIn(r, name).withheld ? '' : r[name];
+  }
+
+  const hiddenIn = (receipt, name) => (receipt.redaction && receipt.redaction[name]) || { redacted: [] };
+
+  /**
+   * The line above one stream when something in it looked like a credential. The bytes are one
+   * press away and are not a mode: the next result starts hidden again.
+   */
+  function paintHidden(res, name) {
+    const node = $(name + 'Note');
+    node.hidden = true;
+    if (name === 'stdout' && res.note) banner(node, ...res.note);
+    if (!res.receipt || (res.receipt.stream && name === 'stdout')) return;
+    const { withheld, redacted = [] } = hiddenIn(res.receipt, name);
+    if (!withheld && redacted.length === 0) return;
+    const shown = res.receipt.display;
+    if (res.raw) banner(node, '', 'Showing hidden values', 'on your screen only, not stored');
+    else {
+      banner(node, '', withheld ? 'This output is hidden' : 'Values are hidden here',
+        (withheld ? WITHHELD[withheld] || withheld : redacted.join(', ')) + (shown ? '' : '; it was not kept'));
+    }
+    if (!shown) return;
+    const b = el('button', 'ghost', res.raw ? 'Hide' : 'Show');
+    b.addEventListener('click', () => { res.raw = !res.raw; paint(res); });
+    node.append(b);
+  }
+
+  function paint(res) {
+    if (res !== state.result) return;
+    paintHead(res);
+    paintStatus();
+    $('pane-response').classList.toggle('running', Boolean(res.running));
+    paintHidden(res, 'stdout');
+    paintHidden(res, 'stderr');
+    paintOutput(res);
+    clear($('rArgv')); clear($('rFacts')); clear($('rRedaction')); clear($('rProvenance')); clear($('rCalls'));
+    if (res.facts) res.facts();
+    checkUnstored();
+  }
+
+  /** The output itself, as whichever of the three it is best read as. */
+  function paintOutput(res) {
+    const text = textOf(res, 'stdout');
+    const err = textOf(res, 'stderr');
+    const want = $('filter').value.toLowerCase();
+    const matching = (all) => (want === '' ? all : all.split('\n').filter((l) => l.toLowerCase().includes(want)).join('\n'));
+    const table = !res.running && res.shape && res.shape.format === 'table' ? readTable(text) : null;
+    const document_ = !res.running && text !== '' && res.shape && res.shape.format !== 'table';
+
+    $('stdout').textContent = matching(text);
+    $('stderr').textContent = err;
+    $('rows').hidden = !table;
+    $('viewer').hidden = true;
+    $('stdout').hidden = text === '' || Boolean(table);
+    if (table) paintTable(res, table, want); else clear($('rows'));
+    if (document_) showDocument(res, text);
+    $('filter').hidden = Boolean(document_);
+    $('findIn').hidden = true;
+    if (!table) {
+      const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
+      $('filterCount').textContent = want === '' ? '' : matching(text.replace(/\n$/, '')).split('\n').filter(Boolean).length + ' of ' + lines;
+    }
+    $('stderrPart').hidden = err === '' && $('stderrNote').hidden;
+    $('stderrPart').classList.toggle('alone', text === '');
+
+    const nothing = $('nothing');
+    nothing.hidden = text !== '' || !$('stderrPart').hidden || !$('stdoutNote').hidden;
+    const streamed = res.receipt && res.receipt.stream;
+    nothing.textContent = res.running ? 'Waiting for output…'
+      : streamed ? 'This output was shown as it arrived and not kept: ' + streamed.lines + (streamed.lines === 1 ? ' line.' : ' lines.')
+        : res.receipt || res.facts ? 'kubectl printed nothing.' : 'Nothing has run.';
+  }
+
+  /**
+   * kubectl's own columns, read from where its header puts them, or null when the text does not
+   * line up under one. Several blocks, because `get pods,svc` prints a table for each.
+   */
+  function readTable(text) {
+    const blocks = [];
+    let block = null;
+    for (const line of text.split('\n')) {
+      if (line.trim() === '') { block = null; continue; }
+      if (block === null) {
+        // Columns are at least two spaces apart; a single space is inside a heading (`LAST SEEN`).
+        const columns = [...line.matchAll(/\S+(?: \S+)*/g)].map((m) => ({ name: m[0], at: m.index }));
+        if (!columns.every((c) => /^[A-Z]/.test(c.name))) return null;
+        block = { columns, rows: [] };
+        blocks.push(block);
+        continue;
+      }
+      const { columns } = block;
+      if (columns.some((c) => c.at > 0 && c.at <= line.length && line[c.at - 1] !== ' ')) return null;
+      block.rows.push(columns.map((c, i) => line.slice(c.at, columns[i + 1] ? columns[i + 1].at : undefined).trim()));
+    }
+    return blocks.length === 0 ? null : blocks;
+  }
+
+  function paintTable(res, blocks, want) {
+    const box = $('rows');
+    clear(box);
+    let all = 0;
+    let shown = 0;
+    for (const { columns, rows } of blocks) {
+      const table = el('table');
+      const head = el('tr');
+      for (const c of columns) head.append(el('th', null, c.name));
+      const top = el('thead');
+      top.append(head);
+      const body = el('tbody');
+      const nameAt = columns.findIndex((c) => c.name === 'NAME');
+      const spaceAt = columns.findIndex((c) => c.name === 'NAMESPACE');
+      for (const cells of rows) {
+        const tr = el('tr');
+        cells.forEach((cell, i) => {
+          const td = el('td', null, i === nameAt ? null : cell);
+          if (i === nameAt) td.append(rowName(res, cell, spaceAt === -1 ? res.shape.namespace : cells[spaceAt]));
+          tr.append(td);
+        });
+        all += 1;
+        tr.hidden = want !== '' && !cells.some((c) => c.toLowerCase().includes(want));
+        if (!tr.hidden) shown += 1;
+        body.append(tr);
+      }
+      table.append(top, body);
+      box.append(table);
+    }
+    $('filterCount').textContent = want === '' ? '' : shown + ' of ' + all;
+  }
+
+  /** The kinds `kubectl logs` can find a pod for, in every spelling, so it needs no answer from a cluster. */
+  const HAS_LOGS = /^(po|pods?|deploy|deployments?|sts|statefulsets?|ds|daemonsets?|rs|replicasets?|jobs?)(\.|$)/;
+
+  /** What the cluster calls this kind, whichever of its spellings was used. */
+  function typeNamed(word) {
+    const [name, group] = [word.split('.')[0], word.split('.').slice(1).join('.')];
+    return state.types.find((t) => (group === '' || t.group === group)
+      && (t.name === name || t.singular === name || t.kind.toLowerCase() === name || t.shortNames.includes(name)));
+  }
+
+  /** An object's name, and what can be done to it. */
+  function rowName(res, cell, namespace) {
+    const slash = cell.indexOf('/');
+    const kind = slash === -1 ? res.shape.kind : cell.slice(0, slash);
+    const name = cell.slice(slash + 1);
+    const button = el('button', 'rowname', cell);
+    if (!kind) { button.disabled = true; return button; }
+    const act = (verb, flags) => runOnRow(res, { verb, kind, name, namespace, flags: flags || [] });
+    button.setAttribute('aria-haspopup', 'menu');
+    button.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openMenu(button, [
+        ['Describe', () => act('describe')],
+        ...(HAS_LOGS.test(kind) ? [['Logs', () => act('logs')]] : []),
+        ['YAML', () => act('get', [{ name: '-o', value: 'yaml', enabled: true }])],
+        ['Edit', () => editRow(res, kind, name, namespace)],
+        ['Delete…', () => act('delete'), 'rm'],
+      ]);
+    });
+    return button;
+  }
+
+  /** Put the command for one row in the bar, on the cluster the row came from, and send it. */
+  async function runOnRow(res, structured) {
+    if (res.targetId && res.targetId !== state.targetId) selectTarget(res.targetId);
+    const r = await api('POST', '/v1/command', { structured });
+    if (r.status !== 200) { setStatus('that could not be built: ' + whyFailed(r), false); return; }
+    literal.value = r.body.text;
+    applyView(r.body, true);
+    send();
+  }
+
+  /** One object into the editor, cleaned the way an ingest cleans it. In no file until it is saved. */
+  async function editRow(res, kind, name, namespace) {
+    if (res.targetId !== state.targetId) selectTarget(res.targetId);
+    if (!typeNamed(kind)) await askCapabilities('');
+    const type = typeNamed(kind);
+    if (!type) { setStatus('that could not be opened: this cluster did not say what ' + kind + ' is', false); return; }
+    const r = await api('POST', '/v1/targets/' + encodeURIComponent(res.targetId) + '/ingest', {
+      objects: [{ resource: type.name, group: type.group, name, ...(namespace && { namespace }) }],
+    });
+    const item = r.status === 200 ? r.body.items[0] : undefined;
+    if (!item) {
+      setStatus('that could not be opened: ' + (r.status === 200 ? r.body.notes.join(' · ') : whyFailed(r)), false);
+      return;
+    }
+    openManifest(item);
+  }
+
+  /** The read-only Monaco a document is shown in, made when the first one arrives. */
+  let viewer = null;
+
+  /** JSON or YAML in colour. The text is already up as it is, and stays up if this fails. */
+  async function showDocument(res, text) {
+    try { await loadMonaco(); } catch { return; }
+    if (res !== state.result || textOf(res, 'stdout') !== text) return;
+    $('viewer').hidden = false;
+    $('stdout').hidden = true;
+    $('findIn').hidden = false;
+    if (viewer === null) {
+      viewer = window.monaco.editor.create($('viewer'), {
+        readOnly: true, language: 'yaml', theme: monacoTheme(), automaticLayout: true, minimap: { enabled: false },
+        scrollBeyondLastLine: false, fontSize: 12.5, links: false, wordBasedSuggestions: 'off',
+      });
+    }
+    viewer.getModel().setValue(text);
+  }
+
+  $('filter').addEventListener('input', () => { if (state.result) paintOutput(state.result); });
+  $('findIn').addEventListener('click', () => { viewer.focus(); viewer.getAction('actions.find').run(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'f' || !(e.metaKey || e.ctrlKey) || $('pane-response').hidden || !state.result) return;
+    if (e.target.closest && e.target.closest('.monaco-editor')) return; // it has its own
+    e.preventDefault();
+    if ($('filter').hidden) $('findIn').click();
+    else { $('filter').focus(); $('filter').select(); }
+  });
+
+  $('copyOut').addEventListener('click', () => {
+    // Through a selection and not `navigator.clipboard`, which asks for a permission that the
+    // desktop window grants to nobody.
+    const held = el('textarea');
+    held.value = textOf(state.result, 'stdout') || textOf(state.result, 'stderr');
+    document.body.append(held);
+    held.select();
+    const ok = document.execCommand('copy');
+    held.remove();
+    $('copyOut').textContent = ok ? 'Copied' : 'Not copied';
+    setTimeout(() => { $('copyOut').textContent = 'Copy'; }, 1500);
+  });
+
+  /** Make this the result on screen. */
+  function show(res) {
+    state.result = res;
+    $('filter').value = '';
+    showTab('response');
+    paint(res);
   }
 
   /**
@@ -2322,46 +2599,40 @@
    * page showed one command's result under another's name.
    */
   function beginRun(doing) {
+    const res = blank(literal.value, state.targetId);
     const since = performance.now();
-    const say = () => {
+    const run = { since, id: null, note: null };
+    run.say = () => {
       const s = Math.floor((performance.now() - since) / 1000);
-      setStatus((state.running.note || doing) + (s > 0 ? ' ' + s + ' s' : '…'), null);
-      state.running.note = null;
+      setStatus((run.note || doing) + (s > 0 ? ' ' + s + ' s' : '…'), null, res);
+      run.note = null;
     };
-    state.running = { since, tick: setInterval(say, 1000), id: null, note: null };
-    state.sending = true;
-    state.receipt = null;
-    $('send').disabled = true;
-    for (const name of ['stdout', 'stderr']) {
-      $(name).textContent = '';
-      $(name + 'Note').hidden = true;
-    }
-    $('pane-response').classList.add('running');
-    showRan(literal.value, state.targetId);
-    showTab('response');
-    say();
+    run.tick = setInterval(run.say, 1000);
+    res.running = run;
+    run.say();
+    show(res);
     // Not for the first moment: most commands are back before anyone could have pressed it, and a
     // button that flashes past on every Send is worse than none.
-    setTimeout(() => { if (state.running && state.running.since === since) $('stopFollow').hidden = false; }, 400);
+    setTimeout(paintStatus, 400);
+    return res;
   }
 
-  function endRun() {
-    if (state.running) clearInterval(state.running.tick);
-    state.running = null;
-    state.sending = false;
-    $('stopFollow').hidden = true;
+  function endRun(res) {
+    if (!res.running) return;
+    clearInterval(res.running.tick);
+    res.running = null;
+    res.live = null;
     $('stopFollow').disabled = false;
-    $('pane-response').classList.remove('running');
-    checkUnstored();
+    paint(res);
   }
 
   const send = async (approval) => {
-    if (state.running) {
-      state.running.note = 'still running: stop it first, or wait.';
-      setStatus(state.running.note, null);
+    if (state.result && state.result.running) {
+      state.result.running.note = 'still running: stop it first, or wait.';
+      state.result.running.say();
       return;
     }
-    if (state.sending || checkUnstored()) return;
+    if (checkUnstored()) return;
     if (state.targetId === null && state.targets.length > 0) {
       setStatus('pick a cluster to send this to', false);
       $('targetPick').focus();
@@ -2370,10 +2641,10 @@
     // Which transport, from the engine's own answer about this text. Decided here, once, so that
     // everything below it is about one route or the other and never about both.
     if (state.streams) return startFollow(approval);
-    beginRun('running');
+    const res = beginRun('running');
     const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
     const runId = crypto.randomUUID();
-    state.running.id = runId;
+    res.running.id = runId;
     const body = { text: literal.value, vars: state.vars, runId };
     if (state.targetId !== null) body.targetId = state.targetId;
     // The environment's ID, never its values: the engine merges them under `vars` just before
@@ -2384,11 +2655,11 @@
     if (state.request !== null) body.origin = state.request;
     if (approval) body.approval = approval;
     const r = await api('POST', '/v1/run', body);
-    endRun();
+    endRun(res);
 
     if (r.status === 200) {
-      showReceipt(r.body);
-      if (r.body.cancelled && mayChange) warnNotUndone();
+      if (r.body.cancelled && mayChange) res.note = NOT_UNDONE;
+      showReceipt(r.body, res);
       loadHistory();
       const need = signInNeeded(state.targetId);
       if (r.body.exitCode !== 0 && need && need.resolved !== undefined) askSignIn(need, () => send());
@@ -2406,39 +2677,47 @@
       return;
     }
     if (r.status === 409) { openConfirm(r.body); return; }
-    showFailure(r);
+    showFailure(r, res);
   };
   $('send').addEventListener('click', () => send());
 
-  function setStatus(text, ok) {
-    const s = $('runStatus');
-    clear(s);
-    s.append(el('span', ok === null ? '' : ok ? 'good' : 'bad', text));
+  /** One line about a result, or about the page when there is none to be about. */
+  function setStatus(text, ok, res) {
+    const at = res || state.result;
+    if (at) at.status = { text, ok };
+    if (at === state.result) paintStatus(text, ok);
   }
 
-  function showFailure(r) {
+  function paintStatus(text, ok) {
+    const res = state.result;
+    const say = res ? res.status : { text, ok };
+    const s = $('runStatus');
+    clear(s);
+    s.append(el('span', say.ok === null ? '' : say.ok ? 'good' : 'bad', say.text));
+    $('stopFollow').hidden = !(res && res.running && performance.now() - res.running.since >= 400);
+  }
+
+  function showFailure(r, into) {
+    const res = into || blank(literal.value, state.targetId);
     const b = r.body || {};
     const reason = b.reason || b.error || ('the service answered ' + r.status);
-    setStatus(b.error === 'cancelled' ? 'stopped before it started'
-      : b.error === 'unfilled' ? 'fill in ' + b.names.map((n) => '{{' + n + '}}').join(', ')
-        : 'not run', false);
-    if (b.error === 'unfilled') {
+    res.note = ['err', labelFor(r.status, b.error), reason];
+    res.status = {
+      text: b.error === 'cancelled' ? 'stopped before it started'
+        : b.error === 'unfilled' ? 'fill in ' + b.names.map((n) => '{{' + n + '}}').join(', ') : 'not run',
+      ok: false,
+    };
+    res.facts = () => {
+      for (const w of b.argv || []) $('rArgv').append(el('span', 'word', w));
+      fact($('rFacts'), 'status', String(r.status), 'plain');
+      fact($('rFacts'), 'error', String(b.error || '—'), 'bad');
+      fact($('rFacts'), 'reason', reason, 'plain');
+    };
+    if (into) paint(res); else show(res);
+    if (b.error === 'unfilled' && res === state.result) {
       const box = Array.from($('varsRow').querySelectorAll('input')).find((i) => i.dataset.name === b.names[0]);
       if (box) box.focus();
     }
-    showTab('response');
-    state.receipt = null;
-    for (const name of ['stdout', 'stderr']) {
-      $(name).textContent = '';
-      $(name + 'Note').hidden = true;
-    }
-    banner($('stdoutNote'), 'err', labelFor(r.status, b.error), reason);
-    clear($('rArgv'));
-    for (const w of b.argv || []) $('rArgv').append(el('span', 'word', w));
-    clear($('rFacts')); clear($('rRedaction')); clear($('rProvenance')); clear($('rCalls'));
-    fact($('rFacts'), 'status', String(r.status), 'plain');
-    fact($('rFacts'), 'error', String(b.error || '—'), 'bad');
-    fact($('rFacts'), 'reason', reason, 'plain');
   }
 
   function labelFor(status, error) {
@@ -2551,45 +2830,22 @@
 
   /* ------------------------------------------------------------------ response and receipt */
 
-  function showReceipt(receipt) {
-    state.receipt = receipt;
-    // Every run starts on the retained view. Seeing the child's own bytes is a deliberate act for
-    // the run in front of you, not a mode that quietly carries over to the next one.
-    setStreamView('retained');
-    $('viewToggle').hidden = false;
-    showRan(receipt.display ? receipt.display.command : receipt.command, receipt.target.id);
+  function showReceipt(receipt, into) {
+    const res = into || blank('', null);
+    res.receipt = receipt;
+    res.command = receipt.display ? receipt.display.command : receipt.command;
+    res.targetId = receipt.target.id;
+    res.at = receipt.at || null;
+    res.shape = receipt.shape || null;
     const after = took(receipt.durationMs);
-    if (receipt.cancelled) setStatus('stopped after ' + after, null);
-    else if (receipt.timedOut) setStatus('gave up after ' + after + ': no answer from the cluster', false);
-    else {
-      setStatus('exit ' + String(receipt.exitCode) + ' · ' + after
-        + (receipt.truncated ? ' · output cut short' : ''), receipt.exitCode === 0);
-    }
-    renderStreams();
-    renderReceipt();
-  }
-
-  function renderStreams() {
-    const r = state.receipt;
-    if (!r) return;
-    const verbatim = state.stream === 'verbatim';
-    for (const name of ['stdout', 'stderr']) {
-      // textContent, always: this is a command's output and nothing in it is markup.
-      $(name).textContent = verbatim ? (r.display ? r.display[name] : '') : r[name];
-      const red = (r.redaction && r.redaction[name]) || { redacted: [] };
-      const node = $(name + 'Note');
-      if (red.withheld) {
-        const words = WITHHELD[red.withheld] || ('not retained: ' + red.withheld);
-        banner(node, 'warn', words, verbatim
-          ? 'shown here as the child wrote it, on your screen only'
-          : 'the bytes are still on your screen under “Verbatim”');
-      } else if ((red.redacted || []).length > 0) {
-        banner(node, 'warn', 'retained with ' + red.redacted.length + ' removal(s)',
-          red.redacted.join(', '));
-      } else {
-        node.hidden = true;
-      }
-    }
+    res.status = howItEnded(receipt) === 'stopped' ? { text: 'stopped after ' + after, ok: null }
+      : receipt.timedOut ? { text: 'gave up after ' + after + ': no answer from the cluster', ok: false }
+        : {
+            text: 'exit ' + String(receipt.exitCode) + ' · ' + after + (receipt.truncated ? ' · output cut short' : ''),
+            ok: receipt.exitCode === 0 ? true : receipt.stream && receipt.stream.reason !== 'completed' ? null : false,
+          };
+    res.facts = () => renderReceipt(receipt);
+    if (into) paint(res); else show(res);
   }
 
   /* ------------------------------------------------------------------ streams: a log followed, a port forwarded
@@ -2625,7 +2881,7 @@
   async function startFollow(approval) {
     // Before the request and not after it answers: in between, a second click would start a second
     // stream against the same page.
-    beginRun(state.dispatched === 'port-forward' ? 'forwarding' : ENDLESS[state.dispatched] ? 'following' : 'running');
+    const res = beginRun(state.dispatched === 'port-forward' ? 'forwarding' : ENDLESS[state.dispatched] ? 'following' : 'running');
     const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
     // As kubectl wrote it: this is the user's own screen, and nothing of a stream is stored. It
     // has to be asked for, because the route answers a caller that says nothing with a redacted one.
@@ -2635,54 +2891,43 @@
     if (state.request !== null) body.origin = state.request;
     if (approval) body.approval = approval;
 
-    const control = new AbortController();
-    let res;
+    let answer;
     try {
-      res = await fetch('/v1/stream', {
+      answer = await fetch('/v1/stream', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json' },
         body: JSON.stringify(body),
-        signal: control.signal,
       });
     } catch (e) {
-      endRun();
-      showFailure({ status: 0, body: { error: 'unreachable', reason: String(e && e.message) } });
+      endRun(res);
+      showFailure({ status: 0, body: { error: 'unreachable', reason: String(e && e.message) } }, res);
       return;
     }
-    if (res.status === 409) {
-      endRun();
-      openConfirm(await res.json(), 'stream');
-      return;
-    }
-    if (res.status !== 200) {
-      // Every refusal arrives before the first frame, as an ordinary JSON body, so the shared
-      // failure view works here unchanged.
-      endRun();
+    if (answer.status !== 200) {
+      // Every refusal arrives before the first frame, as an ordinary JSON body.
       let parsed = {};
-      try { parsed = await res.json(); } catch { /* not JSON: the status is the whole answer */ }
-      showFailure({ status: res.status, body: parsed });
+      try { parsed = await answer.json(); } catch { /* not JSON: the status is the whole answer */ }
+      endRun(res);
+      if (answer.status === 409) openConfirm(parsed, 'stream');
+      else showFailure({ status: answer.status, body: parsed }, res);
       return;
     }
 
-    state.live = { id: null, control };
-    // There is one copy of a stream, the one going past, so there is nothing to toggle between.
-    $('viewToggle').hidden = true;
-    const ended = await readFrames(res);
-    if (mayChange && ended && ended.reason !== 'completed') warnNotUndone();
+    res.live = { id: null };
+    const ended = await readFrames(answer, res);
+    if (mayChange && ended && ended.reason !== 'completed') { res.note = NOT_UNDONE; paint(res); }
   }
 
   /** Only for a command that was approved: nothing else can have changed anything. */
-  function warnNotUndone() {
-    banner($('stdoutNote'), 'warn', 'stopped, not undone',
-      'kubectl is gone, and anything it had already asked the cluster to do still happens');
-  }
+  const NOT_UNDONE = ['warn', 'stopped, not undone',
+    'kubectl is gone, and anything it had already asked the cluster to do still happens'];
 
   /**
    * Read the NDJSON body to its end, applying each frame; answers the `ended` one. Split on newlines, because a read
    * boundary falls wherever the network put it and half a line is not a frame.
    */
-  async function readFrames(res) {
-    const reader = res.body.getReader();
+  async function readFrames(answer, res) {
+    const reader = answer.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let started = null;
@@ -2696,16 +2941,16 @@
           buffer = buffer.slice(cut + 1);
           if (frame.type === 'started') {
             started = frame;
-            if (state.live) state.live.id = frame.id;
-            showRan(frame.command, state.targetId);
+            res.live.id = frame.id;
+            res.command = frame.command;
+            if (res === state.result) paintHead(res);
           } else if (frame.type === 'out') {
-            // textContent, appended: this is a command's output and nothing in it is markup.
-            $(frame.stream).textContent += frame.text;
-            $(frame.stream).scrollTop = $(frame.stream).scrollHeight;
+            res[frame.stream] += frame.text;
+            if (res === state.result) showFrame(res, frame);
           } else if (frame.type === 'ended') {
             ended = frame;
-            endRun();
-            endFollow(started, frame);
+            endFollow(started, frame, res);
+            endRun(res);
           }
         }
         if (step.done) break;
@@ -2713,14 +2958,25 @@
     } catch (e) {
       // The body stopped arriving: the engine went away, or this page aborted it. Either way the
       // stream is over and the controls have to come back.
-      endRun();
-      setStatus('the stream stopped: ' + String(e && e.message), false);
+      setStatus('the stream stopped: ' + String(e && e.message), false, res);
     } finally {
-      state.live = null;
-      if (state.running) endRun();
+      endRun(res);
       loadHistory();
     }
     return ended;
+  }
+
+  /**
+   * One frame onto the screen. Appended where it can be, because repainting the whole of a long
+   * log for every line of it is what makes a page stop answering.
+   */
+  function showFrame(res, frame) {
+    const pane = $(frame.stream);
+    const atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
+    if (pane.textContent === '' || pane.hidden || $('filter').value !== '') paintOutput(res);
+    else pane.append(frame.text);
+    // Only for somebody reading the end: a line they scrolled up to must stay under their eyes.
+    if (atEnd) pane.scrollTop = pane.scrollHeight;
   }
 
   /**
@@ -2730,7 +2986,7 @@
    * is a fact about the run; what the colour says is whether the command went wrong, and a stop, a
    * closed page, a stopped engine and the ceiling are none of them that.
    */
-  function endFollow(started, ended) {
+  function endFollow(started, ended, res) {
     const ok = ended.reason === 'completed' ? ended.exitCode === 0 : null;
     // The port a forward bound, when kubectl printed its line: the frame's fact, on the line the
     // stream ends with. No line, no field, and no claim -- a stream that printed nothing says
@@ -2740,8 +2996,8 @@
     setStatus((ended.reason === 'completed' ? 'exit ' + String(ended.exitCode) + ' · ' + after
       : (ENDED[ended.reason] || ended.reason) + ' after ' + after)
       + ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines')
-      + (ports ? ' · forwarded ' + ports : ''), ok);
-    showStreamReceipt(started, ended);
+      + (ports ? ' · forwarded ' + ports : ''), ok, res);
+    res.facts = () => showStreamReceipt(started, ended);
   }
 
   /**
@@ -2751,10 +3007,8 @@
    */
   function showStreamReceipt(started, ended) {
     const argv = $('rArgv');
-    clear(argv);
     argv.append(el('span', 'word binaryname', 'kubectl'));
     for (const w of (started && started.argv) || []) argv.append(el('span', 'word', w));
-    clear($('rFacts')); clear($('rRedaction')); clear($('rProvenance')); clear($('rCalls'));
     fact($('rFacts'), 'transport', 'streamed, one line at a time', 'plain');
     fact($('rFacts'), 'ended', ENDED[ended.reason] || ended.reason, ended.reason === 'completed' ? 'plain' : 'warn');
     fact($('rFacts'), 'exit code', String(ended.exitCode), ended.exitCode === 0 ? 'good' : 'bad');
@@ -2781,17 +3035,19 @@
   }
 
   $('stopFollow').addEventListener('click', async () => {
-    const live = state.live;
-    if (!live && state.running && state.running.id) {
-      $('stopFollow').disabled = true;
-      state.running.note = 'stopping';
+    const run = state.result && state.result.running;
+    if (!run) return;
+    const { live } = state.result;
+    if (!live && !run.id) return;
+    if (live && !live.id) return;
+    $('stopFollow').disabled = true;
+    if (!live) {
+      run.note = 'stopping';
       // The run's own request answers with the receipt. A 404 means it finished first, and that
       // request is about to say so.
-      await api('POST', '/v1/run/' + state.running.id + '/cancel');
+      await api('POST', '/v1/run/' + run.id + '/cancel');
       return;
     }
-    if (!live || !live.id) return;
-    $('stopFollow').disabled = true;
     // By id, through the engine, so the stream ends the way every other stop does: the child is
     // signalled, the receipt is written, and the body finishes. Aborting the fetch from here would
     // end it too, as `disconnected`, which is a worse thing to read in history a day later.
@@ -2800,27 +3056,13 @@
     if (r.status !== 200) setStatus('the stream would not stop: ' + (r.body.reason || r.status), false);
   });
 
-  function setStreamView(which) {
-    state.stream = which;
-    for (const o of $('viewToggle').children) o.classList.toggle('on', o.dataset.view === which);
-  }
-
-  for (const b of $('viewToggle').children) {
-    b.addEventListener('click', () => {
-      setStreamView(b.dataset.view);
-      renderStreams();
-    });
-  }
-
   function fact(into, key, value, cls) {
     into.append(el('div', 'k', key));
     into.append(el('div', 'v' + (cls ? ' ' + cls : ''), value));
   }
 
-  function renderReceipt() {
-    const r = state.receipt;
+  function renderReceipt(r) {
     const argv = $('rArgv');
-    clear(argv);
     argv.append(el('span', 'word binaryname', r.binary ? r.binary.path : 'kubectl'));
     for (const w of r.argv || []) {
       // The app's own spliced flags are marked, so "what ran" is not confused with "what I typed".
@@ -2829,7 +3071,6 @@
     }
 
     const f = $('rFacts');
-    clear(f);
     fact(f, 'command', r.command);
     fact(f, 'exit code', String(r.exitCode), r.exitCode === 0 ? 'good' : 'bad');
     fact(f, 'duration', r.durationMs + ' ms');
@@ -2843,19 +3084,17 @@
     if (r.pid !== undefined) fact(f, 'pid', String(r.pid));
 
     const red = $('rRedaction');
-    clear(red);
     for (const name of ['stdout', 'stderr']) {
       const s = (r.redaction && r.redaction[name]) || { redacted: [] };
       const words = s.withheld
-        ? (WITHHELD[s.withheld] || ('not retained: ' + s.withheld))
+        ? 'not stored: ' + (WITHHELD[s.withheld] || s.withheld)
         : ((s.redacted || []).length > 0
-            ? 'retained, with ' + s.redacted.join(', ') + ' removed'
-            : 'retained in full');
+            ? 'stored, with ' + s.redacted.join(', ') + ' removed'
+            : 'stored in full');
       fact(red, name, words, s.withheld ? 'warn' : 'plain');
     }
 
     const p = $('rProvenance');
-    clear(p);
     if (r.provenance) {
       fact(p, 'source', r.provenance.source, r.provenance.source === 'managed' ? 'good' : 'warn');
       fact(p, 'digest', r.provenance.digest, r.provenance.digest === 'rechecked' ? 'good' : 'warn');
@@ -2865,7 +3104,6 @@
     }
 
     const calls = $('rCalls');
-    clear(calls);
     const list = r.calls || [];
     if (list.length === 0) {
       calls.append(el('div', 'hint', 'This command made no call through the capture proxy.'));

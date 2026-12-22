@@ -6,7 +6,7 @@ import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import type { Binary, ResolvedPath } from './binaries.js';
 import {
   findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
-  parseCommand, ParseError, renderCommand, resolveLocalPaths, shellOperator, stillNeeds, streamsOutput,
+  outputShape, type OutputShape, parseCommand, ParseError, renderCommand, resolveLocalPaths, shellOperator, stillNeeds, streamsOutput,
   type Flag, type Parsed, type Structured, withKubectl,
 } from './command.js';
 import type { ReleaseList } from './download.js';
@@ -785,6 +785,12 @@ type CommandView = {
   /** What the command is still missing, in words, when that can be told: see `stillNeeds`. */
   needs?: string;
 };
+
+/** A receipt with what its stdout is, worked out from the argv rather than stored beside it. */
+function shaped<T extends { argv: string[] }>(receipt: T): T & { shape?: OutputShape } {
+  const shape = outputShape(receipt.argv);
+  return shape === undefined ? receipt : { ...receipt, shape };
+}
 
 const noShell = (op: string): string =>
   `"${op}" is for a shell, and this runs kubectl on its own. Take it out, or quote it if it is part of a value.`;
@@ -2658,7 +2664,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
       // The run has happened; failing to remember it must not hide its result.
       await remember(receipt, origin);
-      return reply.code(200).send(receipt);
+      return reply.code(200).send(shaped(receipt));
     } finally {
       // Last, once the run is in history: closing the service waits for this.
       running.delete(runId);
@@ -3194,7 +3200,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   app.get('/v1/runs/:id', async (req, reply) => {
     if (opts.historyDir === undefined) return reply.code(503).send({ error: 'history-not-configured' });
     try {
-      return reply.code(200).send(await readRun(opts.historyDir, (req.params as { id: string }).id));
+      return reply.code(200).send(shaped(await readRun(opts.historyDir, (req.params as { id: string }).id)));
     } catch {
       return reply.code(404).send({ error: 'unknown-run' });
     }

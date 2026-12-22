@@ -88,18 +88,14 @@ describe.skipIf(!can)('a command that prints and goes on', { timeout: 30_000 }, 
    * On screen a stream is what kubectl printed. It used to follow a toggle that starts on the
    * redacted side, so a forward's one line of output came out as a sentence about Secrets.
    */
-  it('shows a followed log as it was written, and offers no other copy of it', async () => {
+  it('shows a followed log as it was written, with nothing hidden in it', async () => {
     await open({ rules: [{ match: '^logs', lines: ['Authorization: Bearer abc123.def456.ghi789', 'ready'], everyMs: 100, hang: true }] });
     await w.type('kubectl logs -f web-1');
     await w.send();
     await w.sees('#stdout', /Bearer abc123\.def456\.ghi789\nready/);
-    expect(await w.page.isVisible('#viewToggle')).toBe(false);
+    expect(await w.page.isVisible('#stdoutNote')).toBe(false);
     await w.page.click('#stopFollow');
     await w.sees('#runStatus', /stopped/);
-    await w.type('kubectl get pods');
-    await w.send();
-    await w.sees('#stdout', /web-1/);
-    expect(await w.page.isVisible('#viewToggle')).toBe(true);
   });
 
   it('says that stopping a drain does not put back what it did', async () => {

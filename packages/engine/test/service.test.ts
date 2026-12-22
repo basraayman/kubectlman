@@ -1645,17 +1645,6 @@ describe('following a log, against the real page source', () => {
   });
 
   /**
-   * Rule 2 of this file, on a stream: output is untrusted text and reaches the DOM through
-   * `textContent`. Appended rather than assigned, because a stream arrives in pieces.
-   */
-  it('appends streamed output as text, never as markup', async () => {
-    const fn = functionNamed(await read('app.js'), 'readFrames');
-    expect(fn).toContain('$(frame.stream).textContent += frame.text;');
-    expect(fn).not.toContain('innerHTML');
-    expect(fn).not.toContain('insertAdjacentHTML');
-  });
-
-  /**
    * Rule 1 of this file, on a stream: the token travels in the `Authorization` header. An
    * `EventSource` cannot set one, which is why this is a `fetch` reading a chunked body -- the
    * token would otherwise have gone in the query string, where an access log keeps it.

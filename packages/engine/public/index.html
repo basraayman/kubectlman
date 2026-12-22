@@ -175,21 +175,27 @@
     </nav>
 
     <div class="pane" id="pane-response">
-      <!-- Which command, on which cluster, everything below came from. Not the command bar's
-           business: that holds whatever is being typed next. -->
-      <div class="ranline mono" id="ranLine" hidden></div>
-      <div class="panehead">
-        <h3>stdout</h3>
-        <div class="seg" id="viewToggle">
-          <button data-view="retained" class="on" title="What a stored trace would keep">Retained</button>
-          <button data-view="verbatim" title="The child's own bytes — your screen only, never stored">Verbatim</button>
-        </div>
+      <div class="resulthead" id="resultHead" hidden>
+        <!-- Which command, on which cluster, everything below came from. Not the command bar's
+             business: that holds whatever is being typed next. -->
+        <div class="ranline mono" id="ranLine"></div>
+        <span class="hint" id="filterCount"></span>
+        <input id="filter" class="fld" placeholder="filter" spellcheck="false" autocomplete="off"
+               aria-label="Show only the lines that contain this">
+        <button id="findIn" class="ghost" hidden>Find</button>
+        <button id="copyOut" class="ghost">Copy</button>
       </div>
       <div class="banner" id="stdoutNote" hidden></div>
-      <pre class="out mono" id="stdout"></pre>
-      <h3>stderr</h3>
-      <div class="banner" id="stderrNote" hidden></div>
-      <pre class="out mono" id="stderr"></pre>
+      <!-- One of these at a time: a table of objects, a document in colour, or the text as it is. -->
+      <div class="out" id="rows" hidden></div>
+      <div class="out" id="viewer" hidden></div>
+      <pre class="out mono" id="stdout" hidden></pre>
+      <p class="nothing" id="nothing">Send a command, and what kubectl answers appears here.</p>
+      <div id="stderrPart" hidden>
+        <h3>Errors and messages (stderr)</h3>
+        <div class="banner" id="stderrNote" hidden></div>
+        <pre class="out mono" id="stderr"></pre>
+      </div>
     </div>
 
     <!--

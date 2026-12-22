@@ -14,6 +14,7 @@ import {
   locateCommandName,
   locateVerb,
   namespaceOf,
+  outputShape,
   parseCommand,
   ParseError,
   renderCommand,
@@ -1124,5 +1125,29 @@ describe('stillNeeds', () => {
       'kubectl port-forward pods/web 8080:80', 'kubectl scale deployments web --replicas=3', 'kubectl wait pods web --for=delete',
       'kubectl label pods web a=b', 'kubectl label pods web a-', 'kubectl patch pods web -p {}', 'kubectl patch pods web --patch-file=/x', 'kubectl label pods --all a=b',
     ]) expect([text, needs(text)]).toEqual([text, undefined]);
+  });
+});
+
+describe('outputShape', () => {
+  const shape = (text: string) => outputShape(freeze(text));
+  it('says which kind a table lists, and where', () => {
+    expect(shape('kubectl get pods')).toEqual({ format: 'table', kind: 'pods' });
+    expect(shape('kubectl get pods -n shop -o wide')).toEqual({ format: 'table', kind: 'pods', namespace: 'shop' });
+    expect(shape('kubectl get deploy/web -n shop')).toEqual({ format: 'table', kind: 'deploy', namespace: 'shop' });
+    expect(shape('kubectl top pods -A')).toEqual({ format: 'table', kind: 'pods' });
+    // Each row names its own kind here.
+    expect(shape('kubectl get pods,svc -n shop')).toEqual({ format: 'table', namespace: 'shop' });
+    expect(shape('kubectl get all')).toEqual({ format: 'table' });
+  });
+  it('knows a document by the flag that asked for it', () => {
+    for (const text of ['kubectl get pods -ojson', 'kubectl get pods --output=json', 'kubectl version -o json', 'kubectl get --raw /version']) {
+      expect([text, shape(text)]).toEqual([text, { format: 'json' }]);
+    }
+    expect(shape('kubectl apply -f /x.yaml -o yaml')).toEqual({ format: 'yaml' });
+  });
+  it('is plain text for the rest', () => {
+    for (const text of ['kubectl logs web', 'kubectl get pods -o name', 'kubectl get pods --no-headers', 'kubectl describe pod web', 'kubectl exec web -- cat x -o json']) {
+      expect([text, shape(text)]).toEqual([text, undefined]);
+    }
   });
 });

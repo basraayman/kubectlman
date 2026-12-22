@@ -46,6 +46,11 @@ context, or the cluster you picked last. Type `get pods` or `k get pods` and it 
 pipe or a redirect is refused, because there is no shell here to act on one. You can download a
 kubectl from the app and pin one per target.
 
+**Results** come up as what they are. Every name in a table opens a menu: describe, logs, YAML, open
+it in the editor, delete. JSON and YAML are coloured and searchable, any other output can be filtered,
+and all of it can be copied. A run in History opens with the output it had. Values that look like
+credentials stay hidden until you press Show, and the stored copy does not have them.
+
 **The editor** does completion, hover and validation against schemas from the cluster's own
 `/openapi/v3`, so it offers what your server accepts, CRDs included, rather than what a bundled
 copy of Kubernetes thinks. Validation runs locally with no cluster at all, and catches more than
@@ -141,6 +146,7 @@ What has actually been checked by running it:
 | signing | nothing is signed | notarization, asar integrity and auto-update all need signing |
 | editor | completion, hover, local validation, cluster dry-run, on docker-desktop; the unsaved-changes prompt in a browser and in the macOS window | any other cluster; never opened on Windows or Linux |
 | save, apply | saving an edit back to a collection file, on docker-desktop; apply asks first with the right warning and the right words | the apply itself: nothing has been written to a cluster from this button |
+| results | in a browser against docker-desktop: tables from `get pods -A`, `get all -A` and `get nodes`, every row action except confirming a delete, JSON and YAML, a run reopened from History | a table with CRD columns; a server with a very long listing |
 | output as it arrives | in a browser against docker-desktop: `logs -f`, `get -w`, `wait` and `rollout status`, and Stop; for `logs -f` also the tab closed mid-stream, the engine stopped mid-stream, the followed pod deleted, the proxy killed under it | `drain` and `events -w` against a real cluster; a cluster that is slow rather than gone |
 | stopping a command | against a scripted `kubectl`: stopped before it starts, while it runs, and by closing the app | a `delete` held up by a finalizer on a real cluster |
 | exec | a one-shot on docker-desktop, kubectl v1.36.1, through the CLI and the browser: gated and confirmed, output `hi`, exit 0, the upgrade recorded as 101 | the Windows leg, which skips child-process tests; any remote cluster; `kubectl cp`, still unreachable |

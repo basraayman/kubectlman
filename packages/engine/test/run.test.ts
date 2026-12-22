@@ -1405,6 +1405,13 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(body.display.stdout).toContain('web-1');
   });
 
+  it('says what the output is, for the page that has to draw it', async () => {
+    await serve();
+    expect((await post({ text: 'kubectl get pods -n shop' })).json().shape).toEqual({ format: 'table', kind: 'pods', namespace: 'shop' });
+    expect((await post({ text: 'kubectl get pods -o yaml' })).json().shape).toEqual({ format: 'yaml' });
+    expect((await post({ text: 'kubectl logs web' })).json().shape).toBeUndefined();
+  });
+
   it('runs a command typed without kubectl, and records it with', async () => {
     await serve();
     const res = await post({ text: '$ k get pods' });
