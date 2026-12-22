@@ -521,6 +521,18 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual([]);
   });
 
+  // The word is not the verb: an object may be called anything.
+  it.each([
+    [['get', 'pods', 'exec']],
+    [['logs', 'exec', '-c', 'exec']],
+    [['-n', 'exec', 'describe', 'pod', 'web']],
+    [['delete', 'pod', 'exec']],
+    [['port-forward', 'pod/exec', '8080:80']],
+  ])('does not open it for %j', async (argv) => {
+    await run({}, { argv, approval: approvalToken(argv, SECRET) });
+    expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual([]);
+  });
+
   it('says when it stopped a child that outgrew the output buffer, and does not call that a timeout', async () => {
     const r = await run({ fillBytes: 9 * 1024 * 1024 });
     expect(r.truncated).toBe(true);
@@ -1403,6 +1415,13 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(body.argv.slice(-3)).toEqual(['pods', '-n', 'prod']);
     expect(body.exitCode).toBe(0);
     expect(body.display.stdout).toContain('web-1');
+  });
+
+  it('says what the output is, for the page that has to draw it', async () => {
+    await serve();
+    expect((await post({ text: 'kubectl get pods -n shop' })).json().shape).toEqual({ format: 'table', kind: 'pods', namespace: 'shop' });
+    expect((await post({ text: 'kubectl get pods -o yaml' })).json().shape).toEqual({ format: 'yaml' });
+    expect((await post({ text: 'kubectl logs web' })).json().shape).toBeUndefined();
   });
 
   it('runs a command typed without kubectl, and records it with', async () => {

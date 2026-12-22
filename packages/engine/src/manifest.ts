@@ -523,7 +523,8 @@ export function completeAt(
   const where = locate(text, offset);
   const empty = (status: SchemaStatus, reason: string): CompletionAnswer =>
     ({ items: [], status, reason, wordStart: where.wordStart, word: where.word });
-  if (where.where === 'none') return empty('no-kind', 'there is nothing to suggest at this position');
+  // No reason: a comment is not a place where something is missing.
+  if (where.where === 'none') return empty('no-kind', '');
   if (text.length > MAX_MANIFEST_BYTES) return empty('no-kind', 'this document is too large to analyse');
 
   const docs = documentsIn(text);
@@ -903,6 +904,9 @@ export type DocumentReport = {
   end: number;
   apiVersion: string;
   kind: string;
+  /** `metadata.name` and `metadata.namespace`, or `''`: what a saved copy of it is called. */
+  name: string;
+  namespace: string;
   status: SchemaStatus;
   /** Why the status is what it is, in this app's words. */
   reason: string;
@@ -999,6 +1003,7 @@ export function validate(text: string, resolve: Resolve, live: LiveValues = {}):
 
     const apiVersion = topScalar(doc, 'apiVersion');
     const kind = topScalar(doc, 'kind');
+    const about = { start, end, apiVersion, kind, name: metaScalar(doc, 'name'), namespace: metaScalar(doc, 'namespace') };
     if (apiVersion === '' || kind === '') {
       // Not an error: a half-written document has no kind yet, and refusing to look at it is
       // different from saying it is wrong.
@@ -1011,17 +1016,17 @@ export function validate(text: string, resolve: Resolve, live: LiveValues = {}):
           message: `this document sets no ${missing}, so nothing can say what its fields should be`,
         });
       }
-      documents.push({ start, end, apiVersion, kind, status: 'no-kind', reason: `no ${missing}` });
+      documents.push({ ...about, status: 'no-kind', reason: `no ${missing}` });
       continue;
     }
 
     const answer = resolve(apiVersion, kind);
     if (answer.status !== 'cluster') {
-      documents.push({ start, end, apiVersion, kind, status: answer.status, reason: answer.reason });
+      documents.push({ ...about, status: answer.status, reason: answer.reason });
       continue;
     }
     documents.push({
-      start, end, apiVersion, kind, status: 'cluster',
+      ...about, status: 'cluster',
       reason: `checked against this cluster's ${apiVersion} schema for ${kind}`,
     });
     const root = answer.set.schemas.get(answer.schemaName);

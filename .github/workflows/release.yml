@@ -31,7 +31,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          # Intel, to build for both. GitHub's ARM macOS runners are scarce enough that the 0.5.0
+          # release was never given one, and electron-builder builds either from either.
+          - os: macos-15-intel
             platform: mac
           - os: ubuntu-24.04
             platform: linux

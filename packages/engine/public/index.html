@@ -15,7 +15,7 @@
 
 <header class="top">
   <div class="brand">kubectlman<span class="sub">workbench</span></div>
-  <div class="binary mono" id="binaryLine">…</div>
+  <button class="binary mono" id="binaryLine">…</button>
   <button class="icon" id="openPrefs" title="Preferences (⌘, / Ctrl+,)" aria-label="Preferences">⚙</button>
 </header>
 
@@ -23,7 +23,7 @@
 
   <aside class="rail">
     <section class="rail-sec cluster">
-      <h2>Cluster <button class="icon" id="refreshTargets" title="Re-read the kubeconfig">⟳</button></h2>
+      <h2>Clusters <button class="icon" id="refreshTargets" title="Re-read the kubeconfig">⟳</button></h2>
       <div class="tree" id="tree"></div>
       <div class="notes" id="treeNotes"></div>
       <!-- What the last question about the cluster could not find out. Apart, because each answer
@@ -33,14 +33,14 @@
     <!-- Dragging this changes how the rail's height is split. role=separator with aria-valuenow
          is what a screen reader needs to say it is adjustable and where it sits. -->
     <div class="split split-h" id="splitRail" role="separator" aria-orientation="horizontal"
-         aria-label="Resize the cluster panel" tabindex="0" aria-valuemin="12" aria-valuemax="88"
+         aria-label="Resize the clusters panel" tabindex="0" aria-valuemin="12" aria-valuemax="88"
          aria-valuenow="55" title="Drag to resize. Double-click to reset."></div>
     <section class="rail-sec collections">
       <h2>
         <span class="railtabs">
           <button class="railtab on" id="tabCollections" data-rail="collections">Collections</button>
-          <button class="railtab" id="tabEnvironments" data-rail="environments">Env</button>
-          <button class="railtab" id="tabCluster" data-rail="cluster">Cluster</button>
+          <button class="railtab" id="tabEnvironments" data-rail="environments" title="Environments: named sets of values for {{variables}}">Env</button>
+          <button class="railtab" id="tabCluster" data-rail="cluster" title="What is running on the chosen cluster">Browse</button>
           <button class="railtab" id="tabHistory" data-rail="history">History</button>
         </span>
         <!-- One re-read for the rail, acting on whichever tab is open, where the Cluster panel
@@ -85,11 +85,11 @@
         <div class="row clusterbar">
           <!-- What Browse looks in: this field if it names a namespace, else the command bar's,
                else the target's own. -->
-          <input id="fBrowseNamespace" class="fld" placeholder="namespace — empty follows the command bar"
-                 spellcheck="false" autocomplete="off" title="namespace the cluster tab browses">
+          <input id="fBrowseNamespace" class="fld" placeholder="namespace, as in the bar"
+                 spellcheck="false" autocomplete="off" title="The namespace to list. Empty: the one in the command bar.">
           <!-- Short labels for the same reason as the collections bar: the rail goes down to
                180px and "Browse this cluster" clipped mid-word there. -->
-          <button id="clusterRefresh" title="Read what this cluster is running">Browse</button>
+          <button id="clusterRefresh" title="Read what this cluster is running">Reload</button>
           <button id="selectAllBtn" disabled>Select all</button>
           <button id="ingestSelected" disabled>Ingest <span id="ingestCount">0</span></button>
           <span id="ingestLimitHint" hidden></span>
@@ -104,7 +104,6 @@
         </label>
         <div id="historyList"></div>
       </div>
-      <p class="hint" id="railHint">Collections and environments are files on this machine, one per collection, which you can read, diff and commit. Runs are kept under History and never written into a collection.</p>
       <!-- Named by the grip on every item row, so a screen reader says what the arrow keys do
            there rather than announcing an unlabelled button. -->
       <p class="sr-only" id="moveHint">Arrow up and arrow down move this item through the collection and between its folders. Home and End send it to the top or the bottom.</p>
@@ -117,13 +116,19 @@
 
   <section class="work">
 
+    <!-- One tab per command or manifest being worked on. Each keeps its cluster and its result. -->
+    <div class="reqtabs">
+      <div class="reqstrip" id="tabStrip" role="tablist" aria-label="Open commands and manifests"></div>
+      <button class="icon" id="newTab" title="New tab (⌘T or Ctrl+T)" aria-label="New tab">+</button>
+    </div>
+
     <!-- The stacked command bar: fields on top, the literal command directly beneath, both
          always visible and bound to each other through the engine's own parser. -->
     <div class="bar">
       <div class="row fields" id="fieldsRow">
         <select id="fVerb" class="pill" title="verb"></select>
         <input id="fKind" class="fld" list="kinds" placeholder="resource" spellcheck="false" autocomplete="off" title="resource">
-        <input id="fName" class="fld" placeholder="name" spellcheck="false" autocomplete="off" title="name">
+        <input id="fName" class="fld" list="names" placeholder="name" spellcheck="false" autocomplete="off" title="name">
         <span class="affix mono">-n</span>
         <input id="fNamespace" class="fld ns" list="namespaces" placeholder="namespace" spellcheck="false" autocomplete="off" title="namespace">
         <select id="fOutput" class="pill" title="output format"></select>
@@ -146,7 +151,8 @@
       </div>
 
       <div class="row literal">
-        <input id="literal" class="cmd mono" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <input id="literal" class="cmd mono" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="kubectl get pods">
+        <button id="saveRequest" class="ghost" title="Save this command in a collection (⌘S or Ctrl+S)">Save</button>
         <button id="send" class="send">Send</button>
         <!--
           Only while something is running. `.danger` rather than a style of its own: stopping a
@@ -175,21 +181,27 @@
     </nav>
 
     <div class="pane" id="pane-response">
-      <!-- Which command, on which cluster, everything below came from. Not the command bar's
-           business: that holds whatever is being typed next. -->
-      <div class="ranline mono" id="ranLine" hidden></div>
-      <div class="panehead">
-        <h3>stdout</h3>
-        <div class="seg" id="viewToggle">
-          <button data-view="retained" class="on" title="What a stored trace would keep">Retained</button>
-          <button data-view="verbatim" title="The child's own bytes — your screen only, never stored">Verbatim</button>
-        </div>
+      <div class="resulthead" id="resultHead" hidden>
+        <!-- Which command, on which cluster, everything below came from. Not the command bar's
+             business: that holds whatever is being typed next. -->
+        <div class="ranline mono" id="ranLine"></div>
+        <span class="hint" id="filterCount"></span>
+        <input id="filter" class="fld" placeholder="filter" spellcheck="false" autocomplete="off"
+               aria-label="Show only the lines that contain this">
+        <button id="findIn" class="ghost" hidden>Find</button>
+        <button id="copyOut" class="ghost">Copy</button>
       </div>
       <div class="banner" id="stdoutNote" hidden></div>
-      <pre class="out mono" id="stdout"></pre>
-      <h3>stderr</h3>
-      <div class="banner" id="stderrNote" hidden></div>
-      <pre class="out mono" id="stderr"></pre>
+      <!-- One of these at a time: a table of objects, a document in colour, or the text as it is. -->
+      <div class="out" id="rows" hidden></div>
+      <div class="out" id="viewer" hidden></div>
+      <pre class="out mono" id="stdout" hidden></pre>
+      <p class="nothing" id="nothing">Send a command, and what kubectl answers appears here.</p>
+      <div id="stderrPart" hidden>
+        <h3>Errors and messages (stderr)</h3>
+        <div class="banner" id="stderrNote" hidden></div>
+        <pre class="out mono" id="stderr"></pre>
+      </div>
     </div>
 
     <!--
@@ -201,7 +213,7 @@
         <h3>Manifest</h3>
         <div class="seg">
           <button id="enhance" title="Strip what the cluster added, drop empty fields, add the recommended label, reformat">Enhance…</button>
-          <button id="saveItem" disabled title="Write this text back to the collection item it came from">Save</button>
+          <button id="saveItem" title="Save this manifest in a collection (⌘S or Ctrl+S)">Save</button>
           <button id="dryRun" title="Send this manifest to the cluster for a server dry run">Validate</button>
           <!-- The write. Last, and named for what it does, because the two beside it do not
                change the cluster and this one does. -->
@@ -276,12 +288,27 @@
 
 <dialog id="unsavedDialog">
   <h2 id="unsavedTitle"></h2>
-  <p class="reason">What you typed is only in the editor. Opening something else replaces it.</p>
+  <p class="reason">Your changes are only in this tab, and closing it drops them.</p>
   <div class="dialog-actions">
     <button id="unsavedCancel" class="ghost">Cancel</button>
     <button id="unsavedDiscard" class="ghost">Don't save</button>
     <button id="unsavedSave" class="send">Save</button>
   </div>
+</dialog>
+
+<!-- Names a thing and, when it is new, says which collection it goes in. -->
+<dialog id="saveDialog">
+  <form method="dialog" id="saveForm">
+    <h2 id="saveTitle"></h2>
+    <label class="field">Name <input id="saveName" class="fld" spellcheck="false" autocomplete="off" required maxlength="200"></label>
+    <label class="field" id="saveCollectionRow">Collection <select id="saveCollection" class="fld"></select></label>
+    <label class="field" id="saveCollectionNameRow">Name of the new collection
+      <input id="saveCollectionName" class="fld" spellcheck="false" autocomplete="off" maxlength="200"></label>
+    <div class="dialog-actions">
+      <button type="button" id="saveCancel" class="ghost">Cancel</button>
+      <button type="submit" id="saveOk" class="send">Save</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="signInDialog">
@@ -312,6 +339,7 @@
     <button class="ptab" data-ptab="signin">Sign-in</button>
     <button class="ptab" data-ptab="appearance">Appearance</button>
     <button class="ptab" data-ptab="storage">Storage &amp; history</button>
+    <button class="ptab" data-ptab="about">About</button>
   </nav>
 
   <section class="prefs-pane" id="ppane-kubectl">
@@ -365,6 +393,16 @@
        OS data directory at mode 0700 with its own <code>.gitignore</code> — never in a collection
        or a repository.</p>
   </section>
+
+  <section class="prefs-pane" id="ppane-about" hidden>
+    <h3 id="appVersion">kubectlman</h3>
+    <div class="prow">
+      <span class="grow"><span id="updateAnswer" role="status">Looking for a newer version asks github.com,
+        and only when you press the button.</span></span>
+      <button class="mini" id="checkUpdate">Check for a newer version</button>
+    </div>
+    <input class="fld mono" id="updateUrl" aria-label="Address of the release" readonly hidden>
+  </section>
 </dialog>
 
 <!-- Empty on purpose. Capability discovery fills it with the types THIS cluster serves, so a
@@ -372,6 +410,7 @@
      comes back there is nothing to suggest, which is the honest state rather than a guess at
      fourteen common types that may or may not exist on the cluster in front of you. -->
 <datalist id="kinds"></datalist>
+<datalist id="names"></datalist>
 <datalist id="namespaces"></datalist>
 
 <script>

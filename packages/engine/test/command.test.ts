@@ -14,6 +14,7 @@ import {
   locateCommandName,
   locateVerb,
   namespaceOf,
+  outputShape,
   parseCommand,
   ParseError,
   renderCommand,
@@ -79,8 +80,8 @@ describe('parseCommand', () => {
   });
 
   it.each([
-    ['kubectl exec pod -- sh -c "a && b"', /argument separator/],
-    ['kubectl get pods,svc', /multiple resource types/],
+    ['kubectl exec pod -- sh -c "a && b"', /a -- in it/],
+    ['kubectl get pods,svc', /several resource types/],
     ["kubectl get -o jsonpath='{.items[*].metadata.name}'", /quoted/],
     ['kubectl node-shell node-1', /unknown verb/],
   ])('falls back to unstructured for %s', (text, reason) => {
@@ -92,16 +93,16 @@ describe('parseCommand', () => {
   it('does not call a real verb unknown when the reason is something else', () => {
     for (const text of ['kubectl rollout status deploy/web', 'kubectl config use-context dev', 'kubectl create ns shop']) {
       expect(reasonOf(text)).not.toMatch(/unknown verb/);
-      expect(reasonOf(text)).toMatch(/not modelled/);
+      expect(reasonOf(text)).toMatch(/has no fields/);
     }
     // `exec` with `--` is blamed on the separator, not on the verb.
-    expect(reasonOf('kubectl exec web-1 -- ls')).not.toMatch(/unknown verb|not modelled/);
+    expect(reasonOf('kubectl exec web-1 -- ls')).not.toMatch(/unknown verb|has no fields/);
   });
 
   it.each([
     ['kubectl get pods --frobnicate', /--frobnicate/],
     ['kubectl get pod/web-1', /kind\/name/],
-    ['kubectl get pods a b', /more than one name/],
+    ['kubectl get pods a b', /more than one object/],
     ['kubectl -n prod get pods', /before the verb/],
     ['kubectl get pods -n a -n b', /namespace.*more than once/],
     ['kubectl get pods -n', /needs a value/],
@@ -1124,5 +1125,29 @@ describe('stillNeeds', () => {
       'kubectl port-forward pods/web 8080:80', 'kubectl scale deployments web --replicas=3', 'kubectl wait pods web --for=delete',
       'kubectl label pods web a=b', 'kubectl label pods web a-', 'kubectl patch pods web -p {}', 'kubectl patch pods web --patch-file=/x', 'kubectl label pods --all a=b',
     ]) expect([text, needs(text)]).toEqual([text, undefined]);
+  });
+});
+
+describe('outputShape', () => {
+  const shape = (text: string) => outputShape(freeze(text));
+  it('says which kind a table lists, and where', () => {
+    expect(shape('kubectl get pods')).toEqual({ format: 'table', kind: 'pods' });
+    expect(shape('kubectl get pods -n shop -o wide')).toEqual({ format: 'table', kind: 'pods', namespace: 'shop' });
+    expect(shape('kubectl get deploy/web -n shop')).toEqual({ format: 'table', kind: 'deploy', namespace: 'shop' });
+    expect(shape('kubectl top pods -A')).toEqual({ format: 'table', kind: 'pods' });
+    // Each row names its own kind here.
+    expect(shape('kubectl get pods,svc -n shop')).toEqual({ format: 'table', namespace: 'shop' });
+    expect(shape('kubectl get all')).toEqual({ format: 'table' });
+  });
+  it('knows a document by the flag that asked for it', () => {
+    for (const text of ['kubectl get pods -ojson', 'kubectl get pods --output=json', 'kubectl version -o json', 'kubectl get --raw /version']) {
+      expect([text, shape(text)]).toEqual([text, { format: 'json' }]);
+    }
+    expect(shape('kubectl apply -f /x.yaml -o yaml')).toEqual({ format: 'yaml' });
+  });
+  it('is plain text for the rest', () => {
+    for (const text of ['kubectl logs web', 'kubectl get pods -o name', 'kubectl get pods --no-headers', 'kubectl describe pod web', 'kubectl exec web -- cat x -o json']) {
+      expect([text, shape(text)]).toEqual([text, undefined]);
+    }
   });
 });

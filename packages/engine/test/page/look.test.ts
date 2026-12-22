@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -20,7 +20,7 @@ const contrast = (selector: string): Promise<number> => w.page.$eval(selector, (
   return (a! + 0.05) / (b! + 0.05);
 });
 
-describe.skipIf(!can)('what is on screen can be read', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
   it.each(['light', 'dark'])('in the %s theme', async (appearance) => {
     await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) } });
     await w.type('kubectl get pods -n shop');
@@ -28,11 +28,16 @@ describe.skipIf(!can)('what is on screen can be read', { timeout: 30_000 }, () =
     await w.sees('#tree', /kube-system/);
     await w.page.click('.node.child:has-text("default")');
     await w.sees('#caps', /Pod/);
+    await w.page.click('#newTab');
+    await w.type('kubectl get pods -n default');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
     expect(await w.page.getAttribute('html', 'data-theme')).toBe(appearance);
     const low: string[] = [];
     for (const s of [
-      '.node.ctx.on', '.node.ctx.on .kind', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server', '#railHint',
-      '#syncText', '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
+      '.node.ctx.on', '.node.ctx.on .kind', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server',
+      '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
+      '.reqtab.on .reqname', '.reqtab:not(.on) .reqname', '#rows th', '.rowname',
     ]) {
       const c = await contrast(s);
       if (c < 4.5) low.push(`${s} ${c.toFixed(2)}`);
@@ -51,7 +56,7 @@ describe.skipIf(!can)('what is on screen can be read', { timeout: 30_000 }, () =
   });
 });
 
-describe.skipIf(!can)('a row of history', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a row of history', PAGE, () => {
   it('goes back to the cluster it ran on, and says which that was', async () => {
     await open({ contexts: [{ name: 'dev' }, { name: 'stage' }], current: 'stage' });
     await w.type('kubectl get pods -n shop');
@@ -85,6 +90,7 @@ describe.skipIf(!can)('a row of history', { timeout: 30_000 }, () => {
     await open({ rules: [{ match: '^describe', hang: true }] });
     await w.type('kubectl describe pod web');
     await w.send();
+    await w.asked('describe pod web');
     await w.page.click('#stopFollow');
     await w.sees('#runStatus', /stopped/);
     await w.page.click('[data-rail=history]');

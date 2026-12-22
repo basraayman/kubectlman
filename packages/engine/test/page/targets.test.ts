@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -10,7 +10,19 @@ afterAll(closeBrowser);
 const ARN = (name: string, region = 'eu-west-1'): string => `arn:aws:eks:${region}:111122223333:cluster/${name}`;
 const picked = (): Promise<string> => w.page.$eval('#targetPick', (s) => (s as HTMLSelectElement).value);
 
-describe.skipIf(!can)('which cluster a command goes to', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('the namespaces of a cluster', PAGE, () => {
+  it('go into the tree, and leave the result on screen alone', async () => {
+    w = await launch();
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
+    await w.page.click('.node.ctx .kind');
+    await w.sees('#tree', /kube-system/);
+    expect(await w.page.textContent('#ranLine')).toMatch(/get pods/);
+  });
+});
+
+describe.skipIf(!can)('which cluster a command goes to', PAGE, () => {
   it('starts on the context kubectl would use, not on the first in the file', async () => {
     await open({ contexts: [{ name: 'production' }, { name: 'dev' }], current: 'dev' });
     expect(await picked()).toBe('dev');

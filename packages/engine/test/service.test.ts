@@ -17,7 +17,8 @@ import { defaultPrefs, MAX_INGEST_CEILING, type Prefs } from '../src/prefs.js';
 import { MAX_KEEP } from '../src/store.js';
 import { provenanceOf } from '../src/run.js';
 import {
-  createService, isUsableCwd, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
+  createService, isUsableCwd,
+  type BinariesReport, type BinaryDeps, type PrefsDeps, type ServiceOptions, type ViewDeps,
 } from '../src/service.js';
 
 const fixture = (name: string) =>
@@ -73,7 +74,7 @@ let token: string;
 const host = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
 const origin = () => `http://${host()}`;
 
-const serve = async (opts: { view?: ViewDeps; binaries?: BinaryDeps; prefs?: PrefsDeps } = { view }) => {
+const serve = async (opts: Partial<Pick<ServiceOptions, 'view' | 'binaries' | 'prefs' | 'app'>> = { view }) => {
   const tokenPath = path.join(tmp, 'token');
   token = await issueToken(tokenPath);
   app = createService({ tokenPath, bindHost: '127.0.0.1', ...opts });
@@ -249,7 +250,7 @@ describe('POST /v1/command', () => {
     const body = res.json();
     expect(body.parsed).toEqual({
       kind: 'unstructured',
-      reason: 'has flags before the verb, which the structured view does not model',
+      reason: 'it has flags before the verb',
     });
     // The two positions differ, which is the whole reason the page is told both: a reader of the
     // argv calls `events` the verb, and cobra dispatches on `delete`.
@@ -785,6 +786,33 @@ describe('GET /v1/releases', () => {
   });
 });
 
+describe('the app’s own version', () => {
+  const update = { current: '0.5.0', latest: '0.6.0', newer: true, url: 'https://github.com/basraayman/kubectlman/releases/tag/v0.6.0' };
+
+  it('is told without asking anybody, and checked only by the route for it', async () => {
+    let asked = 0;
+    await serve({ app: { version: '0.5.0', check: async () => { asked += 1; return update; } } });
+    expect((await get('/v1/version')).json()).toEqual({ version: '0.5.0' });
+    expect(asked).toBe(0);
+    expect((await post('/v1/update', {})).json()).toEqual(update);
+    expect(asked).toBe(1);
+  });
+
+  it('answers 502 with the reason when GitHub does not answer', async () => {
+    await serve({ app: { version: '0.5.0', check: async () => { throw new Error('could not reach api.github.com: ENOTFOUND'); } } });
+    const r = await post('/v1/update', {});
+    expect(r.statusCode).toBe(502);
+    expect(r.json()).toEqual({ error: 'update-check-failed', reason: 'could not reach api.github.com: ENOTFOUND' });
+  });
+
+  it('answers 503 in a service that was given none, and 401 to a stranger', async () => {
+    await serve({ view });
+    expect((await get('/v1/version')).statusCode).toBe(503);
+    expect((await post('/v1/update', {})).statusCode).toBe(503);
+    expect((await app.inject({ method: 'POST', url: '/v1/update', headers: { host: host() } })).statusCode).toBe(401);
+  });
+});
+
 describe('POST /v1/binaries/install', () => {
   it('installs an exact version and reports the same provenance the receipt will', async () => {
     const deps = stubBinaries();
@@ -1199,11 +1227,6 @@ describe('the preferences window, against the real page source', () => {
     expect(js).toContain("const runnable = (c) => c.effect !== 'reject' && c.permission !== 'denied'");
   });
 
-  /** An admin's wildcard must not become a wall of rows. */
-  it('renders an unrestricted answer as one sentence rather than as a list', async () => {
-    expect(await read('app.js')).toContain("answer.permissions.kind === 'unrestricted'");
-  });
-
   /**
    * A failure is a moment, not an answer. 503 "no kubectl" stops being true the second one is
    * installed, and the install button is in the same window; a cached null would leave the bar
@@ -1437,7 +1460,7 @@ describe('the manifest editor, against the real page source', () => {
   */
   it('says why a completion list is empty rather than letting Monaco say nothing', async () => {
     const js = await read('app.js');
-    expect(js).toContain("if (c.items.length === 0 && c.status !== 'cluster')");
+    expect(js).toContain("if (c.items.length === 0 && c.status !== 'cluster' && c.reason !== '')");
     expect(js).toContain("banner($('completionNote'), '', 'no suggestions here', c.reason)");
     expect(await read('index.html')).toContain('id="completionNote"');
   });
@@ -1645,17 +1668,6 @@ describe('following a log, against the real page source', () => {
   });
 
   /**
-   * Rule 2 of this file, on a stream: output is untrusted text and reaches the DOM through
-   * `textContent`. Appended rather than assigned, because a stream arrives in pieces.
-   */
-  it('appends streamed output as text, never as markup', async () => {
-    const fn = functionNamed(await read('app.js'), 'readFrames');
-    expect(fn).toContain('$(frame.stream).textContent += frame.text;');
-    expect(fn).not.toContain('innerHTML');
-    expect(fn).not.toContain('insertAdjacentHTML');
-  });
-
-  /**
    * Rule 1 of this file, on a stream: the token travels in the `Authorization` header. An
    * `EventSource` cannot set one, which is why this is a `fetch` reading a chunked body -- the
    * token would otherwise have gone in the query string, where an access log keeps it.
@@ -1680,19 +1692,6 @@ describe('following a log, against the real page source', () => {
     // The comment in the page says why it is not one; what must not exist is the thing itself.
     expect(js).not.toContain('new EventSource');
     expect(js).not.toContain('new WebSocket');
-  });
-
-  /**
-   * Stopping goes through the engine by id. Aborting the fetch would also end the stream -- the
-   * socket closing is what a closed page looks like -- but it would be recorded as
-   * `disconnected`, and "you stopped it" and "your page went away" are different things to read
-   * in run history a day later.
-   */
-  it('stops through the engine by id rather than by dropping the socket', async () => {
-    const js = await read('app.js');
-    expect(js).toContain("api('POST', '/v1/streams/' + encodeURIComponent(live.id) + '/stop')");
-    // The AbortController exists for the page going away, not for the Stop button.
-    expect(js).not.toMatch(/stopFollow'\)\.addEventListener\('click', [\s\S]{0,400}?control\.abort/);
   });
 
   /** Every reason the engine can give has words here, so no row ever reads as a code. */

@@ -510,7 +510,7 @@ describe('capabilitiesFor', () => {
   it('does not narrow anything for an admin, and says so', () => {
     const caps = capabilitiesFor(typeNamed('deployments'), admin);
     expect(caps.every((c) => c.permission === 'unrestricted')).toBe(true);
-    expect(cap(caps, 'scale')!.reason).toContain('does not restrict');
+    expect(cap(caps, 'scale')!.reason).not.toMatch(/allow|may/);
   });
 
   it('never reports an unreadable permission list as permitted', () => {

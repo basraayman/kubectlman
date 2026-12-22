@@ -98,7 +98,39 @@
 
   /* ------------------------------------------------------------------ state */
 
+  /**
+   * One tab: a command, the cluster it goes to, what came of it, and a manifest if one is open.
+   *
+   * The one in front has its command in the bar and its cluster in the picker, so `text` and
+   * `targetId` are only filled in while a tab is behind another.
+   */
+  let tabCount = 0;
+  const freshTab = () => ({
+    id: ++tabCount,
+    text: '',
+    /** The text it was opened with. While they are the same, nothing has been typed here. */
+    opened: '',
+    targetId: null,
+    vars: {},
+    pane: 'response',
+    /** The saved request in the bar: `{ collectionId, requestId, name, text }`, as the file has it. */
+    request: null,
+    /** What the Response and Receipt panes show. See `blank` for what is in one. */
+    result: null,
+    /** The manifest: Monaco's model, the text it was last saved as, and where the cursor was. */
+    model: null,
+    saved: '',
+    view: null,
+    /** What to call the manifest, and the item it came from when it came from one. */
+    label: '',
+    editing: null,
+  });
+  const firstTab = freshTab();
+
   const state = {
+    tabs: [firstTab],
+    /** The tab in front. */
+    tab: firstTab,
     targets: [],
     /** The cluster a command goes to. Null means none is picked, and nothing is sent until one is. */
     targetId: null,
@@ -112,17 +144,8 @@
     /** Flags the last successful parse found, so re-rendering the fields keeps them. */
     flags: [],
     structured: false,
-    vars: {},
-    receipt: null,
-    /** Which collection item the editor is holding, so Save knows where to write it back. */
-    editing: null,
-    stream: 'retained',
-    sending: false,
-    /**
-     * The command in flight, while one is: `{ since, tick, note }`, plus `id` for one that runs to
-     * its end. What it is waiting on is the engine; this is only what the clock and Stop need.
-     */
-    running: null,
+    /** Every type the chosen cluster serves, from the last answer that named them. */
+    types: [],
     /**
      * Whether the text in the bar runs at `POST /v1/stream` rather than at `POST /v1/run`. The
      * ENGINE's answer, out of `POST /v1/command`: there is no second rule for it in this file,
@@ -135,8 +158,6 @@
      * forward. Not a second rule for what streams; `streams` above is that answer.
      */
     dispatched: null,
-    /** The stream that is running, while one is: `{ id, control }`. Null otherwise. */
-    live: null,
     /**
      * The last capability answer, per `targetId\u0000namespace\u0000kind`. The ENGINE caches the
      * cluster reads; this only keeps the page from re-asking on every keystroke in the kind field.
@@ -164,8 +185,6 @@
     dragging: null,
     /** The item whose grip should hold focus after a re-render, so a keyboard move can continue. */
     focusGrip: null,
-    /** Which saved request is in the bar, so a run can be recorded against it. */
-    request: null,
     /** Environment summaries, the active one, and its values (for the placeholders). */
     environments: [],
     environmentId: null,
@@ -189,33 +208,22 @@
   const OUTPUTS = [['', 'output: default'], ['wide', '-o wide'], ['json', '-o json'],
                    ['yaml', '-o yaml'], ['name', '-o name']];
 
-  const COLLECTIONS = [
-    {
-      name: 'Incident runbook',
-      items: [
-        { label: 'pods in kube-system', text: 'kubectl get pods -n kube-system' },
-        { label: 'describe a node', text: 'kubectl describe node {{node}}' },
-        { label: 'recent logs', text: 'kubectl logs {{pod}} -n {{ns}} --tail=20' },
-      ],
-    },
-    {
-      name: 'What the gate does',
-      items: [
-        { label: 'read a Secret · withheld', text: 'kubectl get secret -n kube-system -o yaml' },
-        { label: 'delete a pod · confirm', text: 'kubectl delete pod {{pod}} -n {{ns}}' },
-        { label: 'a denied flag · refused', text: 'kubectl get pods --token abc' },
-      ],
-    },
+  /** What a fresh install shows, until there is a collection. In no file. */
+  const EXAMPLES = [
+    { label: 'pods in kube-system', text: 'kubectl get pods -n kube-system' },
+    { label: 'describe a node', text: 'kubectl describe node {{node}}' },
+    { label: 'recent logs', text: 'kubectl logs {{pod}} -n {{ns}} --tail=20' },
+    { label: 'delete a pod, which asks first', text: 'kubectl delete pod {{pod}} -n {{ns}}' },
   ];
 
   /** Plain words for `redaction.<stream>.withheld`. Not an empty box, and not a category code. */
   const WITHHELD = {
-    'secret-context': 'not retained: output of a command that reads Secrets',
-    'oversize': 'not retained: the stream was larger than the scan cap',
-    'unscannable': 'not retained: the stream looked like a document and could not be read',
+    'secret-context': 'it comes from a command that reads Secrets',
+    'oversize': 'there is too much of it to search for credentials',
+    'unscannable': 'it looks like a document but could not be read, so it was not searched for credentials',
     // A stream's receipt. Not a failure of any kind: the output was shown as it arrived and never
     // collected, so there was nothing to keep. See `stream.ts`.
-    'streamed': 'not kept: shown as it arrived and never collected',
+    'streamed': 'it was shown as it arrived and never collected',
   };
 
   /* ------------------------------------------------------------------ the command bar */
@@ -265,7 +273,8 @@
   }
 
   function setSync(kind, text) {
-    sync.className = 'sync' + (kind === 'ok' ? '' : ' ' + kind);
+    sync.dataset.state = kind;
+    sync.className = 'sync' + (kind === 'ok' ? '' : ' ' + kind) + (text === '' ? ' quiet' : '');
     syncText.textContent = text;
   }
 
@@ -294,18 +303,17 @@
         if (isOutputFlag(f)) continue;
         extraFlags.append(el('span', 'chip', f.name + (f.value !== undefined ? '=' + f.value : '')));
       }
-      const dispatched = view.dispatched.kind === 'name' ? view.dispatched.word : null;
-      if (view.needs) setSync('warn', 'needs ' + view.needs);
-      else setSync('ok', dispatched
-        ? 'in sync — kubectl will dispatch on "' + dispatched + '"'
-        : 'in sync with the command line');
+      if (literal.value.trim() === '') setSync('ok', 'type a command, or fill in the fields');
+      else if (view.needs) setSync('warn', 'needs ' + view.needs);
+      else setSync('ok', '');
     } else {
       clear(extraFlags);
-      let why = 'fields unavailable: ' + view.parsed.reason;
-      if (view.dispatched.kind === 'name') {
-        why += ' · kubectl will dispatch on "' + view.dispatched.word + '"';
+      let why = 'the fields cannot show this one, because ' + view.parsed.reason + '. It runs as typed.';
+      // Where the word that looks like the command is not the one kubectl takes.
+      if (view.dispatched.kind === 'name' && view.verb.kind === 'verb' && view.verb.word !== view.dispatched.word) {
+        why += ' kubectl reads it as "' + view.dispatched.word + '".';
       } else if (view.verb.kind === 'ambiguous') {
-        why += ' · the verb position is ambiguous (' + view.verb.candidates.join(', ') + ')';
+        why += ' The command could be any of ' + view.verb.candidates.join(', ') + '.';
       }
       setSync(view.freezeError ? 'bad' : 'warn',
         view.freezeError ? 'not a command line: ' + view.freezeError : why);
@@ -345,6 +353,8 @@
   }
 
   async function fromFields() {
+    clearTimeout(fieldTimer);
+    fieldTimer = 0;
     if (binding) return;
     const r = await api('POST', '/v1/command', { structured: currentStructured() });
     if (r.status !== 200) {
@@ -354,6 +364,7 @@
     binding = true;
     literal.value = r.body.text;
     binding = false;
+    renderTabs();
     applyView(r.body, false);
   }
 
@@ -369,7 +380,7 @@
   function checkUnstored() {
     const hit = literal.value.includes(MARKER);
     literal.classList.toggle('unstored-field', hit);
-    $('send').disabled = hit || state.sending;
+    $('send').disabled = hit || Boolean(state.tab.result && state.tab.result.running);
     const n = $('unstored');
     n.hidden = !hit;
     n.textContent = hit
@@ -383,15 +394,36 @@
   let literalTimer = 0;
   function fromLiteral() {
     if (binding) return;
+    renderTabs();
     clearTimeout(literalTimer);
-    literalTimer = setTimeout(async () => {
-      const r = await api('POST', '/v1/command', { text: literal.value });
-      if (r.status !== 200) {
-        setSync('bad', (r.body && r.body.reason) || 'the command line could not be read');
-        return;
-      }
-      applyView(r.body, true);
-    }, 130);
+    literalTimer = setTimeout(readNow, 130);
+  }
+
+  /** What an empty line is: fields to fill in, and nothing to run. */
+  const EMPTY_VIEW = {
+    parsed: { kind: 'structured', value: { verb: 'get', flags: [] } }, dispatched: { kind: 'none' }, variables: [],
+  };
+
+  /** The reading under way, if one is. */
+  let reading = null;
+  function readNow() {
+    clearTimeout(literalTimer);
+    literalTimer = 0;
+    reading = readLiteral();
+    return reading;
+  }
+
+  async function readLiteral() {
+    const text = literal.value;
+    if (text.trim() === '') { applyView(EMPTY_VIEW, true); return; }
+    const r = await api('POST', '/v1/command', { text });
+    // The line has moved on, by typing or by another tab, and somebody else is reading it.
+    if (text !== literal.value) return;
+    if (r.status !== 200) {
+      setSync('bad', (r.body && r.body.reason) || 'the command line could not be read');
+      return;
+    }
+    applyView(r.body, true);
   }
 
   /** Typing in a field re-renders the line, but not once per keystroke. */
@@ -399,6 +431,17 @@
   function fromFieldsSoon() {
     clearTimeout(fieldTimer);
     fieldTimer = setTimeout(fromFields, 130);
+  }
+
+  /**
+   * Finish what the pauses above were waiting for. Which route a command takes is the engine's
+   * answer about the text, and Enter comes faster than that: `logs -f` went out as a command that
+   * would end.
+   */
+  async function settle() {
+    if (fieldTimer) await fromFields();
+    if (literalTimer) readNow();
+    await reading;
   }
 
   for (const f of FIELDS) f.addEventListener('change', fromFields);
@@ -413,15 +456,137 @@
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) { e.preventDefault(); send(); }
   });
 
-  /** Load a command into the bar from anywhere else in the page. */
-  function load(text) {
-    binding = true;
-    literal.value = text;
-    binding = false;
-    fromLiteral();
+  /* ------------------------------------------------------------------ request tabs */
+
+  const textIn = (tab) => (tab === state.tab ? literal.value : tab.text);
+  const requestChanged = (tab) => tab.request !== null && textIn(tab) !== tab.request.text;
+  const manifestChanged = (tab) => tab.model !== null && tab.model.getValue() !== tab.saved;
+  /** Holds something that is in no file. A command that was never saved is not that: it is in History. */
+  const dirty = (tab) => requestChanged(tab) || manifestChanged(tab);
+
+  const nameOf = (tab) => (tab.request && tab.request.name) || (tab.editing && tab.editing.name) || tab.label
+    || textIn(tab).trim().replace(/^(\$ )?(kubectl|k)\s+/, '') || 'New command';
+
+  function renderTabs() {
+    const strip = $('tabStrip');
+    clear(strip);
+    for (const tab of state.tabs) {
+      const box = el('div', 'reqtab' + (tab === state.tab ? ' on' : '') + (dirty(tab) ? ' dirty' : '')
+        + (tab.result && tab.result.running ? ' running' : ''));
+      const name = el('button', 'reqname', nameOf(tab));
+      name.setAttribute('role', 'tab');
+      name.setAttribute('aria-selected', String(tab === state.tab));
+      name.title = nameOf(tab) + (dirty(tab) ? '\nhas changes that are not saved' : '');
+      name.addEventListener('click', () => activate(tab));
+      const shut = el('button', 'icon reqclose', '×');
+      shut.title = 'Close this tab (⌘W or Ctrl+W)';
+      shut.setAttribute('aria-label', 'Close ' + nameOf(tab));
+      shut.addEventListener('click', () => closeTab(tab));
+      box.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); closeTab(tab); } });
+      box.append(name, shut);
+      strip.append(box);
+    }
+    const save = $('saveRequest');
+    save.disabled = literal.value.trim() === '' || (state.tab.request !== null && !requestChanged(state.tab));
+    const editor = document.querySelector('[data-tab="editor"]');
+    editor.textContent = manifestChanged(state.tab) ? 'Editor •' : 'Editor';
+    editor.title = manifestChanged(state.tab) ? 'Has changes that are not saved' : '';
+  }
+
+  /** Put what only the page holds back into the tab that is about to go behind. */
+  function leave() {
+    const tab = state.tab;
+    tab.text = literal.value;
+    tab.targetId = state.targetId;
+    if (ed.editor && tab.model) tab.view = ed.editor.saveViewState();
+    closeEnhance();
+  }
+
+  function comeForward(tab) {
+    state.tab = tab;
+    literal.value = tab.text;
+    if (tab.targetId !== state.targetId && state.targets.some((t) => t.id === tab.targetId)) selectTarget(tab.targetId, false);
     checkUnstored();
+    readNow();
+    renderRequestScope();
+    showTab(tab.pane);
+    paintTab();
+    renderTabs();
+    const front = $('tabStrip').querySelector('.on');
+    if (front) front.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function activate(tab) {
+    if (tab === state.tab) return;
+    leave();
+    comeForward(tab);
+  }
+
+  /**
+   * Open something in a tab: in the one in front while nothing has been done there, and in a new
+   * one beside it otherwise. `isNew` asks for a new one whatever is in front.
+   */
+  function openTab(what, isNew) {
+    const old = state.tab;
+    const tab = {
+      ...freshTab(), targetId: state.targetId, vars: { ...old.vars }, ...what, opened: what.text || '',
+    };
+    // A result out of History can be opened from there again, so it does not hold a tab open.
+    const untouched = !dirty(old) && literal.value === old.opened && (old.result === null || old.result.at !== null);
+    leave();
+    const at = state.tabs.indexOf(old);
+    if (untouched && !isNew) {
+      state.tabs.splice(at, 1, tab);
+      drop(old);
+    } else state.tabs.splice(at + 1, 0, tab);
+    comeForward(tab);
+    return tab;
+  }
+
+  function newTab() {
+    openTab({}, true);
     literal.focus();
   }
+
+  /** Let go of what Monaco holds for a tab that is gone. It must not be the one on screen. */
+  function drop(tab) {
+    const { model } = tab;
+    tab.model = null;
+    if (model && ed.editor && ed.editor.getModel() === model) ed.editor.setModel(null);
+    if (model) model.dispose();
+  }
+
+  async function closeTab(tab) {
+    const running = () => tab.result && tab.result.running;
+    if (running() && !confirm(nameOf(tab) + ' is still running. Stop it and close this tab?')) return;
+    if (dirty(tab)) {
+      activate(tab);
+      if (!await maySaveFirst(tab)) return;
+    }
+    if (running()) stopRun(tab.result);
+    const at = state.tabs.indexOf(tab);
+    if (at === -1) return;
+    state.tabs.splice(at, 1);
+    if (state.tabs.length === 0) state.tabs.push({ ...freshTab(), targetId: state.targetId });
+    if (tab === state.tab) {
+      leave();
+      comeForward(state.tabs[Math.min(at, state.tabs.length - 1)]);
+    } else renderTabs();
+    drop(tab);
+  }
+
+  $('newTab').addEventListener('click', newTab);
+  // Postman's own keys. In a browser it keeps ⌘T and ⌘W for itself, and the buttons are there.
+  document.addEventListener('keydown', (e) => {
+    const key = e.key.toLowerCase();
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || !(key === 's' || ((key === 't' || key === 'w') && !e.shiftKey))) return;
+    // Taken even when there is nothing to do: the desktop menu presses any it sees go unused again.
+    e.preventDefault();
+    if (document.querySelector('dialog[open]')) return;
+    if (key === 's') (state.tab.pane === 'editor' ? saveManifest : saveRequest)(e.shiftKey);
+    else if (key === 't') newTab();
+    else closeTab(state.tab);
+  });
 
   /* ------------------------------------------------------------------ what the cluster offers
 
@@ -503,9 +668,27 @@
     }
     // An answer that names no types is a cluster that could not be asked, not one with nothing on
     // it. The engine does not keep those either: see `keepSnapshot`.
-    if ((r.body.types || []).length > 0) state.caps[key] = r.body;
+    if ((r.body.types || []).length > 0) { state.caps[key] = r.body; state.types = r.body.types; }
     return r.body;
   }
+
+  /** Which question the name list answers, and when it was asked. */
+  let namesFor = { key: '', at: 0 };
+
+  /** The objects there are, for the name box: asked when somebody goes to type in it. */
+  async function offerNames() {
+    const kind = fKind.value.trim();
+    const ns = namespaceToAsk();
+    const key = [state.targetId, ns, kind].join('\u0000');
+    if (state.targetId === null || signInNeeded(state.targetId) || !typeNamed(kind)) return;
+    if (key === namesFor.key && Date.now() - namesFor.at < 30000) return;
+    namesFor = { key, at: Date.now() };
+    clear($('names'));
+    const r = await api('POST', clusterUrl('inventory'), { types: [kind], ...(ns && { namespace: ns }) });
+    if (r.status !== 200 || key !== namesFor.key) return;
+    for (const o of r.body.objects.slice(0, 500)) $('names').append(new Option(o.name, o.name));
+  }
+  fName.addEventListener('focus', offerNames);
 
   /* ------------------------------------------------------------------ signing in
 
@@ -573,7 +756,20 @@
     }
     await loadPlugins();
     renderSignInPane();
+    readClusterAnew();
+  }
+
+  /** Forget everything the last cluster answered, or this one before it could, and ask again. */
+  function readClusterAnew() {
     state.caps = {};
+    state.types = [];
+    state.verbs = null;
+    // Above all not what was ticked: ingesting it would ask this cluster for the other one's objects.
+    state.inventory = null;
+    state.picked = new Map();
+    $('clusterNote').hidden = true;
+    renderInventory();
+    if (!$('cluster').hidden && state.targetId !== null) browseCluster();
     refreshCapabilities();
   }
 
@@ -690,16 +886,13 @@
     }
     if (answer.type === null || answer.type === undefined) {
       const name = fKind.value.trim();
-      setCaps(name ? 'this cluster serves no resource called "' + name + '"' : '', '', 'warn');
+      // `all` is a category and `pods,svc` is two types. Neither is one the cluster fails to serve.
+      const one = name !== 'all' && !name.includes(',');
+      setCaps(name && one ? 'this cluster serves no resource called "' + name + '"' : '', '', 'warn');
       return;
     }
     const chosen = (state.verbs || []).find((c) => c.verb === fVerb.value);
-    const head = answer.permissions.kind === 'unrestricted'
-      ? 'RBAC does not narrow what you may do here'
-      : answer.permissions.kind === 'unknown'
-        ? 'your permissions here could not be read'
-        : answer.permissions.reason;
-    setCaps(answer.type.kind + ' · ' + head, chosen ? chosen.reason : '',
+    setCaps(answer.type.kind, chosen ? chosen.reason : '',
       chosen && !runnable(chosen) ? 'warn' : '');
   }
 
@@ -754,7 +947,7 @@
       wrap.append(el('label', null, '{{' + name + '}}'));
       const input = el('input');
       input.dataset.name = name;
-      input.value = state.vars[name] || '';
+      input.value = state.tab.vars[name] || '';
       input.spellcheck = false;
       if (Object.hasOwn(state.envValues, name)) {
         input.placeholder = state.envValues[name];
@@ -764,8 +957,8 @@
       }
       input.addEventListener('input', () => {
         // An emptied box is not an empty value: it is "no override", so the stored one applies.
-        if (input.value === '') delete state.vars[name];
-        else state.vars[name] = input.value;
+        if (input.value === '') delete state.tab.vars[name];
+        else state.tab.vars[name] = input.value;
       });
       wrap.append(input);
       row.append(wrap);
@@ -885,7 +1078,6 @@
     if (names.length > 0) state.namespaces[t.id] = names;
     renderTree();
     renderNamespaceList();
-    showReceipt(r.body);
   }
 
   function renderNamespaceList() {
@@ -901,17 +1093,19 @@
     }
   }
 
-  function selectTarget(id) {
+  /** `remember` false for a tab coming forward: that is not somebody choosing where to start next time. */
+  function selectTarget(id, remember = true) {
     const changed = state.targetId !== id;
     state.targetId = id;
     renderTargetPicker();
     renderTree();
     renderSignIn();
-    if (changed && pstate.prefs) savePrefs({ ...pstate.prefs, target: id });
+    if (changed && remember && pstate.prefs) savePrefs({ ...pstate.prefs, target: id });
     // A different cluster serves different types and answers can-i differently, so nothing the
     // page learned about the last one carries over. The engine's own cache is keyed by target
     // too; this clears the page's copy so it asks again.
-    if (changed) { state.caps = {}; state.verbs = null; refreshCapabilities(); }
+    if (!changed) return;
+    readClusterAnew();
   }
 
   function renderTargetPicker() {
@@ -972,6 +1166,51 @@
     if (anchor.isConnected) anchor.setAttribute('aria-expanded', 'false');
   }
 
+  /** Open this menu under this button, or close it when it is the one already open. */
+  function openMenu(button, items) {
+    const mine = openMenuNode && openMenuNode.anchor === button;
+    closeMenu();
+    if (mine) return;
+    const menu = el('div', 'menu');
+    menu.setAttribute('role', 'menu');
+    const buttons = items.map(([text, run, cls]) => {
+      const b = el('button', cls || null, text);
+      b.setAttribute('role', 'menuitem');
+      b.addEventListener('click', () => { closeMenu(); button.focus(); run(); });
+      menu.append(b);
+      return b;
+    });
+    menu.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); closeMenu(); button.focus(); return; }
+      if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+      ev.preventDefault();
+      const at = buttons.indexOf(document.activeElement);
+      const next = ev.key === 'ArrowDown' ? at + 1 : at - 1;
+      buttons[(next + buttons.length) % buttons.length].focus();
+    });
+    /*
+      Measured, then placed. The menu's width is its content's, so computing a position from a
+      guess at it put the last 20px off the right edge; and a row near the bottom of a long
+      tree -- which is every row once the rail is scrolled -- opened a menu below the window.
+      So: append it, read what the browser made of it, and clamp both axes to the viewport.
+    */
+    menu.style.visibility = 'hidden';
+    document.body.append(menu);
+    const box = button.getBoundingClientRect();
+    const size = menu.getBoundingClientRect();
+    const below = box.bottom + 2;
+    menu.style.top = Math.round(below + size.height <= window.innerHeight - 4
+      ? below
+      : Math.max(4, box.top - size.height - 2)) + 'px';
+    menu.style.left = Math.round(
+      Math.min(Math.max(4, button.classList.contains('more') ? box.right - size.width : box.left), window.innerWidth - size.width - 4),
+    ) + 'px';
+    menu.style.visibility = '';
+    button.setAttribute('aria-expanded', 'true');
+    openMenuNode = { node: menu, anchor: button };
+    buttons[0].focus();
+  }
+
   /**
    * A `⋯` button that opens a menu of actions.
    *
@@ -985,50 +1224,7 @@
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-haspopup', 'menu');
     button.setAttribute('aria-expanded', 'false');
-    button.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const mine = openMenuNode && openMenuNode.anchor === button;
-      closeMenu();
-      if (mine) return;
-      const menu = el('div', 'menu');
-      menu.setAttribute('role', 'menu');
-      const buttons = items.map(([text, run, cls]) => {
-        const b = el('button', cls || null, text);
-        b.setAttribute('role', 'menuitem');
-        b.addEventListener('click', () => { closeMenu(); button.focus(); run(); });
-        menu.append(b);
-        return b;
-      });
-      menu.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape') { ev.preventDefault(); closeMenu(); button.focus(); return; }
-        if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
-        ev.preventDefault();
-        const at = buttons.indexOf(document.activeElement);
-        const next = ev.key === 'ArrowDown' ? at + 1 : at - 1;
-        buttons[(next + buttons.length) % buttons.length].focus();
-      });
-      /*
-        Measured, then placed. The menu's width is its content's, so computing a position from a
-        guess at it put the last 20px off the right edge; and a row near the bottom of a long
-        tree -- which is every row once the rail is scrolled -- opened a menu below the window.
-        So: append it, read what the browser made of it, and clamp both axes to the viewport.
-      */
-      menu.style.visibility = 'hidden';
-      document.body.append(menu);
-      const box = button.getBoundingClientRect();
-      const size = menu.getBoundingClientRect();
-      const below = box.bottom + 2;
-      menu.style.top = Math.round(below + size.height <= window.innerHeight - 4
-        ? below
-        : Math.max(4, box.top - size.height - 2)) + 'px';
-      menu.style.left = Math.round(
-        Math.min(Math.max(4, box.right - size.width), window.innerWidth - size.width - 4),
-      ) + 'px';
-      menu.style.visibility = '';
-      button.setAttribute('aria-expanded', 'true');
-      openMenuNode = { node: menu, anchor: button };
-      buttons[0].focus();
-    });
+    button.addEventListener('click', (e) => { e.stopPropagation(); openMenu(button, items); });
     return button;
   }
 
@@ -1140,14 +1336,14 @@
   function renderCollections() {
     const box = $('collectionTree');
     clear(box);
-    for (const c of COLLECTIONS) {
+    if ((state.collections || []).length === 0) {
       const group = el('div', 'group');
-      group.append(el('div', 'label', '▾ ' + c.name + ' · examples, not saved'));
-      for (const item of c.items) {
+      group.append(el('div', 'label', 'Examples'));
+      for (const item of EXAMPLES) {
         const b = el('button', 'node leaf');
         b.append(el('span', null, item.label));
         b.title = item.text;
-        b.addEventListener('click', () => { state.request = null; renderRequestScope(); load(item.text); });
+        b.addEventListener('click', () => openTab({ text: item.text }));
         group.append(b);
       }
       box.append(group);
@@ -1295,15 +1491,17 @@
       b.title = item.text;
       b.addEventListener('click', () => loadRequest(id, item));
     }
-    const del = el('button', 'icon rm', '×');
-    del.title = 'Remove this from the collection';
-    del.addEventListener('click', async () => {
-      if (!confirm('Remove "' + item.name + '" from ' + file.collection.name + '?')) return;
-      const kept = file.collection.items.filter((i) => i.id !== item.id);
-      await saveCollection(id, { ...file.collection, items: kept }, 'the removal');
-      renderCollections();
-    });
-    row.append(grip, b, del);
+    const more = overflow('Actions for ' + item.name, [
+      ['Rename…', () => renameItem(id, item)],
+      ['Duplicate', () => addItem(id, { ...item, id: undefined, name: item.name + ' copy' }, 'the copy', item.id)],
+      ['Delete…', async () => {
+        if (!confirm('Remove "' + item.name + '" from ' + file.collection.name + '?')) return;
+        const kept = file.collection.items.filter((i) => i.id !== item.id);
+        if (await saveCollection(id, { ...file.collection, items: kept }, 'the removal')) forgetSaved(id, item.id);
+        renderCollections();
+      }, 'rm'],
+    ]);
+    row.append(grip, b, more);
 
     // The whole row drags, so the grip is an affordance rather than the only place that works.
     row.draggable = true;
@@ -1445,21 +1643,152 @@
 
   /** Put a saved request in the bar, and remember which one it is so its runs can be found. */
   function loadRequest(collectionId, item) {
-    state.request = { collectionId, requestId: item.id };
-    renderRequestScope();
-    load(item.text);
+    const there = state.tabs.find((t) => t.request && t.request.collectionId === collectionId && t.request.requestId === item.id);
+    if (there) { activate(there); return; }
+    openTab({ text: item.text, request: { collectionId, requestId: item.id, name: item.name, text: item.text } });
   }
+
+  /** The tabs this item is open in, or everything of this collection when no item is named. */
+  function tabsOf(collectionId, itemId) {
+    const is = (at, id) => at && at.collectionId === collectionId && (itemId === undefined || id === itemId);
+    return state.tabs.filter((t) => is(t.request, t.request && t.request.requestId) || is(t.editing, t.editing && t.editing.itemId));
+  }
+
+  /** What was saved there is not any more. The tab keeps its text and belongs to no file. */
+  function forgetSaved(collectionId, itemId) {
+    for (const t of tabsOf(collectionId, itemId)) {
+      if (t.editing) t.label = t.editing.name;
+      t.request = null;
+      t.editing = null;
+    }
+    renderTabs();
+    renderRequestScope();
+  }
+
+  const commandName = (text) => text.trim().replace(/^kubectl\s+/, '').slice(0, 80);
 
   async function addCurrentCommand(id) {
     const text = literal.value.trim();
     if (text === '') return;
-    const file = await openCollectionFile(id);
-    if (!file) return;
-    const name = text.replace(/^kubectl\s+/, '').slice(0, 80) || text;
-    const items = [...file.collection.items, { type: 'request', name, text, folder: '' }];
+    const item = await addItem(id, { type: 'request', name: commandName(text), text, folder: '' }, 'this command');
+    if (item) ownRequest(state.tab, id, item);
+  }
+
+  /** Add one item to a collection, after another one or at the end, and answer it as it was stored. */
+  async function addItem(id, item, what, after) {
+    const file = await openCollectionFile(id, true);
+    if (!file) return null;
+    const items = [...file.collection.items];
+    const at = after === undefined ? items.length : items.findIndex((i) => i.id === after) + 1;
+    items.splice(at, 0, item);
     state.expanded.add(id);
-    await saveCollection(id, { ...file.collection, items }, 'this command');
+    if (!await saveCollection(id, { ...file.collection, items }, what)) return null;
     renderCollections();
+    return state.open[id].collection.items[at];
+  }
+
+  /** Change one item in its file. Re-reads it first: another window may have written it since. */
+  async function changeItem(id, itemId, change, what) {
+    const file = await openCollectionFile(id, true);
+    if (!file) return false;
+    if (!file.collection.items.some((i) => i.id === itemId)) {
+      banner($('collectionNote'), 'err', what + ' was not saved',
+        'that item is no longer in the collection. Save again to put it somewhere.');
+      forgetSaved(id, itemId);
+      return false;
+    }
+    const items = file.collection.items.map((i) => (i.id === itemId ? { ...i, ...change } : i));
+    if (!await saveCollection(id, { ...file.collection, items }, what)) return false;
+    renderCollections();
+    return true;
+  }
+
+  function ownRequest(tab, collectionId, item) {
+    tab.request = { collectionId, requestId: item.id, name: item.name, text: item.text };
+    renderTabs();
+    renderRequestScope();
+  }
+
+  /** Save the command in the bar: back where it came from, or somewhere new when `elsewhere`. */
+  async function saveRequest(elsewhere) {
+    const tab = state.tab;
+    const text = literal.value;
+    if (text.trim() === '') return false;
+    if (tab.request && !elsewhere) {
+      const { collectionId, requestId } = tab.request;
+      if (!await changeItem(collectionId, requestId, { text }, 'the change')) return false;
+      tab.request.text = text;
+      renderTabs();
+      return true;
+    }
+    const made = await askAndAdd('Save this command', tab.request ? tab.request.name + ' copy' : commandName(text),
+      (name) => ({ type: 'request', name, text, folder: '' }));
+    if (made) ownRequest(tab, made.collectionId, made.item);
+    return made !== null;
+  }
+  $('saveRequest').addEventListener('click', () => saveRequest());
+
+  /** Ask for a name and a collection, and put the item there. Null when somebody thought better of it. */
+  async function askAndAdd(title, suggested, itemNamed) {
+    const answer = await askWhere(title, suggested, true);
+    if (!answer) return null;
+    const item = itemNamed(answer.name);
+    if (answer.collectionId !== '') {
+      const stored = await addItem(answer.collectionId, item, answer.name);
+      return stored && { collectionId: answer.collectionId, item: stored };
+    }
+    const r = await api('POST', '/v1/collections', { collection: { schema: 1, name: answer.collectionName, items: [item] } });
+    if (r.status !== 201) {
+      banner($('collectionNote'), 'err', answer.name + ' was not saved', whyFailed(r));
+      return null;
+    }
+    state.expanded.add(r.body.id);
+    await showCollection(r.body.id);
+    const file = await openCollectionFile(r.body.id);
+    renderCollections();
+    return file && { collectionId: r.body.id, item: file.collection.items[0] };
+  }
+
+  /** The Save dialog, or with `where` false the same one asking only for a name. */
+  async function askWhere(title, suggested, where) {
+    const pick = $('saveCollection');
+    $('saveTitle').textContent = title;
+    $('saveName').value = suggested;
+    $('saveCollectionRow').hidden = !where;
+    if (where) {
+      const r = await api('GET', '/v1/collections?limit=200');
+      const list = (r.status === 200 && r.body.collections) || [];
+      clear(pick);
+      for (const c of list) pick.append(new Option(c.name, c.id));
+      pick.append(new Option('a new collection…', ''));
+      // The one last looked in is the likeliest, and the first in the list is nobody's choice.
+      const near = list.find((c) => state.expanded.has(c.id)) || list[0];
+      pick.value = near ? near.id : '';
+      $('saveCollectionName').value = 'My commands';
+    }
+    const newRow = () => {
+      $('saveCollectionNameRow').hidden = !where || pick.value !== '';
+      $('saveCollectionName').required = !$('saveCollectionNameRow').hidden;
+    };
+    pick.onchange = newRow;
+    newRow();
+    const dialog = $('saveDialog');
+    dialog.returnValue = '';
+    dialog.showModal();
+    $('saveName').select();
+    await new Promise((resolve) => { dialog.addEventListener('close', resolve, { once: true }); });
+    if (dialog.returnValue !== 'save') return null;
+    return { name: $('saveName').value.trim(), collectionId: pick.value, collectionName: $('saveCollectionName').value.trim() };
+  }
+  $('saveCancel').addEventListener('click', () => $('saveDialog').close(''));
+  $('saveForm').addEventListener('submit', (e) => { e.preventDefault(); $('saveDialog').close('save'); });
+
+  async function renameItem(id, item) {
+    const answer = await askWhere('Rename ' + item.name, item.name, false);
+    if (!answer || answer.name === '' || answer.name === item.name) return;
+    if (!await changeItem(id, item.id, { name: answer.name }, 'the new name')) return;
+    for (const t of tabsOf(id, item.id)) (t.request || t.editing).name = answer.name;
+    renderTabs();
   }
 
   async function newCollection() {
@@ -1596,7 +1925,7 @@
     }
     delete state.open[summary.id];
     state.expanded.delete(summary.id);
-    if (state.request && state.request.collectionId === summary.id) { state.request = null; renderRequestScope(); }
+    forgetSaved(summary.id);
     await loadCollections();
   }
 
@@ -1860,16 +2189,20 @@
     manifest opened straight off an ingest before it was filed.
   */
   async function openManifest(item, collectionId) {
-    if (!await mayReplaceEdits()) return;
-    showTab('editor');
+    const there = collectionId && tabsOf(collectionId, item.id)[0];
+    if (there) { activate(there); showTab('editor'); return; }
+    const tab = openTab({
+      pane: 'editor',
+      label: item.name,
+      editing: collectionId ? { collectionId, itemId: item.id, name: item.name } : null,
+    });
     await openEditor();
     if (!ed.editor) return;
-    state.editing = collectionId ? { collectionId, itemId: item.id, name: item.name } : null;
-    updateSaveButton();
-    ed.editor.getModel().setValue(item.text);
+    tab.model.setValue(item.text);
     // Read back rather than taken from the item: the model may have changed the line endings.
-    ed.saved = ed.editor.getModel().getValue();
-    showUnsaved();
+    tab.saved = tab.model.getValue();
+    renderTabs();
+    if (tab !== state.tab) return;
     ed.editor.setPosition({ lineNumber: 1, column: 1 });
     ed.editor.focus();
     if (item.notes.length > 0) banner($('schemaNote'), '', 'ingested from ' + item.apiVersion, item.notes.join(' · '));
@@ -1900,7 +2233,12 @@
 
   async function loadInventory(types) {
     if (state.targetId === null) {
-      banner($('clusterNote'), '', 'no cluster selected', 'pick a context in the Cluster panel above');
+      banner($('clusterNote'), '', 'no cluster selected', 'pick one under Clusters, above');
+      return null;
+    }
+    const need = signInNeeded(state.targetId);
+    if (need) {
+      banner($('clusterNote'), '', 'nothing to browse yet', 'allow the sign-in first: this cluster needs ' + need.command);
       return null;
     }
     // Where the rail browses, in order: the cluster tab's own field if it names one (literal, no
@@ -1921,8 +2259,9 @@
   }
 
   async function browseCluster() {
+    const asked = state.targetId;
     const got = await loadInventory();
-    if (!got) return;
+    if (!got || asked !== state.targetId) return;
     state.inventory = got;
     state.picked = new Map();
     renderInventory();
@@ -1953,7 +2292,6 @@
       const headRow = el('div', 'group-head');
       const head = el('button', 'node');
       head.append(el('span', null, '▸ ' + t.name));
-      head.append(el('span', 'kind', t.kind));
       if (!t.ingestable) {
         // The reason, not a hidden row: a type left out silently reads as "this cluster has none".
         head.append(el('span', 'withheld', 'withheld'));
@@ -2073,7 +2411,8 @@
     $('ingestSelected').disabled = state.picked.size === 0;
     const limit = pstate.prefs && typeof pstate.prefs.ingestLimitEffective === 'number' ? pstate.prefs.ingestLimitEffective : null;
     const hint = $('ingestLimitHint');
-    if (limit === null) {
+    // Not before anything is ticked: a number with nothing beside it says nothing.
+    if (limit === null || state.picked.size === 0) {
       hint.hidden = true;
       hint.textContent = '';
     } else {
@@ -2178,8 +2517,8 @@
   /** Show the "this request only" box when a saved request is in the bar, and reload the list. */
   function renderRequestScope() {
     const scope = $('historyScope');
-    scope.hidden = state.request === null;
-    if (state.request === null) $('historyThisRequest').checked = false;
+    scope.hidden = state.tab.request === null;
+    if (state.tab.request === null) $('historyThisRequest').checked = false;
     if (!$('history').hidden) loadHistory();
   }
 
@@ -2203,10 +2542,10 @@
 
   async function loadHistory() {
     const box = $('historyList');
-    const only = state.request !== null && $('historyThisRequest').checked;
+    const only = state.tab.request !== null && $('historyThisRequest').checked;
     const url = '/v1/runs?limit=100' + (only
-      ? '&collection=' + encodeURIComponent(state.request.collectionId)
-        + '&request=' + encodeURIComponent(state.request.requestId)
+      ? '&collection=' + encodeURIComponent(state.tab.request.collectionId)
+        + '&request=' + encodeURIComponent(state.tab.request.requestId)
       : '');
     const r = await api('GET', url);
     clear(box);
@@ -2236,14 +2575,21 @@
       ].filter(Boolean).join(' · ')));
       b.title = run.command + '\n' + run.targetId + ' · exit ' + String(run.exitCode) + ' · ' + run.durationMs + ' ms · ' + run.at
         + (run.origin && run.origin.environmentId ? '\nenvironment ' + run.origin.environmentId : '');
-      b.addEventListener('click', () => {
-        // With its cluster, or the same words would run somewhere else than the row says.
-        if (state.targets.some((t) => t.id === run.targetId)) selectTarget(run.targetId);
-        else setStatus('that ran on ' + run.targetId + ', which is not in your kubeconfig now', null);
-        load(run.command);
-      });
+      b.addEventListener('click', () => openRun(run));
       box.append(b);
     }
+  }
+
+  /** One run as it was: its command back in the bar, and what it printed below. Runs nothing. */
+  async function openRun(run) {
+    // With its cluster, or the same words would run somewhere else than the row says.
+    const known = state.targets.some((t) => t.id === run.targetId);
+    const tab = openTab({ text: run.command, ...(known && { targetId: run.targetId }) });
+    const res = blank(run.command, run.targetId, tab);
+    const r = await api('GET', '/v1/runs/' + encodeURIComponent(run.id));
+    if (r.status !== 200) { showFailure(r, res); return; }
+    if (!known) res.note = ['warn', 'This ran somewhere else', run.targetId + ' is not in your kubeconfig now'];
+    showReceipt({ ...r.body, at: run.at }, res);
   }
 
   /**
@@ -2269,6 +2615,7 @@
     $('cluster').hidden = which !== 'cluster';
     $('history').hidden = which !== 'history';
     if (which === 'history') loadHistory();
+    if (which === 'cluster' && !state.inventory && state.targetId !== null) browseCluster();
   }
   for (const t of document.querySelectorAll('.railtab')) {
     t.addEventListener('click', () => showRail(t.dataset.rail));
@@ -2280,6 +2627,7 @@
     const line = $('binaryLine');
     const r = await api('GET', '/v1/binaries');
     clear(line);
+    line.title = 'Open the kubectl preferences';
     if (r.status !== 200) {
       line.append(el('span', 'flag', 'binaries: the service answered ' + r.status));
       return;
@@ -2294,7 +2642,8 @@
       chosen.managed ? 'managed · signature ' + (chosen.signature || 'not-recorded') : 'found on PATH, never verified',
       'PATH from ' + r.body.resolved.source];
     if (list.length > 1) bits.push('+' + (list.length - 1) + ' more');
-    line.append(document.createTextNode(bits.join('  ·  ')));
+    line.textContent = 'kubectl ' + chosen.version;
+    line.title = bits.slice(1).join('\n');
   }
 
   /* ------------------------------------------------------------------ sending */
@@ -2306,13 +2655,305 @@
     return Math.floor(ms / 60000) + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
   }
 
+  /* ------------------------------------------------------------------ the result on screen */
+
+  /**
+   * One command and what came of it. A run writes into the one it started, and `paint` puts the
+   * one being looked at on the screen, so output can never land under another command's name.
+   *
+   *   stdout, stderr   what a stream has printed so far; a finished run's text is in `receipt`
+   *   raw              show the receipt's own bytes where something in them was hidden
+   *   facts            fills the Receipt tab
+   *   note             a line of our own above the output: `[kind, head, detail]`
+   *   running          while kubectl is: `{ since, tick, say, note, id }`. `id` stops a run
+   *   live             while it streams: `{ id }`, which stops a stream
+   *   tab, filter      the tab it belongs to, and what its filter box holds
+   */
+  const blank = (command, targetId, tab = state.tab) => ({
+    tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, receipt: null, facts: null, note: null,
+    shape: null, status: { text: '', ok: null }, running: null, live: null,
+  });
+
   /** Name the command the pane is showing, or about to show. */
-  function showRan(command, targetId) {
+  function paintHead(res) {
+    $('resultHead').hidden = false;
     const line = $('ranLine');
     clear(line);
-    line.hidden = false;
-    line.append(el('span', 'rancmd', command));
-    if (targetId !== null && targetId !== undefined) line.append(' ', el('span', 'ranon', 'on ' + targetName(targetId)));
+    line.append(el('span', 'rancmd', res.command));
+    const where = [res.targetId ? 'on ' + targetName(res.targetId) : '', res.at ? when(res.at) : ''].filter(Boolean).join(' · ');
+    if (where) line.append(' ', el('span', 'ranon', where));
+  }
+
+  /** What one stream of this result says, or '' when it was kept back. */
+  function textOf(res, name) {
+    const r = res.receipt;
+    if (!r) return res[name];
+    if (res.raw && r.display) return r.display[name];
+    return hiddenIn(r, name).withheld ? '' : r[name];
+  }
+
+  const hiddenIn = (receipt, name) => (receipt.redaction && receipt.redaction[name]) || { redacted: [] };
+
+  /**
+   * The line above one stream when something in it looked like a credential. The bytes are one
+   * press away and are not a mode: the next result starts hidden again.
+   */
+  function paintHidden(res, name) {
+    const node = $(name + 'Note');
+    node.hidden = true;
+    if (name === 'stdout' && res.note) banner(node, ...res.note);
+    if (!res.receipt || (res.receipt.stream && name === 'stdout')) return;
+    const { withheld, redacted = [] } = hiddenIn(res.receipt, name);
+    if (!withheld && redacted.length === 0) return;
+    const shown = res.receipt.display;
+    if (res.raw) banner(node, '', 'Showing hidden values', 'on your screen only, not stored');
+    else {
+      banner(node, '', withheld ? 'This output is hidden' : 'Values are hidden here',
+        (withheld ? WITHHELD[withheld] || withheld : redacted.join(', ')) + (shown ? '' : '; it was not kept'));
+    }
+    if (!shown) return;
+    const b = el('button', 'ghost', res.raw ? 'Hide' : 'Show');
+    b.addEventListener('click', () => { res.raw = !res.raw; paint(res); });
+    node.append(b);
+  }
+
+  const onScreen = (res) => res.tab === state.tab && res === state.tab.result;
+
+  /** The tab that has come to the front, whether or not anything has been run in it. */
+  function paintTab() {
+    const res = state.tab.result;
+    const running = Boolean(res && res.running);
+    $('filter').value = res ? res.filter : '';
+    if (res) paint(res);
+    else {
+      for (const id of ['resultHead', 'rows', 'viewer', 'stdout', 'stderrPart', 'stdoutNote', 'stderrNote']) $(id).hidden = true;
+      $('nothing').hidden = false;
+      $('nothing').textContent = 'Send a command, and what kubectl answers appears here.';
+      $('pane-response').classList.remove('running');
+      clearReceipt();
+      paintStatus('', null);
+      checkUnstored();
+    }
+    for (const id of ['rows', 'stdout']) $(id).scrollTop = running ? $(id).scrollHeight : 0;
+  }
+
+  function clearReceipt() {
+    for (const id of ['rArgv', 'rFacts', 'rRedaction', 'rProvenance', 'rCalls']) clear($(id));
+  }
+
+  function paint(res) {
+    renderTabs();
+    if (!onScreen(res)) return;
+    paintHead(res);
+    paintStatus();
+    $('pane-response').classList.toggle('running', Boolean(res.running));
+    paintHidden(res, 'stdout');
+    paintHidden(res, 'stderr');
+    paintOutput(res);
+    clearReceipt();
+    if (res.facts) res.facts();
+    checkUnstored();
+  }
+
+  /** The output itself, as whichever of the three it is best read as. */
+  function paintOutput(res) {
+    const text = textOf(res, 'stdout');
+    const err = textOf(res, 'stderr');
+    const want = $('filter').value.toLowerCase();
+    const matching = (all) => (want === '' ? all : all.split('\n').filter((l) => l.toLowerCase().includes(want)).join('\n'));
+    const table = !res.running && res.shape && res.shape.format === 'table' ? readTable(text) : null;
+    const document_ = !res.running && text !== '' && res.shape && res.shape.format !== 'table';
+
+    $('stdout').textContent = matching(text);
+    $('stderr').textContent = err;
+    $('rows').hidden = !table;
+    $('viewer').hidden = true;
+    $('stdout').hidden = text === '' || Boolean(table);
+    if (table) paintTable(res, table, want); else clear($('rows'));
+    if (document_) showDocument(res, text);
+    $('filter').hidden = Boolean(document_);
+    $('findIn').hidden = true;
+    if (!table) {
+      const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
+      $('filterCount').textContent = want === '' ? '' : matching(text.replace(/\n$/, '')).split('\n').filter(Boolean).length + ' of ' + lines;
+    }
+    $('stderrPart').hidden = err === '' && $('stderrNote').hidden;
+    $('stderrPart').classList.toggle('alone', text === '');
+
+    const nothing = $('nothing');
+    nothing.hidden = text !== '' || !$('stderrPart').hidden || !$('stdoutNote').hidden;
+    const streamed = res.receipt && res.receipt.stream;
+    nothing.textContent = res.running ? 'Waiting for output…'
+      : streamed ? 'This output was shown as it arrived and not kept: ' + streamed.lines + (streamed.lines === 1 ? ' line.' : ' lines.')
+        : res.receipt || res.facts ? 'kubectl printed nothing.' : 'Nothing has run.';
+  }
+
+  /**
+   * kubectl's own columns, read from where its header puts them, or null when the text does not
+   * line up under one. Several blocks, because `get pods,svc` prints a table for each.
+   */
+  function readTable(text) {
+    const blocks = [];
+    let block = null;
+    for (const line of text.split('\n')) {
+      if (line.trim() === '') { block = null; continue; }
+      if (block === null) {
+        // Columns are at least two spaces apart; a single space is inside a heading (`LAST SEEN`).
+        const columns = [...line.matchAll(/\S+(?: \S+)*/g)].map((m) => ({ name: m[0], at: m.index }));
+        if (!columns.every((c) => /^[A-Z]/.test(c.name))) return null;
+        block = { columns, rows: [] };
+        blocks.push(block);
+        continue;
+      }
+      const { columns } = block;
+      if (columns.some((c) => c.at > 0 && c.at <= line.length && line[c.at - 1] !== ' ')) return null;
+      block.rows.push(columns.map((c, i) => line.slice(c.at, columns[i + 1] ? columns[i + 1].at : undefined).trim()));
+    }
+    return blocks.length === 0 ? null : blocks;
+  }
+
+  function paintTable(res, blocks, want) {
+    const box = $('rows');
+    clear(box);
+    let all = 0;
+    let shown = 0;
+    for (const { columns, rows } of blocks) {
+      const table = el('table');
+      const head = el('tr');
+      for (const c of columns) head.append(el('th', null, c.name));
+      const top = el('thead');
+      top.append(head);
+      const body = el('tbody');
+      const nameAt = columns.findIndex((c) => c.name === 'NAME');
+      const spaceAt = columns.findIndex((c) => c.name === 'NAMESPACE');
+      for (const cells of rows) {
+        const tr = el('tr');
+        cells.forEach((cell, i) => {
+          const td = el('td', null, i === nameAt ? null : cell);
+          if (i === nameAt) td.append(rowName(res, cell, spaceAt === -1 ? res.shape.namespace : cells[spaceAt]));
+          tr.append(td);
+        });
+        all += 1;
+        tr.hidden = want !== '' && !cells.some((c) => c.toLowerCase().includes(want));
+        if (!tr.hidden) shown += 1;
+        body.append(tr);
+      }
+      table.append(top, body);
+      box.append(table);
+    }
+    $('filterCount').textContent = want === '' ? '' : shown + ' of ' + all;
+  }
+
+  /** The kinds `kubectl logs` can find a pod for, in every spelling, so it needs no answer from a cluster. */
+  const HAS_LOGS = /^(po|pods?|deploy|deployments?|sts|statefulsets?|ds|daemonsets?|rs|replicasets?|jobs?)(\.|$)/;
+
+  /** What the cluster calls this kind, whichever of its spellings was used. */
+  function typeNamed(word) {
+    const [name, group] = [word.split('.')[0], word.split('.').slice(1).join('.')];
+    return state.types.find((t) => (group === '' || t.group === group)
+      && (t.name === name || t.singular === name || t.kind.toLowerCase() === name || t.shortNames.includes(name)));
+  }
+
+  /** An object's name, and what can be done to it. */
+  function rowName(res, cell, namespace) {
+    const slash = cell.indexOf('/');
+    const kind = slash === -1 ? res.shape.kind : cell.slice(0, slash);
+    const name = cell.slice(slash + 1);
+    const button = el('button', 'rowname', cell);
+    if (!kind) { button.disabled = true; return button; }
+    const act = (verb, flags) => runOnRow(res, { verb, kind, name, namespace, flags: flags || [] });
+    button.setAttribute('aria-haspopup', 'menu');
+    button.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openMenu(button, [
+        ['Describe', () => act('describe')],
+        ...(HAS_LOGS.test(kind) ? [['Logs', () => act('logs')]] : []),
+        ['YAML', () => act('get', [{ name: '-o', value: 'yaml', enabled: true }])],
+        ['Edit', () => editRow(res, kind, name, namespace)],
+        ['Delete…', () => act('delete'), 'rm'],
+      ]);
+    });
+    return button;
+  }
+
+  /** Put the command for one row in the bar, on the cluster the row came from, and send it. */
+  async function runOnRow(res, structured) {
+    const r = await api('POST', '/v1/command', { structured });
+    if (r.status !== 200) { setStatus('that could not be built: ' + whyFailed(r), false); return; }
+    openTab({ text: r.body.text, targetId: res.targetId });
+    send();
+  }
+
+  /** One object into the editor, cleaned the way an ingest cleans it. In no file until it is saved. */
+  async function editRow(res, kind, name, namespace) {
+    if (res.targetId !== state.targetId) selectTarget(res.targetId);
+    if (!typeNamed(kind)) await askCapabilities('');
+    const type = typeNamed(kind);
+    if (!type) { setStatus('that could not be opened: this cluster did not say what ' + kind + ' is', false); return; }
+    const r = await api('POST', '/v1/targets/' + encodeURIComponent(res.targetId) + '/ingest', {
+      objects: [{ resource: type.name, group: type.group, name, ...(namespace && { namespace }) }],
+    });
+    const item = r.status === 200 ? r.body.items[0] : undefined;
+    if (!item) {
+      setStatus('that could not be opened: ' + (r.status === 200 ? r.body.notes.join(' · ') : whyFailed(r)), false);
+      return;
+    }
+    openManifest(item);
+  }
+
+  /** The read-only Monaco a document is shown in, made when the first one arrives. */
+  let viewer = null;
+
+  /** JSON or YAML in colour. The text is already up as it is, and stays up if this fails. */
+  async function showDocument(res, text) {
+    try { await loadMonaco(); } catch { return; }
+    if (!onScreen(res) || textOf(res, 'stdout') !== text) return;
+    $('viewer').hidden = false;
+    $('stdout').hidden = true;
+    $('findIn').hidden = false;
+    if (viewer === null) {
+      viewer = window.monaco.editor.create($('viewer'), {
+        readOnly: true, language: 'yaml', theme: monacoTheme(), automaticLayout: true, minimap: { enabled: false },
+        scrollBeyondLastLine: false, fontSize: 12.5, links: false, wordBasedSuggestions: 'off',
+      });
+    }
+    viewer.getModel().setValue(text);
+  }
+
+  $('filter').addEventListener('input', () => {
+    const res = state.tab.result;
+    if (!res) return;
+    res.filter = $('filter').value;
+    paintOutput(res);
+  });
+  $('findIn').addEventListener('click', () => { viewer.focus(); viewer.getAction('actions.find').run(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'f' || !(e.metaKey || e.ctrlKey) || $('pane-response').hidden || !state.tab.result) return;
+    if (e.target.closest && e.target.closest('.monaco-editor')) return; // it has its own
+    e.preventDefault();
+    if ($('filter').hidden) $('findIn').click();
+    else { $('filter').focus(); $('filter').select(); }
+  });
+
+  $('copyOut').addEventListener('click', () => {
+    // Through a selection and not `navigator.clipboard`, which asks for a permission that the
+    // desktop window grants to nobody.
+    const held = el('textarea');
+    held.value = textOf(state.tab.result, 'stdout') || textOf(state.tab.result, 'stderr');
+    document.body.append(held);
+    held.select();
+    const ok = document.execCommand('copy');
+    held.remove();
+    $('copyOut').textContent = ok ? 'Copied' : 'Not copied';
+    setTimeout(() => { $('copyOut').textContent = 'Copy'; }, 1500);
+  });
+
+  /** Make this its tab's result, and turn that tab to it. */
+  function show(res) {
+    res.tab.result = res;
+    res.tab.pane = 'response';
+    if (res.tab === state.tab) { showTab('response'); paintTab(); }
+    renderTabs();
   }
 
   /**
@@ -2322,46 +2963,47 @@
    * page showed one command's result under another's name.
    */
   function beginRun(doing) {
+    const res = blank(literal.value, state.targetId);
     const since = performance.now();
-    const say = () => {
+    const run = { since, id: null, note: null };
+    run.say = () => {
       const s = Math.floor((performance.now() - since) / 1000);
-      setStatus((state.running.note || doing) + (s > 0 ? ' ' + s + ' s' : '…'), null);
-      state.running.note = null;
+      setStatus((run.note || doing) + (s > 0 ? ' ' + s + ' s' : '…'), null, res);
+      run.note = null;
     };
-    state.running = { since, tick: setInterval(say, 1000), id: null, note: null };
-    state.sending = true;
-    state.receipt = null;
-    $('send').disabled = true;
-    for (const name of ['stdout', 'stderr']) {
-      $(name).textContent = '';
-      $(name + 'Note').hidden = true;
-    }
-    $('pane-response').classList.add('running');
-    showRan(literal.value, state.targetId);
-    showTab('response');
-    say();
+    run.tick = setInterval(run.say, 1000);
+    res.running = run;
+    run.say();
+    show(res);
     // Not for the first moment: most commands are back before anyone could have pressed it, and a
     // button that flashes past on every Send is worse than none.
-    setTimeout(() => { if (state.running && state.running.since === since) $('stopFollow').hidden = false; }, 400);
+    setTimeout(paintStatus, 400);
+    return res;
   }
 
-  function endRun() {
-    if (state.running) clearInterval(state.running.tick);
-    state.running = null;
-    state.sending = false;
-    $('stopFollow').hidden = true;
+  function endRun(res) {
+    if (!res.running) return;
+    clearInterval(res.running.tick);
+    res.running = null;
+    res.live = null;
     $('stopFollow').disabled = false;
-    $('pane-response').classList.remove('running');
-    checkUnstored();
+    paint(res);
   }
+
+  const originOf = (tab) => ({ collectionId: tab.request.collectionId, requestId: tab.request.requestId });
 
   const send = async (approval) => {
-    if (state.running) {
-      state.running.note = 'still running: stop it first, or wait.';
-      setStatus(state.running.note, null);
+    const { tab } = state;
+    await settle();
+    if (tab !== state.tab) return;
+    const last = tab.result;
+    if (last && last.running) {
+      last.running.note = 'still running: stop it first, or wait.';
+      last.running.say();
       return;
     }
-    if (state.sending || checkUnstored()) return;
+    if (literal.value.trim() === '') { literal.focus(); return; }
+    if (checkUnstored()) return;
     if (state.targetId === null && state.targets.length > 0) {
       setStatus('pick a cluster to send this to', false);
       $('targetPick').focus();
@@ -2370,27 +3012,27 @@
     // Which transport, from the engine's own answer about this text. Decided here, once, so that
     // everything below it is about one route or the other and never about both.
     if (state.streams) return startFollow(approval);
-    beginRun('running');
+    const res = beginRun('running');
     const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
     const runId = crypto.randomUUID();
-    state.running.id = runId;
-    const body = { text: literal.value, vars: state.vars, runId };
+    res.running.id = runId;
+    const body = { text: literal.value, vars: state.tab.vars, runId };
     if (state.targetId !== null) body.targetId = state.targetId;
     // The environment's ID, never its values: the engine merges them under `vars` just before
     // interpolation, which is the one place a variable is checked for what it may become.
     if (state.environmentId !== null) body.environment = state.environmentId;
     // Which saved request this is, so the run is findable from the collection. Nothing of the run
     // is written back into the collection file.
-    if (state.request !== null) body.origin = state.request;
+    if (tab.request !== null) body.origin = originOf(tab);
     if (approval) body.approval = approval;
     const r = await api('POST', '/v1/run', body);
-    endRun();
+    endRun(res);
 
     if (r.status === 200) {
-      showReceipt(r.body);
-      if (r.body.cancelled && mayChange) warnNotUndone();
+      if (r.body.cancelled && mayChange) res.note = NOT_UNDONE;
+      showReceipt(r.body, res);
       loadHistory();
-      const need = signInNeeded(state.targetId);
+      const need = tab === state.tab && signInNeeded(state.targetId);
       if (r.body.exitCode !== 0 && need && need.resolved !== undefined) askSignIn(need, () => send());
       /*
        * A command that ran may have changed what the cluster serves or what this user may do --
@@ -2405,40 +3047,48 @@
       refreshCapabilities();
       return;
     }
-    if (r.status === 409) { openConfirm(r.body); return; }
-    showFailure(r);
+    if (r.status === 409) { openConfirm(r.body, 'run', tab); return; }
+    showFailure(r, res);
   };
   $('send').addEventListener('click', () => send());
 
-  function setStatus(text, ok) {
-    const s = $('runStatus');
-    clear(s);
-    s.append(el('span', ok === null ? '' : ok ? 'good' : 'bad', text));
+  /** One line about a result, or about the page when there is none to be about. */
+  function setStatus(text, ok, res) {
+    const at = res || state.tab.result;
+    if (at) at.status = { text, ok };
+    if (!at || onScreen(at)) paintStatus(text, ok);
   }
 
-  function showFailure(r) {
+  function paintStatus(text, ok) {
+    const res = state.tab.result;
+    const say = res ? res.status : { text, ok };
+    const s = $('runStatus');
+    clear(s);
+    s.append(el('span', say.ok === null ? '' : say.ok ? 'good' : 'bad', say.text));
+    $('stopFollow').hidden = !(res && res.running && performance.now() - res.running.since >= 400);
+  }
+
+  function showFailure(r, into) {
+    const res = into || blank(literal.value, state.targetId);
     const b = r.body || {};
     const reason = b.reason || b.error || ('the service answered ' + r.status);
-    setStatus(b.error === 'cancelled' ? 'stopped before it started'
-      : b.error === 'unfilled' ? 'fill in ' + b.names.map((n) => '{{' + n + '}}').join(', ')
-        : 'not run', false);
-    if (b.error === 'unfilled') {
+    res.note = ['err', labelFor(r.status, b.error), reason];
+    res.status = {
+      text: b.error === 'cancelled' ? 'stopped before it started'
+        : b.error === 'unfilled' ? 'fill in ' + b.names.map((n) => '{{' + n + '}}').join(', ') : 'not run',
+      ok: false,
+    };
+    res.facts = () => {
+      for (const w of b.argv || []) $('rArgv').append(el('span', 'word', w));
+      fact($('rFacts'), 'status', String(r.status), 'plain');
+      fact($('rFacts'), 'error', String(b.error || '—'), 'bad');
+      fact($('rFacts'), 'reason', reason, 'plain');
+    };
+    show(res);
+    if (b.error === 'unfilled' && onScreen(res)) {
       const box = Array.from($('varsRow').querySelectorAll('input')).find((i) => i.dataset.name === b.names[0]);
       if (box) box.focus();
     }
-    showTab('response');
-    state.receipt = null;
-    for (const name of ['stdout', 'stderr']) {
-      $(name).textContent = '';
-      $(name + 'Note').hidden = true;
-    }
-    banner($('stdoutNote'), 'err', labelFor(r.status, b.error), reason);
-    clear($('rArgv'));
-    for (const w of b.argv || []) $('rArgv').append(el('span', 'word', w));
-    clear($('rFacts')); clear($('rRedaction')); clear($('rProvenance')); clear($('rCalls'));
-    fact($('rFacts'), 'status', String(r.status), 'plain');
-    fact($('rFacts'), 'error', String(b.error || '—'), 'bad');
-    fact($('rFacts'), 'reason', reason, 'plain');
   }
 
   function labelFor(status, error) {
@@ -2473,9 +3123,11 @@
    * is shown every time, because the approval is per argv and per launch and there is no
    * preference anywhere that remembers the answer.
    */
-  function openConfirm(body, kind) {
+  function openConfirm(body, kind, tab) {
+    // It asks about that tab's command, and answering sends whatever is in front.
+    activate(tab);
     pendingArgv = body.argv || [];
-    pendingKind = kind || 'run';
+    pendingKind = kind;
     $('confirmReason').textContent = body.reason || 'this command needs confirmation';
     const warn = $('confirmWarning');
     clear(warn);
@@ -2551,45 +3203,21 @@
 
   /* ------------------------------------------------------------------ response and receipt */
 
-  function showReceipt(receipt) {
-    state.receipt = receipt;
-    // Every run starts on the retained view. Seeing the child's own bytes is a deliberate act for
-    // the run in front of you, not a mode that quietly carries over to the next one.
-    setStreamView('retained');
-    $('viewToggle').hidden = false;
-    showRan(receipt.display ? receipt.display.command : receipt.command, receipt.target.id);
+  function showReceipt(receipt, res = blank('', null)) {
+    res.receipt = receipt;
+    res.command = receipt.display ? receipt.display.command : receipt.command;
+    res.targetId = receipt.target.id;
+    res.at = receipt.at || null;
+    res.shape = receipt.shape || null;
     const after = took(receipt.durationMs);
-    if (receipt.cancelled) setStatus('stopped after ' + after, null);
-    else if (receipt.timedOut) setStatus('gave up after ' + after + ': no answer from the cluster', false);
-    else {
-      setStatus('exit ' + String(receipt.exitCode) + ' · ' + after
-        + (receipt.truncated ? ' · output cut short' : ''), receipt.exitCode === 0);
-    }
-    renderStreams();
-    renderReceipt();
-  }
-
-  function renderStreams() {
-    const r = state.receipt;
-    if (!r) return;
-    const verbatim = state.stream === 'verbatim';
-    for (const name of ['stdout', 'stderr']) {
-      // textContent, always: this is a command's output and nothing in it is markup.
-      $(name).textContent = verbatim ? (r.display ? r.display[name] : '') : r[name];
-      const red = (r.redaction && r.redaction[name]) || { redacted: [] };
-      const node = $(name + 'Note');
-      if (red.withheld) {
-        const words = WITHHELD[red.withheld] || ('not retained: ' + red.withheld);
-        banner(node, 'warn', words, verbatim
-          ? 'shown here as the child wrote it, on your screen only'
-          : 'the bytes are still on your screen under “Verbatim”');
-      } else if ((red.redacted || []).length > 0) {
-        banner(node, 'warn', 'retained with ' + red.redacted.length + ' removal(s)',
-          red.redacted.join(', '));
-      } else {
-        node.hidden = true;
-      }
-    }
+    res.status = howItEnded(receipt) === 'stopped' ? { text: 'stopped after ' + after, ok: null }
+      : receipt.timedOut ? { text: 'gave up after ' + after + ': no answer from the cluster', ok: false }
+        : {
+            text: 'exit ' + String(receipt.exitCode) + ' · ' + after + (receipt.truncated ? ' · output cut short' : ''),
+            ok: receipt.exitCode === 0 ? true : receipt.stream && receipt.stream.reason !== 'completed' ? null : false,
+          };
+    res.facts = () => renderReceipt(receipt);
+    show(res);
   }
 
   /* ------------------------------------------------------------------ streams: a log followed, a port forwarded
@@ -2623,66 +3251,56 @@
   };
 
   async function startFollow(approval) {
+    const { tab } = state;
     // Before the request and not after it answers: in between, a second click would start a second
     // stream against the same page.
-    beginRun(state.dispatched === 'port-forward' ? 'forwarding' : ENDLESS[state.dispatched] ? 'following' : 'running');
+    const res = beginRun(state.dispatched === 'port-forward' ? 'forwarding' : ENDLESS[state.dispatched] ? 'following' : 'running');
     const mayChange = approval !== undefined && !ENDLESS[state.dispatched];
     // As kubectl wrote it: this is the user's own screen, and nothing of a stream is stored. It
     // has to be asked for, because the route answers a caller that says nothing with a redacted one.
-    const body = { text: literal.value, vars: state.vars, output: 'verbatim' };
+    const body = { text: literal.value, vars: state.tab.vars, output: 'verbatim' };
     if (state.targetId !== null) body.targetId = state.targetId;
     if (state.environmentId !== null) body.environment = state.environmentId;
-    if (state.request !== null) body.origin = state.request;
+    if (tab.request !== null) body.origin = originOf(tab);
     if (approval) body.approval = approval;
 
-    const control = new AbortController();
-    let res;
+    let answer;
     try {
-      res = await fetch('/v1/stream', {
+      answer = await fetch('/v1/stream', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json' },
         body: JSON.stringify(body),
-        signal: control.signal,
       });
     } catch (e) {
-      endRun();
-      showFailure({ status: 0, body: { error: 'unreachable', reason: String(e && e.message) } });
+      endRun(res);
+      showFailure({ status: 0, body: { error: 'unreachable', reason: String(e && e.message) } }, res);
       return;
     }
-    if (res.status === 409) {
-      endRun();
-      openConfirm(await res.json(), 'stream');
-      return;
-    }
-    if (res.status !== 200) {
-      // Every refusal arrives before the first frame, as an ordinary JSON body, so the shared
-      // failure view works here unchanged.
-      endRun();
+    if (answer.status !== 200) {
+      // Every refusal arrives before the first frame, as an ordinary JSON body.
       let parsed = {};
-      try { parsed = await res.json(); } catch { /* not JSON: the status is the whole answer */ }
-      showFailure({ status: res.status, body: parsed });
+      try { parsed = await answer.json(); } catch { /* not JSON: the status is the whole answer */ }
+      endRun(res);
+      if (answer.status === 409) openConfirm(parsed, 'stream', tab);
+      else showFailure({ status: answer.status, body: parsed }, res);
       return;
     }
 
-    state.live = { id: null, control };
-    // There is one copy of a stream, the one going past, so there is nothing to toggle between.
-    $('viewToggle').hidden = true;
-    const ended = await readFrames(res);
-    if (mayChange && ended && ended.reason !== 'completed') warnNotUndone();
+    res.live = { id: null };
+    const ended = await readFrames(answer, res);
+    if (mayChange && ended && ended.reason !== 'completed') { res.note = NOT_UNDONE; paint(res); }
   }
 
   /** Only for a command that was approved: nothing else can have changed anything. */
-  function warnNotUndone() {
-    banner($('stdoutNote'), 'warn', 'stopped, not undone',
-      'kubectl is gone, and anything it had already asked the cluster to do still happens');
-  }
+  const NOT_UNDONE = ['warn', 'stopped, not undone',
+    'kubectl is gone, and anything it had already asked the cluster to do still happens'];
 
   /**
    * Read the NDJSON body to its end, applying each frame; answers the `ended` one. Split on newlines, because a read
    * boundary falls wherever the network put it and half a line is not a frame.
    */
-  async function readFrames(res) {
-    const reader = res.body.getReader();
+  async function readFrames(answer, res) {
+    const reader = answer.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let started = null;
@@ -2696,16 +3314,18 @@
           buffer = buffer.slice(cut + 1);
           if (frame.type === 'started') {
             started = frame;
-            if (state.live) state.live.id = frame.id;
-            showRan(frame.command, state.targetId);
+            res.live.id = frame.id;
+            res.command = frame.command;
+            if (onScreen(res)) paintHead(res);
+            // Its tab was closed before there was anything to stop.
+            if (!state.tabs.includes(res.tab)) stopRun(res);
           } else if (frame.type === 'out') {
-            // textContent, appended: this is a command's output and nothing in it is markup.
-            $(frame.stream).textContent += frame.text;
-            $(frame.stream).scrollTop = $(frame.stream).scrollHeight;
+            res[frame.stream] += frame.text;
+            if (onScreen(res)) showFrame(res, frame);
           } else if (frame.type === 'ended') {
             ended = frame;
-            endRun();
-            endFollow(started, frame);
+            endFollow(started, frame, res);
+            endRun(res);
           }
         }
         if (step.done) break;
@@ -2713,14 +3333,25 @@
     } catch (e) {
       // The body stopped arriving: the engine went away, or this page aborted it. Either way the
       // stream is over and the controls have to come back.
-      endRun();
-      setStatus('the stream stopped: ' + String(e && e.message), false);
+      setStatus('the stream stopped: ' + String(e && e.message), false, res);
     } finally {
-      state.live = null;
-      if (state.running) endRun();
+      endRun(res);
       loadHistory();
     }
     return ended;
+  }
+
+  /**
+   * One frame onto the screen. Appended where it can be, because repainting the whole of a long
+   * log for every line of it is what makes a page stop answering.
+   */
+  function showFrame(res, frame) {
+    const pane = $(frame.stream);
+    const atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
+    if (pane.textContent === '' || pane.hidden || $('filter').value !== '') paintOutput(res);
+    else pane.append(frame.text);
+    // Only for somebody reading the end: a line they scrolled up to must stay under their eyes.
+    if (atEnd) pane.scrollTop = pane.scrollHeight;
   }
 
   /**
@@ -2730,7 +3361,7 @@
    * is a fact about the run; what the colour says is whether the command went wrong, and a stop, a
    * closed page, a stopped engine and the ceiling are none of them that.
    */
-  function endFollow(started, ended) {
+  function endFollow(started, ended, res) {
     const ok = ended.reason === 'completed' ? ended.exitCode === 0 : null;
     // The port a forward bound, when kubectl printed its line: the frame's fact, on the line the
     // stream ends with. No line, no field, and no claim -- a stream that printed nothing says
@@ -2740,8 +3371,8 @@
     setStatus((ended.reason === 'completed' ? 'exit ' + String(ended.exitCode) + ' · ' + after
       : (ENDED[ended.reason] || ended.reason) + ' after ' + after)
       + ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines')
-      + (ports ? ' · forwarded ' + ports : ''), ok);
-    showStreamReceipt(started, ended);
+      + (ports ? ' · forwarded ' + ports : ''), ok, res);
+    res.facts = () => showStreamReceipt(started, ended);
   }
 
   /**
@@ -2751,10 +3382,8 @@
    */
   function showStreamReceipt(started, ended) {
     const argv = $('rArgv');
-    clear(argv);
     argv.append(el('span', 'word binaryname', 'kubectl'));
     for (const w of (started && started.argv) || []) argv.append(el('span', 'word', w));
-    clear($('rFacts')); clear($('rRedaction')); clear($('rProvenance')); clear($('rCalls'));
     fact($('rFacts'), 'transport', 'streamed, one line at a time', 'plain');
     fact($('rFacts'), 'ended', ENDED[ended.reason] || ended.reason, ended.reason === 'completed' ? 'plain' : 'warn');
     fact($('rFacts'), 'exit code', String(ended.exitCode), ended.exitCode === 0 ? 'good' : 'bad');
@@ -2780,36 +3409,25 @@
     fact($('rProvenance'), 'the full receipt', 'in run history: no output, the counts, and why it ended', 'plain');
   }
 
-  $('stopFollow').addEventListener('click', async () => {
-    const live = state.live;
-    if (!live && state.running && state.running.id) {
-      $('stopFollow').disabled = true;
-      state.running.note = 'stopping';
+  $('stopFollow').addEventListener('click', () => stopRun(state.tab.result));
+
+  async function stopRun(res) {
+    const run = res && res.running;
+    if (!run || (res.live ? !res.live.id : !run.id)) return;
+    if (onScreen(res)) $('stopFollow').disabled = true;
+    if (!res.live) {
+      run.note = 'stopping';
       // The run's own request answers with the receipt. A 404 means it finished first, and that
       // request is about to say so.
-      await api('POST', '/v1/run/' + state.running.id + '/cancel');
+      await api('POST', '/v1/run/' + run.id + '/cancel');
       return;
     }
-    if (!live || !live.id) return;
-    $('stopFollow').disabled = true;
     // By id, through the engine, so the stream ends the way every other stop does: the child is
     // signalled, the receipt is written, and the body finishes. Aborting the fetch from here would
     // end it too, as `disconnected`, which is a worse thing to read in history a day later.
-    const r = await api('POST', '/v1/streams/' + encodeURIComponent(live.id) + '/stop');
+    const r = await api('POST', '/v1/streams/' + encodeURIComponent(res.live.id) + '/stop');
     $('stopFollow').disabled = false;
-    if (r.status !== 200) setStatus('the stream would not stop: ' + (r.body.reason || r.status), false);
-  });
-
-  function setStreamView(which) {
-    state.stream = which;
-    for (const o of $('viewToggle').children) o.classList.toggle('on', o.dataset.view === which);
-  }
-
-  for (const b of $('viewToggle').children) {
-    b.addEventListener('click', () => {
-      setStreamView(b.dataset.view);
-      renderStreams();
-    });
+    if (r.status !== 200) setStatus('the stream would not stop: ' + (r.body.reason || r.status), false, res);
   }
 
   function fact(into, key, value, cls) {
@@ -2817,10 +3435,8 @@
     into.append(el('div', 'v' + (cls ? ' ' + cls : ''), value));
   }
 
-  function renderReceipt() {
-    const r = state.receipt;
+  function renderReceipt(r) {
     const argv = $('rArgv');
-    clear(argv);
     argv.append(el('span', 'word binaryname', r.binary ? r.binary.path : 'kubectl'));
     for (const w of r.argv || []) {
       // The app's own spliced flags are marked, so "what ran" is not confused with "what I typed".
@@ -2829,7 +3445,6 @@
     }
 
     const f = $('rFacts');
-    clear(f);
     fact(f, 'command', r.command);
     fact(f, 'exit code', String(r.exitCode), r.exitCode === 0 ? 'good' : 'bad');
     fact(f, 'duration', r.durationMs + ' ms');
@@ -2843,19 +3458,17 @@
     if (r.pid !== undefined) fact(f, 'pid', String(r.pid));
 
     const red = $('rRedaction');
-    clear(red);
     for (const name of ['stdout', 'stderr']) {
       const s = (r.redaction && r.redaction[name]) || { redacted: [] };
       const words = s.withheld
-        ? (WITHHELD[s.withheld] || ('not retained: ' + s.withheld))
+        ? 'not stored: ' + (WITHHELD[s.withheld] || s.withheld)
         : ((s.redacted || []).length > 0
-            ? 'retained, with ' + s.redacted.join(', ') + ' removed'
-            : 'retained in full');
+            ? 'stored, with ' + s.redacted.join(', ') + ' removed'
+            : 'stored in full');
       fact(red, name, words, s.withheld ? 'warn' : 'plain');
     }
 
     const p = $('rProvenance');
-    clear(p);
     if (r.provenance) {
       fact(p, 'source', r.provenance.source, r.provenance.source === 'managed' ? 'good' : 'warn');
       fact(p, 'digest', r.provenance.digest, r.provenance.digest === 'rechecked' ? 'good' : 'warn');
@@ -2865,7 +3478,6 @@
     }
 
     const calls = $('rCalls');
-    clear(calls);
     const list = r.calls || [];
     if (list.length === 0) {
       calls.append(el('div', 'hint', 'This command made no call through the capture proxy.'));
@@ -2980,10 +3592,9 @@
     already has context attribute", and the second editor's value lands in the first one's model.
   */
   async function openEditor() {
-    if (ed.editor) return;
-    if (ed.opening) return ed.opening;
-    ed.opening = openEditorOnce();
-    return ed.opening;
+    ed.opening = ed.opening || openEditorOnce();
+    await ed.opening;
+    showModel();
   }
 
   async function openEditorOnce() {
@@ -2995,8 +3606,7 @@
       return;
     }
     ed.editor = window.monaco.editor.create(host, {
-      value: STARTER,
-      language: 'yaml',
+      model: null,
       theme: monacoTheme(),
       automaticLayout: true,
       minimap: { enabled: false },
@@ -3018,8 +3628,22 @@
       provideCompletionItems: provideCompletions,
     });
     window.monaco.languages.registerHoverProvider('yaml', { provideHover });
-    ed.saved = ed.editor.getModel().getValue();
-    ed.editor.onDidChangeModelContent(() => { showUnsaved(); scheduleCheck(); });
+    ed.editor.onDidChangeModelContent(() => { renderTabs(); scheduleCheck(); });
+  }
+
+  /** Put the front tab's manifest in the editor, starting one if it has none. */
+  function showModel() {
+    if (!ed.editor) return;
+    const { tab } = state;
+    if (tab.model === null) {
+      tab.model = window.monaco.editor.createModel(STARTER, 'yaml');
+      tab.model.updateOptions({ tabSize: 2, insertSpaces: true });
+      tab.saved = tab.model.getValue();
+    }
+    if (ed.editor.getModel() === tab.model) return;
+    ed.editor.setModel(tab.model);
+    if (tab.view) ed.editor.restoreViewState(tab.view);
+    $('completionNote').hidden = true;
     scheduleCheck(0);
   }
 
@@ -3037,7 +3661,7 @@
       engine's own reason is shown instead -- on its own line, not in the schema banner, which is
       about the document and would otherwise flip back and forth as someone types.
     */
-    if (c.items.length === 0 && c.status !== 'cluster') {
+    if (c.items.length === 0 && c.status !== 'cluster' && c.reason !== '') {
       banner($('completionNote'), '', 'no suggestions here', c.reason);
     } else {
       $('completionNote').hidden = true;
@@ -3134,11 +3758,11 @@
   */
   let checkSeq = 0;
   async function checkManifest() {
-    if (!ed.editor) return;
+    const model = ed.editor && ed.editor.getModel();
+    if (!model) return;
     const mine = ++checkSeq;
-    const model = ed.editor.getModel();
     const r = await api('POST', '/v1/manifest', manifestBody(model.getValue()));
-    if (mine !== checkSeq) return;
+    if (mine !== checkSeq || model !== ed.editor.getModel()) return;
     if (r.status !== 200) {
       banner($('schemaNote'), 'err', 'this manifest could not be checked', whyFailed(r));
       window.monaco.editor.setModelMarkers(model, 'kubectlman', []);
@@ -3176,19 +3800,15 @@
    */
   function renderSchemaNote(answer) {
     const docs = answer.documents || [];
-    if (docs.length === 0) {
-      banner($('schemaNote'), '', 'nothing to check yet', 'this buffer holds no document');
-      return;
-    }
     const checked = docs.filter((d) => d.status === 'cluster');
     const other = docs.filter((d) => d.status !== 'cluster');
-    const head = checked.length === docs.length
-      ? 'checked against this cluster’s own schemas'
-      : checked.length === 0
+    const head = checked.length === 0
         ? 'not checked against any schema'
         : checked.length + ' of ' + docs.length + ' documents checked against this cluster';
     const why = other.map((d) => (d.kind || 'a document') + ': ' + d.reason).join(' · ');
-    banner($('schemaNote'), '', head, why);
+    // Only when something was NOT checked. What was is on the Problems line, where the answer is.
+    if (other.length === 0) $('schemaNote').hidden = true;
+    else banner($('schemaNote'), '', head, why);
     // Each note ONCE. This runs on a debounced keystroke, so appending unconditionally would
     // stack the same sentence about an unreadable schema document a hundred times in a minute.
     for (const n of answer.notes || []) {
@@ -3203,7 +3823,8 @@
     clear(box);
     const list = answer.diagnostics || [];
     $('problemCount').textContent = list.length === 0
-      ? (answer.local ? 'nothing the parser could object to; no schema was consulted' : 'none')
+      ? (answer.local ? 'nothing the parser could object to; no schema was consulted'
+        : 'none' + ((answer.documents || []).length > 0 ? ', checked against this cluster’s own schemas' : ''))
       : list.length + (answer.truncated ? '+ (more than this were found)' : '');
     for (const d of list) {
       const row = el('div', 'problem ' + d.severity);
@@ -3374,7 +3995,9 @@
     there is nothing to remember and nothing to switch off, and the gate asks again every time.
   */
   async function dryRun(approval) {
+    const { tab } = state;
     if (!ed.editor || state.targetId === null) return;
+    if (tab.result && tab.result.running) { setStatus('still running: stop it first, or wait.', null); return; }
     const btn = $('dryRun');
     btn.disabled = true;
     try {
@@ -3383,10 +4006,10 @@
         text: ed.editor.getModel().getValue(),
         ...(approval ? { approval } : {}),
       });
-      if (r.status === 409) { openConfirm(r.body, 'dry-run'); return; }
-      if (r.status !== 200) { showFailure(r); return; }
-      showTab('response');
-      showReceipt(r.body);
+      if (r.status === 409) { openConfirm(r.body, 'dry-run', tab); return; }
+      const res = blank('', state.targetId, tab);
+      if (r.status !== 200) { showFailure(r, res); return; }
+      showReceipt(r.body, res);
       renderNamespaceList();
     } finally {
       btn.disabled = false;
@@ -3400,7 +4023,9 @@
     exact argv, so a confirmation given to a dry run cannot be replayed into a write.
   */
   async function applyManifest(approval) {
+    const { tab } = state;
     if (!ed.editor || state.targetId === null) return;
+    if (tab.result && tab.result.running) { setStatus('still running: stop it first, or wait.', null); return; }
     const btn = $('applyManifest');
     btn.disabled = true;
     try {
@@ -3409,10 +4034,10 @@
         text: ed.editor.getModel().getValue(),
         ...(approval ? { approval } : {}),
       });
-      if (r.status === 409) { openConfirm(r.body, 'apply'); return; }
-      if (r.status !== 200) { showFailure(r); return; }
-      showTab('response');
-      showReceipt(r.body);
+      if (r.status === 409) { openConfirm(r.body, 'apply', tab); return; }
+      const res = blank('', state.targetId, tab);
+      if (r.status !== 200) { showFailure(r, res); return; }
+      showReceipt(r.body, res);
       renderNamespaceList();
     } finally {
       btn.disabled = false;
@@ -3420,91 +4045,60 @@
   }
   $('applyManifest').addEventListener('click', () => applyManifest());
 
-  /* What the editor holds is in no file until it is saved, and `ed.saved` is the text it was last
-     the same as: what was opened, or what was written back. */
-
-  const unsaved = () => Boolean(ed.editor) && ed.editor.getModel().getValue() !== ed.saved;
-
-  function showUnsaved() {
-    const tab = document.querySelector('[data-tab="editor"]');
-    tab.textContent = unsaved() ? 'Editor •' : 'Editor';
-    tab.title = unsaved() ? 'Has changes that are not saved' : '';
-  }
-
-  /** Whether the editor's text may be replaced, asking when that would lose something. */
-  async function mayReplaceEdits() {
-    if (!unsaved()) return true;
+  /** Ask about what is in no file before its tab goes. Whether it may go, after saving if asked to. */
+  async function maySaveFirst(tab) {
     const dialog = $('unsavedDialog');
-    $('unsavedTitle').textContent = state.editing
-      ? 'Save your changes to ' + state.editing.name + '?'
-      : 'Discard what is in the editor?';
-    // Text that came from no collection has nowhere to be saved to.
-    $('unsavedSave').hidden = !state.editing;
-    $('unsavedDiscard').textContent = state.editing ? "Don't save" : 'Discard';
+    $('unsavedTitle').textContent = 'Save your changes to ' + nameOf(tab) + '?';
     dialog.returnValue = '';
     dialog.showModal();
     // Escape closes it with no answer, which is Cancel.
     await new Promise((resolve) => { dialog.addEventListener('close', resolve, { once: true }); });
     if (dialog.returnValue === 'discard') return true;
-    return dialog.returnValue === 'save' && await saveEditedItem();
+    return dialog.returnValue === 'save'
+      && (!manifestChanged(tab) || await saveManifest())
+      && (!requestChanged(tab) || await saveRequest());
   }
   $('unsavedCancel').addEventListener('click', () => $('unsavedDialog').close(''));
   $('unsavedDiscard').addEventListener('click', () => $('unsavedDialog').close('discard'));
   $('unsavedSave').addEventListener('click', () => $('unsavedDialog').close('save'));
 
   // The browser asks in its own words. The desktop window has none, so it asks in `main.ts`.
-  window.addEventListener('beforeunload', (e) => { if (unsaved()) e.preventDefault(); });
+  window.addEventListener('beforeunload', (e) => { if (state.tabs.some(dirty)) e.preventDefault(); });
 
-  /** Save is only meaningful when the editor is holding something that came from a collection. */
-  function updateSaveButton() {
-    const b = $('saveItem');
-    if (!b) return;
-    b.disabled = !state.editing;
-    b.title = state.editing
-      ? 'Write this text back to ' + state.editing.name
-      : 'Open a manifest from a collection to save changes back to it';
-  }
-
-  /**
-    Write the editor's text back to the item it came from. Re-reads the collection first rather
-    than trusting the copy the rail holds, because another window may have written it since: the
-    store compares revisions and refuses a stale write, and losing somebody's edit to save yours
-    is the one outcome worth a round trip to avoid. Answers whether it was written.
-  */
-  async function saveEditedItem() {
-    if (!state.editing || !ed.editor) return false;
-    const { collectionId, itemId } = state.editing;
-    const btn = $('saveItem');
-    btn.disabled = true;
-    try {
-      const file = await openCollectionFile(collectionId, true);
-      if (!file) return false;
-      const items = file.collection.items;
-      const found = items.find((i) => i.id === itemId);
-      if (!found) {
-        banner($('schemaNote'), 'err', 'that item is no longer in the collection',
-          'It was removed since you opened it. Nothing was written.');
+  /** Save the manifest in the editor: back where it came from, or somewhere new when `elsewhere`. */
+  async function saveManifest(elsewhere) {
+    const { tab } = state;
+    if (!tab.model) return false;
+    // The text that is sent, not what the editor holds by the time it is written.
+    const text = tab.model.getValue();
+    if (tab.editing && !elsewhere) {
+      if (!await changeItem(tab.editing.collectionId, tab.editing.itemId, { text }, 'the change')) return false;
+    } else {
+      // What it is, from the engine: there is no YAML parser in this page.
+      const r = await api('POST', '/v1/manifest', manifestBody(text));
+      const about = r.status === 200 && r.body.documents[0];
+      if (!about || !about.kind || !about.apiVersion) {
+        banner($('schemaNote'), 'err', 'this manifest was not saved', 'a saved manifest needs an apiVersion and a kind');
         return false;
       }
-      const text = ed.editor.getModel().getValue();
-      const next = items.map((i) => (i.id === itemId ? { ...i, text } : i));
-      const ok = await saveCollection(collectionId, { ...file.collection, items: next }, 'the change');
-      if (ok === false) return false;
-      // The text that was sent, not what the editor holds by now: somebody may have typed on.
-      ed.saved = text;
-      showUnsaved();
-      banner($('schemaNote'), '', 'saved to ' + state.editing.name, 'The collection file now holds this text.');
-      renderCollections();
-      return true;
-    } finally {
-      updateSaveButton();
+      const made = await askAndAdd('Save this manifest', tab.label || about.name || about.kind, (name) => ({
+        type: 'manifest', name, folder: '', apiVersion: about.apiVersion, kind: about.kind, namespace: about.namespace || '',
+        applied: [], reformatted: false, notes: [], text,
+      }));
+      if (!made) return false;
+      tab.editing = { collectionId: made.collectionId, itemId: made.item.id, name: made.item.name };
     }
+    tab.saved = text;
+    renderTabs();
+    banner($('schemaNote'), '', 'saved to ' + tab.editing.name, 'The collection file now holds this text.');
+    return true;
   }
-  $('saveItem').addEventListener('click', saveEditedItem);
+  $('saveItem').addEventListener('click', () => saveManifest());
 
   /* ------------------------------------------------------------------ tabs and boot */
 
   function showTab(name) {
+    state.tab.pane = name;
     for (const t of document.querySelectorAll('.tab')) t.classList.toggle('on', t.dataset.tab === name);
     $('pane-response').hidden = name !== 'response';
     $('pane-editor').hidden = name !== 'editor';
@@ -3560,9 +4154,11 @@
     return v;
   }
 
+  /** CLUSTER_DEFAULT is not a height somebody chose: it is as tall as the clusters need, up to that. */
   function setClusterHeight(pct) {
     const v = clamp(Math.round(pct * 10) / 10, CLUSTER_MIN, CLUSTER_MAX);
-    document.documentElement.style.setProperty('--cluster-h', v + '%');
+    if (v === CLUSTER_DEFAULT) document.documentElement.style.removeProperty('--cluster-h');
+    else document.documentElement.style.setProperty('--cluster-h', v + '%');
     const h = $('splitRail');
     if (h) h.setAttribute('aria-valuenow', String(Math.round(v)));
     return v;
@@ -3979,7 +4575,9 @@
       r.checked = r.value === (pstate.prefs ? pstate.prefs.appearance : 'dark');
     }
     await refreshPrefsPanes();
-    // Last, and separately: this is the one call that leaves the machine, so the rest of the
+    const own = await api('GET', '/v1/version');
+    if (own.status === 200) $('appVersion').textContent = 'kubectlman ' + own.body.version;
+    // Last, and separately: this is the one call here that leaves the machine, so the rest of the
     // window is usable while it is in flight or if it never answers.
     const rel = await api('GET', '/v1/releases');
     pstate.releases = rel.status === 200
@@ -3988,7 +4586,27 @@
     renderKubectlPane();
   }
 
+  $('checkUpdate').addEventListener('click', async () => {
+    $('checkUpdate').disabled = true;
+    $('updateUrl').hidden = true;
+    $('updateAnswer').textContent = 'Asking github.com…';
+    const r = await api('POST', '/v1/update', {});
+    $('checkUpdate').disabled = false;
+    if (r.status !== 200) {
+      $('updateAnswer').textContent = (r.body && r.body.reason) || 'the service answered ' + r.status;
+      return;
+    }
+    $('updateAnswer').textContent = r.body.newer
+      ? r.body.latest + ' is out, and this is ' + r.body.current + '. It is here:'
+      : 'This is the newest version.';
+    // An address to copy and not a link: this window opens nothing, on purpose.
+    $('updateUrl').hidden = !r.body.newer;
+    $('updateUrl').value = r.body.url;
+  });
+  $('updateUrl').addEventListener('focus', () => $('updateUrl').select());
+
   $('openPrefs').addEventListener('click', openPrefs);
+  $('binaryLine').addEventListener('click', openPrefs);
   $('prefsClose').addEventListener('click', () => prefsDialog.close());
   document.addEventListener('keydown', (e) => {
     if (e.key === ',' && (e.metaKey || e.ctrlKey)) {
@@ -3999,7 +4617,7 @@
   for (const t of document.querySelectorAll('.ptab')) {
     t.addEventListener('click', () => {
       for (const x of document.querySelectorAll('.ptab')) x.classList.toggle('on', x === t);
-      for (const name of ['kubectl', 'signin', 'appearance', 'storage']) {
+      for (const name of ['kubectl', 'signin', 'appearance', 'storage', 'about']) {
         $('ppane-' + name).hidden = name !== t.dataset.ptab;
       }
     });
@@ -4046,7 +4664,7 @@
     });
   });
   loadHistory();
-  load('kubectl get pods -n kube-system');
+  openTab({ text: 'kubectl get pods -n kube-system' });
   loadBinaries();
   if (!token) setSync('bad', 'no token in the URL fragment: nothing can be sent');
 })();

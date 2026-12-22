@@ -1,0 +1,224 @@
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
+
+const can = await canOpenAPage();
+let w: Workbench;
+const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await launch(opts));
+const run = async (command: string): Promise<void> => {
+  await w.type(command);
+  await w.send();
+  await w.sees('#runStatus', /exit \d/);
+};
+const visible = (id: string): Promise<boolean> => w.page.isVisible(id);
+const names = (): Promise<string[]> => w.page.$$eval('#rows tbody tr:not([hidden]) .rowname', (n) => n.map((x) => x.textContent ?? ''));
+afterEach(async () => { await w?.close(); });
+afterAll(closeBrowser);
+
+const ALL = [
+  'NAMESPACE     NAME        READY   STATUS    RESTARTS       AGE',
+  'shop          web-1       1/1     Running   3 (7d1h ago)   39d',
+  'kube-system   coredns-1   1/1     Running   0              39d',
+  '',
+].join('\n');
+const MIXED = [
+  'NAME        READY   STATUS',
+  'pod/web-1   1/1     Running',
+  '',
+  'NAME          TYPE        CLUSTER-IP',
+  'service/web   ClusterIP   10.0.0.1',
+  '',
+].join('\n');
+
+describe.skipIf(!can)('a table of objects', PAGE, () => {
+  it('offers what you can do to a row, and does it to that row', async () => {
+    await open({ rules: [{ match: '^logs', stdout: 'hello from web-1\n' }, { match: '^describe', stdout: 'Name: web-1\n' }] });
+    await run('kubectl get pods -n shop');
+    expect(await names()).toEqual(['web-1', 'web-2']);
+    await w.page.click('#rows >> text=web-1');
+    expect(await w.page.$$eval('.menu button', (b) => b.map((x) => x.textContent))).toEqual(['Describe', 'Logs', 'YAML', 'Edit', 'Delete…']);
+    await w.page.click('.menu >> text=Logs');
+    await w.sees('#stdout', /hello from web-1/);
+    expect(await w.page.inputValue('#literal')).toBe('kubectl logs pods/web-1 -n shop');
+    expect(w.ran()).toEqual(['get pods -n shop', 'logs pods/web-1 -n shop']);
+  });
+
+  it('takes the namespace from the row when the table has one', async () => {
+    await open({ rules: [{ match: '^get pods -A', stdout: ALL }, { match: '^describe', stdout: 'Name: x\n' }] });
+    await run('kubectl get pods -A');
+    await w.page.click('#rows >> text=coredns-1');
+    await w.page.click('.menu >> text=Describe');
+    await w.sees('#stdout', /Name: x/);
+    expect(w.ran().at(-1)).toBe('describe pods coredns-1 -n kube-system');
+  });
+
+  it('takes the kind from the row when there are several', async () => {
+    await open({ rules: [{ match: '^get pods,svc', stdout: MIXED }] });
+    await run('kubectl get pods,svc -n shop');
+    expect(await names()).toEqual(['pod/web-1', 'service/web']);
+    await w.page.click('#rows >> text=service/web');
+    expect(await w.page.$$eval('.menu button', (b) => b.map((x) => x.textContent))).toEqual(['Describe', 'YAML', 'Edit', 'Delete…']);
+    await w.page.click('.menu >> text=Delete');
+    await w.sees('#confirmArgv', /kubectldeleteservicesweb|kubectldeleteserviceweb/);
+    await w.sees('#confirmWhere', /shop/);
+    await w.page.click('#confirmCancel');
+    expect(w.ran()).toEqual(['get pods,svc -n shop']);
+  });
+
+  it('opens a row in the editor without what the cluster added to it', async () => {
+    const pod = {
+      apiVersion: 'v1', kind: 'Pod', metadata: { name: 'web-1', namespace: 'shop', uid: 'abc', resourceVersion: '7' },
+      spec: { containers: [{ name: 'app', image: 'nginx' }] }, status: { phase: 'Running' },
+    };
+    await open({ rules: [{ match: '^get pods/web-1 .*-o (json|yaml)', stdout: JSON.stringify(pod) }] });
+    await run('kubectl get pods -n shop');
+    await w.page.click('#rows >> text=web-1');
+    await w.page.click('.menu >> text=Edit');
+    await w.sees('#editorHost .view-lines', /image:.nginx/);
+    expect(await w.page.textContent('#editorHost .view-lines')).not.toMatch(/resourceVersion|phase/);
+  });
+
+  it('keeps a row on one line and its columns apart', async () => {
+    await open({ rules: [{ match: '^get pods -A', stdout: ALL }] });
+    await run('kubectl get pods -A');
+    expect(await w.page.$$eval('#rows tbody tr:first-child td', (c) => c.map((x) => x.textContent)))
+      .toEqual(['shop', 'web-1', '1/1', 'Running', '3 (7d1h ago)', '39d']);
+  });
+});
+
+describe.skipIf(!can)('reading a result', PAGE, () => {
+  it('can be filtered, a table by row and text by line', async () => {
+    await open({ rules: [{ match: '^logs', stdout: 'GET /a 200\nGET /b 500\nGET /c 200\n' }] });
+    await run('kubectl get pods');
+    await w.page.fill('#filter', 'pend');
+    expect(await names()).toEqual(['web-2']);
+    await w.sees('#filterCount', /1 of 2/);
+    await run('kubectl logs web-1');
+    expect(await w.page.inputValue('#filter')).toBe('');
+    await w.page.fill('#filter', '200');
+    await w.sees('#stdout', /^GET \/a 200\nGET \/c 200$/);
+    await w.page.fill('#filter', '');
+    await w.sees('#stdout', /500/);
+  });
+
+  it('never reads output as markup, in text, in a table or as it arrives', async () => {
+    const evil = '<img src=x onerror="document.title=1">';
+    await open({
+      rules: [
+        { match: '^logs web-1', stdout: evil + '\n' },
+        { match: '^logs -f', lines: [evil, evil], everyMs: 20 },
+        { match: '^get nodes', stdout: 'NAME' + ' '.repeat(50) + 'STATUS\n' + evil.padEnd(54) + 'Ready\n' },
+      ],
+    });
+    for (const command of ['kubectl logs web-1', 'kubectl logs -f web-1', 'kubectl get nodes']) {
+      await run(command);
+      await w.sees('#pane-response', /<img src=x/);
+      expect([command, await w.page.$$eval('#pane-response img', (n) => n.length)]).toEqual([command, 0]);
+    }
+    expect(await names()).toEqual([evil]);
+  });
+
+  it('copies all of what kubectl printed, filtered or not', async () => {
+    await open();
+    await run('kubectl get pods');
+    await w.page.fill('#filter', 'web-2');
+    await w.page.click('#copyOut');
+    await w.sees('#copyOut', /Copied/);
+    await w.page.fill('#literal', '');
+    await w.page.focus('#literal');
+    await w.page.keyboard.press('ControlOrMeta+v');
+    expect(await w.page.inputValue('#literal')).toMatch(/NAME.*web-1.*web-2/);
+  });
+
+  it('shows a document in colour', async () => {
+    await open({ rules: [{ match: '-o json', stdout: '{\n  "kind": "Pod",\n  "count": 3\n}\n' }] });
+    await run('kubectl get pods -o json');
+    await w.sees('#viewer .view-lines', /"kind"/);
+    expect(await w.page.$$eval('#viewer .view-line span span', (s) => new Set(s.map((x) => getComputedStyle(x).color)).size)).toBeGreaterThan(1);
+    expect(await visible('#stdout')).toBe(false);
+    await run('kubectl get pods');
+    expect([await visible('#viewer'), await visible('#rows')]).toEqual([false, true]);
+  });
+
+  it('says what stderr is only when there is some, and leaves out an empty stdout beside it', async () => {
+    await open({ rules: [{ match: '^get nodes', stderr: 'error: no such thing\n', exit: 1 }, { match: '^get svc', stdout: '' }] });
+    expect(await w.page.textContent('#pane-response')).toMatch(/Send a command/);
+    await run('kubectl get pods');
+    expect(await visible('#stderr')).toBe(false);
+    await run('kubectl get nodes');
+    expect([await visible('#stderr'), await visible('#stdout')]).toEqual([true, false]);
+    await run('kubectl get svc');
+    await w.sees('#nothing', /printed nothing/);
+  });
+
+  it('does not say a command printed nothing when it never ran', async () => {
+    await open();
+    await w.type('kubectl delete pod web-1');
+    await w.send();
+    await w.sees('#confirmArgv', /delete/);
+    expect(await w.page.textContent('#nothing')).toMatch(/Nothing has run/);
+    await w.page.click('#confirmCancel');
+    await w.sees('#runStatus', /declined/);
+    expect(await w.page.textContent('#nothing')).toMatch(/Nothing has run/);
+  });
+
+  it('hides what it recognised as a secret, says so, and shows it when asked', async () => {
+    await open({ rules: [{ match: '^get secret', stdout: 'apiVersion: v1\nkind: Secret\ndata:\n  password: aHVudGVyMg==\n' }] });
+    await w.type('kubectl get secret db -o yaml');
+    await w.send();
+    await w.page.click('#confirmRun');
+    await w.sees('#stdoutNote', /hidden/);
+    expect(await w.page.textContent('#pane-response')).not.toContain('aHVudGVyMg');
+    await w.page.click('#stdoutNote >> text=Show');
+    await w.sees('#stdout', /aHVudGVyMg/);
+    await w.sees('#stdoutNote', /not stored/);
+    await run('kubectl get pods');
+    expect(await visible('#stdoutNote')).toBe(false);
+  });
+});
+
+describe.skipIf(!can)('the room a result has', PAGE, () => {
+  it('is all that is left of the window', async () => {
+    await open({ rules: [{ match: '^logs', stdout: 'line\n'.repeat(400) }] });
+    for (const [command, id] of [['kubectl get pods', '#rows'], ['kubectl logs web-1', '#stdout']] as const) {
+      await run(command);
+      const box = await w.page.locator(id).boundingBox();
+      expect(820 - (box!.y + box!.height)).toBeLessThan(24);
+    }
+  });
+
+  it('does not call a category or a list a type the cluster lacks', async () => {
+    await open();
+    for (const kinds of ['all', 'pods,svc']) {
+      await w.type('kubectl get ' + kinds);
+      await w.page.waitForTimeout(900);
+      expect(await w.page.textContent('#caps')).not.toMatch(/serves no resource/);
+    }
+    await w.type('kubectl get nonsense');
+    await w.sees('#caps', /serves no resource called "nonsense"/);
+  });
+});
+
+describe.skipIf(!can)('a result from history', PAGE, () => {
+  it('opens as it was, without running anything', async () => {
+    await open({ rules: [{ match: '^get nodes', stdout: 'NAME   STATUS\nn1     Ready\n' }] });
+    await run('kubectl get pods -n shop');
+    await run('kubectl get nodes');
+    await w.page.click('[data-rail=history]');
+    await w.page.click('#historyList .node:has-text("get pods -n shop")');
+    await w.sees('#stdout', /web-2/);
+    await w.sees('#ranLine', /get pods -n shop.*\d:\d\d/);
+    await w.sees('#runStatus', /exit 0/);
+    expect(await names()).toEqual(['web-1', 'web-2']);
+    expect(w.ran()).toEqual(['get pods -n shop', 'get nodes']);
+  });
+
+  it('says so when the output was never kept', async () => {
+    await open({ rules: [{ match: '^logs', lines: ['one', 'two'], everyMs: 20 }] });
+    await w.type('kubectl logs -f web-1');
+    await w.send();
+    await w.sees('#runStatus', /exit 0/);
+    await w.page.click('[data-rail=history]');
+    await w.page.click('#historyList .node');
+    await w.sees('#nothing', /not kept/);
+  });
+});

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -7,12 +7,13 @@ const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await laun
 afterEach(async () => { await w?.close(); });
 afterAll(closeBrowser);
 
-describe.skipIf(!can)('while a command runs', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('while a command runs', PAGE, () => {
   it('says how long it has been, and stops on Stop', async () => {
     await open({ rules: [{ match: '^describe pod', hang: true, stdout: 'Name: web\n' }] });
     await w.type('kubectl describe pod web');
     await w.send();
     await w.sees('#runStatus', /running.*[1-9] s/);
+    await w.asked('describe pod web');
     await w.page.click('#stopFollow');
     await w.sees('#runStatus', /stopped after/);
     await w.sees('#stdout', /Name: web/);
@@ -48,7 +49,8 @@ describe.skipIf(!can)('while a command runs', { timeout: 30_000 }, () => {
     await w.sees('#runStatus', /running/);
     await w.page.press('#literal', 'Enter');
     await w.sees('#runStatus', /still running/);
-    await expect.poll(() => w.ran()).toEqual(['describe pod web']);
+    await w.asked('describe pod web');
+    expect(w.ran()).toEqual(['describe pod web']);
   });
 
   it('says a stopped change may still be happening', async () => {
@@ -56,12 +58,13 @@ describe.skipIf(!can)('while a command runs', { timeout: 30_000 }, () => {
     await w.type('kubectl delete pod web');
     await w.send();
     await w.page.click('#confirmRun');
+    await w.asked('delete pod web');
     await w.page.click('#stopFollow');
     await w.sees('#stdoutNote', /not undone/);
   });
 });
 
-describe.skipIf(!can)('a command that prints and goes on', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a command that prints and goes on', PAGE, () => {
   it('shows a watch as it happens and keeps going until it is stopped', async () => {
     await open({ rules: [{ match: '^get pods -w', lines: ['NAME READY', 'web-1 0/1', 'web-1 1/1'], everyMs: 150, hang: true }] });
     await w.type('kubectl get pods -w');
@@ -88,18 +91,14 @@ describe.skipIf(!can)('a command that prints and goes on', { timeout: 30_000 }, 
    * On screen a stream is what kubectl printed. It used to follow a toggle that starts on the
    * redacted side, so a forward's one line of output came out as a sentence about Secrets.
    */
-  it('shows a followed log as it was written, and offers no other copy of it', async () => {
+  it('shows a followed log as it was written, with nothing hidden in it', async () => {
     await open({ rules: [{ match: '^logs', lines: ['Authorization: Bearer abc123.def456.ghi789', 'ready'], everyMs: 100, hang: true }] });
     await w.type('kubectl logs -f web-1');
     await w.send();
     await w.sees('#stdout', /Bearer abc123\.def456\.ghi789\nready/);
-    expect(await w.page.isVisible('#viewToggle')).toBe(false);
+    expect(await w.page.isVisible('#stdoutNote')).toBe(false);
     await w.page.click('#stopFollow');
     await w.sees('#runStatus', /stopped/);
-    await w.type('kubectl get pods');
-    await w.send();
-    await w.sees('#stdout', /web-1/);
-    expect(await w.page.isVisible('#viewToggle')).toBe(true);
   });
 
   it('says that stopping a drain does not put back what it did', async () => {

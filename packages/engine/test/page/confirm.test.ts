@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -7,7 +7,7 @@ const open = async (opts?: LaunchOptions): Promise<Workbench> => (w = await laun
 afterEach(async () => { await w?.close(); });
 afterAll(closeBrowser);
 
-describe.skipIf(!can)('confirming a command that changes something', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('confirming a command that changes something', PAGE, () => {
   it('names the namespace in the command, not the one the context defaults to', async () => {
     await open({ contexts: [{ name: 'dev', namespace: 'default' }] });
     await w.type('kubectl delete pod nginx -n kube-system');

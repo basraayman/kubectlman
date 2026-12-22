@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, type LaunchOptions, type Rule, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Rule, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -16,7 +16,7 @@ const DENIED: Rule = {
 const EKS: LaunchOptions = { contexts: [{ name: 'my-eks', exec: 'aws-stub' }], rules: [DENIED] };
 
 /** A cloud cluster signs in with a helper program, and nothing runs until somebody allows it. */
-describe.skipIf(!can)('a cluster that signs in with a helper program', { timeout: 30_000 }, () => {
+describe.skipIf(!can)('a cluster that signs in with a helper program', PAGE, () => {
   it('says which program and for which cluster, instead of that the cluster has no pods', async () => {
     await open(EKS);
     await w.sees('#signIn', /my-eks/);
@@ -33,6 +33,18 @@ describe.skipIf(!can)('a cluster that signs in with a helper program', { timeout
     expect(fs.readFileSync(w.dataFile('credential-plugins.json'), 'utf8')).toContain('/aws-stub');
     // And what the cluster offers is asked again, now that it can answer.
     await w.sees('#caps', /Pod/);
+  });
+
+  it('has nothing to browse before that, and browses by itself after', async () => {
+    await open(EKS);
+    await w.sees('#signIn', /my-eks/);
+    await w.page.click('[data-rail=cluster]');
+    await w.sees('#clusterNote', /allow the sign-in first/i);
+    expect(await w.page.textContent('#clusterNote')).not.toMatch(/could not be browsed/);
+    await w.page.click('#signInAllow');
+    await w.page.click('#signInConfirm');
+    await w.sees('#clusterTypes', /configmaps/);
+    expect(await w.page.isVisible('#clusterNote')).toBe(false);
   });
 
   it('offers it when a command fails for want of it, then runs the command', async () => {

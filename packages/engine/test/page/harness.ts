@@ -22,6 +22,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright-core';
 
+/**
+ * How long to wait for something to appear. Only ever the cost of a failure: a GitHub runner can
+ * take several seconds to start one of the processes behind a click.
+ */
+const PATIENCE = process.env.CI ? 25_000 : 8_000;
+/** The options every page test is declared with. */
+export const PAGE = { timeout: process.env.CI ? 90_000 : 30_000 };
+
 const engineDir = fileURLToPath(new URL('../..', import.meta.url));
 
 /** One scripted answer. The first rule whose `match` is found in the argv, space-joined, wins. */
@@ -67,6 +75,8 @@ export type Workbench = {
   send(): Promise<void>;
   /** Wait until an element's text matches. Fails with what it said instead. */
   sees(selector: string, text: RegExp): Promise<void>;
+  /** Wait until kubectl has been started with this. Before then, stopping it stops nothing. */
+  asked(command: string): Promise<void>;
   /** Load the page again, as a person pressing reload would. */
   reload(): Promise<void>;
   close(): Promise<void>;
@@ -247,10 +257,10 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
   if (chrome === undefined) throw new Error('no browser');
   const context = await chrome.newContext({ viewport: opts.viewport ?? { width: 1280, height: 820 }, colorScheme: 'light' });
   const page = await context.newPage();
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(PATIENCE);
 
   const ready = async (): Promise<void> => {
-    await page.waitForFunction(() => /in sync/.test(document.getElementById('syncText')?.textContent ?? '')
+    await page.waitForFunction(() => document.getElementById('sync')?.dataset.state === 'ok'
       && (document.getElementById('targetPick') as HTMLSelectElement | null)?.options.length !== 0);
   };
   await page.goto(url);
@@ -262,24 +272,33 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
     await answered;
   };
 
+  const ran = (): string[] => {
+    try {
+      return fs.readFileSync(path.join(bin, 'ran.log'), 'utf8').split('\n').filter(Boolean)
+        .map((l) => JSON.parse(l) as string).filter((t) => !DISCOVERY_COMMANDS.test(t));
+    } catch {
+      return [];
+    }
+  };
+
   return {
     page,
     rules,
     dir,
     dataFile: (name) => path.join(data, name),
-    ran: () => {
-      try {
-        return fs.readFileSync(path.join(bin, 'ran.log'), 'utf8').split('\n').filter(Boolean)
-          .map((l) => JSON.parse(l) as string).filter((t) => !DISCOVERY_COMMANDS.test(t));
-      } catch {
-        return [];
+    ran,
+    asked: async (command) => {
+      const until = Date.now() + PATIENCE;
+      while (!ran().includes(command)) {
+        if (Date.now() > until) throw new Error(`kubectl was never given "${command}"; it was given: ${ran().join(' | ')}`);
+        await new Promise((r) => { setTimeout(r, 25); });
       }
     },
     type,
     send: async () => { await page.click('#send'); },
     sees: async (selector, text) => {
       const read = (): Promise<string> => page.$eval(selector, (n) => n.textContent ?? '');
-      const until = Date.now() + 8000;
+      const until = Date.now() + PATIENCE;
       for (;;) {
         const said = await read().catch(() => '(no such element)');
         if (text.test(said)) return;

@@ -169,6 +169,12 @@ for (const [urlPath, needle] of [
   else ok(`GET ${urlPath} with the bearer served ${body.length} bytes of the real page`);
 }
 
+// Read from the package.json beside `dist/`, which is a path only a built tree can get wrong.
+const said = await (await get('/v1/version', bearer)).json();
+const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+if (said.version !== version) fail(`GET /v1/version answered ${JSON.stringify(said)}, wanted ${version}`);
+else ok(`GET /v1/version answered ${version}`);
+
 cleanup();
 if (process.exitCode) console.error('\nsmoke: the built service is not shippable.');
 else console.log('\nsmoke: the built service serves its own page.');

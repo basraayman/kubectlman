@@ -115,7 +115,7 @@
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .clusterbar button:hover:not(:disabled) { background: var(--bg3); }
-.clusterbar button:disabled { opacity: .5; cursor: default; }
+.clusterbar button:disabled, .ghost:disabled, .send:disabled { opacity: .5; cursor: default; box-shadow: none; }
 
 /*
   The glyph buttons in dense rows. A press, and no hover lift: a row of six grips rising as the
@@ -182,8 +182,10 @@ body {
 .brand { font-weight: 700; letter-spacing: .02em; color: var(--accent); }
 .brand .sub { color: var(--faint); font-weight: 400; margin-left: .45rem; letter-spacing: .14em;
                text-transform: uppercase; font-size: 10px; }
-.binary { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden;
+.sync.quiet { visibility: hidden; }
+.binary { background: none; border: none; cursor: pointer; padding: .2rem .4rem; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden;
           text-overflow: ellipsis; }
+.binary:hover { color: var(--text); }
 .binary .flag { color: var(--warn); }
 
 /*
@@ -238,7 +240,7 @@ body.resizing * { cursor: inherit !important; }
 .rail-sec { display: flex; flex-direction: column; min-height: 0; padding: .5rem .55rem .6rem; }
 /* The cluster panel's height is what the drag sets; collections takes the rest. The border moved
    to the separator, which is now the thing between them. */
-.rail-sec.cluster { flex: 0 0 var(--cluster-h, 55%); min-height: 3.2rem; }
+.rail-sec.cluster { flex: 0 0 var(--cluster-h, auto); max-height: var(--cluster-h, 55%); min-height: 3.2rem; }
 .rail-sec.collections { flex: 1 1 auto; min-height: 3.2rem; }
 .rail-sec h2 {
   margin: .1rem 0 .4rem;
@@ -384,11 +386,32 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .panehead { display: flex; align-items: center; justify-content: space-between; }
 .panehead h3 { margin: .2rem 0 .35rem; }
 
-.ranline { display: flex; align-items: baseline; gap: .6rem; font-size: 11.5px; margin: 0 0 .5rem;
-           overflow-wrap: anywhere; }
+/* The result fills what is left of the window and scrolls inside it, so its command, its filter
+   and stderr stay where they are. */
+#pane-response { display: flex; flex-direction: column; gap: .4rem; overflow: hidden; padding-bottom: .6rem; }
+#pane-response > .out { flex: 1 1 0; min-height: 4rem; max-height: none; }
+#pane-response > #viewer { padding: 0; overflow: hidden; }
+#stderrPart { flex: 0 1 auto; max-height: 40%; min-height: 0; display: flex; flex-direction: column; }
+#stderrPart > .out { min-height: 2.4rem; }
+#stderrPart.alone { flex: 1 1 0; max-height: none; }
+#stderrPart.alone > .out { max-height: none; }
+.resulthead { flex: none; display: flex; align-items: center; gap: .4rem; }
+.resulthead .hint { margin: 0; flex: none; }
+.resulthead .fld { flex: 0 1 11rem; }
+.ranline { flex: 1 1 0; min-width: 0; font-size: 11.5px; overflow-wrap: anywhere; }
 .ranline .rancmd { color: var(--text); }
-.ranline .ranon { color: var(--dim); flex: none; font-family: inherit; }
-.running .out:empty::before { content: "waiting for output…"; }
+.ranline .ranon { color: var(--dim); font-family: var(--sans, inherit); }
+.nothing { color: var(--dim); font-size: 12px; margin: .4rem 0; }
+.banner button { margin-left: .6rem; }
+
+#rows { padding: 0; }
+#rows table { border-collapse: collapse; font-family: var(--mono); font-size: 12px; width: 100%; }
+#rows th { position: sticky; top: 0; background: var(--bg2); color: var(--dim); font-weight: 600;
+           text-align: left; padding: .3rem .7rem; white-space: nowrap; }
+#rows td { padding: .16rem .7rem; white-space: nowrap; border-top: 1px solid var(--line); }
+#rows tbody tr:hover { background: var(--bg2); }
+.rowname { background: none; border: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
+.rowname:hover, .rowname:focus-visible { text-decoration: underline; }
 
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
 .seg button { background: var(--bg1); border: none; color: var(--dim); font: inherit;
@@ -400,7 +423,6 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
   border-radius: 6px; font-size: 12px; line-height: 1.45; white-space: pre-wrap;
   word-break: break-word; min-height: 2.6rem; max-height: 46vh; overflow: auto; color: var(--text);
 }
-.out:empty::before { content: "(nothing on this stream)"; color: var(--faint); }
 
 .banner { border: 1px solid var(--line); border-left: 3px solid var(--warn); background: var(--bg1);
           border-radius: 5px; padding: .35rem .55rem; margin-bottom: .35rem; font-size: 11.5px;
@@ -486,8 +508,8 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
   is the honest answer; at the default width they still sit on one.
 */
 .railtabs { display: flex; gap: .6rem; flex-wrap: wrap; row-gap: .15rem; min-width: 0; }
-.railtab { background: none; border: none; padding: 0 0 .15rem; font: inherit; letter-spacing: inherit;
-           text-transform: inherit; color: var(--faint); cursor: pointer; border-bottom: 2px solid transparent; }
+.railtab { background: none; border: none; padding: 0 0 .15rem; font: inherit; font-size: 12px; letter-spacing: 0;
+           text-transform: none; color: var(--faint); cursor: pointer; border-bottom: 2px solid transparent; }
 .railtab:hover { color: var(--text); }
 .railtab.on { color: var(--text); border-bottom-color: var(--accent); }
 .hist-ok { color: var(--ok); font-size: 9px; }
@@ -709,7 +731,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
   its placeholder, its only label, unreadable. A basis of its own keeps it readable and leaves
   the buttons enough to hold their labels.
 */
-#fBrowseNamespace { flex: 1 1 6rem; }
+#fBrowseNamespace { flex: 1 1 100%; }
 /* The limit readout is a sentence, not a button label: let it have the bar's second line. */
 #cluster .clusterbar { flex-wrap: wrap; }
 #ingestLimitHint { flex: 1 0 100%; color: var(--faint); font-size: 10.5px; line-height: 1.3; }
@@ -731,3 +753,27 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .consent { margin: .6rem 0; padding-left: 1.1rem; font-size: 12px; line-height: 1.55; color: var(--dim);
            overflow-wrap: anywhere; }
 .consent li + li { margin-top: .4rem; }
+
+/* ------------------------------------------------------------------ request tabs */
+
+.reqtabs { flex: none; display: flex; align-items: stretch; background: var(--bg1); border-bottom: 1px solid var(--line); }
+.reqstrip { flex: 0 1 auto; min-width: 0; display: flex; overflow-x: auto; scrollbar-width: none; }
+.reqstrip::-webkit-scrollbar { display: none; }
+.reqtab { flex: 0 1 13rem; min-width: 6.5rem; display: flex; align-items: center; border-right: 1px solid var(--line);
+          border-top: 2px solid transparent; }
+.reqtab.on { background: var(--bg0); border-top-color: var(--accent); }
+.reqname { flex: 1 1 0; min-width: 0; padding: .42rem 0 .42rem .6rem; background: none; border: none; box-shadow: none;
+           color: var(--dim); font-size: 12px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reqtab.on .reqname { color: var(--text); }
+.reqclose { flex: none; width: 1.5rem; }
+/* The dot stands where the × is until the pointer is there, as every editor with tabs does it. */
+.reqtab.dirty:not(:hover) .reqclose:not(:focus-visible) { font-size: 0; }
+.reqtab.dirty:not(:hover) .reqclose:not(:focus-visible)::before { content: "●"; font-size: 10px; color: var(--accent); }
+.reqtab.running .reqname::before { content: "● "; color: var(--ok); }
+#newTab { flex: none; padding: 0 .7rem; font-size: 15px; }
+
+#saveDialog { width: min(26rem, 90vw); }
+#saveTitle { color: var(--text); }
+#saveForm .field { display: block; margin: .5rem 0; font-size: 12px; color: var(--dim); }
+#saveForm .field[hidden] { display: none; }
+#saveForm .fld { display: block; width: 100%; margin-top: .2rem; }

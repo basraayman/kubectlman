@@ -6,8 +6,9 @@ exactly what happened.
 ![The kubectlman window, running kubectl get pods against a local cluster](docs/images/workbench.png)
 
 The service binds `127.0.0.1` and sends nothing about you or your clusters anywhere. kubectl talks to
-your cluster. The app itself makes one kind of request: opening Preferences asks `dl.k8s.io` which
-kubectl versions exist, and downloading one fetches it from there.
+your cluster. The app itself makes two kinds of request. Opening Preferences asks `dl.k8s.io` which
+kubectl versions exist, and downloading one fetches it from there. The button under About asks
+`api.github.com` whether there is a newer kubectlman, and nothing asks that until you press it.
 
 ## The receipt
 
@@ -43,8 +44,18 @@ coredns-589f44dc88-bbksl   1/1     Running   3          33d
 history. Verbs and resources come from the cluster in front of you and from what RBAC permits you
 there, so your CRDs appear without anyone writing them down. It starts on your kubeconfig's current
 context, or the cluster you picked last. Type `get pods` or `k get pods` and it knows what you mean. A
-pipe or a redirect is refused, because there is no shell here to act on one. You can download a
-kubectl from the app and pin one per target.
+pipe or a redirect is refused, because there is no shell here to act on one. The name box offers the
+objects there are. You can download a kubectl from the app and pin one per target.
+
+**Tabs** hold one command or manifest each, with its cluster and its result. Something opened from a
+table, a collection or the history gets its own tab once you have used the one in front, and a
+command keeps running in its tab while you work in another. The keys are Postman's: ⌘T, ⌘W, ⌘S and
+Enter to send (Ctrl on Windows and Linux; a browser keeps the first two for itself).
+
+**Results** come up as what they are. Every name in a table opens a menu: describe, logs, YAML, open
+it in the editor, delete. JSON and YAML are coloured and searchable, any other output can be filtered,
+and all of it can be copied. A run in History opens with the output it had. Values that look like
+credentials stay hidden until you press Show, and the stored copy does not have them.
 
 **The editor** does completion, hover and validation against schemas from the cluster's own
 `/openapi/v3`, so it offers what your server accepts, CRDs included, rather than what a bundled
@@ -57,18 +68,18 @@ Where a field names another object, such as `configMapKeyRef.name` or a RoleBind
 completion offers the objects in that namespace. Which kind to look for comes out of the schema, so
 it works for a CRD this app has never heard of.
 
-**Save** writes the editor's text back to the collection item it came from, re-reading the file
-first so a change another window made is not lost. Opening something else with unsaved text in the
-editor asks first, and so does closing the window. **Apply to the cluster** sends it to the cluster
+**Save** puts a command or a manifest in a collection, or writes it back to the item it came from. It
+re-reads the file first, so a change another window made is not lost. Closing a tab or the window
+with unsaved changes asks first. **Apply to the cluster** sends it to the cluster
 and asks first, saying what apply means: a field this manifest leaves out is removed from the live
 object, and there is no undo. It is a separate route from the dry run rather than a flag on it, and
 the approval is tied to the exact words being run, so a confirmation you gave to a dry run cannot
 become a write.
 
-**The cluster tab** browses what a cluster is running and pulls objects out of it as manifests,
+**Browse** lists what a cluster is running and pulls objects out of it as manifests,
 stripping `status`, `uid`, `resourceVersion`, `creationTimestamp` and `managedFields` so the result
-applies again. A namespace field scopes what the tab browses; empty follows the command bar. Select
-all works per group and across the whole browse, and beside Ingest a readout shows the limit and
+applies again. A namespace field scopes what is listed; empty follows the command bar. Select
+all works per group and across the whole list, and beside Ingest a readout shows the limit and
 how many selected objects it would leave out. The limit is a preference: `all` by default, a
 ceiling of 2000, set in Preferences under Storage & history.
 Enhance shows what else could change, one group per transform with a diff and a tick
@@ -141,6 +152,8 @@ What has actually been checked by running it:
 | signing | nothing is signed | notarization, asar integrity and auto-update all need signing |
 | editor | completion, hover, local validation, cluster dry-run, on docker-desktop; the unsaved-changes prompt in a browser and in the macOS window | any other cluster; never opened on Windows or Linux |
 | save, apply | saving an edit back to a collection file, on docker-desktop; apply asks first with the right warning and the right words | the apply itself: nothing has been written to a cluster from this button |
+| results | in a browser against docker-desktop: tables from `get pods -A`, `get all -A` and `get nodes`, every row action except confirming a delete, JSON and YAML, a run reopened from History | a table with CRD columns; a server with a very long listing |
+| tabs, saving | in a browser, and in the macOS window through its menu | the keys themselves in the macOS window; the menu on Windows or Linux |
 | output as it arrives | in a browser against docker-desktop: `logs -f`, `get -w`, `wait` and `rollout status`, and Stop; for `logs -f` also the tab closed mid-stream, the engine stopped mid-stream, the followed pod deleted, the proxy killed under it | `drain` and `events -w` against a real cluster; a cluster that is slow rather than gone |
 | stopping a command | against a scripted `kubectl`: stopped before it starts, while it runs, and by closing the app | a `delete` held up by a finalizer on a real cluster |
 | exec | a one-shot on docker-desktop, kubectl v1.36.1, through the CLI and the browser: gated and confirmed, output `hi`, exit 0, the upgrade recorded as 101 | the Windows leg, which skips child-process tests; any remote cluster; `kubectl cp`, still unreachable |
@@ -159,7 +172,7 @@ says which applies.
 
 You need a `kubectl` on your PATH and a kubeconfig. For the app, that is all.
 
-**[Latest release](https://github.com/basraayman/kubectlman/releases/latest)**: macOS (Apple
+**[Releases](https://github.com/basraayman/kubectlman/releases)**: macOS (Apple
 Silicon and Intel), a Windows installer, AppImage, deb and rpm.
 
 Nothing is signed, so your OS will get in the way first. On macOS you are told the app "is damaged",
