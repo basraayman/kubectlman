@@ -180,6 +180,8 @@ describe.skipIf(!can)('kubeconfig files', PAGE, () => {
     await w.page.route('**/v1/releases', (r) => r.fulfill({ status: 502, json: { reason: 'not in a test' } }));
     const file = path.join(w.dir, 'lab.conf');
     fs.writeFileSync(file, config('dev', 'https://lab.invalid:6443'));
+    // What the page reads of the first cluster by itself signs in too, and would be counted below.
+    for (const read of ['#kinds option', '#namespaces option']) await w.page.waitForSelector(read, { state: 'attached' });
     await w.page.click('#openPrefs');
     await w.page.click('[data-ptab=clusters]');
     await w.sees('#prefKubeconfigs', /kubeconfig.*1 cluster/s);
