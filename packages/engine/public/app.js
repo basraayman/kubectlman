@@ -4249,6 +4249,8 @@
     editor: null,
     /** The load promise, so two clicks on the tab do not fetch 3.9 MB twice. */
     loading: null,
+    /** The text a save last said something about, while that is still in the note above the editor. */
+    said: null,
     /** The create promise, so two callers do not build two editors on the one host. */
     opening: null,
     /** Engine notes already shown, so a debounced check does not stack the same sentence. */
@@ -4364,6 +4366,7 @@
     ed.editor.setModel(tab.model);
     if (tab.view) ed.editor.restoreViewState(tab.view);
     $('completionNote').hidden = true;
+    ed.said = null;
     scheduleCheck(0);
   }
 
@@ -4483,13 +4486,14 @@
     const mine = ++checkSeq;
     const r = await api('POST', '/v1/manifest', manifestBody(model.getValue()));
     if (mine !== checkSeq || model !== ed.editor.getModel()) return;
+    const said = ed.said === model.getValue();
     if (r.status !== 200) {
-      banner($('schemaNote'), 'err', 'this manifest could not be checked', whyFailed(r));
+      if (!said) banner($('schemaNote'), 'err', 'this manifest could not be checked', whyFailed(r));
       window.monaco.editor.setModelMarkers(model, 'kubectlman', []);
       return;
     }
     setMarkers(model, r.body);
-    renderSchemaNote(r.body);
+    renderSchemaNote(r.body, said);
     renderProblems(r.body);
   }
 
@@ -4518,7 +4522,7 @@
    * statement that a field is wrong. The four statuses say which of those applies, in the
    * engine's words, per document.
    */
-  function renderSchemaNote(answer) {
+  function renderSchemaNote(answer, said) {
     const docs = answer.documents || [];
     const checked = docs.filter((d) => d.status === 'cluster');
     const other = docs.filter((d) => d.status !== 'cluster');
@@ -4527,8 +4531,10 @@
         : checked.length + ' of ' + docs.length + ' documents checked against this cluster';
     const why = other.map((d) => (d.kind || 'a document') + ': ' + d.reason).join(' · ');
     // Only when something was NOT checked. What was is on the Problems line, where the answer is.
-    if (other.length === 0) $('schemaNote').hidden = true;
-    else banner($('schemaNote'), '', head, why);
+    if (!said) {
+      if (other.length === 0) $('schemaNote').hidden = true;
+      else banner($('schemaNote'), '', head, why);
+    }
     // Each note ONCE. This runs on a debounced keystroke, so appending unconditionally would
     // stack the same sentence about an unreadable schema document a hundred times in a minute.
     for (const n of answer.notes || []) {
@@ -4849,6 +4855,15 @@
   // The browser asks in its own words. The desktop window has none, so it asks in `main.ts`.
   window.addEventListener('beforeunload', (e) => { if (state.tabs.some(dirty)) e.preventDefault(); });
 
+  /**
+   * What came of saving `text`. It stays until the text is another one: a check of it can still be
+   * under way, and used to put its own answer over this as soon as it had one.
+   */
+  function sayOfSave(text, kind, head, detail) {
+    ed.said = text;
+    banner($('schemaNote'), kind, head, detail);
+  }
+
   /** Save the manifest in the editor: back where it came from, or somewhere new when `elsewhere`. */
   async function saveManifest(elsewhere) {
     const { tab } = state;
@@ -4862,7 +4877,7 @@
       const r = await api('POST', '/v1/manifest', manifestBody(text));
       const about = r.status === 200 && r.body.documents[0];
       if (!about || !about.kind || !about.apiVersion) {
-        banner($('schemaNote'), 'err', 'this manifest was not saved', 'a saved manifest needs an apiVersion and a kind');
+        sayOfSave(text, 'err', 'this manifest was not saved', 'a saved manifest needs an apiVersion and a kind');
         return false;
       }
       const made = await askAndAdd('Save this manifest', tab.label || about.name || about.kind, (name) => ({
@@ -4874,7 +4889,7 @@
     }
     tab.saved = text;
     renderTabs();
-    banner($('schemaNote'), '', 'saved to ' + tab.editing.name, 'The collection file now holds this text.');
+    sayOfSave(text, '', 'saved to ' + tab.editing.name, 'The collection file now holds this text.');
     return true;
   }
   $('saveItem').addEventListener('click', () => saveManifest());

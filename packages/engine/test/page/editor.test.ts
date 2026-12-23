@@ -72,6 +72,25 @@ describe.skipIf(!can)('edits that were not saved', PAGE, () => {
     expect(asked).toEqual(['beforeunload']);
   });
 
+  it('are said to be saved until something else is typed, also when the check of the text is slow', async () => {
+    let checks = 0;
+    await edited();
+    await w.page.route('**/v1/manifest', async (r) => {
+      await new Promise((ok) => { setTimeout(ok, 500); });
+      await r.continue();
+    });
+    w.page.on('requestfinished', (r) => { if (r.url().endsWith('/v1/manifest') && r.postData()?.includes('# mine!')) checks += 1; });
+    await w.page.keyboard.type('!');
+    await w.page.click('#saveItem');
+    await w.sees('#schemaNote', /saved to one/);
+    await expect.poll(() => checks).toBeGreaterThan(0);
+    await w.page.waitForTimeout(100);
+    expect(await w.page.textContent('#schemaNote')).toMatch(/saved to one/);
+    await w.page.click('#editorHost .view-lines');
+    await w.page.keyboard.type('?');
+    await w.sees('#schemaNote', /not checked against any schema/);
+  });
+
   it('show on the tab while they are there', async () => {
     await edited();
     await w.sees('[data-tab=editor]', /Editor •/);
