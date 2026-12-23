@@ -20,6 +20,7 @@ describe('defaultPrefs', () => {
     expect(defaultPrefs()).toEqual({
       schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
       ingestLimit: 'all', panels: { rail: 264, cluster: 55 }, wrapLogs: true,
+      checkUpdates: false,
     });
   });
 });
@@ -92,10 +93,11 @@ describe('parsePrefs', () => {
   it('reads a whole document', () => {
     expect(parsePrefs({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5 }, wrapLogs: false,
+      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5 }, wrapLogs: false, checkUpdates: true,
     })).toEqual({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
       environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5 }, ingestLimit: 'all', wrapLogs: false,
+      checkUpdates: true,
     });
   });
 
@@ -131,12 +133,17 @@ describe('parsePrefs', () => {
 
   it('copies no unknown top-level field', () => {
     const p = parsePrefs({ schema: 1, appearance: 'dark', telemetry: true, token: 'secret' }) as Record<string, unknown>;
-    expect(Object.keys(p).sort()).toEqual(['appearance', 'environment', 'ingestLimit', 'keep', 'kubectl', 'panels', 'schema', 'target', 'wrapLogs']);
+    expect(Object.keys(p).sort()).toEqual(['appearance', 'checkUpdates', 'environment', 'ingestLimit', 'keep', 'kubectl', 'panels', 'schema', 'target', 'wrapLogs']);
   });
 
   it('wraps the lines of a log until somebody says not to', () => {
     expect(parsePrefs({ schema: 1, wrapLogs: false }).wrapLogs).toBe(false);
     for (const raw of [undefined, 'no', 0, null]) expect(parsePrefs({ schema: 1, wrapLogs: raw }).wrapLogs).toBe(true);
+  });
+
+  it('looks for a newer version at the start only for somebody who said so', () => {
+    expect(parsePrefs({ schema: 1, checkUpdates: true }).checkUpdates).toBe(true);
+    for (const raw of [undefined, 'true', 1, null]) expect(parsePrefs({ schema: 1, checkUpdates: raw }).checkUpdates).toBe(false);
   });
 
   /**

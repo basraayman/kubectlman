@@ -52,6 +52,44 @@ describe.skipIf(!can)('a newer version of the app', PAGE, () => {
   });
 });
 
+describe.skipIf(!can)('looking for a newer version when the app starts', PAGE, () => {
+  /** Turned on in Preferences, and the app started again. */
+  async function restarted(status: number, body: object): Promise<{ asked: () => number }> {
+    let known = {};
+    const it = await about(status, body, () => known);
+    expect(await w.page.isChecked('#checkUpdates')).toBe(false);
+    await w.page.check('#checkUpdates');
+    await w.sees('#prefsStatus', /saved/);
+    expect(it.asked()).toBe(0);
+    await w.page.reload();
+    await expect.poll(it.asked).toBe(1);
+    if (status === 200) known = { update: body };
+    return it;
+  }
+
+  it('says so in the top bar, which opens the place to download it', async () => {
+    const { asked } = await restarted(200, { current: '0.5.0', latest: '9.9.9', newer: true, url: URL_OF_IT, installer: { name: 'k.dmg', size: 160_119_805, sha256: 'a' } });
+    await w.sees('#newVersion', /^Version 9\.9\.9 is out$/);
+    await w.page.click('#newVersion');
+    await w.sees('#getUpdate', /^Download \(160 MB\)$/);
+    expect(await w.page.isVisible('#getUpdate')).toBe(true);
+    await expect.poll(() => w.page.isChecked('#checkUpdates')).toBe(true);
+    // The app is still running, and it knows.
+    await w.page.reload();
+    await w.sees('#newVersion', /9\.9\.9/);
+    expect(asked()).toBe(1);
+  });
+
+  it.each([
+    ['there is none', 200, { current: '0.5.0', latest: '0.5.0', newer: false, url: URL_OF_IT }, /This is the newest version/],
+    ['nobody answered', 502, { error: 'update-check-failed', reason: 'could not reach api.github.com: ENOTFOUND' }, /could not reach api\.github\.com/],
+  ])('says nothing when %s, except in Preferences', async (_when, status, body, there) => {
+    await restarted(status, body);
+    await w.sees('#updateAnswer', there);
+    expect(await w.page.isVisible('#newVersion')).toBe(false);
+  });
+});
+
 describe.skipIf(!can)('downloading a newer version of the app', PAGE, () => {
   const update = { current: '0.5.0', latest: '9.9.9', newer: true, url: URL_OF_IT, installer: { name: 'k.dmg', size: 160_119_805, sha256: 'a' } };
   const running = { version: '9.9.9', state: 'running', received: 80_000_000, size: 160_119_805 };

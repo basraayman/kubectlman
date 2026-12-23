@@ -1,7 +1,7 @@
 /**
  * Whether there is a newer kubectlman, and its installer. Asked only when somebody presses the button
- * for it: it is the one request that says to anybody that this app is in use. It carries no version
- * and no identity.
+ * for it, or has turned on `checkUpdates` in the preferences: it is the one request that says to
+ * anybody that this app is in use. It carries no version and no identity.
  *
  * It stops at the installer. The builds are not signed, so nothing here could tell that a new version
  * is ours, and replacing the app is left to whoever opens the file.

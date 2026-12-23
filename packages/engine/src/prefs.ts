@@ -112,6 +112,11 @@ export type Prefs = {
   target: string | null;
   /** Whether a long line of a log goes on on the next one, or off the side of the pane. */
   wrapLogs: boolean;
+  /**
+   * Whether the page looks for a newer kubectlman when it starts. Off until somebody turns it on: it
+   * is a request to GitHub, and this app makes none that nobody asked for.
+   */
+  checkUpdates: boolean;
 };
 
 export const PREFS_FILE = 'prefs.json';
@@ -121,7 +126,7 @@ export function defaultPrefs(): Prefs {
   return {
     schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
     ingestLimit: 'all', panels: { rail: PANEL_BOUNDS.rail.default, cluster: PANEL_BOUNDS.cluster.default },
-    wrapLogs: true,
+    wrapLogs: true, checkUpdates: false,
   };
 }
 
@@ -206,6 +211,7 @@ export function parsePrefs(
   }
   if (isTargetId(raw.target)) out.target = raw.target;
   if (typeof raw.wrapLogs === 'boolean') out.wrapLogs = raw.wrapLogs;
+  if (typeof raw.checkUpdates === 'boolean') out.checkUpdates = raw.checkUpdates;
   // Clamped rather than refused, the way `keep` is: a width outside the bounds is a stale or
   // hand-edited file, and the nearest usable size is a better answer than discarding the rest of
   // the preferences. A non-finite value (NaN, Infinity) falls through to the default.

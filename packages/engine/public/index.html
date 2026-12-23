@@ -27,7 +27,10 @@
 <header class="top">
   <div class="brand">kubectlman<span class="sub">workbench</span></div>
   <button class="binary mono" id="binaryLine">…</button>
-  <button class="ghost labelled" id="openPrefs" title="Preferences (⌘, / Ctrl+,)"><svg class="sym" aria-hidden="true"><use href="#sym-gear"/></svg>Preferences</button>
+  <div class="topend">
+    <button class="ghost labelled newversion" id="newVersion" title="Open Preferences to download it" hidden></button>
+    <button class="ghost labelled" id="openPrefs" title="Preferences (⌘, / Ctrl+,)"><svg class="sym" aria-hidden="true"><use href="#sym-gear"/></svg>Preferences</button>
+  </div>
 </header>
 
 <main class="shell">
@@ -478,13 +481,17 @@
   <section class="prefs-pane" id="ppane-about" hidden>
     <h3 id="appVersion">kubectlman</h3>
     <div class="prow">
-      <span class="grow"><span id="updateAnswer" role="status">Looking for a newer version asks github.com,
-        and only when you press the button.</span></span>
+      <span class="grow"><span id="updateAnswer" role="status">Looking for a newer version asks github.com.</span></span>
       <button class="mini" id="checkUpdate">Check for a newer version</button>
       <button class="mini go" id="getUpdate" hidden>Download</button>
     </div>
     <progress id="updateProgress" aria-label="How much of it has been downloaded" hidden></progress>
     <input class="fld mono" id="updateUrl" aria-label="Address of the release" readonly hidden>
+    <label class="prow">
+      <input type="checkbox" id="checkUpdates">
+      <span class="grow">Look for a newer version when kubectlman starts
+        <span class="sub">If there is one, the top bar says so. Nothing is downloaded until you press the button.</span></span>
+    </label>
   </section>
 </dialog>
 

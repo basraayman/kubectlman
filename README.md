@@ -22,7 +22,7 @@ xattr -dr com.apple.quarantine /Applications/kubectlman.app
 On Windows, SmartScreen steps in. Click **More info**, then **Run anyway**.
 
 For a newer version later on, go to **Preferences > About**. The app downloads the installer for you, and
-you take it from there.
+you take it from there. It can also look for one every time it starts, if you turn that on there.
 
 This is early software. So far it's been tested by hand on a Mac with docker-desktop, and the Windows
 and Linux builds haven't been. If something breaks for you, please
@@ -104,7 +104,8 @@ from the app. `environments/` is plain text, so don't put passwords or tokens in
 history, without Secrets or anything that looked like a credential.
 
 The app doesn't phone home. Besides your clusters, it contacts `dl.k8s.io` for the list of kubectl
-versions when you open Preferences, and GitHub when you press the button that checks for a new version.
+versions when you open Preferences, and GitHub when you check for a new version. It only does that by
+itself if you turned on the check at the start.
 
 ## The command line, and running from source
 

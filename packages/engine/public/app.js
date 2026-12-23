@@ -5369,6 +5369,7 @@
     for (const r of $('prefTheme').querySelectorAll('input')) {
       r.checked = r.value === (pstate.prefs ? pstate.prefs.appearance : 'dark');
     }
+    $('checkUpdates').checked = Boolean(pstate.prefs && pstate.prefs.checkUpdates);
     await refreshPrefsPanes();
     const own = await api('GET', '/v1/version');
     if (own.status === 200) $('appVersion').textContent = 'kubectlman ' + own.body.version;
@@ -5393,6 +5394,8 @@
   function paintUpdate({ update, download }) {
     const newer = Boolean(update && update.newer);
     const state = download ? download.state : '';
+    $('newVersion').hidden = !newer;
+    $('newVersion').textContent = newer ? 'Version ' + update.latest + ' is out' : '';
     $('checkUpdate').hidden = newer;
     $('getUpdate').hidden = !newer || !update.installer || state === 'running';
     $('getUpdate').textContent = state === 'ready' ? download.openLabel
@@ -5424,14 +5427,25 @@
     }
   }
 
-  $('checkUpdate').addEventListener('click', async () => {
+  async function checkForUpdate() {
     $('checkUpdate').disabled = true;
     $('updateAnswer').textContent = 'Asking github.com…';
     const r = await api('POST', '/v1/update', {});
     $('checkUpdate').disabled = false;
     if (r.status === 200) paintUpdate({ update: r.body });
     else $('updateAnswer').textContent = refusal(r);
-  });
+  }
+  /** At the start. A window opened again, or loaded again, goes by what the engine already knows. */
+  async function lookForUpdate() {
+    const r = await api('GET', '/v1/update');
+    if (r.status !== 200) return;
+    if (r.body.update) paintUpdate(r.body);
+    else if (pstate.prefs && pstate.prefs.checkUpdates) await checkForUpdate();
+  }
+
+  $('checkUpdate').addEventListener('click', checkForUpdate);
+  $('newVersion').addEventListener('click', () => { showPane('about'); openPrefs(); });
+  $('checkUpdates').addEventListener('change', () => savePrefs({ ...pstate.prefs, checkUpdates: $('checkUpdates').checked }));
   $('getUpdate').addEventListener('click', async () => {
     const does = $('getUpdate').dataset.does;
     const r = await api('POST', '/v1/update/' + does, {});
@@ -5537,6 +5551,7 @@
   // wait for them.
   loadPrefs().then(() => {
     loadEnvironments();
+    lookForUpdate();
     Promise.all([loadTargets(), loadPlugins()]).then(() => {
       renderSignIn();
       renderNamespaceList();
