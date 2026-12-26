@@ -1884,6 +1884,18 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(execCalls).toHaveLength(0);
   });
 
+  it('says it is about showing something only when that is all there is to ask', async () => {
+    await serve();
+    for (const [text, act] of [
+      ['get secret db', 'look'], ['describe secret db', 'look'], ['get --raw /api/v1/secrets', 'look'], ['delete ns prod', 'delete'], ['delete ns prod --brand-new', 'delete'],
+      // Nobody knows what the flag does, and the address gets to hear of it.
+      ['get pods --brand-new', undefined], ['get secret db --brand-new', undefined], ['get -f https://example.test/x.yaml', undefined],
+    ] as const) {
+      const r = await post({ text: 'kubectl ' + text });
+      expect([text, r.statusCode, r.json().act]).toEqual([text, 409, act]);
+    }
+  });
+
   it('runs after a matching approval token', async () => {
     await serve();
     const res = await post({ text: 'kubectl delete ns prod', approval: approvalToken(['delete', 'ns', 'prod'], token) });

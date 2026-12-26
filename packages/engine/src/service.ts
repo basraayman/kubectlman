@@ -6,9 +6,9 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import { hasPlugin, type Binary, type ResolvedPath } from './binaries.js';
 import {
-  commandMeant, editAsGet, expandHome, findVariables, freeze, InterpolationError, interpolate, KUBECTL_VERBS, locateCommandName, locateVerb,
+  commandMeant, editAsGet, expandHome, filePathSites, findVariables, freeze, InterpolationError, interpolate, isRemotePath, KUBECTL_VERBS, locateCommandName, locateVerb,
   namespaceOf, outputShape, type OutputShape, parseCommand, ParseError, readsManifest, renderCommand, resolveLocalPaths, runsUntilStopped, splitLine, stillNeeds, streamsOutput,
-  type Flag, type Line, type NamespaceScope, type Parsed, type Structured, withKubectl, wordsIn,
+  type Flag, type Line, type NamespaceScope, type Parsed, type Structured, unknownFlag, withKubectl, wordsIn,
 } from './command.js';
 import { commandList } from './commands.js';
 import {
@@ -678,8 +678,10 @@ function asked(target: Target, argv: readonly string[], pipe: Pipeline | undefin
   }
   const at = locateCommandName(words);
   const verb = at.kind === 'name' ? words[at.index] : undefined;
-  // A line with a pipe can ask for more than what its kubectl does, so it gets the general question.
-  const act = pipe !== undefined ? undefined : verb === 'delete' ? 'delete' : verb === 'get' || verb === 'describe' ? 'look' : undefined;
+  // A line with a pipe can ask for more than what its kubectl does, so it gets the general question. So does a
+  // read with a flag nobody knows or a file from the internet, because then showing is not all it does.
+  const shows = (verb === 'get' || verb === 'describe') && unknownFlag(words, verb) === undefined && !filePathSites(words).some((s) => isRemotePath(s.value));
+  const act = pipe !== undefined ? undefined : verb === 'delete' ? 'delete' : shows ? 'look' : undefined;
   return { where: whereOf(target, namespaceOf(words), manifest), ...(act && { act }), ...command };
 }
 

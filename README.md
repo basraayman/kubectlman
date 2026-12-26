@@ -84,7 +84,7 @@ command and say yes or no.
 
 Anything that changes your cluster or reads a Secret asks first and shows you the exact command.
 Options that would quietly point kubectl at another cluster or user, like `--server`, `--token` or
-`--as`, are refused.
+`--as`, are refused. A flag that's newer than the app, so one it doesn't know, asks first too.
 
 The command line knows pipes and files: `get pods -A | grep web`, `get cm app -o yaml > ~/app.yaml` or
 `apply -f - < ~/app.yaml`. `grep`, `jq`, `sort` and the like run right away. Any other program asks
