@@ -276,6 +276,73 @@ describe.skipIf(!can)('Select all over a namespace', PAGE, () => {
   });
 });
 
+describe.skipIf(!can)('Browse, for somebody who may only use one namespace', PAGE, () => {
+  const may = (what: string): string => `Resources Non-Resource URLs Resource Names Verbs\n${what}\n`;
+  const limited: LaunchOptions = { rules: [
+    { match: '^auth can-i --list -n shop', stdout: may('*.* [] [] [*]') },
+    { match: '^auth can-i --list', stdout: may('selfsubjectreviews.authentication.k8s.io [] [] [create]') },
+    { match: '^get configmaps .*-n shop .*-o name', stdout: 'configmap/one\nconfigmap/two\n' },
+    { match: '^get .*-o name', stdout: '' },
+  ] };
+
+  it('says why there is nothing, and reads the namespace you type', async () => {
+    await open(limited);
+    await w.page.click('[data-rail=cluster]');
+    await w.sees('#clusterNote', /may not list anything in the namespace kube-system/);
+    await w.page.fill('#fBrowseNamespace', 'shop');
+    await w.page.keyboard.press('Enter');
+    await w.sees('#clusterTypes', /configmaps/);
+    expect(await w.page.isVisible('#clusterNote')).toBe(false);
+  });
+
+  it('ticks what is in that namespace when Select all is what you click next', async () => {
+    await open(limited);
+    await w.page.click('[data-rail=cluster]');
+    await w.page.waitForSelector('#selectAllBtn:enabled');
+    await w.page.click('#fBrowseNamespace');
+    await w.page.keyboard.type('shop');
+    await w.page.click('#selectAllBtn');
+    await w.sees('#ingestCount', /^2$/);
+  });
+});
+
+describe.skipIf(!can)('a namespace typed in Browse', PAGE, () => {
+  const may = (what: string): string => `Resources Non-Resource URLs Resource Names Verbs\n${what}\n`;
+
+  it('is where the type you click next is read, though the list is drawn again meanwhile', async () => {
+    await open({ rules: [
+      { match: '^auth can-i --list -n shop', stdout: may('*.* [] [] [*]'), delayMs: 700 },
+      { match: '^get configmaps .*-n shop .*-o name', stdout: 'configmap/one\nconfigmap/two\n' },
+      { match: '^get .*-o name', stdout: '' },
+    ] });
+    await w.page.click('[data-rail=cluster]');
+    await w.sees('#clusterTypes', /configmaps/);
+    await w.page.click('#fBrowseNamespace');
+    await w.page.keyboard.type('shop');
+    await w.page.click('#clusterTypes >> text=configmaps');
+    await w.sees('#clusterTypes', /two/);
+  });
+
+  it('is not undone by an earlier one that takes longer', async () => {
+    await open({ rules: [
+      { match: '^auth can-i --list -n slow', stdout: may('*.* [] [] [*]'), delayMs: 1500 },
+      { match: '^auth can-i --list -n shop', stdout: may('configmaps [] [] [list]') },
+    ] });
+    await w.page.click('[data-rail=cluster]');
+    await w.sees('#clusterTypes', /deployments/);
+    const late = w.page.waitForResponse((r) => r.url().includes('/inventory') && (r.request().postData() ?? '').includes('slow'));
+    for (const namespace of ['slow', 'shop']) {
+      await w.page.fill('#fBrowseNamespace', namespace);
+      await w.page.keyboard.press('Enter');
+    }
+    await expect.poll(() => w.page.textContent('#clusterTypes')).not.toMatch(/deployments/);
+    await late;
+    await w.page.waitForTimeout(100);
+    expect(await w.page.textContent('#clusterTypes')).toMatch(/configmaps/);
+    expect(await w.page.textContent('#clusterTypes')).not.toMatch(/deployments/);
+  });
+});
+
 describe.skipIf(!can)('what comes out of a cluster', PAGE, () => {
   it('is filed by namespace and type, and not as one long list', async () => {
     const object = (apiVersion: string, kind: string, name: string, namespace?: string): object =>

@@ -1250,11 +1250,22 @@
    */
   async function listNamespaces(t) {
     const r = await api('POST', '/v1/run', { text: 'kubectl get ns -o name', vars: {}, targetId: t.id });
-    if (r.status !== 200) {
-      $('treeNotes').append(note('warn', t.context, 'could not list namespaces (' + r.status + ')'));
+    for (const said of [...$('treeNotes').children]) if (said.dataset.namespacesOf === t.id) said.remove();
+    const cannot = (why) => {
+      const said = note('warn', targetName(t.id), why);
+      said.dataset.namespacesOf = t.id;
+      $('treeNotes').append(said);
+    };
+    if (r.status !== 200) return cannot('could not list namespaces (' + r.status + ')');
+    heardOfSignIn(t.id, r.body);
+    if (r.body.exitCode !== 0) {
+      // A sign-in that went wrong is told above the command already.
+      if (!state.notSignedIn.has(t.id)) {
+        cannot(/\(Forbidden\)/.test(r.body.stderr) ? 'your account may not list the namespaces. Type the one you use after -n'
+          : r.body.stderr.trim().split('\n')[0] || 'could not list namespaces');
+      }
       return;
     }
-    heardOfSignIn(t.id, r.body);
     const names = String(r.body.stdout || '')
       .split('\n')
       .map((line) => line.trim().replace(/^namespace\//, ''))
@@ -2497,13 +2508,22 @@
     return r.body;
   }
 
-  async function browseCluster() {
+  /** The last read of what there is. Leaving the namespace field starts one, so a click in the list waits for it. */
+  let browsing = Promise.resolve();
+  let reads = 0;
+  const browseCluster = () => (browsing = readInventory());
+
+  async function readInventory() {
     const asked = state.targetId;
+    const mine = ++reads;
     const got = await loadInventory();
-    if (!got || asked !== state.targetId) return;
+    if (!got || asked !== state.targetId || mine !== reads) return;
     state.inventory = got;
     state.picked = new Map();
     renderInventory();
+    if (got.types.length === 0 && got.notes.length === 0) {
+      banner($('clusterNote'), '', 'nothing to browse here', 'your account may not list anything in the namespace ' + got.namespace + '. Type one it can use above');
+    }
   }
 
   /**
@@ -2547,14 +2567,14 @@
         head.disabled = true;
       }
       head.title = t.reason;
-      head.addEventListener('click', () => expandType(t, group, head));
+      head.addEventListener('click', async () => expandType(await asDrawnNow(t)));
       const all = el('button', 'mini');
       all.textContent = 'Select all';
       all.title = 'select or unselect every name in this group';
       all.disabled = !t.ingestable;
-      all.addEventListener('click', (e) => {
+      all.addEventListener('click', async (e) => {
         e.stopPropagation();
-        selectAllGroup(t, group, head);
+        selectAllGroup(await asDrawnNow(t));
       });
       headRow.append(head, all);
       group.append(headRow);
@@ -2562,7 +2582,16 @@
     }
   }
 
-  async function expandType(type, group, head) {
+  /** The row of a type once the list has been read. It is gone if that was for a namespace without it. */
+  async function asDrawnNow(type) {
+    await browsing;
+    return [...$('clusterTypes').children].find((g) => g.type && g.type.name === type.name && g.type.group === type.group);
+  }
+
+  async function expandType(group) {
+    if (!group) return;
+    const { type } = group;
+    const head = group.querySelector('.group-head .node');
     const already = group.querySelector('.objects');
     if (already) { already.remove(); head.firstChild.textContent = '▸ ' + type.name; return; }
     head.firstChild.textContent = '▾ ' + type.name;
@@ -2591,8 +2620,10 @@
     group.append(list);
   }
 
-  async function selectAllGroup(type, group, head) {
-    if (!group.querySelector('.objects')) await expandType(type, group, head);
+  async function selectAllGroup(group) {
+    if (!group) return;
+    const { type } = group;
+    if (!group.querySelector('.objects')) await expandType(group);
     const rows = [...group.querySelectorAll('.objects .pick')];
     const allChecked = rows.every((row) => row.querySelector('input').checked);
     for (const row of rows) {
@@ -2630,6 +2661,7 @@
    * back by itself, and applying a copy of it only gets in the way. It can still be ticked by hand.
    */
   async function selectAllNames() {
+    await browsing;
     if (!state.inventory) return;
     if (allLoadedPicked()) {
       state.picked.clear();
@@ -2637,8 +2669,7 @@
       return;
     }
     const groups = [...$('clusterTypes').children].filter((group) => group.type.ingestable && !group.type.made);
-    await Promise.all(groups.filter((group) => !group.querySelector('.objects'))
-      .map((group) => expandType(group.type, group, group.querySelector('.group-head .node'))));
+    await Promise.all(groups.filter((group) => !group.querySelector('.objects')).map(expandType));
     for (const group of groups) {
       for (const row of group.querySelectorAll('.objects .pick')) {
         if (row.obj.made) continue;
@@ -2748,7 +2779,9 @@
     }
   }
 
-  $('clusterRefresh').addEventListener('click', () => browseCluster());
+  // Through the arrow above the list, which turns while it is being read.
+  $('clusterRefresh').addEventListener('click', () => $('refreshRail').click());
+  $('fBrowseNamespace').addEventListener('change', () => $('refreshRail').click());
   $('selectAllBtn').addEventListener('click', () => selectAllNames());
   $('ingestSelected').addEventListener('click', () => ingestPicked());
 

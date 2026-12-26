@@ -2431,8 +2431,6 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
     }
     const binary = selection.binary;
-    const snapshot = await snapshotFor(deps, target, binary, target.namespace, false);
-    const browsable = inventoryTypes(snapshot.catalogue, snapshot.permissions);
     const notes: string[] = [];
 
     /* The preference decides how much of the request is honoured, and the note says what was left out. */
@@ -2444,17 +2442,27 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
 
     /* Resolved through the catalogue, grouped by namespace, and refused where the filter says so. */
+    const once = (said: string): void => { if (!notes.includes(said)) notes.push(said); };
     const byNamespace = new Map<string, { type: ResourceType; name: string }[]>();
+    // Per namespace, because that is how access is given: what you may read in one can be shut in the next.
+    const readable = new Map<string, { catalogue: Catalogue; browsable: InventoryType[] }>();
+    for (const { namespace } of kept) {
+      if (readable.has(namespace)) continue;
+      const { catalogue, permissions, notes: said } = await snapshotFor(deps, target, binary, namespace, false);
+      readable.set(namespace, { catalogue, browsable: inventoryTypes(catalogue, permissions) });
+      said.forEach(once);
+    }
     for (const ref of kept) {
-      const type = findType(snapshot.catalogue, ref.resource);
+      const { catalogue, browsable } = readable.get(ref.namespace)!;
+      const type = findType(catalogue, ref.resource);
       const entry = type === undefined
         ? undefined
         : browsable.find((b) => b.type.name === type.name && b.type.group === type.group);
       if (type === undefined || entry === undefined) {
-        notes.push(`${ref.resource} is not a type this cluster serves and lets you read`);
+        once(`${ref.resource} is not a type this cluster serves and lets you read`);
         continue;
       }
-      if (!entry.ingestable) { if (!notes.includes(entry.reason)) notes.push(entry.reason); continue; }
+      if (!entry.ingestable) { once(entry.reason); continue; }
       const scope = type.namespaced ? ref.namespace : '';
       const list = byNamespace.get(scope) ?? [];
       byNamespace.set(scope, list);
@@ -2530,7 +2538,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         at: new Date().toISOString(),
       },
       items,
-      notes: [...snapshot.notes, ...notes],
+      notes,
     });
   });
 

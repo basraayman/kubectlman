@@ -32,6 +32,18 @@ describe.skipIf(!can)('the namespaces of a cluster', PAGE, () => {
     await expect.poll(() => w.page.getAttribute('.nsread', 'aria-busy')).toBe('false');
     expect(await w.page.evaluate(() => document.activeElement?.className)).toContain('nsread');
   });
+
+  it('say why there are none, once', async () => {
+    const no = 'Error from server (Forbidden): namespaces is forbidden: User "ada" cannot list resource "namespaces" in API group "" at the cluster scope\n';
+    w = await launch({ rules: [{ match: '^get ns -o name', stderr: no, exit: 1 }] });
+    for (const times of [1, 2]) {
+      await w.page.click('.nsread');
+      await expect.poll(() => w.ran().filter((c) => c === 'get ns -o name').length).toBe(times);
+      await expect.poll(() => w.page.getAttribute('.nsread', 'aria-busy')).toBe('false');
+      await w.sees('#treeNotes', /your account may not list the namespaces/);
+    }
+    expect(await w.page.$$eval('#treeNotes .note', (n) => n.length)).toBe(1);
+  });
 });
 
 describe.skipIf(!can)('which cluster a command goes to', PAGE, () => {

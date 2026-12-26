@@ -2814,6 +2814,21 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         }
       });
 
+      it('goes by what you may read where the objects are, not in the namespace the context starts in', async () => {
+        const nothing = 'Resources   Non-Resource URLs   Resource Names   Verbs\n';
+        await serveInv([['can-i --list -n shop', ADMIN], ['can-i', nothing], ...ANSWERS.filter(([words]) => words !== 'can-i')]);
+        const b = (await post('ingest', { objects: [ref] })).json();
+        expect(b.notes.join(' ')).not.toContain('is not a type');
+        expect(b.items.map((i: { name: string }) => i.name)).toEqual(['web']);
+      });
+
+      it('says once that a type is not yours to read, however many of its objects you ticked', async () => {
+        await serveInv();
+        const objects = ['a', 'b', 'c'].map((name) => ({ resource: 'virtualmachines', name, namespace: 'shop' }));
+        const b = (await post('ingest', { objects })).json();
+        expect(b.notes).toEqual(['virtualmachines is not a type this cluster serves and lets you read']);
+      });
+
       it('says which transforms it applied and what each one did', async () => {
         await serveInv();
         const b = (await post('ingest', { objects: [ref] })).json();
