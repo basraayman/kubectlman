@@ -1615,7 +1615,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    */
   async function discoveryRead(
     deps: RunDeps, base: SessionRequest, session: ProxySession, argv: string[], command: string,
-  ): Promise<{ stdout?: string; problem?: string; partial?: string }> {
+  ): Promise<{ stdout?: string; stderr?: string; problem?: string; partial?: string }> {
     try {
       const receipt = await (deps.run ?? runCommand)({
         ...base,
@@ -1635,7 +1635,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           partial: receipt.display.stdout,
         };
       }
-      return { stdout: receipt.display.stdout };
+      return { stdout: receipt.display.stdout, stderr: receipt.stderr };
     } catch (e) {
       if (e instanceof RefusedError) return { problem: `\`${command}\` was refused: ${e.reason}` };
       throw e;
@@ -1687,7 +1687,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       const advertised = groups.stdout === undefined ? undefined : parseAdvertisedGroups(groups.stdout);
             const permissions: Permissions = can.stdout === undefined
         ? { kind: 'unknown', reason: can.problem ?? 'the permission list was not read', unparsed: 0 }
-        : parsePermissions(can.stdout);
+        : parsePermissions(can.stdout, can.stderr);
 
       const resolved: Catalogue = catalogue ?? { types: [], groups: [], truncated: false };
       if (catalogue === undefined) {

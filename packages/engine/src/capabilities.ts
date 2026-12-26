@@ -317,12 +317,12 @@ export type Rule = {
  * broken for exactly the population most likely to open it first. Named as unrestricted, the
  * permission dimension simply stops narrowing and the catalogue does the work.
  *
- * `unknown` is what a parse failure or a failed command produces. It is NOT `permitted`: an
- * unreadable answer must never read as a yes.
+ * `unknown` is what a parse failure, a failed command or an incomplete list produces. It is NOT
+ * `permitted`: an unreadable answer must never read as a yes. It is no `denied` either.
  */
 export type Permissions =
   | { kind: 'unrestricted'; reason: string; unparsed: number }
-  | { kind: 'rules'; rules: Rule[]; reason: string; unparsed: number; truncated: boolean }
+  | { kind: 'rules'; rules: Rule[]; reason: string; unparsed: number }
   | { kind: 'unknown'; reason: string; unparsed: number };
 
 /**
@@ -338,6 +338,12 @@ const ROW = /^([^[\s]*)\s*\[([^\]]*)\]\s*\[([^\]]*)\]\s*\[([^\]]*)\]\s*$/;
 
 /** The header kubectl prints. Matched loosely: its padding is a tabwriter's business, not ours. */
 const HEADER = /^Resources\s+Non-Resource URLs\s+Resource Names\s+Verbs\s*$/;
+
+/**
+ * What kubectl adds on stderr when more than RBAC decides, such as Google's own roles on GKE. The list
+ * then leaves out what only the other one grants, and that can be everything.
+ */
+const INCOMPLETE = /^warning: the list may be incomplete/im;
 
 /** Inside a bracketed column: space-separated, and `[]` means empty rather than one empty word. */
 const items = (inside: string): string[] => inside.trim() === '' ? [] : inside.trim().split(/\s+/);
@@ -374,19 +380,19 @@ const grantsEverything = (r: Rule): boolean =>
  * A row that does not match is counted in `unparsed` rather than ignored. That number is reported,
  * because "I read 9 of 31 rows" and "I read all 31 rows" must not look the same to the user.
  */
-export function parsePermissions(stdout: string): Permissions {
+export function parsePermissions(stdout: string, stderr = ''): Permissions {
   const lines = stdout.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim() !== '');
   const rules: Rule[] = [];
   let unparsed = 0;
   let nonResource = 0;
-  let truncated = false;
+  let incomplete = INCOMPLETE.test(stderr);
   for (const line of lines) {
     if (HEADER.test(line)) continue;
     const m = ROW.exec(line.trimStart());
     if (m === null) { unparsed += 1; continue; }
     const field = m[1]!;
     if (field === '') { nonResource += 1; continue; }
-    if (rules.length >= MAX_ENTRIES) { truncated = true; break; }
+    if (rules.length >= MAX_ENTRIES) { incomplete = true; break; }
     const names = items(m[3]!);
     const verbs = items(m[4]!).map((v) => v.toLowerCase());
     // kubectl prints one row per resource, but a comma-joined field costs nothing to accept and
@@ -405,13 +411,8 @@ export function parsePermissions(stdout: string): Permissions {
       unparsed,
     };
   }
-  return {
-    kind: 'rules',
-    rules,
-    reason: `${String(rules.length)} RBAC rules apply to you here`,
-    unparsed,
-    truncated,
-  };
+  if (incomplete) return { kind: 'unknown', reason: 'kubectl could not list all of what you may do here', unparsed };
+  return { kind: 'rules', rules, reason: `${String(rules.length)} RBAC rules apply to you here`, unparsed };
 }
 
 /* ================================================================== matching */
@@ -653,10 +654,9 @@ function assess(
 function explain(
   verb: string, note: string, permission: Permission, existence: Existence, names: string[],
 ): string {
-  // What it does, and after it only what stands in the way: "you may" is what silence means.
+  // What it does, and after it only what is known to stand in the way.
   const but = permission === 'denied' ? '. Your access to this cluster does not allow it'
-    : permission === 'unknown' ? '. Whether you may could not be determined'
-      : names.length > 0 ? `, and you may only on ${names.join(', ')}` : '';
+    : names.length > 0 ? `, and you may only on ${names.join(', ')}` : '';
   const caveat = existence === 'unconfirmed'
     ? '. Whether this cluster supports it for this type is unconfirmed: its schema was not read'
     : '';

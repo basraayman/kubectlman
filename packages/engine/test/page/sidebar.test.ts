@@ -306,6 +306,23 @@ describe.skipIf(!can)('Browse, for somebody who may only use one namespace', PAG
   });
 });
 
+describe.skipIf(!can)('a cluster that decides itself what you may do, like GKE', PAGE, () => {
+  it('offers everything, and leaves the no to the cluster', async () => {
+    await open({ rules: [{
+      match: '^auth can-i --list',
+      stdout: 'Resources Non-Resource URLs Resource Names Verbs\nselfsubjectreviews.authentication.k8s.io [] [] [create]\n',
+      stderr: 'Warning: the list may be incomplete: webhook authorizer does not support user rule resolution\n',
+    }] });
+    await w.page.fill('#fKind', 'pods');
+    await w.sees('#caps', /Pod/);
+    expect(await w.page.$$eval('#fVerb option', (all) => all.filter((o) => (o as HTMLOptionElement).disabled || /RBAC|permission/.test(o.textContent!)).map((o) => o.textContent))).toEqual([]);
+    expect(await w.page.textContent('#caps')).not.toMatch(/may|allow/);
+    await w.page.click('[data-rail=cluster]');
+    await w.sees('#clusterTypes', /configmaps/);
+    expect(await w.page.isVisible('#clusterNote')).toBe(false);
+  });
+});
+
 describe.skipIf(!can)('a namespace typed in Browse', PAGE, () => {
   const may = (what: string): string => `Resources Non-Resource URLs Resource Names Verbs\n${what}\n`;
 

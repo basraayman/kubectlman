@@ -965,7 +965,6 @@
   function verbLabel(c) {
     const bits = [];
     if (c.permission === 'denied') bits.push('RBAC denies');
-    else if (c.permission === 'unknown') bits.push('permission unknown');
     else if (c.names.length > 0) bits.push('only ' + c.names.join(', '));
     if (c.effect === 'reject') bits.push('not supported here');
     if (c.existence === 'unconfirmed') bits.push('unconfirmed');

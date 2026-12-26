@@ -428,6 +428,17 @@ describe('parsePermissions', () => {
     expect(p.unparsed).toBe(1);
   });
 
+  /** GKE, for somebody who may do everything there: Google decides that, and RBAC does not know. */
+  it('takes no no from a list that kubectl says is incomplete', () => {
+    const few = 'Resources   Non-Resource URLs   Resource Names   Verbs\nselfsubjectreviews.authentication.k8s.io   []   []   [create]\n';
+    const says = 'Warning: the list may be incomplete: webhook authorizer does not support user rule resolution\n';
+    expect(parsePermissions(few).kind).toBe('rules');
+    expect(parsePermissions(few, says).kind).toBe('unknown');
+    // An older kubectl writes it with a small letter.
+    expect(parsePermissions(few, says.replace('Warning', 'warning')).kind).toBe('unknown');
+    expect(parsePermissions(ADMIN_CAN_I, says).kind).toBe('unrestricted');
+  });
+
   /** An unreadable answer is not a yes. */
   it('is unknown, never permitted, when nothing could be read', () => {
     const p = parsePermissions('error: you must be logged in to the server (Unauthorized)\n');
@@ -529,7 +540,8 @@ describe('capabilitiesFor', () => {
   it('never reports an unreadable permission list as permitted', () => {
     const caps = capabilitiesFor(typeNamed('pods'), unknown);
     expect(caps.every((c) => c.permission === 'unknown')).toBe(true);
-    expect(cap(caps, 'logs')!.reason).toContain('could not be determined');
+    // Where that is how a cluster always answers, it would be under every command.
+    expect(cap(caps, 'logs')!.reason).not.toMatch(/may|determined/);
   });
 
   /* ------------------------------------------------- resourceNames */

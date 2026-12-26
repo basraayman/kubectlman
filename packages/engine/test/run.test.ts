@@ -70,7 +70,7 @@ type Plan = {
    * gave the same answer to all four would be testing nothing about which answer went where.
    * `stdout` above remains the answer when nothing matches.
    */
-  answers?: [match: string, stdout: string, exit?: number][];
+  answers?: [match: string, stdout: string, exit?: number, stderr?: string][];
   /** Bytes of 'a' to write to stdout, for the size cap. */
   fillBytes?: number;
   exit?: number;
@@ -131,6 +131,7 @@ const get = (p) => new Promise((resolve) => {
   const hit = (plan.answers || []).find(([match]) => argv.join(' ').includes(match));
   if (hit) {
     process.stdout.write(hit[1]);
+    if (hit[3]) process.stderr.write(hit[3]);
     process.exitCode = hit[2] || 0;
     return;
   }
@@ -1477,7 +1478,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     });
 
     /** The four answers one discovery pass asks for, each matched on its own argv. */
-    const ANSWERS: [string, string, number?][] = [
+    const ANSWERS: NonNullable<Plan['answers']> = [
       ['api-resources', CATALOGUE],
       ['--raw /openapi/v3/api/v1', OPENAPI_CORE],
       ['--raw /apis', APIS],
@@ -1644,6 +1645,18 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       ]);
       const b = (await caps({ type: 'pods' })).json();
       for (const c of b.capabilities) expect(c.permission).toBe('unknown');
+    });
+
+    /** GKE, EKS and AKS can decide themselves who may do what, and then RBAC's list says next to nothing. */
+    it('does not say no to anybody whose rights the cluster cannot list', async () => {
+      const says = 'Warning: the list may be incomplete: webhook authorizer does not support user rule resolution\n';
+      await serveCaps([
+        ...ANSWERS.filter(([words]) => words !== 'can-i'),
+        ['can-i', 'Resources   Non-Resource URLs   Resource Names   Verbs\nselfsubjectreviews.authentication.k8s.io   []   []   [create]\n', 0, says],
+      ]);
+      const b = (await caps({ type: 'pods' })).json();
+      expect([...new Set(b.capabilities.map((c: { permission: string }) => c.permission))]).toEqual(['unknown']);
+      expect(b.notes).toEqual([]);
     });
 
     it('says so when the catalogue itself could not be read, rather than answering with nothing', async () => {
