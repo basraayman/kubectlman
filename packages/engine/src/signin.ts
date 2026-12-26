@@ -47,9 +47,10 @@ export type SignInFrame =
 
 /**
  * Which cluster, with what, and for whom. The signal is that of the command: with it goes the wait.
- * `forApp` is for what the app wants to know by itself, such as which types a cluster has.
+ * `forApp` is for what the app wants to know by itself, such as which types a cluster has. When that
+ * isn't worth a question it is `quiet`, and does without if there turns out to be one.
  */
-export type SignInFor = { targetId: string; program: string; assistant?: boolean; forApp?: boolean; signal?: AbortSignal };
+export type SignInFor = { targetId: string; program: string; assistant?: boolean; forApp?: boolean | 'quiet'; signal?: AbortSignal };
 
 export type OpenSignIn = Pick<TerminalChild, 'write' | 'resize'> & SigningIn & { stop(): Promise<void> };
 
@@ -72,6 +73,8 @@ const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 /** Most programs are back in half a second, and a question that flashes by is worse than none. */
 const SAYS_NOTHING_MS = 2 * SECOND;
+/** Nobody sees a question that is not asked, so that one gets the time that a slow program takes. */
+const SAYS_NOTHING_QUIETLY_MS = 10 * SECOND;
 /** The code of a device login is good for this long. */
 const LIMIT_MINUTES = 15;
 /** Without a terminal, a program that wants one ends at once. One that takes longer was busy with something else. */
@@ -120,6 +123,7 @@ export function createSignIns(host: {
   /** Wait for the program behind one door. */
   async function wait(mine: Attempt, door: Door, terminal: boolean): Promise<Outcome> {
     const { targetId, program, assistant = false } = mine.who;
+    const quiet = mine.who.forApp === 'quiet';
     const id = crypto.randomUUID();
     const info: SigningIn = { id, targetId, program, terminal, assistant, said: '', links: [] };
     door.listen((text) => {
@@ -135,11 +139,13 @@ export function createSignIns(host: {
       while (how === undefined) {
         how = await Promise.race([answered, mine.stopped, tick()]);
         const waited = Date.now() - since;
-        if (how !== undefined || (!shown.has(id) && info.said === '' && waited < SAYS_NOTHING_MS)) continue;
+        if (how !== undefined || (!shown.has(id) && info.said === '' && waited < (quiet ? SAYS_NOTHING_QUIETLY_MS : SAYS_NOTHING_MS))) continue;
         if (waited >= LIMIT_MINUTES * MINUTE) how = { failure: `${program} had no answer after ${LIMIT_MINUTES} minutes.`, stopped: true };
         // The program is done, and it is the cluster that doesn't answer. That is for the command to say.
         else if ((await programs(door.child.pid!))?.length === 0) how = {};
         else if (mine.why !== undefined) how = mine.why;
+        // Not `left` by a person, but to whoever waits for this one it comes down to the same.
+        else if (quiet) how = { failure: 'It would have had to ask you something.', stopped: true, left: true };
         // Four questions about one cluster are one question to a person. The answer does for this one too.
         else if ((turns.get(targetId) ?? mine) !== mine) how = { failure: '', stopped: true, again: true };
         else if (!shown.has(id)) {
@@ -162,7 +168,7 @@ export function createSignIns(host: {
     const since = Date.now();
     let door = await open(false);
     let how = await wait(mine, door, false);
-    if (how.failure !== undefined && !how.stopped && watchers.size > 0 && Date.now() - since < WANTS_TERMINAL_MS && await canType()) {
+    if (how.failure !== undefined && !how.stopped && mine.who.forApp !== 'quiet' && watchers.size > 0 && Date.now() - since < WANTS_TERMINAL_MS && await canType()) {
       door = await open(true);
       how = await wait(mine, door, true);
     }
@@ -203,7 +209,7 @@ export function createSignIns(host: {
         if (how.door !== undefined) { unwanted.delete(targetId); return { door: how.door }; }
         if (how.again) continue;
         letIn.delete(targetId);
-        if (how.stopped) stopOwn(targetId, how);
+        if (how.stopped && who.forApp !== 'quiet') stopOwn(targetId, how);
         return { failure: how.failure! };
       }
     },

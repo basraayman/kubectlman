@@ -2,7 +2,7 @@
 
 import { stringify as stringifyYaml } from 'yaml';
 import {
-  findType, inventoryTypes, madeByCluster, parseObjectNames, type Catalogue, type InventoryType, type ResourceType,
+  findType, inventoryTypes, madeByCluster, parseObjectNames, type Catalogue, type InventoryType,
 } from '../capabilities.js';
 import { qualified } from '../discovery.js';
 import { enhance } from '../enhance.js';
@@ -11,17 +11,8 @@ import { displayNames } from '../kubeconfig.js';
 import { defaultPrefs, effectiveIngestLimit } from '../prefs.js';
 import { NAMESPACE } from './clusters.js';
 import { readTransforms, resolverOver } from './manifest.js';
+import { readObjectRefs, readObjects, TYPE_SPELLING, type LiveObject, type Ref } from './objects.js';
 import type { Shared } from './shared.js';
-
-/**
- * With more objects than this to ingest from one place, their types are read whole. kubectl asks for
- * named objects one after the other: on GKE 160 of them took 30 seconds, and the list they are in 0.3.
- */
-const READ_BY_NAME = 20;
-
-/** `all`, in parts of at most `size`. */
-const inParts = <T>(all: readonly T[], size: number): T[][] =>
-  Array.from({ length: Math.ceil(all.length / size) }, (_, i) => all.slice(i * size, (i + 1) * size));
 
 /** How many object names one inventory read will model, and how many types it will ask about. */
 const MAX_INVENTORY_TYPES = 20;
@@ -61,12 +52,6 @@ type ObjectEntry = {
 /** One object, fetched and turned back into the form a manifest is written in. */
 type PulledObject = { apiVersion: string; kind: string; name: string; namespace: string; text: string };
 
-/** A name Kubernetes accepts, which is what an argv built from one has to be checked against. */
-const OBJECT_NAME = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
-
-/** A type the way a user or a page spells one: `configmaps`, `deployments.apps`, `cm`. */
-const TYPE_SPELLING = /^[A-Za-z][A-Za-z0-9.-]{0,252}$/;
-
 /** Type names a caller asked the inventory about. Resolved against the catalogue, never used raw. */
 function readTypeList(types: unknown): { value: string[] } | { error: string } {
   if (types === undefined) return { value: [] };
@@ -85,77 +70,17 @@ function readTypeList(types: unknown): { value: string[] } | { error: string } {
 }
 
 /**
- * The objects a caller asked to ingest.
- *
- * Every field becomes part of an argv, so every field is checked against what Kubernetes itself
- * accepts before it goes anywhere — and the resource is then resolved through the cluster's own
- * catalogue, so the word in the argv is the catalogue's and not the caller's. A name that is not a
- * name is a 400 rather than a quietly dropped entry: a page that asked for five objects and got
- * four would have nothing to tell the user.
- *
- * SIZE is not checked here: the cap moved to the ingest route, which truncates to the preference
- * and reports what it left out. Malformed refs are still refused, for the reason above.
+ * An object as a manifest. The YAML is emitted with `lineWidth: 0` for the same reason `enhance` does:
+ * folding rewraps a ConfigMap's contents, and a manifest whose embedded nginx config has been rewrapped
+ * at 80 columns is a different file.
  */
-function readObjectRefs(
-  objects: unknown, fallbackNamespace: string,
-): { value: { resource: string; name: string; namespace: string }[] } | { error: string } {
-  if (!Array.isArray(objects) || objects.length === 0) {
-    return { error: 'objects must be a non-empty array of {resource, name, namespace}' };
-  }
-  const out: { resource: string; name: string; namespace: string }[] = [];
-  for (const o of objects) {
-    if (!isRecord(o)) return { error: 'every object must be a JSON object' };
-    const { resource, name, namespace } = o;
-    if (typeof resource !== 'string' || !TYPE_SPELLING.test(resource)) {
-      return { error: 'every object needs a resource type name kubectl would accept' };
-    }
-    if (typeof name !== 'string' || !OBJECT_NAME.test(name)) {
-      return { error: 'every object needs a name that is a DNS subdomain, as Kubernetes requires' };
-    }
-    if (namespace !== undefined && (typeof namespace !== 'string' || !NAMESPACE.test(namespace))) {
-      return { error: 'a namespace must be a DNS label' };
-    }
-    out.push({ resource, name, namespace: namespace ?? fallbackNamespace });
-  }
-  return { value: out };
-}
-
-/**
- * The objects in what `kubectl get … -o json` printed, each as YAML.
- *
- * A `List` is unwrapped and a single object is taken as itself, because kubectl prints one of each
- * depending on how many references it was given. `undefined` when the output was not objects this
- * can read, which is the only answer that means unknown.
- *
- * The YAML is emitted with `lineWidth: 0` for the same reason `enhance` does: folding rewraps a
- * ConfigMap's contents, and a manifest whose embedded nginx config has been rewrapped at 80
- * columns is a different file.
- */
-function objectsIn(stdout: string): PulledObject[] | undefined {
-  let doc: unknown;
-  try {
-    doc = JSON.parse(stdout);
-  } catch {
-    return undefined;
-  }
-  if (!isRecord(doc)) return undefined;
-  const list = Array.isArray(doc.items) && typeof doc.kind === 'string' && doc.kind.endsWith('List')
-    ? doc.items
-    : [doc];
-  const out: PulledObject[] = [];
-  for (const object of list) {
-    if (!isRecord(object)) continue;
-    const metadata = isRecord(object.metadata) ? object.metadata : {};
-    out.push({
-      apiVersion: typeof object.apiVersion === 'string' ? object.apiVersion : '',
-      kind: typeof object.kind === 'string' ? object.kind : '',
-      name: typeof metadata.name === 'string' ? metadata.name : '',
-      namespace: typeof metadata.namespace === 'string' ? metadata.namespace : '',
-      text: stringifyYaml(object, { indent: 2, indentSeq: false, lineWidth: 0 }),
-    });
-  }
-  return out;
-}
+const asManifest = (object: LiveObject): PulledObject => ({
+  apiVersion: object.apiVersion,
+  kind: object.kind,
+  name: typeof object.metadata.name === 'string' ? object.metadata.name : '',
+  namespace: typeof object.metadata.namespace === 'string' ? object.metadata.namespace : '',
+  text: stringifyYaml(object, { indent: 2, indentSeq: false, lineWidth: 0 }),
+});
 
 export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
   const { discoveryRead, openReusableSession, schemasFor, snapshotFor } = discovery;
@@ -336,7 +261,6 @@ export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
 
     /* Resolved through the catalogue, grouped by namespace, and refused where the filter says so. */
     const once = (said: string): void => { if (!notes.includes(said)) notes.push(said); };
-    type Ref = { type: ResourceType; name: string };
     const byNamespace = new Map<string, Ref[]>();
     // Per namespace, because that is how access is given: what you may read in one can be shut in the next.
     const readable = new Map<string, { catalogue: Catalogue; browsable: InventoryType[] }>();
@@ -363,43 +287,12 @@ export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
       list.push({ type, name: ref.name });
     }
 
-    /** What one object is known by, in a manifest and in what was ticked. */
-    const known = (group: string, kind: string, name: string): string => `${group}/${kind}/${name}`;
-    /**
-     * The ticked objects of one place. `-o json` and not `-o yaml` because a List has to be split into
-     * its items, and JSON parses one way. `display.stdout` is the bytes kubectl wrote: the retained copy
-     * has been through the reducers, and a ConfigMap with a certificate comes out of those with
-     * `[redacted]` in it, still parsing. Ingesting that would write a manifest that only looks complete.
-     */
-    const pull = async (scope: string, refs: readonly Ref[], opened: Awaited<ReturnType<typeof openReusableSession>>): Promise<PulledObject[]> => {
-      const types = [...new Set(refs.map((r) => qualified(r.type)))];
-      const whole = refs.length > READ_BY_NAME;
-      const argv = [
-        'get', ...(whole ? [types.join(',')] : refs.map((r) => `${qualified(r.type)}/${r.name}`)),
-        ...(scope === '' ? [] : ['-n', scope]), '-o', 'json',
-      ];
-      const line = `kubectl ${argv.join(' ')}`;
-      const got = await discoveryRead(deps, opened.base, opened.session, argv, line.length > 120 ? `${line.slice(0, 119)}…` : line, deps.timeoutMs);
-      if (got.tooMuch === true && refs.length > 1) {
-        const parts = whole && types.length > 1
-          ? inParts(types, Math.ceil(types.length / 2)).map((some) => refs.filter((r) => some.includes(qualified(r.type))))
-          : inParts(refs, whole ? READ_BY_NAME : Math.ceil(refs.length / 2));
-        const all: PulledObject[] = [];
-        for (const part of parts) all.push(...await pull(scope, part, opened));
-        return all;
-      }
-      if (got.problem !== undefined) notes.push(got.problem);
-      const objects = objectsIn(got.stdout ?? got.partial ?? '');
-      if (objects === undefined && got.problem === undefined) notes.push(`\`${line}\` answered, but not with objects this app could read`);
-      const ticked = new Set(refs.map((r) => known(r.type.group, r.type.kind, r.name)));
-      return (objects ?? []).filter((o) => ticked.has(known(o.apiVersion.includes('/') ? o.apiVersion.split('/')[0]! : '', o.kind, o.name)));
-    };
-
     const pulled: PulledObject[] = [];
     for (const [scope, refs] of byNamespace) {
       const opened = await openReusableSession(deps, target, binary);
       try {
-        pulled.push(...await pull(scope, refs, opened));
+        const objects = await readObjects({ deps, read: discoveryRead, opened, scope, notes }, refs);
+        pulled.push(...objects.map(asManifest));
       } finally {
         await opened.session.stop();
       }

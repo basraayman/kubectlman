@@ -20,7 +20,7 @@ import { pstate } from './prefs.js';
 import { showCollection } from './saving.js';
 import { signInNeeded } from './signin.js';
 import { state } from './state.js';
-import { runOnRow } from './table.js';
+import { runOnRow } from './rowmenu.js';
 
 export const clusterUrl = (what) => '/v1/targets/' + encodeURIComponent(state.targetId) + '/' + what;
 

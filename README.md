@@ -37,6 +37,10 @@ GKE. The Windows and Linux builds haven't been. If something breaks for you, ple
 Click any name in the result to describe it, read its logs, open a shell in it, see its YAML, edit it or
 delete it.
 
+If something isn't ready, the line under it says whether it's **starting** or **stuck**, and on what: an
+image that isn't there, a node that's still being added, a ConfigMap somebody forgot. The app looks that
+up in the object itself and in its events.
+
 Is your kubeconfig a separate file, like one you downloaded? Add it under **Preferences > Clusters**.
 Every file you add is used for its own clusters only. When its token runs out the app tells you, and
 you put the new file in place of the old one.

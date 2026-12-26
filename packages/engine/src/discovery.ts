@@ -195,8 +195,16 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
     return snapshot;
   }
 
+  /** What a cluster serves, which is the same whatever namespace somebody was in when it said so. */
+  async function catalogueFor(deps: RunDeps, target: Target, binary: Binary): Promise<Catalogue> {
+    for (const [key, held] of capabilityCache) {
+      if (key.startsWith(`${target.id}\u0000`) && isFresh(held, binary)) return held.catalogue;
+    }
+    return (await snapshotFor(deps, target, binary, target.namespace, false)).catalogue;
+  }
+
   /** What a connection to a cluster takes, whatever goes over it. Most of what doesn't come from a person starts here. */
-  async function sessionRequest(deps: RunDeps, target: Target, binary: Binary, forApp = true): Promise<SessionRequest> {
+  async function sessionRequest(deps: RunDeps, target: Target, binary: Binary, forApp: boolean | 'quiet' = true): Promise<SessionRequest> {
     const program = await deps.signInProgram?.(target);
     return {
       target,
@@ -404,9 +412,9 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
 
   /** A proxy session for a sequence of reads, with the request they share. */
   async function openReusableSession(
-    deps: RunDeps, target: Target, binary: Binary,
+    deps: RunDeps, target: Target, binary: Binary, forApp: true | 'quiet' = true,
   ): Promise<{ base: SessionRequest; session: ProxySession }> {
-    const base = await sessionRequest(deps, target, binary);
+    const base = await sessionRequest(deps, target, binary, forApp);
     return { base, session: await openSession(base) };
   }
 
@@ -551,6 +559,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
 
   return {
     capabilityCache,
+    catalogueFor,
     discover,
     discoveryRead,
     invalidateCapabilities,

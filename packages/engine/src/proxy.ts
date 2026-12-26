@@ -87,7 +87,7 @@ export function whyNotSignedIn(stderr: string): string | undefined {
 }
 
 /** The program that a cluster signs in with, and who sees to it. `forApp`: see `SignInFor`. */
-export type SignInWith = { program: string; by: SignIns; forApp?: boolean };
+export type SignInWith = { program: string; by: SignIns; forApp?: boolean | 'quiet' };
 
 export type ProxySession = {
   capturePort: number;
@@ -512,7 +512,7 @@ export async function startProxySession(
     ], env, literals, socketPath, terminal);
   };
   const got = await (opts?.signIn === undefined ? open(false).then((door) => ({ door })) : opts.signIn.by.through({
-    targetId: target.id, program: opts.signIn.program, ...(opts.signIn.forApp && { forApp: true }),
+    targetId: target.id, program: opts.signIn.program, ...(opts.signIn.forApp && { forApp: opts.signIn.forApp }),
     ...(opts.assistant === true && { assistant: true }), ...(opts.signal !== undefined && { signal: opts.signal }),
   }, open)).catch(async (e: Error) => {
     await removeFolder(dir);

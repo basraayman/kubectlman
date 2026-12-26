@@ -8,11 +8,12 @@ import { isLog, startLog } from './loglines.js';
 import { pstate, savePrefs } from './prefs.js';
 import { paintStatus, send } from './send.js';
 import { HIDDEN, state, WITHHELD } from './state.js';
-import { paintTable, readTable } from './table.js';
+import { paintTable, tableOf } from './table.js';
 import { renderTabs, showTab } from './tabs.js';
 import { paintTerminal, screenOf, shutTerminal } from './terminal.js';
 import { paintTestAnswers } from './tests.js';
 import { getHelm } from './versions.js';
+import { askWhy } from './why.js';
 import { programOf, wentInto, when } from './words.js';
 
 /**
@@ -27,11 +28,12 @@ import { programOf, wentInto, when } from './words.js';
  *   live             while it streams: `{ id }`, which stops a stream
  *   tests, tested    how its tests went, from the engine, and the tests that were sent
  *   term             the terminal it runs in, for a command that asked for one: see `openTerminal`
+ *   table, why       its rows, see `tableOf`, and by their names what those that aren't ready wait for
  *   tab, filter      the tab it belongs to, and what its filter box holds
  */
 export const blank = (command, targetId, tab = state.tab) => ({
   tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, receipt: null, facts: null, note: null,
-  shape: null, status: { text: '', ok: null }, running: null, live: null, term: null,
+  shape: null, status: { text: '', ok: null }, running: null, live: null, term: null, table: null, why: null,
   tests: null, tested: [],
 });
 
@@ -132,7 +134,7 @@ export function paintOutput(res) {
   const err = textOf(res, 'stderr');
   const want = $('filter').value.toLowerCase();
   const matching = (all) => (want === '' ? all : all.split('\n').filter((l) => l.toLowerCase().includes(want)).join('\n'));
-  const table = !res.running && res.shape && res.shape.format === 'table' ? readTable(text) : null;
+  const table = !res.running && res.shape && res.shape.format === 'table' ? tableOf(res, text) : null;
   const document_ = !res.running && text !== '' && res.shape && ['json', 'yaml'].includes(res.shape.format);
 
   const asLog = isLog(res);
@@ -145,7 +147,9 @@ export function paintOutput(res) {
   $('viewer').hidden = true;
   $('stdout').hidden = text === '' || Boolean(table);
   paintTerminal(res);
-  if (table) paintTable(res, table, want); else clear($('rows'));
+  if (table) paintTable(res, want); else clear($('rows'));
+  // Not for one from History: that is about then, and the cluster only knows about now.
+  if (table && res.why === null && res.at === null) askWhy(res);
   if (document_) showDocument(res, text); else if (viewer !== null) viewer.getModel().setValue('');
   $('filter').hidden = Boolean(document_) || res.term !== null;
   $('findIn').hidden = true;

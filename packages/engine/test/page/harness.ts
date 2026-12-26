@@ -77,7 +77,7 @@ export type Workbench = {
   page: Page;
   /** Replace the script the fake kubectl follows, from now on. */
   rules(rules: Rule[]): void;
-  /** Every command the fake was given, app flags removed, oldest first. Discovery is left out. */
+  /** Every command the fake was given, app flags removed, oldest first. What the app wants to know by itself is left out. */
   ran(): string[];
   /** The kubeconfig that each connection to a cluster was made with, oldest first. */
   signedInWith(): string[];
@@ -138,7 +138,20 @@ export const PODS = [
   '',
 ].join('\n');
 
+/** What `kubectl get … -o json` prints. */
+export const listOf = (items: object[]): string => JSON.stringify({ apiVersion: 'v1', kind: 'List', items });
+/** A pod with one container, which waits because of this. Without a reason it is ready. */
+export const podThatWaits = (name: string, reason: string, message?: string, namespace = 'default') => ({
+  apiVersion: 'v1', kind: 'Pod', metadata: { name, namespace, creationTimestamp: new Date().toISOString() },
+  spec: { nodeName: 'n', containers: [{ name: 'app' }] },
+  status: { phase: reason ? 'Pending' : 'Running', containerStatuses: [{ name: 'app', image: 'nginx:9', ready: !reason, state: reason ? { waiting: { reason, ...(message && { message }) } } : { running: {} } }] },
+});
+
+/** What the app reads by itself to say why a row is not ready: the objects, their pods and their events. */
+const WHY = '^get ((events|pods) -n \\S+( --\\S+)?|\\S.* --ignore-not-found) -o json$';
+
 const DEFAULTS: Rule[] = [
+  { match: WHY, stdout: listOf([]) },
   { match: '^get ns -o name', stdout: 'namespace/default\nnamespace/kube-system\n' },
   { match: '^get pods?( -n \\S+)?$', stdout: PODS },
 ];
@@ -225,7 +238,7 @@ export async function closeBrowser(): Promise<void> {
   launching = undefined;
 }
 
-const DISCOVERY_COMMANDS = /^(api-resources|get --raw|auth can-i)/;
+const OWN_COMMANDS = new RegExp(`^(api-resources|get --raw|auth can-i)|${WHY}`);
 
 export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
   // Short, because the engine puts its sockets in here and a Mac takes a path of 103 characters.
@@ -322,7 +335,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
   const ran = (): string[] => {
     try {
       return fs.readFileSync(path.join(bin, 'ran.log'), 'utf8').split('\n').filter(Boolean)
-        .map((l) => JSON.parse(l) as string).filter((t) => !DISCOVERY_COMMANDS.test(t));
+        .map((l) => JSON.parse(l) as string).filter((t) => !OWN_COMMANDS.test(t));
     } catch {
       return [];
     }

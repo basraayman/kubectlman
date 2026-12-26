@@ -38,7 +38,7 @@ let doors: StandIn[];
 let frames: SignInFrame[];
 /** Whether the program is still there, as `ps` would say. */
 let running: boolean;
-const target = (id: string, more: { signal?: AbortSignal; assistant?: boolean; forApp?: boolean } = {}) => ({ targetId: id, program: 'aws', ...more });
+const target = (id: string, more: { signal?: AbortSignal; assistant?: boolean; forApp?: boolean | 'quiet' } = {}) => ({ targetId: id, program: 'aws', ...more });
 const open = async (terminal: boolean): Promise<StandIn> => {
   const door = new StandIn(terminal);
   doors.push(door);
@@ -398,6 +398,52 @@ describe('several commands for one cluster', () => {
     void begin('eks', { forApp: true });
     await settle();
     expect(doors).toHaveLength(3);
+    kill.mockRestore();
+  });
+
+  it('are not asked for the few words next to a result, and those stand in nobody\'s way', async () => {
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    watch();
+    const quiet = begin('eks', { forApp: 'quiet' });
+    await settle();
+    const sent = begin();
+    doors[0]!.says('Code: ');
+    await after(1000);
+    expect(await quiet).toEqual({ failure: 'It would have had to ask you something.' });
+    expect(doors[0]!.ended).toBe(true);
+    expect(frames).toEqual([]);
+    // Somebody waits for that one, and it may ask.
+    await settle();
+    expect(doors).toHaveLength(2);
+    doors[1]!.says('Code: ');
+    await after(1000);
+    expect(kinds()).toEqual(['sign-in']);
+    doors[1]!.letsIn();
+    expect(await sent).toEqual({ door: doors[1] });
+    // And nobody stopped anything, so what the app needs is asked for like before.
+    void begin('eks', { forApp: true });
+    await settle();
+    expect(doors).toHaveLength(3);
+    kill.mockRestore();
+  });
+
+  it('get a little time for those words when the program is only slow, and no terminal', async () => {
+    const quiet = begin('eks', { forApp: 'quiet' });
+    await after(8000);
+    doors[0]!.letsIn();
+    expect(await quiet).toEqual({ door: doors[0] });
+    watch();
+    const second = begin('eks', { forApp: 'quiet' });
+    await settle();
+    doors[1]!.fails('the input device is not a TTY');
+    expect(await second).toEqual({ failure: 'the input device is not a TTY' });
+    expect(doors).toHaveLength(2);
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const third = begin('eks', { forApp: 'quiet' });
+    await after(11_000);
+    // By now it has more likely opened a browser.
+    expect(await third).toHaveProperty('failure');
+    expect(frames).toEqual([]);
     kill.mockRestore();
   });
 

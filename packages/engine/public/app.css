@@ -20,6 +20,7 @@
   --warn: #e3b341;
   --bad: #ef5d5d;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans: ui-sans-serif, -apple-system, Segoe UI, system-ui, sans-serif;
   /* Text on the accent or on red. The orange and the red here are bright, so dark text is what reads on them. */
   --sel-text: #16171b;
   /*
@@ -157,7 +158,7 @@ body {
   flex-direction: column;
   background: var(--bg0);
   color: var(--text);
-  font: 13px/1.5 ui-sans-serif, -apple-system, Segoe UI, system-ui, sans-serif;
+  font: 13px/1.5 var(--sans);
   overflow: hidden;
 }
 
@@ -457,6 +458,18 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #rows td.bad { color: var(--bad); }
 #rows td.warn { color: var(--warn); }
 #rows tbody tr:hover { background: var(--bg2); }
+/* What a row waits for, on a line that belongs to it. A wide table scrolls; these stay where they can be read. */
+#rows { container-type: inline-size; }
+#rows .reason td { border-top: none; padding-top: 0; white-space: normal; }
+#rows .reason div { position: sticky; left: .7rem; max-width: calc(100cqi - 1.4rem); overflow-wrap: anywhere; color: var(--dim); font-family: var(--sans); }
+#rows .reason b { color: var(--warn); }
+#rows .reason :is(.stuck, .failed) b { color: var(--bad); }
+#rows .reason .ready b { color: var(--ok); }
+#rows .ways { position: sticky; left: 0; display: flex; flex-wrap: wrap; gap: .5rem; padding: .5rem .7rem; max-width: 100cqi; }
+#rows .ways:empty { display: none; }
+#rows .ways .ghost { padding: .1rem .7rem; color: var(--warn); }
+#rows .ways :is(.stuck, .failed) { color: var(--bad); }
+#rows .ways [aria-pressed="true"] { background: var(--bg3); border-color: currentColor; }
 .rowname { background: none; border: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
 .rowname:hover, .rowname:focus-visible { text-decoration: underline; }
 

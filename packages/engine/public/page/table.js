@@ -1,22 +1,13 @@
-/** What kubectl and Helm print in columns, as a table, and what you can do with a row of it. */
+/** What kubectl and Helm print in columns, as a table. What you can do with a row of it is in `rowmenu.js`. */
 
-import { api, whyFailed } from './api.js';
-import { askCapabilities, typeNamed } from './capabilities.js';
-import { selectTarget, targetName } from './clusters.js';
-import { fKind, fName, settle } from './command-bar.js';
 import { $, clear, el } from './dom.js';
-import { openManifest } from './editor.js';
-import { announce } from './log.js';
-import { openMenu } from './menu.js';
-import { send } from './send.js';
-import { state } from './state.js';
-import { openTab } from './tabs.js';
+import { rowName } from './rowmenu.js';
 
 /**
  * kubectl's own columns, read from where its header puts them, or null when the text does not
  * line up under one. Several blocks, because `get pods,svc` prints a table for each.
  */
-export function readTable(text) {
+function readTable(text) {
   const blocks = [];
   let block = null;
   // Helm fills its columns up with spaces and then puts a tab.
@@ -38,24 +29,60 @@ export function readTable(text) {
 }
 
 /** How a cell stands out: something that is wrong, something that is not done yet, or a sentence. */
-function lookOf(column, cell, cells) {
-  if (column === 'STATUS' || column === 'TYPE') {
+function lookOf(columns, i, cells) {
+  const { name } = columns[i];
+  const cell = cells[i];
+  if (name === 'STATUS' || name === 'TYPE') {
     if (/Err|BackOff|Fail|Evicted|OOMKilled|Unknown|NotReady|Invalid|Lost|CannotRun|Deadline/.test(cell)) return 'bad';
     if (cell === 'failed') return 'bad';
-    if (/^(pending-|uninstalling|Warning|Pending|Terminating|ContainerCreating|PodInitializing|Init:)|SchedulingDisabled/.test(cell)) return 'warn';
+    if (/^(pending-|uninstalling|Warning|Pending|Terminating|ContainerCreating|PodInitializing|SchedulingGated|Init:)|SchedulingDisabled/.test(cell)) return 'warn';
   }
-  const [ready, all] = column === 'READY' ? cell.split('/').map(Number) : [];
-  if (ready < all && !cells.includes('Completed')) return 'warn';
+  // Of a DaemonSet, `1` with a 3 under DESIRED. Of what an operator adds, mostly `False`.
+  const [ready, all = cells[columns.findIndex((c) => c.name === 'DESIRED')]] = name === 'READY' ? cell.split('/') : [];
+  if (Number(ready) < Number(all) && !cells.includes('Completed')) return 'warn';
+  if (/^(READY|AVAILABLE|HEALTHY|SYNCED|PROGRAMMED|ACCEPTED)$/.test(name) && /^(False|Unknown)\b/.test(cell)) return 'warn';
+  if (cell === '<pending>' || (name === 'TARGETS' && cell.includes('<unknown>'))) return 'warn';
   return cell.length > 60 ? 'long' : null;
 }
 
-export function paintTable(res, blocks, want) {
-  const box = $('rows');
-  clear(box);
-  let all = 0;
-  let shown = 0;
+/**
+ * Whether there may be something to say about why a row isn't ready. A Job that is busy looks the same
+ * as one that can't make its pods, so that is no colour, and still worth the question.
+ */
+function mayWait(columns, cells) {
+  const [done, all] = (cells[columns.findIndex((c) => c.name === 'COMPLETIONS')] || '').split('/').map(Number);
+  return done < all || columns.some((_, i) => ['bad', 'warn'].includes(lookOf(columns, i, cells)));
+}
+
+/** The object a row is about: `{ resource, name, namespace }`. Null for one of Helm's, and for an event. */
+function objectIn({ helm, kind, namespace: everywhere }, cell, namespace = everywhere) {
+  if (helm || cell === undefined) return null;
+  const slash = cell.indexOf('/');
+  const resource = slash === -1 ? kind : cell.slice(0, slash);
+  return resource ? { resource, name: cell.slice(slash + 1), ...(namespace && { namespace }) } : null;
+}
+
+const keyOf = ({ resource, name, namespace = '' }) => [namespace, resource, name].join('/');
+
+/**
+ * The table that a result is, made once and kept with it: `{ text, node, ways, rows }`, or null when the
+ * text is none. A row is `{ cells, object, waits, tr, reason }`. `waits` when it may not be ready, and
+ * `reason` is the line under it that says why.
+ */
+export function tableOf(res, text) {
+  if (res.table && res.table.text === text) return res.table;
+  const blocks = readTable(text);
+  res.table = blocks && draw(res, text, blocks);
+  return res.table;
+}
+
+function draw(res, text, blocks) {
+  const table = { text, node: el('div'), ways: el('div', 'ways'), rows: [] };
+  table.ways.setAttribute('role', 'group');
+  table.ways.setAttribute('aria-label', 'What is not ready');
+  table.node.append(table.ways);
   for (const { columns, rows } of blocks) {
-    const table = el('table');
+    const node = el('table');
     const head = el('tr');
     for (const c of columns) head.append(el('th', null, c.name));
     const top = el('thead');
@@ -64,132 +91,69 @@ export function paintTable(res, blocks, want) {
     const nameAt = columns.findIndex((c) => c.name === (res.shape.helm === 'revisions' ? 'REVISION' : 'NAME'));
     const spaceAt = columns.findIndex((c) => c.name === 'NAMESPACE');
     for (const cells of rows) {
+      const object = objectIn(res.shape, cells[nameAt], cells[spaceAt]);
       const tr = el('tr');
       cells.forEach((cell, i) => {
-        const td = el('td', i === nameAt ? null : lookOf(columns[i].name, cell, cells), i === nameAt ? null : cell);
-        if (i === nameAt) td.append(rowName(res, cell, spaceAt === -1 ? res.shape.namespace : cells[spaceAt]));
+        const td = el('td', i === nameAt ? null : lookOf(columns, i, cells), i === nameAt ? null : cell);
+        if (i === nameAt) td.append(rowName(res, cell, spaceAt === -1 ? res.shape.namespace : cells[spaceAt], object));
         tr.append(td);
       });
-      all += 1;
-      tr.hidden = want !== '' && !cells.some((c) => c.toLowerCase().includes(want));
-      if (!tr.hidden) shown += 1;
       body.append(tr);
+      table.rows.push({ cells, object, tr, waits: object !== null && mayWait(columns, cells), reason: null });
     }
-    table.append(top, body);
-    box.append(table);
+    node.append(top, body);
+    table.node.append(node);
   }
-  $('filterCount').textContent = want === '' ? '' : shown + ' of ' + all;
+  return table;
 }
 
-/** The kinds `kubectl logs` and `kubectl exec` can find a pod for, in every spelling, so it needs no answer from a cluster. */
-const HAS_PODS = /^(po|pods?|deploy|deployments?|sts|statefulsets?|ds|daemonsets?|rs|replicasets?|jobs?)(\.|$)/;
+/** The worst first. One that is ready by now is not one of them. */
+const WAYS = ['failed', 'stuck', 'waiting', 'starting', 'stopping'];
 
-/** What can be done with a release, with one of its revisions, or with a chart. */
-function helmMenu(res, cell, namespace) {
-  const { helm } = res.shape;
-  const release = helm === 'releases' ? cell : res.shape.release;
-  const of = (verb, more) => ({ verb: 'helm ' + verb, name: release, flags: [], ...(namespace && { namespace }), ...more });
-  const at = { flags: [{ name: '--revision', value: cell, enabled: true }] };
-  const run = (verb, more) => runOnRow(res, of(verb, more));
-  if (helm === 'charts') {
-    const chart = (verb) => ({ verb: 'helm ' + verb, kind: cell, flags: [] });
-    return [
-      ['Its values', () => runOnRow(res, chart('show values'))],
-      ['Readme', () => runOnRow(res, chart('show readme'))],
-      ['Install…', () => startFromRow(res, chart('install'), fName)],
-    ];
+/** Put the table of a result on the screen, with what is known of why its rows wait, and as far as that matches. */
+export function paintTable(res, want) {
+  const { node, ways, rows } = res.table;
+  const box = $('rows');
+  if (node.parentNode !== box) { clear(box); box.append(node); }
+  let shown = 0;
+  for (const row of rows) {
+    const why = res.why && row.object && res.why.get(keyOf(row.object));
+    if (why) explain(row, why);
+    const hit = want === '' || [...row.cells, why ? why.state + ' ' + why.words : ''].some((c) => c.toLowerCase().includes(want));
+    row.tr.hidden = !hit;
+    if (row.reason) row.reason.hidden = !hit;
+    if (hit) shown += 1;
   }
-  if (helm === 'revisions') {
-    return [
-      ['Values', () => run('get values', at)],
-      ['Manifest', () => run('get manifest', at)],
-      ['Roll back to this…', () => run('rollback', { kind: cell })],
-    ];
+  $('filterCount').textContent = want === '' ? '' : shown + ' of ' + rows.length;
+
+  clear(ways);
+  const all = [...(res.why || new Map()).values()].map((why) => why.state);
+  for (const way of WAYS) {
+    const n = all.filter((state) => state === way).length;
+    if (n === 0) continue;
+    const button = el('button', 'ghost ' + way, n + ' ' + way);
+    button.setAttribute('aria-pressed', String(want === way));
+    button.addEventListener('click', () => {
+      $('filter').value = want === way ? '' : way;
+      $('filter').dispatchEvent(new Event('input'));
+    });
+    ways.append(button);
   }
-  return [
-    ['Status', () => run('status')],
-    ['History', () => run('history')],
-    ['Values', () => run('get values')],
-    ['Manifest', () => run('get manifest')],
-    ['Compare with the cluster', async () => {
-      const diff = await lineFor({ verb: 'diff', flags: [{ name: '-f', value: '-', enabled: true }], ...(namespace && { namespace }) });
-      if (diff !== null) runOnRow(res, of('get manifest'), ' | ' + diff);
-    }],
-    ['Upgrade…', () => startFromRow(res, of('upgrade'), fKind)],
-    ['Uninstall…', () => run('uninstall'), 'rm'],
-  ];
 }
 
-/** An object's name, and what can be done to it. */
-function rowName(res, cell, namespace) {
-  if (res.shape.helm) {
-    const named = el('button', 'rowname', cell);
-    named.setAttribute('aria-haspopup', 'menu');
-    named.addEventListener('click', (e) => { e.stopPropagation(); openMenu(named, helmMenu(res, cell, namespace)); });
-    return named;
+/** The line under a row that says what it waits for. */
+function explain(row, { state, words }) {
+  if (!row.reason) {
+    row.reason = el('tr', 'reason');
+    row.tr.after(row.reason);
   }
-  const slash = cell.indexOf('/');
-  const kind = slash === -1 ? res.shape.kind : cell.slice(0, slash);
-  const name = cell.slice(slash + 1);
-  const button = el('button', 'rowname', cell);
-  if (!kind) { button.disabled = true; return button; }
-  const act = (verb, flags, rest) => runOnRow(res, { verb, kind, name, namespace, flags: flags || [] }, rest);
-  button.setAttribute('aria-haspopup', 'menu');
-  button.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openMenu(button, [
-      ['Describe', () => act('describe')],
-      ...(HAS_PODS.test(kind) ? [
-        ['Logs', () => act('logs')],
-        ['Shell', () => act('exec', ['-i', '-t'].map((flag) => ({ name: flag, enabled: true })), ' -- sh')],
-      ] : []),
-      ['YAML', () => act('get', [{ name: '-o', value: 'yaml', enabled: true }])],
-      ['Edit', () => act('edit')],
-      ['Clean copy', () => copyRow(res, kind, name, namespace)],
-      ['Delete…', () => act('delete'), 'rm'],
-    ]);
-  });
-  return button;
+  const td = el('td');
+  td.colSpan = row.cells.length;
+  const line = el('div', state);
+  line.append(el('b', null, state[0].toUpperCase() + state.slice(1)), ' ' + words);
+  td.append(line);
+  row.reason.replaceChildren(td);
 }
 
-/** These fields as a command line, or null after saying why not. */
-async function lineFor(structured) {
-  const r = await api('POST', '/v1/command', { structured });
-  if (r.status === 200) return r.body.text;
-  announce('err', 'that command could not be built', whyFailed(r));
-  return null;
-}
-
-/** Put the command for one row in the bar, on the cluster the row came from, and send it. */
-export async function runOnRow(res, structured, rest = '') {
-  const text = await lineFor(structured);
-  if (text === null) return;
-  openTab({ text: text + rest, targetId: res.targetId });
-  send();
-}
-
-/** The same for one that still needs something, which is typed in this field. */
-async function startFromRow(res, structured, field) {
-  const text = await lineFor(structured);
-  if (text === null) return;
-  openTab({ text, targetId: res.targetId });
-  await settle();
-  field.focus();
-}
-
-/** One object into the editor, cleaned the way an ingest cleans it. In no file until it is saved. */
-async function copyRow(res, kind, name, namespace) {
-  if (res.targetId !== state.targetId) selectTarget(res.targetId);
-  if (!typeNamed(kind)) await askCapabilities('');
-  const type = typeNamed(kind);
-  if (!type) { announce('err', name + ' could not be opened', targetName(res.targetId) + ' did not say what ' + kind + ' is'); return; }
-  const r = await api('POST', '/v1/targets/' + encodeURIComponent(res.targetId) + '/ingest', {
-    objects: [{ resource: type.name, group: type.group, name, ...(namespace && { namespace }) }],
-  });
-  const item = r.status === 200 ? r.body.items[0] : undefined;
-  if (!item) {
-    announce('err', name + ' could not be opened', r.status === 200 ? r.body.notes.join('\n') : whyFailed(r));
-    return;
-  }
-  openManifest(item);
-}
+/** The objects in a table that may not be ready, each once, and by what `res.why` knows them. */
+export const waitingIn = ({ rows }) => new Map(rows.filter((r) => r.waits).map((r) => [keyOf(r.object), r.object]));

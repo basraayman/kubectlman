@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, listOf, PAGE, podThatWaits, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -23,7 +23,11 @@ const contrast = (selector: string): Promise<number> => w.page.$eval(selector, (
 
 describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
   it.each(['light', 'dark'])('in the %s theme', async (appearance) => {
-    await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) }, rules: [{ match: '^get nodes', stderr: 'no\n', exit: 1 }] });
+    await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) }, rules: [
+      { match: '^get nodes', stderr: 'no\n', exit: 1 },
+      { match: '^get pods -n default$', stdout: ['NAME    READY   STATUS              RESTARTS   AGE', ...[1, 2, 3].map((n) => `web-${String(n)}   0/1     ContainerCreating   0          5s`), ''].join('\n') },
+      { match: '^get pods/', stdout: listOf([podThatWaits('web-1', 'ErrImagePull'), podThatWaits('web-2', 'ContainerCreating'), podThatWaits('web-3', '')]) },
+    ] });
     await w.type('kubectl get nodes');
     await w.send();
     await w.sees('#runStatus', /exit 1/);
@@ -35,7 +39,7 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
     await w.page.click('#newTab');
     await w.type('kubectl get pods -n default');
     await w.send();
-    await w.sees('#runStatus', /exit 0/);
+    await w.sees('#rows', /by now/);
     expect(await w.page.getAttribute('html', 'data-theme')).toBe(appearance);
     await w.page.click('#footLog');
     const low: string[] = [];
@@ -43,6 +47,7 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
       '.node.ctx.on', '.ctxrow.on .nsread', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server',
       '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
       '.reqtab.on .reqname', '.reqtab:not(.on) .reqname', '#rows th', '.rowname', '#send',
+      '.ways .stuck', '.ways .starting', '.reason .stuck b', '.reason .starting b', '.reason .ready b', '.reason .stuck',
       '#footProblems', '#footLog', '#logAbout', '#logShow', '.logline .at', '.logline .who', '.logline .what', '.logline.quiet .what',
       '.logline .where', '.logline .how', '.logline.bad .how', '.logline.bad pre',
     ]) {

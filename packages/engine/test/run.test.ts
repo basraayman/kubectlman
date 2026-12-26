@@ -2754,7 +2754,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
    * like every other command, and the inventory does not offer a type the gate would refuse or
    * RBAC would deny.
    */
-  describe('POST /v1/targets/:id/inventory and /ingest', () => {
+  describe('POST /v1/targets/:id/inventory, /ingest and /why', () => {
     const CATALOGUE = JSON.stringify({
       kind: 'APIResourceList',
       resources: [
@@ -2889,6 +2889,84 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
             .toEqual([JSON.stringify(bad), 400]);
         }
         expect((await post('inventory', {}, 'nope')).statusCode).toBe(404);
+      });
+    });
+
+    /** Why something isn't ready is in `why.test.ts`. Here it is about what is read for that, and of what. */
+    describe('why', () => {
+      const PODS = JSON.stringify({ kind: 'APIResourceList', resources: [
+        ...JSON.parse(CATALOGUE).resources,
+        { name: 'pods', singularName: 'pod', namespaced: true, version: 'v1', kind: 'Pod', verbs: ['get', 'list'], shortNames: ['po'] },
+        { name: 'nodes', singularName: 'node', namespaced: false, version: 'v1', kind: 'Node', verbs: ['get', 'list'], shortNames: ['no'] },
+        { name: 'events', singularName: 'event', namespaced: true, version: 'v1', kind: 'Event', verbs: ['get', 'list'], shortNames: ['ev'] },
+      ] });
+      const discovery: [string, string, number?, string?][] = [['api-resources', PODS], ['--raw /apis', APIS], ['can-i', ADMIN]];
+      const list = (items: object[]): string => JSON.stringify({ apiVersion: 'v1', kind: 'List', items });
+      const pod = (name: string, state: object, namespace = 'shop', message?: string) => ({
+        apiVersion: 'v1', kind: 'Pod', metadata: { name, namespace, creationTimestamp: '2026-01-01T00:00:00Z' }, spec: { nodeName: 'n', containers: [{ name: 'app' }] },
+        status: { phase: 'Pending', containerStatuses: [{ name: 'app', image: 'nginx:9', ready: false, state, ...(message && { lastState: { terminated: { exitCode: 1, message } } }) }] },
+      });
+      const NO_IMAGE = { waiting: { reason: 'ErrImagePull', message: 'a: not found' } };
+      const CREATING = { waiting: { reason: 'ContainerCreating' } };
+      const STUCK = { state: 'stuck', words: 'cannot get the image nginx:9: not found' };
+      const mount = (name: string, namespace = 'shop') => ({
+        kind: 'Event', type: 'Warning', reason: 'FailedMount', message: `no volume for ${name}`, lastTimestamp: '2026-01-01T00:05:00Z', involvedObject: { kind: 'Pod', name, namespace },
+      });
+      const of = (resource: string, name: string, namespace = 'shop') => ({ resource, name, namespace });
+      const reads = async (): Promise<string[]> => (await ranWith())
+        .map((e) => e.argv.filter((a) => !/^--(kuberc|request-timeout)=/.test(a)).join(' ')).filter((a) => a.includes('-o json') && !a.startsWith('api-resources'));
+
+      it('answers for every object that was asked about, in that order, and knows it by every name kubectl does', async () => {
+        await serveInv([...discovery, [' events ', list([mount('b')])], [' pods/', list([pod('b', CREATING), pod('a', NO_IMAGE)])]]);
+        const r = await post('why', { objects: [of('po', 'a'), of('pod', 'gone'), of('pods', 'b')] });
+        expect([r.statusCode, r.json()]).toEqual([200, { why: [STUCK, null, { state: 'stuck', words: 'no volume for b' }] }]);
+        expect((await reads()).sort()).toEqual(['get events -n shop -o json', 'get pods/a pods/gone pods/b -n shop --ignore-not-found -o json']);
+      });
+
+      it('reads the pods of what makes pods, by its own selector', async () => {
+        const web = { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'shop' }, spec: { selector: {
+          matchLabels: { app: 'web' }, matchExpressions: [{ key: 'tier', operator: 'In', values: ['a', 'b'] }, { key: 'canary', operator: 'DoesNotExist' }, { key: 'x', operator: 'NotIn', values: ['1'] }, { key: 'y', operator: 'Exists' }],
+        } }, status: {} };
+        await serveInv([...discovery, [' events ', list([])], [' deployments.apps/web', list([web])], ['--selector=', list([pod('web-1', NO_IMAGE)])]]);
+        expect((await post('why', { objects: [of('deployment.apps', 'web')] })).json().why).toEqual([{ state: 'stuck', words: '1 of 1 pod is not ready. web-1 cannot get the image nginx:9: not found' }]);
+        expect(await reads()).toContain('get pods -n shop --selector=app=web,tier in (a,b),!canary,x notin (1),y -o json');
+      });
+
+      it('goes on without the events when those are not yours to read', async () => {
+        await serveInv([...discovery, [' events ', '', 1, 'Error from server (Forbidden): events is forbidden'], [' pods/', list([pod('a', NO_IMAGE), pod('b', CREATING)])]]);
+        expect((await post('why', { objects: [of('pods', 'a'), of('pods', 'b')] })).json().why).toEqual([STUCK, { state: 'starting', words: 'gets its image and volumes' }]);
+      });
+
+      it('asks for no events about what is in no namespace, and keeps two namespaces apart', async () => {
+        const node = { apiVersion: 'v1', kind: 'Node', metadata: { name: 'n1' }, status: { conditions: [{ type: 'Ready', status: 'Unknown', lastTransitionTime: new Date(Date.now() - 600_000).toISOString() }] } };
+        await serveInv([...discovery, [' nodes/', list([node])],
+          [' events -n dev', list([mount('a', 'dev')])], [' events ', list([mount('a')])],
+          ['-n dev', list([pod('a', CREATING, 'dev')])], ['-n shop', list([pod('a', NO_IMAGE)])]]);
+        const b = (await post('why', { objects: [of('no', 'n1'), of('pods', 'a', 'dev'), of('pods', 'a')] })).json();
+        expect(b.why).toEqual([{ state: 'stuck', words: 'nothing has been heard from it for 10m' }, { state: 'stuck', words: 'no volume for a' }, STUCK]);
+        expect((await reads()).sort()).toEqual(['get events -n dev -o json', 'get events -n shop -o json', 'get nodes/n1 --ignore-not-found -o json', 'get pods/a -n dev --ignore-not-found -o json', 'get pods/a -n shop --ignore-not-found -o json']);
+      });
+
+      it('takes only the warnings when a namespace has more events than it reads at once', async () => {
+        await serveInv([...discovery, ['type=Warning', list([mount('a')])], [' events ', TOO_MUCH], [' pods/', list([pod('a', CREATING)])]]);
+        expect((await post('why', { objects: [of('pods', 'a')] })).json()).toEqual({ why: [{ state: 'stuck', words: 'no volume for a' }] });
+      });
+
+      it('takes out a token, because a program writes what it wants when it stops, and leaves a taint whole', async () => {
+        const secret = Buffer.from('a token of forty bytes, give or take one').toString('base64');
+        await serveInv([...discovery, [' events ', list([])], [' pods/', list([pod('a', { waiting: { reason: 'CrashLoopBackOff' } }, 'shop', `cannot log in with ${secret} on node {gpu: true}`)])]]);
+        const { words } = (await post('why', { objects: [of('pods', 'a')] })).json().why[0];
+        expect(words).toBe('stops with exit code 1: cannot log in with [redacted] on node {gpu: true}');
+      });
+
+      it('never reads a Secret, and refuses what is not an object', async () => {
+        await serveInv([...discovery, ['', list([])]]);
+        expect((await post('why', { objects: [of('secrets', 'db'), of('nothing', 'x')] })).json().why).toEqual([null, null]);
+        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('secrets'))).toEqual([]);
+        for (const bad of [{}, { objects: [] }, { objects: [{ resource: '--raw', name: 'x' }] }, { objects: [of('pods', '../x')] }, { objects: [of('pods', 'a', '-A')] }]) {
+          expect([JSON.stringify(bad), (await post('why', bad)).statusCode]).toEqual([JSON.stringify(bad), 400]);
+        }
+        expect((await post('why', { objects: [of('pods', 'a')] }, 'nope')).statusCode).toBe(404);
       });
     });
 
