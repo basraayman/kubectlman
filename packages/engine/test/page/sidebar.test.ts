@@ -92,7 +92,7 @@ describe.skipIf(!can)('the sidebar', PAGE, () => {
   it('does not keep one cluster’s objects ticked for another', async () => {
     await open({
       contexts: [{ name: 'dev' }, { name: 'prod' }], current: 'dev',
-      rules: [{ match: '^get configmaps .*-o name', stdout: 'configmap/one\nconfigmap/two\n' }],
+      rules: [{ match: '^get .*configmaps -n .*-o name', stdout: 'configmap/one\nconfigmap/two\n' }],
     });
     await w.page.click('[data-rail=cluster]');
     await w.sees('#clusterTypes', /configmaps/);
@@ -264,24 +264,56 @@ describe.skipIf(!can)('a refresh of the sidebar', PAGE, () => {
 });
 
 describe.skipIf(!can)('Select all over a namespace', PAGE, () => {
-  it('ticks what somebody made, and leaves what the cluster made to be ticked by hand', async () => {
-    await open({
-      rules: [
-        { match: '^get deployments\\S* .*-o name', stdout: 'deployment.apps/web\n' },
-        { match: '^get pods .*-o name', stdout: 'pod/web-1\npod/web-2\n' },
-        { match: '^get configmaps .*-o name', stdout: 'configmap/app\nconfigmap/kube-root-ca.crt\n' },
-        { match: '^get .*-o name', stdout: '' },
-      ],
-    });
+  const ALL = '^get deployments.apps,services,configmaps -n kube-system -o name$';
+  const group = (type: string): string => `#clusterTypes .group:has(.node span:text-matches("^. ${type}$"))`;
+  const browse = async (rules: LaunchOptions['rules']): Promise<void> => {
+    await open({ rules });
     await w.page.click('[data-rail=cluster]');
-    await w.sees('#clusterTypes', /deployments[^]*configmaps/);
+    await w.sees('#clusterTypes', /In kube-system[^]*deployments[^]*configmaps[^]*Cluster-wide[^]*namespaces/);
+  };
+
+  it('ticks what somebody made in it, and leaves the rest to be ticked by hand', async () => {
+    await browse([
+      { match: ALL, stdout: 'configmap/app\nconfigmap/kube-root-ca.crt\ndeployment.apps/web\n' },
+      { match: '^get pods .*-o name', stdout: 'pod/web-1\npod/web-2\n' },
+      { match: '^get namespaces -o name', stdout: 'namespace/shop\n' },
+    ]);
     await w.page.click('#selectAllBtn');
     await w.sees('#ingestCount', /^2$/);
-    await w.sees('#ingestLimitHint', /without what the cluster makes itself/);
-    await w.page.click('#clusterTypes .group-head:has-text("pods") .mini');
+    await w.sees('#ingestLimitHint', /^all of kube-system, without what the cluster makes itself/);
+    expect(w.ran().filter((c) => /-o name$/.test(c) && !c.startsWith('get ns'))).toHaveLength(1);
+    await w.sees(group('configmaps'), /configmaps2.*app.*kube-root-ca/);
+    // A type there is none of stays folded, or the ones there are get lost between them.
+    await w.sees(group('services'), /services0/);
+    expect(await w.page.isVisible(group('services') + ' .objects')).toBe(false);
+    await w.page.click(group('pods') + ' .mini');
     await w.sees('#ingestCount', /^4$/);
+    await w.page.click(group('namespaces') + ' .mini');
+    await w.sees('#ingestCount', /^5$/);
+    await w.sees(group('namespaces') + ' .mini', /^Untick all$/);
     await w.page.click('#selectAllBtn');
     await w.sees('#ingestCount', /^0$/);
+  });
+
+  it('finds out which of them it was when something could not be listed', async () => {
+    const no = 'Error from server (Forbidden): configmaps is forbidden\n';
+    await browse([
+      { match: ALL, stdout: 'deployment.apps/web\n', stderr: no, exit: 1 },
+      { match: '^get deployments.apps -n kube-system -o name$', stdout: 'deployment.apps/web\n' },
+      { match: '^get configmaps -n kube-system -o name$', stderr: no, exit: 1 },
+      { match: '^get services -n kube-system -o name$', stdout: '' },
+    ]);
+    await w.page.click('#selectAllBtn');
+    await w.sees('#ingestCount', /^1$/);
+    await w.sees(group('configmaps'), /could not all be listed.*configmaps is forbidden/);
+    expect(await w.page.textContent(group('deployments'))).not.toMatch(/forbidden/);
+  });
+
+  it('says so when nobody made anything in it', async () => {
+    await browse([{ match: ALL, stdout: 'configmap/kube-root-ca.crt\n' }]);
+    await w.page.click('#selectAllBtn');
+    await w.sees('#ingestLimitHint', /^kube-system has nothing in it but what the cluster makes itself$/);
+    expect(await w.page.textContent('#ingestCount')).toBe('0');
   });
 });
 
@@ -290,7 +322,7 @@ describe.skipIf(!can)('Browse, for somebody who may only use one namespace', PAG
   const limited: LaunchOptions = { rules: [
     { match: '^auth can-i --list -n shop', stdout: may('*.* [] [] [*]') },
     { match: '^auth can-i --list', stdout: may('selfsubjectreviews.authentication.k8s.io [] [] [create]') },
-    { match: '^get configmaps .*-n shop .*-o name', stdout: 'configmap/one\nconfigmap/two\n' },
+    { match: '^get .*configmaps -n shop -o name', stdout: 'configmap/one\nconfigmap/two\n' },
     { match: '^get .*-o name', stdout: '' },
   ] };
 

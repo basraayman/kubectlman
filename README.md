@@ -66,9 +66,9 @@ tried it on EKS or AKS yet, so reports are very welcome.
   a dry run against the cluster, then apply. `kubectl edit`, or **Edit** on a row of a result, opens the
   live object here and saves it back to the cluster.
 - **Browse:** see what's on a cluster and copy objects into a collection, as manifests you can apply
-  again, in folders by namespace and type. **Select all** skips what the cluster makes itself, such as
-  the pods of a Deployment. Enhance suggests fixes to a manifest and shows you each change before you
-  take it.
+  again, in folders by namespace and type. **Select all** takes what's in the namespace, except what the
+  cluster makes itself, such as the pods of a Deployment. Enhance suggests fixes to a manifest and shows
+  you each change before you take it.
 - **Helm:** type `helm list -A`, or click **Helm releases** under Browse. Click a release for its values
   and history, or to upgrade it, roll it back or uninstall it. Before you say yes, **Show what changes**
   lists the objects it would touch. The first time, the app offers to download Helm 4 for you. It

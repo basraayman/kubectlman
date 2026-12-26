@@ -847,6 +847,21 @@ describe('findType', () => {
     expect(findType(two, 'events.v1.')?.group).toBe('');
   });
 
+  // `-o name` prints the kind: `ingress.networking.k8s.io/web`. OpenShift has an Ingress of its own, for the whole cluster.
+  it('uses the group for a singular or a kind too', () => {
+    const openshift = parseCatalogue(JSON.stringify({
+      resources: [
+        { name: 'ingresses', singularName: 'ingress', kind: 'Ingress', group: 'config.openshift.io', version: 'v1', verbs: ['get', 'list'], shortNames: ['ic'] },
+        { name: 'ingresses', singularName: 'ingress', kind: 'Ingress', group: 'networking.k8s.io', namespaced: true, version: 'v1', verbs: ['get', 'list'], shortNames: ['ing'] },
+      ],
+    }))!;
+    for (const spelling of ['ingress', 'Ingress', 'ingresses']) {
+      expect(findType(openshift, `${spelling}.networking.k8s.io`), spelling).toMatchObject({ group: 'networking.k8s.io', namespaced: true });
+      expect(findType(openshift, `${spelling}.config.openshift.io`), spelling).toMatchObject({ group: 'config.openshift.io' });
+    }
+    expect(findType(openshift, 'ing.v1.')?.group).toBe('networking.k8s.io');
+  });
+
   it('returns nothing for a type this cluster does not serve', () => {
     expect(findType(catalogue(), 'virtualmachines')).toBeUndefined();
     expect(findType(catalogue(), '')).toBeUndefined();

@@ -84,7 +84,7 @@ describe.skipIf(!can)('which cluster a command goes to', PAGE, () => {
   it('are not asked for the objects that were ticked on one that is gone', async () => {
     await open({
       contexts: [{ name: 'dev' }, { name: 'prod' }], current: 'prod',
-      rules: [{ match: '^get configmaps .*-o name', stdout: 'configmap/one\nconfigmap/two\n' }],
+      rules: [{ match: '^get .*configmaps -n .*-o name', stdout: 'configmap/one\nconfigmap/two\n' }],
     });
     await w.page.click('[data-rail=cluster]');
     await w.page.click('#clusterTypes >> text=configmaps');

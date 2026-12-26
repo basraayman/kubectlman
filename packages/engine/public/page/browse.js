@@ -80,16 +80,17 @@ async function readInventory() {
   }
 }
 
+const spelled = (type) => (type.group ? type.name + '.' + type.group : type.name);
+
 /**
  * The one place a picked object becomes the key `state.picked` holds and the value ingest sends.
  * The individual tick, the group button and the global button all go through here, so the three
  * paths cannot drift into three spellings of the same object.
  */
 function pickedEntry(type, o) {
-  const spelled = type.group ? type.name + '.' + type.group : type.name;
   return {
     key: (o.group ? o.resource + '.' + o.group : o.resource) + '/' + o.namespace + '/' + o.name,
-    value: { resource: spelled, name: o.name, ...(o.namespace ? { namespace: o.namespace } : {}) },
+    value: { resource: spelled(type), name: o.name, ...(o.namespace ? { namespace: o.namespace } : {}) },
   };
 }
 
@@ -108,32 +109,37 @@ export function renderInventory() {
     });
   });
   box.append(releases);
-  for (const t of state.inventory.types) {
-    const group = el('div', 'group');
-    group.type = t;
-    // A header cannot hold a button inside a button, so the row holds both controls as siblings.
-    const headRow = el('div', 'group-head');
-    const head = el('button', 'node');
-    head.append(el('span', null, '▸ ' + t.name));
-    if (!t.ingestable) {
-      // The reason, not a hidden row: a type left out silently reads as "this cluster has none".
-      head.append(el('span', 'withheld', 'withheld'));
-      head.disabled = true;
-    }
-    head.title = t.reason;
-    head.addEventListener('click', async () => expandType(await asDrawnNow(t)));
-    const all = el('button', 'mini');
-    all.textContent = 'Select all';
-    all.title = 'select or unselect every name in this group';
-    all.disabled = !t.ingestable;
-    all.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      selectAllGroup(await asDrawnNow(t));
-    });
-    headRow.append(head, all);
-    group.append(headRow);
-    box.append(group);
+  const { namespace, types } = state.inventory;
+  const part = (heading, some) => { if (some.length > 0) box.append(el('div', 'label', heading), ...some.map(drawType)); };
+  part('In ' + namespace, types.filter((t) => t.namespaced));
+  part('Cluster-wide', types.filter((t) => !t.namespaced));
+}
+
+function drawType(t) {
+  const group = el('div', 'group');
+  group.type = t;
+  // A header cannot hold a button inside a button, so the row holds both controls as siblings.
+  const headRow = el('div', 'group-head');
+  const head = el('button', 'node');
+  head.append(el('span', null, '▸ ' + t.name));
+  if (!t.ingestable) {
+    // The reason, not a hidden row: a type left out silently reads as "this cluster has none".
+    head.append(el('span', 'withheld', 'withheld'));
+    head.disabled = true;
   }
+  head.title = spelled(t) + '\n' + t.reason;
+  head.addEventListener('click', async () => expandType(await asDrawnNow(t)));
+  const all = el('button', 'mini');
+  all.textContent = 'Select all';
+  all.title = 'select or unselect every name in this group';
+  all.disabled = !t.ingestable;
+  all.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    selectAllGroup(await asDrawnNow(t));
+  });
+  headRow.append(head, all);
+  group.append(headRow);
+  return group;
 }
 
 /** The row of a type once the list has been read. It is gone if that was for a namespace without it. */
@@ -149,13 +155,25 @@ async function expandType(group) {
   const already = group.querySelector('.objects');
   if (already) { already.remove(); head.firstChild.textContent = '▸ ' + type.name; return; }
   head.firstChild.textContent = '▾ ' + type.name;
-  const spelled = type.group ? type.name + '.' + type.group : type.name;
-  const got = await loadInventory([spelled]);
-  if (!got) return;
+  const got = await loadInventory([spelled(type)]);
+  if (got) fillType(group, got.objects, got.problem);
+}
+
+/** Say how many there are, and return where that is said. */
+function count(group, objects) {
+  const head = group.querySelector('.group-head .node');
+  (head.querySelector('.kind') || head.appendChild(el('span', 'kind'))).textContent = String(objects.length);
+  return head;
+}
+
+function fillType(group, objects, problem) {
+  const { type } = group;
+  count(group, objects).firstChild.textContent = '▾ ' + type.name;
+  group.querySelector('.objects')?.remove();
   const list = el('div', 'objects');
-  if (got.problem) list.append(el('p', 'hint', 'These could not all be listed: ' + got.problem));
-  else if (got.objects.length === 0) list.append(el('p', 'hint', 'No ' + type.name + ' here.'));
-  for (const o of got.objects) {
+  if (problem) list.append(el('p', 'hint', 'These could not all be listed: ' + problem));
+  else if (objects.length === 0) list.append(el('p', 'hint', 'No ' + type.name + ' here.'));
+  for (const o of objects) {
     const row = el('label', 'node leaf pick');
     const tick = el('input');
     tick.type = 'checkbox';
@@ -169,7 +187,6 @@ async function expandType(group) {
     });
     row.append(tick);
     row.append(el('span', null, o.name));
-    if (o.namespace) row.append(el('span', 'kind', o.namespace));
     list.append(row);
   }
   group.append(list);
@@ -191,49 +208,58 @@ async function selectAllGroup(group) {
   updatePicked();
 }
 
-/** Every name currently rendered, in the groups the browse has expanded. */
-function loadedRows() {
-  const rows = [];
-  for (const group of $('clusterTypes').children) {
-    const list = group.querySelector('.objects');
-    if (!list) continue;
-    rows.push(...list.querySelectorAll('.pick'));
-  }
-  return rows;
-}
+/** How many types the engine lists with one command. */
+const TYPES_AT_ONCE = 20;
 
-function allLoadedPicked() {
-  const rows = loadedRows().filter((row) => !row.obj.made);
-  if (rows.length === 0) return false;
-  return rows.every((row) => {
-    const group = row.closest('.group');
-    return state.picked.has(pickedEntry(group.type, row.obj).key);
-  });
+async function openTypes(groups) {
+  const [now, later] = [groups.slice(0, TYPES_AT_ONCE), groups.slice(TYPES_AT_ONCE)];
+  if (now.length === 0) return;
+  const rest = openTypes(later);
+  const got = await loadInventory(now.map((group) => spelled(group.type)));
+  // A no doesn't say which of them it was for. Asked one by one it does.
+  if (got?.problem) await Promise.all(now.map(expandType));
+  else if (got) {
+    for (const group of now) {
+      const objects = got.objects.filter((o) => o.kind === group.type.kind && o.group === group.type.group);
+      // Folded when there are none, or the ones there are get lost between "No statefulsets here".
+      if (objects.length > 0) fillType(group, objects);
+      else count(group, objects);
+    }
+  }
+  await rest;
 }
 
 /**
- * Everything somebody made. What the cluster makes itself, such as the pods of a Deployment, comes
- * back by itself, and applying a copy of it only gets in the way. It can still be ticked by hand.
+ * What Select all is about: what somebody made in this namespace. What the cluster makes itself, such
+ * as the pods of a Deployment, comes back by itself, and applying a copy of it only gets in the way.
+ * What is cluster-wide belongs to everybody, and there is a lot of it. Both can be ticked by hand.
  */
+const typesForAll = () => [...$('clusterTypes').children].filter((group) => group.type?.namespaced && group.type.ingestable && !group.type.made);
+const rowsForAll = () => typesForAll().flatMap((group) => [...group.querySelectorAll('.pick')]
+  .filter((row) => !row.obj.made).map((row) => ({ tick: row.querySelector('input'), ...pickedEntry(group.type, row.obj) })));
+
+function allPicked() {
+  const rows = rowsForAll();
+  return rows.length > 0 && rows.every(({ key }) => state.picked.has(key));
+}
+
 async function selectAllNames() {
   await browsing;
   if (!state.inventory) return;
-  if (allLoadedPicked()) {
+  if (allPicked()) {
     state.picked.clear();
     renderInventory();
     return;
   }
-  const groups = [...$('clusterTypes').children].filter((group) => group.type.ingestable && !group.type.made);
-  await Promise.all(groups.filter((group) => !group.querySelector('.objects')).map(expandType));
-  for (const group of groups) {
-    for (const row of group.querySelectorAll('.objects .pick')) {
-      if (row.obj.made) continue;
-      row.querySelector('input').checked = true;
-      const { key, value } = pickedEntry(group.type, row.obj);
-      state.picked.set(key, value);
-    }
+  await openTypes(typesForAll().filter((group) => !group.querySelector('.objects')));
+  const rows = rowsForAll();
+  for (const { tick, key, value } of rows) {
+    tick.checked = true;
+    state.picked.set(key, value);
   }
-  updatePicked('without what the cluster makes itself, such as pods');
+  const { namespace } = state.inventory;
+  updatePicked(rows.length > 0 ? 'all of ' + namespace + ', without what the cluster makes itself, such as pods'
+    : namespace + ' has nothing in it but what the cluster makes itself');
 }
 
 export function updatePicked(about = '') {
@@ -247,8 +273,12 @@ export function updatePicked(about = '') {
   hint.textContent = [about, room].filter(Boolean).join(' · ');
   hint.hidden = hint.textContent === '';
   const all = $('selectAllBtn');
-  all.textContent = allLoadedPicked() ? 'Untick all' : 'Select all';
+  all.textContent = allPicked() ? 'Untick all' : 'Select all';
   all.disabled = !state.inventory;
+  for (const button of $('clusterTypes').querySelectorAll('.mini')) {
+    const ticks = [...button.closest('.group').querySelectorAll('.pick input')];
+    button.textContent = ticks.length > 0 && ticks.every((tick) => tick.checked) ? 'Untick all' : 'Select all';
+  }
 }
 
 /**

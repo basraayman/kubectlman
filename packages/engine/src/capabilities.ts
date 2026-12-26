@@ -724,10 +724,10 @@ export function capabilitiesFor(
 /**
  * Find one type by the name, short name, singular or Kind a user typed. Case-insensitive.
  *
- * `deployments.apps` is tried as a GROUP-QUALIFIED name before the group is dropped, because
- * dropping it first makes the qualification pointless where it matters most: `events` exists in
- * the core group and in `events.k8s.io`, and `events.events.k8s.io` means the second one. Falling
- * straight to the bare name would have answered with whichever came first in the catalogue.
+ * `deployments.apps` is looked for in that group before the group is dropped, because dropping it
+ * first makes the qualification pointless where it matters most: `events` exists in the core group
+ * and in `events.k8s.io`, and `events.events.k8s.io` means the second one. Falling straight to the
+ * bare name would have answered with whichever came first in the catalogue.
  */
 export function findType(catalogue: Catalogue, wanted: string): ResourceType | undefined {
   const want = wanted.trim().toLowerCase();
@@ -735,13 +735,12 @@ export function findType(catalogue: Catalogue, wanted: string): ResourceType | u
   const dot = want.indexOf('.');
   const bare = dot === -1 ? want : want.slice(0, dot);
   const group = dot === -1 ? undefined : want.slice(dot + 1);
+  const among = (types: readonly ResourceType[]): ResourceType | undefined => types.find((t) => t.name === bare || t.singular === bare)
+    ?? types.find((t) => t.shortNames.some((s) => s.toLowerCase() === bare))
+    ?? types.find((t) => t.kind.toLowerCase() === bare);
   return catalogue.types.find((t) => t.name === want)
-    ?? (group === undefined
-      ? undefined
-      : catalogue.types.find((t) => t.name === bare && t.group.toLowerCase() === group))
-    ?? catalogue.types.find((t) => t.name === bare || t.singular === bare)
-    ?? catalogue.types.find((t) => t.shortNames.some((s) => s.toLowerCase() === bare))
-    ?? catalogue.types.find((t) => t.kind.toLowerCase() === bare);
+    ?? (group === undefined ? undefined : among(catalogue.types.filter((t) => t.group.toLowerCase() === group)))
+    ?? among(catalogue.types);
 }
 
 /**
