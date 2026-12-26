@@ -24,8 +24,8 @@ On Windows, SmartScreen steps in. Click **More info**, then **Run anyway**.
 For a newer version later on, go to **Preferences > About**. The app downloads the installer for you, and
 you take it from there. It can also look for one every time it starts, if you turn that on there.
 
-This is early software. So far it's been tested by hand on a Mac with docker-desktop, and the Windows
-and Linux builds haven't been. If something breaks for you, please
+This is early software. So far it's been tested by hand on a Mac, with docker-desktop and a cluster on
+GKE. The Windows and Linux builds haven't been. If something breaks for you, please
 [open an issue](https://github.com/basraayman/kubectlman/issues).
 
 ## Your first command
@@ -42,8 +42,8 @@ Every file you add is used for its own clusters only. When its token runs out th
 you put the new file in place of the old one.
 
 On EKS, GKE or AKS, the app first asks if it may run the sign-in program from your kubeconfig, such as
-`aws` or `gke-gcloud-auth-plugin`. Allow it once and you're set. That hasn't been tested with a real
-account yet, so reports are very welcome.
+`aws` or `gke-gcloud-auth-plugin`. Allow it once and you're set. That works on GKE. Nobody has tried it
+on EKS or AKS yet, so reports are very welcome.
 
 ## What else it does
 
