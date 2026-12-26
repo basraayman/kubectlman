@@ -3075,7 +3075,9 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
     let made: { manifest?: string; hooks?: { manifest?: string }[] | null } | undefined;
     try {
-      made = rehearsed && JSON.parse(rehearsed.display.stdout) as typeof made;
+      // Above it, Helm says where it got the chart when that was a registry.
+      const said = rehearsed?.display.stdout ?? '';
+      made = rehearsed && JSON.parse(said.slice(said.search(/^\{/m))) as typeof made;
     } catch {
       return reply.code(400).send({ error: 'preview-failed', reason: 'there is too much of it to show' });
     }

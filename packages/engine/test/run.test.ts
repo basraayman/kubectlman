@@ -1361,6 +1361,12 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         expect((await preview({ text: 'helm rollback web' })).json()).toMatchObject({ error: 'bad-command', reason: expect.stringMatching(/revision/) });
       });
 
+      it('reads past where Helm got a chart, which it says first when that was a registry', async () => {
+        await serveHelm({ answers: [['--dry-run=server', `Pulled: x.example/web:1.0.0\nDigest: sha256:0a1b\n${JSON.stringify({ manifest: NEW })}`]] });
+        const r = await preview({ text: 'helm install web oci://x.example/web' });
+        expect(r.json()).toMatchObject({ objects: [{ kind: 'ConfigMap' }, { kind: 'Secret' }, { kind: 'Deployment' }] });
+      });
+
       it('takes a new release for one that has nothing yet, and says why anything else went wrong', async () => {
         await serveHelm({ stderr: 'Error: release: not found', exit: 1, answers: [['--dry-run=server', JSON.stringify({ manifest: NEW })]] });
         for (const text of ['helm install web x/y', 'helm upgrade web x/y --install'])
