@@ -44,6 +44,22 @@ describe.skipIf(!can)('the namespaces of a cluster', PAGE, () => {
     }
     expect(await w.page.$$eval('#treeNotes .note', (n) => n.length)).toBe(1);
   });
+
+  it('give what kubectl says in the end, without the log lines before it', async () => {
+    const log = 'E1226 13:25:06.196049     396 memcache.go:265] "Unhandled Error" err="couldn\'t get current server API group list"\n';
+    w = await launch({ rules: [{ match: '^get ns -o name', stderr: `${log}${log}Unable to connect to the server: net/http: TLS handshake timeout\n`, exit: 1 }] });
+    await w.page.click('.nsread');
+    await w.sees('#treeNotes', /— Unable to connect to the server: net\/http: TLS handshake timeout$/);
+  });
+
+  it('leave it to the message about the sign-in when that is what is missing', async () => {
+    w = await launch({ contexts: [{ name: 'my-eks', exec: 'aws-stub' }], rules: [{ match: '^get ns -o name', stderr: 'plugin not allowed\n', exit: 1 }] });
+    await w.sees('#signIn', /aws-stub/);
+    await w.page.click('.nsread');
+    await w.asked('get ns -o name');
+    await expect.poll(() => w.page.getAttribute('.nsread', 'aria-busy')).toBe('false');
+    expect(await w.page.textContent('#treeNotes')).toBe('');
+  });
 });
 
 describe.skipIf(!can)('which cluster a command goes to', PAGE, () => {

@@ -87,6 +87,9 @@
     || (r.status === 413 ? 'this manifest is larger than the service will accept in one request' : '')
     || 'the service answered ' + r.status;
 
+  /** What kubectl says is wrong. If it can't reach the cluster, it logs that five times before it says so. */
+  const complaint = (stderr) => stderr.split('\n').filter((line) => line.trim() !== '' && !/^[IWEF]\d{4} /.test(line));
+
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -1259,10 +1262,10 @@
     if (r.status !== 200) return cannot('could not list namespaces (' + r.status + ')');
     heardOfSignIn(t.id, r.body);
     if (r.body.exitCode !== 0) {
-      // A sign-in that went wrong is told above the command already.
-      if (!state.notSignedIn.has(t.id)) {
+      // What is wrong with the sign-in is told above the command already.
+      if (!signInNeeded(t.id) && !state.notSignedIn.has(t.id)) {
         cannot(/\(Forbidden\)/.test(r.body.stderr) ? 'your account may not list the namespaces. Type the one you use after -n'
-          : r.body.stderr.trim().split('\n')[0] || 'could not list namespaces');
+          : complaint(r.body.stderr)[0] || 'could not list namespaces');
       }
       return;
     }
@@ -3990,7 +3993,7 @@
     if (r.body.cancelled) return end('stopped', 'stopped');
     const wrong = r.body.tests.filter((t) => !t.ok);
     if (wrong.length === 0) return end('passed');
-    const errors = r.body.exitCode === 0 ? [] : r.body.stderr.trim().split('\n').slice(0, 3).filter(Boolean);
+    const errors = r.body.exitCode === 0 ? [] : complaint(r.body.stderr).slice(0, 3);
     return end('failed', ...wrong.map((t) => t.name + ': ' + t.why), ...errors);
   }
 

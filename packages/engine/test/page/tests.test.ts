@@ -164,6 +164,16 @@ describe.skipIf(!can)('running a collection', PAGE, () => {
     expect(await w.page.isVisible('#literal')).toBe(false);
   });
 
+  it('says what went wrong in the words of kubectl, without the log lines before them', async () => {
+    const log = 'E1226 13:25:06.196049     396 memcache.go:265] "Unhandled Error" err="couldn\'t get current server API group list"\n';
+    await start([{ id: 'a', name: 'pods', text: 'kubectl get pods' }], [
+      { match: '^get pods', stderr: `${log.repeat(5)}Unable to connect to the server: net/http: TLS handshake timeout\n`, exit: 1 },
+    ]);
+    await w.page.click('#runnerGo');
+    await w.sees(row(1), /Unable to connect to the server/);
+    expect(await w.page.textContent(row(1))).not.toMatch(/memcache/);
+  });
+
   it('asks before one that changes something, and goes on after a no', async () => {
     await start([
       { id: 'a', name: 'clean up', text: 'kubectl delete pod nginx' },
