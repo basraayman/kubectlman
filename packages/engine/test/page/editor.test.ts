@@ -239,6 +239,33 @@ describe.skipIf(!can)('what follows a manifest', PAGE, () => {
     await w.sees('#stdout', /created/);
     await again;
   });
+
+  it('does not take what it had asked before that for the answer', async () => {
+    await edited();
+    w.rules([{ match: '^apply', stdout: 'customresourcedefinition/x created\n' }]);
+    // The answer to the first is underway while the manifest is applied, and gets in right behind it.
+    let arrive = (): void => undefined;
+    const applied = new Promise<void>((resolve) => { arrive = resolve; });
+    let asked = 0;
+    await w.page.route('**/capabilities', async (route) => {
+      const response = await route.fetch();
+      if (++asked === 1) await applied;
+      await route.fulfill({ response });
+    });
+    await w.page.route('**/manifest/apply', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response });
+      if (response.status() === 200) arrive();
+    });
+    await w.page.click('#newTab');
+    await w.page.fill('#fKind', 'services');
+    await expect.poll(() => asked).toBe(1);
+    await w.page.click('.reqtab >> nth=0');
+    await w.page.click('#applyManifest');
+    await w.page.click('#confirmRun');
+    await w.sees('#stdout', /created/);
+    await expect.poll(() => asked).toBe(2);
+  });
 });
 
 const DIFF = ['diff -u -N /tmp/LIVE-1/v1.ConfigMap.shop.example /tmp/MERGED-1/v1.ConfigMap.shop.example',

@@ -85,6 +85,8 @@ type Plan = {
   exit?: number;
   /** Hang this long before printing anything; the run must not wait for it. */
   sleepMs?: number;
+  /** A command with this in it says nothing until there is a file called `go`. */
+  holds?: string;
   /**
    * Read standard input to the end and record it, which is what `apply -f -` does. Only a plan
    * that asks for it reads stdin at all, so every other test keeps the behaviour it had: the
@@ -136,6 +138,7 @@ const get = (p) => new Promise((resolve) => {
     fs.appendFileSync(${JSON.stringify(stdinLogPath())}, Buffer.concat(chunks).toString('utf8'));
   }
   if (plan.sleepMs) await new Promise((r) => setTimeout(r, plan.sleepMs));
+  if (plan.holds && argv.join(' ').includes(plan.holds)) while (!fs.existsSync(${JSON.stringify(path.join(dir, 'go'))})) await new Promise((r) => setTimeout(r, 10));
   for (const p of plan.calls || []) await get(p);
   const hit = (plan.answers || []).find(([match]) => argv.join(' ').includes(match));
   if (hit) {
@@ -1601,6 +1604,22 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect([second.cached, second.types.length]).toEqual([false, 2]);
     });
 
+    it('does not keep the subresources it asked for before something was changed', async () => {
+      await serveCaps(ANSWERS, { holds: '--raw /openapi/v3/api/v1' });
+      const asked = async (): Promise<number> => (await ranWith()).filter((e) => e.argv.includes('/openapi/v3/api/v1')).length;
+      const old = caps({ type: 'pods' });
+      await vi.waitFor(async () => { expect(await asked()).toBe(1); }, { timeout: 15_000 });
+      const text = 'kubectl delete pod web-1';
+      await app.inject({
+        method: 'POST', url: '/v1/run', headers: { host: host(), authorization: `Bearer ${token}` },
+        payload: { text, vars: {}, targetId: target.id, approval: approvalToken(freeze(text), token) },
+      });
+      await fs.writeFile(path.join(dir, 'go'), '');
+      expect((await old).json().subresources).toEqual(['exec', 'log']);
+      await caps({ type: 'pods' });
+      expect(await asked()).toBe(2);
+    });
+
     /**
      * The three reads share ONE proxy session. `kubectl proxy` is the stand-in's `proxy` branch,
      * so counting how many were started counts sessions. Three sessions would cost three startups
@@ -2299,9 +2318,9 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     ];
 
     let schemaBinary!: Binary;
-    const serveSchemas = async (list = answers()): Promise<void> => {
+    const serveSchemas = async (list = answers(), plan: Plan = {}): Promise<void> => {
       await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: schemaBinary, reason: 'r' }) });
-      schemaBinary = await fakeKubectl({ answers: list, stdout: '' });
+      schemaBinary = await fakeKubectl({ answers: list, stdout: '', ...plan });
     };
 
     const manifest = (payload: unknown) => app.inject({
@@ -2655,19 +2674,38 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
        * The invalidation capability discovery already has, applied to the same answers. A TTL
        * cannot see a ConfigMap being created; this service can, because the command went through it.
        */
+      const asked = async (what: string): Promise<number> => (await ranWith()).filter((e) => e.argv.join(' ').includes(what)).length;
+      const change = async (): Promise<void> => {
+        const text = 'kubectl delete configmap a -n shop';
+        const r = await app.inject({
+          method: 'POST', url: '/v1/run',
+          headers: { host: host(), authorization: `Bearer ${token}` },
+          payload: { text, vars: {}, targetId: target.id, approval: approvalToken(freeze(text), token) },
+        });
+        expect(r.statusCode).toBe(200);
+      };
+
       it('asks again after a command the gate did not call a read', async () => {
         await serveSchemas(liveAnswers());
         await manifest({ text: ENV_POD, offset: ENV_POD.length, targetId: target.id });
-        const before = (await ranWith()).filter((e) => e.argv.join(' ').includes('configmaps -n')).length;
-        const argv = freeze('kubectl delete configmap a -n shop');
-        await app.inject({
-          method: 'POST', url: '/v1/run',
-          headers: { host: host(), authorization: `Bearer ${token}` },
-          payload: { text: 'kubectl delete configmap a -n shop', vars: {}, targetId: target.id, approval: approvalToken(argv, token) },
-        });
+        const before = await asked('configmaps -n');
+        await change();
         await manifest({ text: ENV_POD, offset: ENV_POD.length, targetId: target.id });
-        expect((await ranWith()).filter((e) => e.argv.join(' ').includes('configmaps -n')).length)
-          .toBeGreaterThan(before);
+        expect(await asked('configmaps -n')).toBeGreaterThan(before);
+      });
+
+      // Kept, it would hide a type that was just added for as long as such an answer is good for.
+      it.each(['can-i --list', '--raw /openapi/v3 ', 'configmaps -n'])('does not keep what it asked before that command and heard after it: %s', async (what) => {
+        await serveSchemas(liveAnswers(), { holds: what.trim() });
+        const complete = () => manifest({ text: ENV_POD, offset: ENV_POD.length, targetId: target.id });
+        const old = complete();
+        await vi.waitFor(async () => { expect(await asked(what.trim())).toBe(1); }, { timeout: 15_000 });
+        await change();
+        await fs.writeFile(path.join(dir, 'go'), '');
+        expect((await old).statusCode).toBe(200);
+        const before = await asked(what.trim());
+        await complete();
+        expect(await asked(what.trim())).toBeGreaterThan(before);
       });
 
       /** Completion asks when Monaco asks. A check with no offset is not a completion request. */

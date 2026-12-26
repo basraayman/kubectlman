@@ -151,6 +151,20 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
    */
   const liveValueCache = new Map<string, { names: string[]; binary: string; fetchedAt: number }>();
 
+  /** How often each target was changed from here. */
+  const changes = new Map<string, number>();
+
+  /**
+   * How to keep what is asked from now on. An answer that was still underway when something changed
+   * may be from before that, so it is used and not kept.
+   */
+  const keeperFor = (targetId: string) => {
+    const then = changes.get(targetId);
+    return <V>(cache: Map<string, V>, key: string, value: V): void => {
+      if (changes.get(targetId) === then) cache.set(key, value);
+    };
+  };
+
   /**
    * Drop every cached answer for one target.
    *
@@ -164,6 +178,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
    * HTTP requests. Invalidation can only ever DROP an answer, so nothing here can widen anything.
    */
   const invalidateCapabilities = (targetId: string): void => {
+    changes.set(targetId, (changes.get(targetId) ?? 0) + 1);
     // The schema caches go with them. A CRD applied while the app is open changes a schema
     // document exactly as surely as it changes the catalogue, and the index is what names the
     // hash the schema set is keyed by -- so dropping the index is what lets a new hash be seen.
@@ -175,23 +190,24 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
   };
 
   /**
-   * Remember what a pass learned, and only if it learned something. A cluster that could not be
-   * reached, or a sign-in that is not allowed yet, is a moment rather than an answer: held for the
-   * cache's ten minutes it would read as "this cluster serves nothing" long after it was fixed.
+   * The capability snapshot for a target and namespace, from the cache when it is still good.
+   *
+   * What a pass learned is kept only if it learned something. A cluster that could not be reached, or
+   * a sign-in that is not allowed yet, is a moment rather than an answer: held for the cache's ten
+   * minutes it would read as "this cluster serves nothing" long after it was fixed.
    */
-  const keepSnapshot = (key: string, snapshot: CapabilitySnapshot): void => {
-    if (snapshot.catalogue.types.length > 0) capabilityCache.set(key, snapshot);
-  };
-
-  /** The capability snapshot for a target and namespace, from the cache when it is still good. */
   async function snapshotFor(
     deps: RunDeps, target: Target, binary: Binary, namespace: string, refresh: boolean,
   ): Promise<CapabilitySnapshot> {
     const key = capabilityKey(target.id, namespace);
     const held = capabilityCache.get(key);
+    // A cached answer is only this target's answer while the SAME kubectl would produce it: a
+    // different binary can report a different catalogue, so a per-target version change is a
+    // cache miss rather than a stale hit.
     if (!refresh && isFresh(held, binary) && held !== undefined) return held;
+    const keep = keeperFor(target.id);
     const snapshot = await discover(deps, target, binary, namespace);
-    keepSnapshot(key, snapshot);
+    if (snapshot.catalogue.types.length > 0) keep(capabilityCache, key, snapshot);
     return snapshot;
   }
 
@@ -371,6 +387,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
     if (held !== undefined && held.binary === binary.path && Date.now() - held.fetchedAt < CAPABILITIES_TTL_MS) {
       return held.subresources;
     }
+    const keep = keeperFor(target.id);
     const got = await rawDocument(deps, target, binary, raw, notes);
     if (got === undefined) return undefined;
     const parsed = parseSubresources(got);
@@ -378,7 +395,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
       notes.push(`\`kubectl get --raw ${raw}\` answered, but not with a schema this app could read`);
       return undefined;
     }
-    subresourceCache.set(key, { subresources: parsed, binary: binary.path, fetchedAt: Date.now() });
+    keep(subresourceCache, key, { subresources: parsed, binary: binary.path, fetchedAt: Date.now() });
     return parsed;
   }
 
@@ -466,6 +483,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
       && Date.now() - held.fetchedAt < CAPABILITIES_TTL_MS;
     let index = fresh && !refresh ? held?.index : undefined;
     if (index === undefined) {
+      const keep = keeperFor(target.id);
       const body = await fetchRaw(OPENAPI_INDEX);
       index = body === undefined ? undefined : parseOpenApiIndex(body);
       if (index === undefined) {
@@ -474,7 +492,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
         }
         return;
       }
-      schemaIndexCache.set(indexKey, { index, binary: binary.path, fetchedAt: Date.now() });
+      keep(schemaIndexCache, indexKey, { index, binary: binary.path, fetchedAt: Date.now() });
     }
 
     for (const apiVersion of apiVersions.slice(0, MAX_SCHEMA_FETCHES)) {
@@ -536,6 +554,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
     const held = liveValueCache.get(key);
     if (isFresh(held, binary, LIVE_VALUES_TTL_MS) && held !== undefined) return held.names;
     const argv = ['get', qualified(type), ...(type.namespaced ? ['-n', namespace] : []), '-o', 'name'];
+    const keep = keeperFor(target.id);
     const session = await openReusableSession(deps, target, binary);
     let got: { stdout?: string; problem?: string };
     try {
@@ -553,17 +572,15 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
       const oldest = liveValueCache.keys().next();
       if (oldest.done !== true) liveValueCache.delete(oldest.value);
     }
-    liveValueCache.set(key, { names, binary: binary.path, fetchedAt: Date.now() });
+    keep(liveValueCache, key, { names, binary: binary.path, fetchedAt: Date.now() });
     return names;
   }
 
   return {
     capabilityCache,
     catalogueFor,
-    discover,
     discoveryRead,
     invalidateCapabilities,
-    keepSnapshot,
     liveNamesFor,
     openReusableSession,
     schemaIndexCache,

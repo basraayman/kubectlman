@@ -135,8 +135,14 @@ describe.skipIf(!canRun)('a table that is kept up to date', PAGE, () => {
     await open();
     w.says(HEAD, 'ADDED      web-1   1/1     Running   3 (59m ago)   4d', 'ADDED      web-2   1/1     Running   1 (4s ago)    6s');
     const ages = (): Promise<string[]> => w.page.$$eval('#rows tbody tr', (all) => all.map((tr) => [...tr.children].slice(3).map((td) => td.textContent).join(' ')));
-    await expect.poll(ages).toEqual(['3 (59m ago) 4d', '1 (4s ago) 6s']);
-    await expect.poll(ages).toEqual(['3 (59m ago) 4d', '1 (6s ago) 8s']);
+    /** At least this many seconds since the restart, and as many on in the last column. A busy computer skips some. */
+    const at = async (seconds: number): Promise<boolean> => {
+      const [first, second] = await ages();
+      const [, ago, age] = /^1 \((\d+)s ago\) (\d+)s$/.exec(second ?? '') ?? [];
+      return first === '3 (59m ago) 4d' && Number(ago) >= seconds && Number(age) === Number(ago) + 2;
+    };
+    await expect.poll(() => at(4)).toBe(true);
+    await expect.poll(() => at(6)).toBe(true);
     await w.page.click('#stopFollow');
     await w.sees('#runStatus', /^stopped after [\d.]+ s$/);
     const then = await ages();

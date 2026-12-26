@@ -1367,8 +1367,8 @@ describe('the preferences window, against the real page source', () => {
   it('caches a capability answer but never a capability failure', async () => {
     const js = await pageCode();
     const body = functionNamed(js, 'askCapabilities');
-    expect(body).toContain('state.caps[key] = r.body;');
-    expect(body.match(/state\.caps\[key\] =/g)).toHaveLength(1);
+    expect(body).toContain('caps[key] = r.body;');
+    expect(body.match(/caps\[key\] =/g)).toHaveLength(1);
   });
 
   /**

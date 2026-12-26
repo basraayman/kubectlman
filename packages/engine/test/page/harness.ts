@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { chromium, type Browser, type Page, type Request } from 'playwright-core';
 
 /**
  * How long to wait for something to appear. Only ever the cost of a failure: a GitHub runner can
@@ -98,6 +98,8 @@ export type Workbench = {
   sees(selector: string, text: RegExp): Promise<void>;
   /** Wait until kubectl has been started with this. Before then, stopping it stops nothing. */
   asked(command: string): Promise<void>;
+  /** Wait until the page has asked everything it wants to know. It goes on by itself after what somebody does. */
+  quiet(): Promise<void>;
   /** Load the page again, as a person pressing reload would. */
   reload(): Promise<void>;
   close(): Promise<void>;
@@ -335,6 +337,13 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
   const context = await chrome.newContext({ viewport: opts.viewport ?? { width: 1280, height: 820 }, colorScheme: 'light' });
   const page = await context.newPage();
   page.setDefaultTimeout(PATIENCE);
+  /** What the page is waiting for, but for the events, which never end. */
+  const underway = new Set<Request>();
+  let asked = 0;
+  page.on('request', (r) => { if (!r.url().endsWith('/v1/events')) { underway.add(r); asked++; } });
+  const over = (r: Request): void => { underway.delete(r); };
+  page.on('requestfinished', over);
+  page.on('requestfailed', over);
 
   const ready = async (): Promise<void> => {
     await page.waitForFunction(() => document.getElementById('sync')?.dataset.state === 'ok'
@@ -384,6 +393,15 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
         if (text.test(said)) return;
         if (Date.now() > until) throw new Error(`${selector} never matched ${String(text)}; it says: ${said}`);
         await new Promise((r) => { setTimeout(r, 25); });
+      }
+    },
+    quiet: async () => {
+      const until = Date.now() + 2 * PATIENCE;
+      for (let before = -1; before !== asked || underway.size > 0;) {
+        if (Date.now() > until) throw new Error(`the page still waits for ${[...underway].map((r) => r.url()).join(' ')}`);
+        before = asked;
+        // On its own clock, and longer than it waits before it asks something.
+        await page.evaluate(() => new Promise((r) => { setTimeout(r, 300); }));
       }
     },
     reload: async () => { await page.reload(); await ready(); },

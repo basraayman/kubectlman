@@ -1,7 +1,7 @@
 /** What one cluster is and offers: its version, and what you can do on it. */
 
 import { capabilitiesFor, findType } from '../capabilities.js';
-import { capabilityKey, isFresh } from '../discovery.js';
+import { capabilityKey } from '../discovery.js';
 import { isRecord } from '../json.js';
 import { RefusedError, type Receipt } from '../run.js';
 import { checkSkew } from '../skew.js';
@@ -35,7 +35,7 @@ function serverGitVersion(stdout: string): string | undefined {
 export const NAMESPACE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 
 export function clusterRoutes({ app, opts, signIns, token, discovery, log }: Shared): void {
-  const { capabilityCache, discover, keepSnapshot, sessionRequest, subresourcesFor } = discovery;
+  const { capabilityCache, sessionRequest, snapshotFor, subresourcesFor } = discovery;
 
   /**
    * Whether this target's kubectl is within kubectl's supported skew of its server.
@@ -153,15 +153,10 @@ export function clusterRoutes({ app, opts, signIns, token, discovery, log }: Sha
       return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
     }
 
-    const key = capabilityKey(id, namespace);
-    const held = capabilityCache.get(key);
-    // A cached answer is only this target's answer while the SAME kubectl would produce it: a
-    // different binary can report a different catalogue, so a per-target version change is a
-    // cache miss rather than a stale hit.
-    const cached = isFresh(held, selection.binary) && body.refresh !== true;
     if (body.refresh === true) signIns.wanted(id);
-    const snapshot = cached && held !== undefined ? held : await discover(deps, target, selection.binary, namespace);
-    keepSnapshot(key, snapshot);
+    const held = capabilityCache.get(capabilityKey(id, namespace));
+    const snapshot = await snapshotFor(deps, target, selection.binary, namespace, body.refresh === true);
+    const cached = snapshot === held;
 
     const wanted = typeof body.type === 'string' ? body.type : undefined;
     const type = wanted === undefined ? undefined : findType(snapshot.catalogue, wanted);

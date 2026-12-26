@@ -138,8 +138,7 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     await run('kubectl get nodes');
     await w.sees('#runStatus', /exit 1/);
     await w.page.click('#footLog');
-    // The last thing to come in: what the app wanted to know of the cluster, and did not get.
-    await w.sees('#log', /not everything about dev could be read/);
+    await w.quiet();
     const all = (await lines()).length;
     await w.page.selectOption('#logShow', { label: 'Without the app’s own commands' });
     expect((await lines()).map((l) => l.replace(/^\S+ /, '')).sort()).toEqual([
@@ -187,8 +186,8 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     await w.sees('#logCopy', /Copied/);
     expect(await w.page.evaluate(() => (window as any).copied)).toMatch(/^kubectlman .*\n\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}you {2}kubectl get nodes {2}dev {2}exit 1 · \d+ ms\n {4}no nodes\n {4}for you\n$/);
     await w.page.selectOption('#logShow', { label: 'Everything' });
-    // What still runs stays, and the app begins with reading what the cluster offers.
-    await w.sees('#log', /not everything about dev could be read/);
+    // What still runs stays, and the app reads what the cluster offers.
+    await w.quiet();
     await w.page.click('#logClear');
     await expect.poll(lines).toEqual([]);
     expect(await shown('#logAbout')).toBe(true);

@@ -77,6 +77,8 @@ export async function askCapabilities(kind, refresh = false) {
   const ns = namespaceToAsk();
   const body = { ...(ns ? { namespace: ns } : {}), ...(kind ? { type: kind } : {}), refresh };
   const asked = state.targetId;
+  // A command that changes something replaces these, and an answer from before that is not one after it.
+  const { caps } = state;
   const r = await api('POST', `/v1/targets/${encodeURIComponent(asked)}/capabilities`, body);
   if (r.status === 200) heardOfSignIn(asked, r.body);
   if (r.status !== 200) {
@@ -90,7 +92,7 @@ export async function askCapabilities(kind, refresh = false) {
   }
   // An answer that names no types is a cluster that could not be asked, not one with nothing on
   // it. The engine does not keep those either: see `keepSnapshot`.
-  if ((r.body.types || []).length > 0) { state.caps[key] = r.body; state.types = r.body.types; }
+  if ((r.body.types || []).length > 0) { caps[key] = r.body; state.types = r.body.types; }
   return r.body;
 }
 
