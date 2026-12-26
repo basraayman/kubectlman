@@ -1061,17 +1061,17 @@ export function validate(text: string, resolve: Resolve, live: LiveValues = {}):
     const kind = topScalar(doc, 'kind');
     const about = { start, end, apiVersion, kind, name: metaScalar(doc, 'name'), namespace: metaScalar(doc, 'namespace') };
     if (apiVersion === '' || kind === '') {
+      // Nothing in it, such as after a last `---`: there is no document to say anything about.
+      const { contents } = doc;
+      if (contents === null || (isScalar(contents) && contents.value === null) || (isMap(contents) && contents.items.length === 0)) continue;
       // Not an error: a half-written document has no kind yet, and refusing to look at it is
       // different from saying it is wrong.
       const missing = apiVersion === '' && kind === '' ? 'apiVersion and kind'
         : apiVersion === '' ? 'apiVersion' : 'kind';
-      const empty = isMap(doc.contents) ? doc.contents.items.length === 0 : doc.contents === null;
-      if (!empty) {
-        add({
-          severity: 'warning', ...span(text, start, end), path: '',
-          message: `this document sets no ${missing}, so nothing can say what its fields should be`,
-        });
-      }
+      add({
+        severity: 'warning', ...span(text, start, end), path: '',
+        message: `this document sets no ${missing}, so nothing can say what its fields should be`,
+      });
       documents.push({ ...about, status: 'no-kind', reason: `no ${missing}` });
       continue;
     }

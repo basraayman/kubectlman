@@ -929,6 +929,12 @@ describe('validate: locally, with no cluster and no permissions', () => {
     expect(text.slice(got.diagnostics[0]!.start, got.diagnostics[0]!.end)).toBe('1');
   });
 
+  it('does not count one with nothing in it, such as after a last ---', () => {
+    const got = validate('apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\n# nothing yet\n', resolve);
+    expect(got.documents.map((d) => d.kind)).toEqual(['ConfigMap']);
+    expect(validate('# nothing yet\n', resolve)).toEqual({ documents: [], diagnostics: [], truncated: false });
+  });
+
   it('flags nothing inside a subtree the server said it does not validate', () => {
     const preserve: Resolve = () => ({
       status: 'cluster',
