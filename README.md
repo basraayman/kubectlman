@@ -77,8 +77,8 @@ Copy the line from **Preferences > Assistant**, run it once in a terminal, and l
 assistant works out the rest.
 
 It can read whatever you can, except Secrets, and what it reads goes to the company that runs the
-assistant. If it wants to change a cluster or read a file on your computer, you get to see the exact
-command and say yes or no.
+assistant. If it wants to change a cluster, read a file on your computer or know which account you use,
+you get to see the exact command and say yes or no.
 
 ## What it won't do
 

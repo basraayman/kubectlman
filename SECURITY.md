@@ -50,9 +50,9 @@ is everything the app adds:
   neither is anything you type or see in a shell.
 - **An assistant can't change a cluster on its own.** You see the command first, with the cluster it's
   for, and your approval is good for that one command. If the assistant's program can't ask you, the
-  command is refused. After three times no, it can't ask again for ten minutes. It has to ask before it
-  reads a file on your computer as well. It can't read Secrets or the values of a Helm release, use pipes
-  or open a shell.
+  command is refused. After three times no, it can't ask again for ten minutes. It also has to ask
+  before it reads a file on your computer or looks up which account you use. It can't read Secrets or the
+  values of a Helm release, use pipes or open a shell.
 - **The desktop window has no special powers.** Its page can't reach Node or your files, can't leave the
   app's own address and can't open other windows.
 

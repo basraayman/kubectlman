@@ -852,6 +852,9 @@ function secretExposure(argv: readonly string[]): SecretExposure {
     // other rule here still applies to diff: `-o`, a template, `--raw`, `--v`, a Secret argument.
     || (verb !== 'diff' && fileFlag(argv) !== undefined && !printsNames(argv, verb))
     || rawTouchesSecrets(argv)
+    // On GKE, who you are comes with what looks like a token. The redactor finds it in `whoami`'s table,
+    // not in JSON. `-o` is no flag of `auth` itself, so anything that could spell it counts.
+    || (verb === 'auth' && subcommandAfterVerb(argv, at.index) !== 'can-i' && argv.some((w) => /^--(output|template)\b|^-[^-]*o/.test(w)))
     // A Secret resource argument, for ANY verb: `create secret generic … -o yaml` and
     // `patch secret db … -o yaml` echo the object they wrote, data included.
     || (kind !== 'none' && (kind === 'unknown' || namesSecrets(kind)))
@@ -884,8 +887,11 @@ export function classifyForAssistant(argv: readonly string[], grants: Grants, pl
   if (c.decision !== 'allow') return c;
   const at = locateCommandName(argv);
   const verb = at.kind === 'name' ? argv[at.index]! : '';
-  return verb === 'kustomize' || filePathSites(argv).some((s) => s.value !== '-') || templateFile(argv, verb)
-    ? attach(confirm('it reads a file on this computer'), c.touchesSecrets) : c;
+  if (verb === 'kustomize' || filePathSites(argv).some((s) => s.value !== '-') || templateFile(argv, verb)) {
+    return attach(confirm('it reads a file on this computer'), c.touchesSecrets);
+  }
+  return at.kind === 'name' && verb === 'auth' && subcommandAfterVerb(argv, at.index) === 'whoami'
+    ? attach(confirm('it says who you are to the cluster, such as the address of your account'), c.touchesSecrets) : c;
 }
 
 /** Frozen, like the decisions: a caller must not be able to re-decide anyone else's answer. */
@@ -970,10 +976,10 @@ function classifyVerb(
   }
 
   if (verb === 'auth') {
-    // `auth can-i` only asks the server a question; `auth reconcile` writes RBAC.
-    return subcommandAfterVerb(argv, verbIndex) === 'can-i'
+    // These only ask the server a question; `auth reconcile` writes RBAC.
+    return ['can-i', 'whoami'].includes(subcommandAfterVerb(argv, verbIndex))
       ? ALLOW
-      : confirm('only kubectl auth can-i is read-only; the other auth subcommands write RBAC');
+      : confirm('only kubectl auth can-i and whoami are read-only; the other auth subcommands write RBAC');
   }
 
   if (verb === 'rollout' && ['status', 'history'].includes(subcommandAfterVerb(argv, verbIndex))) {

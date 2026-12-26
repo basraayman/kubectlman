@@ -530,6 +530,12 @@ describe('auth', () => {
   it('allows auth can-i, which is read-only', () =>
     expect(decisionOf(['auth', 'can-i', 'get', 'pods'])).toBe('allow'));
 
+  it('allows auth whoami, which only asks the server who you are', () => {
+    for (const argv of [['auth', 'whoami'], ['auth', 'whoami', '-o', 'yaml'], ['auth', '-n', 'prod', 'whoami']]) {
+      expect([argv, decisionOf(argv)]).toEqual([argv, 'allow']);
+    }
+  });
+
   it('confirms auth reconcile, which writes RBAC', () => {
     expect(decisionOf(['auth', 'reconcile', '-f', abs('/work/rbac.yaml')])).toBe('confirm');
     expect(reasonOf(['auth', 'reconcile', '-f', abs('/work/rbac.yaml')])).toMatch(/can-i/);
@@ -1000,6 +1006,14 @@ describe('touchesSecrets', () => {
     }
   });
 
+  /** GKE adds what looks like a token to who you are. The redactor finds it in the table, but not in JSON. */
+  it('marks auth whoami once it prints the object', () => {
+    expect(stdout(['auth', 'whoami'])).toBe(false);
+    for (const how of [['-o', 'json'], ['-oyaml'], ['--output=jsonpath={.status}'], ['--template={{.}}']]) {
+      expect([how, stdout(['auth', 'whoami', ...how])]).toEqual([how, true]);
+    }
+  });
+
   it('marks a verb it refuses outright, so un-refusing it later cannot start retaining output', () => {
     // The densest credential command there is, named rather than left to a catch-all.
     expect(decisionOf(['config', 'view'])).toBe('reject');
@@ -1389,6 +1403,11 @@ describe('a Secret that is not the first thing named', () => {
 
 describe('what an assistant is asked about on top', () => {
   const forAssistant = (argv: string[]) => classifyForAssistant(argv, NO_GRANTS);
+
+  it('asks before it says who the user is', () => {
+    expect(forAssistant(['auth', 'whoami'])).toMatchObject({ decision: 'confirm', reason: expect.stringMatching(/who you are/) });
+    expect(forAssistant(['auth', 'can-i', 'get', 'pods']).decision).toBe('allow');
+  });
 
   it.each([
     [['diff', '-f', abs('/w/key.json')]], [['diff', '-k', abs('/w')]], [['wait', '-f', abs('/w/x.yaml'), '--for=delete']], [['kustomize', abs('/w')]],
