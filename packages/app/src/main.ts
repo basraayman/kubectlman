@@ -53,6 +53,12 @@ import { menuTemplate } from './menu.js';
 app.setName('kubectlman');
 app.setPath('userData', path.join(app.getPath('appData'), 'kubectlman-app'));
 
+/**
+ * Chromium has six connections for one address, and everything that is followed holds one. With six
+ * logs open there was none left: no answer to anything, Stop included.
+ */
+app.commandLine.appendSwitch('ignore-connections-limit', '127.0.0.1');
+
 /** How long to wait for a service we just started. Slow first launches walk PATH for a kubectl. */
 const START_TIMEOUT_MS = 45_000;
 

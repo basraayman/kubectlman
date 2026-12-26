@@ -3502,6 +3502,12 @@
       return;
     }
     if (literal.value.trim() === '') { literal.focus(); return; }
+    // A browser has six connections for one address. Each of these holds one, and so does `listen`.
+    const busy = state.tabs.filter(isRunning).length;
+    if (busy >= 4 && !/ Electron\//.test(navigator.userAgent)) {
+      setStatus(busy + ' commands are running, and a browser has no room for more. Stop one first.', false);
+      return;
+    }
     if (checkUnstored()) return;
     if (state.targetId === null && state.targets.length > 0) {
       setStatus('pick a cluster to send this to', false);

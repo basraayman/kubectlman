@@ -53,6 +53,27 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     expect(w.ran()).toEqual(['describe pod web']);
   });
 
+  // A browser has six connections for one address, and each of these holds on to one. The app has no such limit.
+  it('goes on answering when more is followed than a browser has room for', async () => {
+    await open({ rules: [{ match: '^logs', hang: true, stdout: 'a line\n' }] });
+    for (const n of [1, 2, 3, 4]) {
+      if (n > 1) await w.page.click('#newTab');
+      await w.type(`kubectl logs -f web-${n}`);
+      await w.send();
+      await w.sees('#stdout', /a line/);
+    }
+    await w.page.click('#newTab');
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#runStatus', /^4 commands are running, and a browser has no room for more\. Stop one first\.$/);
+    await w.page.click('#tabStrip .reqtab:first-child');
+    await w.page.click('#stopFollow');
+    await w.sees('#runStatus', /stopped/);
+    await w.page.click('#tabStrip .reqtab:last-child');
+    await w.send();
+    await w.sees('#stdout', /web-2/);
+  });
+
   it('says a stopped change may still be happening', async () => {
     await open({ rules: [{ match: '^delete', hang: true, stdout: 'pod "web" deleted\n' }] });
     await w.type('kubectl delete pod web');
