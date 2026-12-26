@@ -13,7 +13,7 @@
     3. `GET /healthz` with the bearer answers 200 {ok:true}.
     4. `GET /` WITHOUT the bearer answers 401 and the authentication challenge — not the app. This
        is the security invariant the service rests on and it is cheap to check here.
-    5. `GET /`, `/app.css` and `/app.js` WITH the bearer answer 200 with the real page. This is
+    5. `GET /`, `/app.css` and the page's code WITH the bearer answer 200 with the real page. This is
        what proves `public/` reached the output: before the copy step existed, 3 and 4 passed and
        these three were ENOENT.
     6. The built CLI answers an assistant.
@@ -163,7 +163,8 @@ else ok('GET / without the bearer answered 401 and the challenge, not the app');
 for (const [urlPath, needle] of [
   ['/', 'class="rail"'],
   ['/app.css', '--'],
-  ['/app.js', 'Bearer'],
+  ['/page/boot.js', 'import '],
+  ['/page/api.js', 'Bearer'],
   // The vendored files. They are the only part of the page made by a build step rather
   // than copied, so the built tree is the only place it can be shown that the step ran and that
   // `copy-public.mjs` carried the subdirectory across -- which is the whole point of this script.

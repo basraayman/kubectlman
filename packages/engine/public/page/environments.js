@@ -1,0 +1,271 @@
+/** The environments in the rail, and the `{{variables}}` of a command that they fill. */
+
+import { api, whyFailed } from './api.js';
+import { refreshCapabilities } from './capabilities.js';
+import { $, banner, clear, commitOn, el } from './dom.js';
+import { pstate, savePrefs } from './prefs.js';
+import { state } from './state.js';
+
+/**
+ * One input per `{{name}}` in the command.
+ *
+ * A name the active environment supplies shows that value as the PLACEHOLDER and leaves the box
+ * empty, because an empty box means "use the environment's" and a filled one overrides it for
+ * this run. That is the same precedence `POST /v1/run` applies, and it applies it there rather
+ * than here: the page sends the overrides and the environment's id, never a merged set, so what
+ * the receipt says the run used cannot drift from what filled it.
+ */
+export function renderVars(names) {
+  state.variables = names;
+  const row = $('varsRow');
+  clear(row);
+  row.hidden = names.length === 0;
+  for (const name of names) {
+    const wrap = el('span', 'var');
+    wrap.append(el('label', null, '{{' + name + '}}'));
+    const input = el('input');
+    input.dataset.name = name;
+    input.value = state.tab.vars[name] || '';
+    input.spellcheck = false;
+    if (Object.hasOwn(state.envValues, name)) {
+      input.placeholder = state.envValues[name];
+      input.title = 'from the ' + activeEnvironmentName() + ' environment; type to override it for this run';
+    } else if (state.environmentId !== null) {
+      input.placeholder = 'not in ' + activeEnvironmentName();
+    }
+    input.addEventListener('input', () => {
+      // An emptied box is not an empty value: it is "no override", so the stored one applies.
+      if (input.value === '') delete state.tab.vars[name];
+      else state.tab.vars[name] = input.value;
+    });
+    wrap.append(input);
+    row.append(wrap);
+  }
+}
+
+const activeEnvironmentName = () => {
+  const found = (state.environments || []).find((e) => e.id === state.environmentId);
+  return found ? found.name : 'the selected';
+};
+
+const envUrl = (id) => '/v1/environments/' + encodeURIComponent(id);
+
+export async function loadEnvironments() {
+  // Which one was selected last time, from preferences. Read before the list so that a reload
+  // comes back to the environment the user was working in rather than to none.
+  if (state.environmentId === null && pstate.prefs && typeof pstate.prefs.environment === 'string') {
+    state.environmentId = pstate.prefs.environment;
+  }
+  const r = await api('GET', '/v1/environments?limit=200');
+  if (r.status === 503) { state.environments = null; renderEnvironments(); renderEnvPicker(); return; }
+  if (r.status !== 200) {
+    banner($('environmentNote'), 'err', 'the environments could not be read', whyFailed(r));
+    return;
+  }
+  state.environments = r.body.environments || [];
+  // The picker needs every environment, not a page of them, so this asks for the engine's whole
+  // ceiling in one go and says plainly when there are more files than that. A dropdown missing
+  // the environment somebody wants is not a dropdown.
+  if (r.body.total > state.environments.length) {
+    banner($('environmentNote'), '', r.body.total + ' environment file(s) are on disk',
+      'this list and the picker read ' + state.environments.length + ' of them');
+  } else {
+    $('environmentNote').hidden = true;
+  }
+  // An environment deleted under the page must not stay selected: the run would 404.
+  if (state.environmentId !== null && !state.environments.some((e) => e.id === state.environmentId)) {
+    state.environmentId = null;
+    // And forget it, so the next reload does not come back to a file that is gone.
+    if (pstate.prefs && pstate.prefs.environment !== null) {
+      await savePrefs({ ...pstate.prefs, environment: null });
+    }
+  }
+  renderEnvironments();
+  renderEnvPicker();
+  await loadActiveEnvironment();
+}
+
+/** The active environment's values, for the placeholders. Never merged into what is sent. */
+async function loadActiveEnvironment() {
+  state.envValues = {};
+  if (state.environmentId !== null) {
+    const r = await api('GET', envUrl(state.environmentId));
+    if (r.status === 200) state.envValues = r.body.environment.values || {};
+  }
+  renderVars(state.variables);
+}
+
+function renderEnvPicker() {
+  const pick = $('envPick');
+  clear(pick);
+  pick.append(new Option('no environment', ''));
+  for (const e of state.environments || []) pick.append(new Option(e.name, e.id));
+  pick.value = state.environmentId === null ? '' : state.environmentId;
+  pick.disabled = state.environments === null;
+}
+
+$('envPick').addEventListener('change', async (e) => {
+  state.environmentId = e.target.value === '' ? null : e.target.value;
+  if (pstate.prefs) await savePrefs({ ...pstate.prefs, environment: state.environmentId });
+  await loadActiveEnvironment();
+  // A different environment can mean a different namespace, and what this cluster lets you do
+  // is answered per namespace, so the question is asked again rather than answered from before.
+  refreshCapabilities();
+});
+
+function renderEnvironments() {
+  const box = $('environmentTree');
+  clear(box);
+  if (state.environments === null) {
+    box.append(el('p', 'hint', 'This service was started without an environment directory.'));
+    return;
+  }
+  if (state.environments.length === 0) {
+    box.append(el('p', 'hint', 'No environments yet. One holds the values the {{name}} in a request resolve to.'));
+  }
+  for (const e of state.environments) box.append(environmentGroup(e));
+}
+
+function environmentGroup(summary) {
+  const group = el('div', 'group');
+  const row = el('div', 'row collhead');
+  const open = state.envExpanded.has(summary.id);
+  const arrow = el('button', 'icon', open ? '▾' : '▸');
+  arrow.title = summary.variables.length + ' variable(s): ' + (summary.variables.join(', ') || 'none');
+  arrow.addEventListener('click', () => toggleEnvironment(summary.id));
+  const name = el('input', 'collname');
+  name.value = summary.name;
+  name.spellcheck = false;
+  commitOn(name, async (value) => {
+    const file = await openEnvironmentFile(summary.id);
+    if (file && value !== '') await saveEnvironment(summary.id, { ...file.environment, name: value }, 'the new name');
+  });
+  const del = el('button', 'icon rm', '×');
+  del.title = 'Delete this environment file';
+  del.addEventListener('click', () => removeEnvironment(summary));
+  row.append(arrow, name, del);
+  group.append(row);
+  if (open) group.append(valuesOf(summary.id));
+  return group;
+}
+
+async function openEnvironmentFile(id, force) {
+  if (state.envOpen[id] && !force) return state.envOpen[id];
+  const r = await api('GET', envUrl(id));
+  if (r.status !== 200) {
+    banner($('environmentNote'), 'err', 'this environment could not be read', whyFailed(r));
+    return null;
+  }
+  state.envOpen[id] = { rev: r.body.rev, environment: r.body.environment };
+  return state.envOpen[id];
+}
+
+/**
+ * The variable rows.
+ *
+ * Edited as a LIST of pairs rather than an object, so a half-typed name does not collide with
+ * another and a blank row can exist while it is being filled. The list becomes an object on
+ * save, and a row with no name is dropped there rather than sent as an empty one.
+ */
+function valuesOf(id) {
+  const box = el('div', 'objects');
+  const file = state.envOpen[id];
+  if (!file) { box.append(el('p', 'hint', 'Reading…')); return box; }
+  const pairs = Object.entries(file.environment.values);
+  const draft = pairs.map(([k, v]) => [k, v]);
+  const rows = el('div');
+  const paint = () => {
+    clear(rows);
+    draft.forEach((pair, i) => {
+      const row = el('div', 'row varrow');
+      const k = el('input', 'varname');
+      k.value = pair[0];
+      k.placeholder = 'name';
+      k.spellcheck = false;
+      k.addEventListener('input', () => { draft[i][0] = k.value.trim(); });
+      const v = el('input', 'varvalue');
+      v.value = pair[1];
+      v.placeholder = 'value';
+      v.spellcheck = false;
+      v.addEventListener('input', () => { draft[i][1] = v.value; });
+      const del = el('button', 'icon rm', '×');
+      del.addEventListener('click', () => { draft.splice(i, 1); paint(); });
+      row.append(k, v, del);
+      rows.append(row);
+    });
+  };
+  paint();
+  box.append(rows);
+  const bar = el('div', 'row clusterbar');
+  const add = el('button', null, 'Add a variable');
+  add.addEventListener('click', () => { draft.push(['', '']); paint(); });
+  const save = el('button', null, 'Save');
+  save.addEventListener('click', async () => {
+    const values = {};
+    for (const [k, v] of draft) if (k !== '') values[k] = v;
+    const ok = await saveEnvironment(id, { ...file.environment, values }, 'these values');
+    if (ok && state.environmentId === id) await loadActiveEnvironment();
+  });
+  bar.append(add, save);
+  box.append(bar);
+  return box;
+}
+
+async function saveEnvironment(id, environment, what) {
+  const known = state.envOpen[id] || (state.environments || []).find((e) => e.id === id);
+  const r = await api('PUT', envUrl(id), { rev: known ? known.rev : '', environment });
+  if (r.status === 409) {
+    await openEnvironmentFile(id, true);
+    await loadEnvironments();
+    // After the reload: see the same branch in `saveCollection`.
+    banner($('environmentNote'), 'err', 'this environment changed on disk',
+      'it has been re-read, so ' + what + ' was not saved. Make the change again.');
+    return false;
+  }
+  if (r.status !== 200) {
+    banner($('environmentNote'), 'err', what + ' was not saved', whyFailed(r));
+    return false;
+  }
+  $('environmentNote').hidden = true;
+  await openEnvironmentFile(id, true);
+  await loadEnvironments();
+  return true;
+}
+
+async function toggleEnvironment(id) {
+  if (state.envExpanded.has(id)) state.envExpanded.delete(id);
+  else { state.envExpanded.add(id); await openEnvironmentFile(id); }
+  renderEnvironments();
+}
+
+async function removeEnvironment(summary) {
+  if (!confirm('Delete the environment "' + summary.name + '"? Its file is removed from disk.')) return;
+  const r = await api('DELETE', envUrl(summary.id));
+  if (r.status !== 200) {
+    banner($('environmentNote'), 'err', 'this environment was not deleted', whyFailed(r));
+    return;
+  }
+  delete state.envOpen[summary.id];
+  state.envExpanded.delete(summary.id);
+  await loadEnvironments();
+}
+
+$('newEnvironment').addEventListener('click', async () => {
+  const r = await api('POST', '/v1/environments', { name: 'Environment ' + new Date().toISOString().slice(0, 10) });
+  if (r.status !== 201) {
+    banner($('environmentNote'), 'err', 'the environment could not be created', whyFailed(r));
+    return;
+  }
+  state.envExpanded.add(r.body.id);
+  await loadEnvironments();
+});
+/**
+ * Re-read every environment file, open rows included. As `reopenCollections` does it, and for the
+ * same reason.
+ */
+export async function reopenEnvironments() {
+  for (const id of Object.keys(state.envOpen)) if (!state.envExpanded.has(id)) delete state.envOpen[id];
+  await loadEnvironments();
+  for (const id of [...state.envExpanded]) await openEnvironmentFile(id, true);
+  renderEnvironments();
+}

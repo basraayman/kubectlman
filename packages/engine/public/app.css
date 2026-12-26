@@ -40,7 +40,7 @@
 
 /*
   The light palette. ONE block, not two: `data-theme` on <html> always holds a concrete `light` or
-  `dark`, because app.js resolves the stored `system` preference through `matchMedia` and follows
+  `dark`, because prefs.js resolves the stored `system` preference through `matchMedia` and follows
   it when the OS flips. Driving `system` from a `@media (prefers-color-scheme)` block instead
   would mean writing this palette twice and keeping the copies in step.
 */

@@ -523,9 +523,10 @@
 
 <script>
 /*
-  The loader. A browser cannot put a bearer on a <link> or a <script src>, and nothing here is
-  served without one, so the page's CSS and JS are fetched with the token and inserted as text.
-  The token itself lives in this closure and in app.js — never in storage, never in a cookie.
+  The loader. A browser cannot put a bearer on a <link>, a <script src> or an import, and nothing
+  here is served without one. So the page's files are fetched with the token. The CSS goes in as
+  text. The JS is modules: each becomes a blob, and an import map says which name is which blob.
+  The token itself lives in this closure and in api.js — never in storage, never in a cookie.
 */
 (async () => {
   const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
@@ -535,14 +536,28 @@
     if (!r.ok) throw new Error(p + ' answered ' + r.status);
     return r.text();
   };
+  const IMPORTS = /^((?:import|\}).* ')\.\/(.+)(';)$/gm;
+  const imports = {};
+  /** A file and everything it imports, each of them once. */
+  const load = async (name) => {
+    imports[name] = '';
+    const text = await grab('/page/' + name);
+    const needs = [...text.matchAll(IMPORTS)].map((m) => m[2]).filter((n) => !(n in imports));
+    // From a blob, `./dom.js` leads nowhere. The map knows it as `dom.js`.
+    const code = [text.replace(IMPORTS, '$1$2$3'), '\n//# sourceURL=/page/' + name];
+    imports[name] = URL.createObjectURL(new Blob(code, { type: 'text/javascript' }));
+    await Promise.all(needs.map(load));
+  };
   try {
-    const [css, js] = await Promise.all([grab('/app.css'), grab('/app.js')]);
+    const [css] = await Promise.all([grab('/app.css'), load('boot.js')]);
     const style = document.createElement('style');
     style.textContent = css;
     document.head.append(style);
-    const script = document.createElement('script');
-    script.textContent = js;
-    document.body.append(script);
+    const map = document.createElement('script');
+    map.type = 'importmap';
+    map.textContent = JSON.stringify({ imports });
+    document.head.append(map);
+    await import('boot.js');
   } catch (e) {
     document.body.textContent = 'Could not load the workbench: ' + e.message;
   }

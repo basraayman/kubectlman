@@ -11,7 +11,7 @@
   Node rather than `cp -r`: the Windows CI leg runs this too.
 
   The destination is removed first, so a page file deleted in `public/` does not survive in the
-  output. A build that keeps yesterday's `app.js` is a build nobody can reason about.
+  output. A build that keeps yesterday's page is a build nobody can reason about.
 */
 import { cpSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

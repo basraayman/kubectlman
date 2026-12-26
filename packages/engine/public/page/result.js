@@ -1,0 +1,222 @@
+/** The result on screen: whose it is, and whichever way its output is best read. */
+
+import { targetName } from './clusters.js';
+import { checkUnstored, literal } from './command-bar.js';
+import { $, banner, clear, copies, el } from './dom.js';
+import { loadMonaco, monacoTheme } from './editor.js';
+import { isLog, startLog } from './loglines.js';
+import { pstate, savePrefs } from './prefs.js';
+import { paintStatus, send } from './send.js';
+import { HIDDEN, state, WITHHELD } from './state.js';
+import { paintTable, readTable } from './table.js';
+import { renderTabs, showTab } from './tabs.js';
+import { paintTerminal, screenOf, shutTerminal } from './terminal.js';
+import { paintTestAnswers } from './tests.js';
+import { getHelm } from './versions.js';
+import { programOf, wentInto, when } from './words.js';
+
+/**
+ * One command and what came of it. A run writes into the one it started, and `paint` puts the
+ * one being looked at on the screen, so output can never land under another command's name.
+ *
+ *   stdout, stderr   what a stream has printed so far; a finished run's text is in `receipt`
+ *   raw              show the receipt's own bytes where something in them was hidden
+ *   facts            fills the Receipt tab
+ *   note             a line of our own above the output: `[kind, head, detail]`
+ *   running          while kubectl is: `{ since, tick, say, note, id }`. `id` stops a run
+ *   live             while it streams: `{ id }`, which stops a stream
+ *   tests, tested    how its tests went, from the engine, and the tests that were sent
+ *   term             the terminal it runs in, for a command that asked for one: see `openTerminal`
+ *   tab, filter      the tab it belongs to, and what its filter box holds
+ */
+export const blank = (command, targetId, tab = state.tab) => ({
+  tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, receipt: null, facts: null, note: null,
+  shape: null, status: { text: '', ok: null }, running: null, live: null, term: null,
+  tests: null, tested: [],
+});
+
+/** Name the command the pane is showing, or about to show. */
+export function paintHead(res) {
+  $('resultHead').hidden = false;
+  const line = $('ranLine');
+  clear(line);
+  line.append(el('span', 'rancmd', res.command));
+  const where = [res.targetId ? 'on ' + targetName(res.targetId) : '', res.at ? when(res.at) : ''].filter(Boolean).join(' · ');
+  if (where) line.append(' ', el('span', 'ranon', where));
+}
+
+/** What one stream of this result says, or '' when it was kept back. */
+function textOf(res, name) {
+  const r = res.receipt;
+  if (!r) return res[name];
+  if (res.raw && r.display) return r.display[name];
+  return hiddenIn(r, name).withheld ? '' : r[name];
+}
+
+const hiddenIn = (receipt, name) => (receipt.redaction && receipt.redaction[name]) || { redacted: [] };
+
+/**
+ * The line above one stream when something in it looked like a credential. The bytes are one
+ * press away and are not a mode: the next result starts hidden again.
+ */
+function paintHidden(res, name) {
+  const node = $(name + 'Note');
+  node.hidden = true;
+  if (name === 'stdout' && res.note) banner(node, ...res.note);
+  if (name === 'stdout' && res.noHelm) {
+    const get = el('button', 'send', 'Download Helm');
+    get.addEventListener('click', async () => {
+      if (!(await getHelm(get, (why) => { res.note = ['err', 'Helm could not be downloaded', why]; if (onScreen(res)) paint(res); }))) return;
+      if (onScreen(res) && literal.value === res.command) send();
+    });
+    node.append(get);
+  }
+  if (!res.receipt || (res.receipt.stream && name === 'stdout')) return;
+  const { withheld, redacted = [] } = hiddenIn(res.receipt, name);
+  if (!withheld && redacted.length === 0) return;
+  const shown = res.receipt.display;
+  if (res.raw) banner(node, '', 'Showing hidden values', 'on your screen only, not stored');
+  else {
+    banner(node, '', withheld ? 'This output is hidden' : 'Values are hidden here',
+      (withheld ? WITHHELD[withheld] || withheld : redacted.map((what) => HIDDEN[what] || what).join(', ')) + (shown ? '' : '; it was not kept'));
+  }
+  if (!shown) return;
+  const b = el('button', 'ghost', res.raw ? 'Hide' : 'Show');
+  b.addEventListener('click', () => { res.raw = !res.raw; paint(res); });
+  node.append(b);
+}
+
+export const onScreen = (res) => res.tab === state.tab && res === state.tab.result;
+
+/** The tab that has come to the front, whether or not anything has been run in it. */
+export function paintTab() {
+  const res = state.tab.result;
+  const running = Boolean(res && res.running);
+  $('filter').value = res ? res.filter : '';
+  if (res) paint(res);
+  else {
+    for (const id of ['resultHead', 'rows', 'viewer', 'stdout', 'terminal', 'stderrPart', 'stdoutNote', 'stderrNote']) $(id).hidden = true;
+    $('nothing').hidden = false;
+    $('nothing').textContent = 'Send a command, and what kubectl answers appears here.';
+    $('pane-response').classList.remove('running');
+    clearReceipt();
+    paintStatus('', null);
+    paintTestAnswers();
+    checkUnstored();
+  }
+  for (const id of ['rows', 'stdout']) $(id).scrollTop = running ? $(id).scrollHeight : 0;
+}
+
+function clearReceipt() {
+  for (const id of ['rArgv', 'rFacts', 'rRedaction', 'rProvenance', 'rCalls']) clear($(id));
+}
+
+export function paint(res) {
+  renderTabs();
+  if (!onScreen(res)) return;
+  paintHead(res);
+  paintStatus();
+  $('pane-response').classList.toggle('running', Boolean(res.running));
+  paintHidden(res, 'stdout');
+  paintHidden(res, 'stderr');
+  paintOutput(res);
+  paintTestAnswers();
+  clearReceipt();
+  if (res.facts) res.facts();
+  checkUnstored();
+}
+
+/** The output itself, as whichever of the four it is best read as. */
+export function paintOutput(res) {
+  const text = textOf(res, 'stdout');
+  const err = textOf(res, 'stderr');
+  const want = $('filter').value.toLowerCase();
+  const matching = (all) => (want === '' ? all : all.split('\n').filter((l) => l.toLowerCase().includes(want)).join('\n'));
+  const table = !res.running && res.shape && res.shape.format === 'table' ? readTable(text) : null;
+  const document_ = !res.running && text !== '' && res.shape && ['json', 'yaml'].includes(res.shape.format);
+
+  const asLog = isLog(res);
+  $('stdout').textContent = asLog ? '' : matching(text);
+  startLog(asLog ? text : null);
+  $('stdout').classList.toggle('log', asLog);
+  $('wrapChoice').hidden = !asLog || text === '';
+  $('stderr').textContent = err;
+  $('rows').hidden = !table;
+  $('viewer').hidden = true;
+  $('stdout').hidden = text === '' || Boolean(table);
+  paintTerminal(res);
+  if (table) paintTable(res, table, want); else clear($('rows'));
+  if (document_) showDocument(res, text); else if (viewer !== null) viewer.getModel().setValue('');
+  $('filter').hidden = Boolean(document_) || res.term !== null;
+  $('findIn').hidden = true;
+  if (!table && !asLog) {
+    const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
+    $('filterCount').textContent = want === '' ? '' : matching(text.replace(/\n$/, '')).split('\n').filter(Boolean).length + ' of ' + lines;
+  }
+  $('stderrPart').hidden = err === '' && $('stderrNote').hidden;
+  $('stderrPart').classList.toggle('alone', text === '');
+
+  const nothing = $('nothing');
+  nothing.hidden = res.term !== null || text !== '' || !$('stderrPart').hidden || !$('stdoutNote').hidden;
+  const streamed = res.receipt && res.receipt.stream;
+  nothing.textContent = res.running ? 'Waiting for output…'
+    : streamed ? 'This output was shown as it arrived and not kept: ' + streamed.lines + (streamed.lines === 1 ? ' line.' : ' lines.')
+      : res.receipt && res.receipt.wrote ? wentInto(res.receipt.wrote) + '.'
+      : res.receipt && res.receipt.nothingArrived ? 'kubectl reported no error, but nothing arrived. Is the file there in the container?'
+      : res.receipt && res.receipt.exitCode === 0 && /\bkubectl\s+diff\b[^|]*$/.test(res.command) ? 'There are no differences.'
+      : res.receipt && (res.receipt.pipe || []).length > 1 ? 'There was no output.'
+      : res.receipt || res.facts ? programOf(res.receipt) + ' printed nothing.' : 'Nothing has run.';
+}
+
+/** The read-only Monaco a document is shown in, made when the first one arrives. */
+let viewer = null;
+
+/** JSON or YAML in colour. The text is already up as it is, and stays up if this fails. */
+async function showDocument(res, text) {
+  try { await loadMonaco(); } catch { return; }
+  if (!onScreen(res) || textOf(res, 'stdout') !== text) return;
+  $('viewer').hidden = false;
+  $('stdout').hidden = true;
+  $('findIn').hidden = false;
+  if (viewer === null) {
+    viewer = window.monaco.editor.create($('viewer'), {
+      readOnly: true, language: 'yaml', theme: monacoTheme(), automaticLayout: true, minimap: { enabled: false },
+      scrollBeyondLastLine: false, fontSize: 12.5, links: false, wordBasedSuggestions: 'off',
+    });
+  }
+  viewer.getModel().setValue(text);
+}
+
+$('filter').addEventListener('input', () => {
+  const res = state.tab.result;
+  if (!res) return;
+  res.filter = $('filter').value;
+  paintOutput(res);
+});
+$('findIn').addEventListener('click', () => { viewer.focus(); viewer.getAction('actions.find').run(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'f' || !(e.metaKey || e.ctrlKey) || $('pane-response').hidden || !state.tab.result) return;
+  if (e.target instanceof Element && e.target.closest('.monaco-editor')) return; // it has its own
+  e.preventDefault();
+  if ($('filter').hidden) $('findIn').click();
+  else { $('filter').focus(); $('filter').select(); }
+});
+
+export const applyWrap = () => $('stdout').classList.toggle('oneline', !$('wrapLogs').checked);
+$('wrapLogs').addEventListener('change', () => {
+  applyWrap();
+  if (pstate.prefs) savePrefs({ ...pstate.prefs, wrapLogs: $('wrapLogs').checked });
+});
+
+copies($('copyOut'), () => (state.tab.result.term ? screenOf(state.tab.result.term)
+  : textOf(state.tab.result, 'stdout') || textOf(state.tab.result, 'stderr')));
+
+/** Make this its tab's result, and turn that tab to it. */
+export function show(res) {
+  if (res.tab.result !== res) shutTerminal(res.tab.result);
+  res.tab.result = res;
+  // Somebody who sent it from its tests is waiting for what they say.
+  if (res.tab.pane !== 'tests') res.tab.pane = 'response';
+  if (res.tab === state.tab) { showTab(res.tab.pane); paintTab(); }
+  renderTabs();
+}

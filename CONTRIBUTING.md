@@ -78,7 +78,10 @@ KUBECTL=/path/to/kubectl npm run flags:generate --workspace @kubectlman/engine
 HELM=/path/to/helm npm run flags:generate --workspace @kubectlman/engine
 ```
 
-The page is `packages/engine/public/app.js`, plain JavaScript with no build step.
+The page is plain JavaScript with no build step. Its code is in `packages/engine/public/page`, a file per
+subject, and starts in `boot.js`. `index.html` fetches the files with the token, because a browser can't
+send that along with an import. Write your imports the way the others are written, or it won't find them.
+`npm run typecheck` tells you if you forgot one.
 
 ## Rules for a change
 

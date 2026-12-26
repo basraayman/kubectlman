@@ -3,9 +3,9 @@
 
   Every byte of this app's page is served behind the launch token, because a workbench that renders
   cluster output has no business being readable by anything else on the machine. A browser cannot put
-  a bearer on a `<script src>`, which is why `index.html` fetches its own CSS and JS as text and
-  inserts them inline. For the same reason Monaco cannot load a part of itself later on, so it has to
-  be in one piece. esbuild makes that piece. The page itself still has no build step.
+  a bearer on a `<script src>`, which is why `index.html` fetches its own CSS and JS as text. For the
+  same reason Monaco cannot load a part of itself later on, so it has to be in one piece. esbuild
+  makes that piece. The page itself still has no build step.
 
   ## What is in it
 
@@ -15,9 +15,9 @@
 
   ## No web workers
 
-  The page's CSP is `default-src 'none'` with no `worker-src`, so a worker would be blocked, and its
-  URL is a `<script src>` by another name that could not carry a bearer either. `app.js` turns off the
-  two features that would ask for one, word-based suggestions and link detection. Completion and
+  The page's CSP says `worker-src 'none'`, so a worker would be blocked, and its URL is a
+  `<script src>` by another name that could not carry a bearer either. `editor.js` turns off the two
+  features that would ask for one, word-based suggestions and link detection. Completion and
   validation come from the engine over HTTP, which is the design, not a workaround.
 
   Measured, so that nobody has to wonder what throwing below does: Monaco catches it, says once in the

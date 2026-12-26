@@ -821,6 +821,9 @@ function readOrigin(raw: unknown): { value?: RunOrigin } | { error: string } {
 
 /* -------------------------------------------------------------------------- the served page */
 
+const publicDir = resolvePublicDir(import.meta.url);
+const pageFile = (name: string): string => fs.readFileSync(path.join(publicDir, name), 'utf8');
+
 /**
  * The page's own files, as an allowlist rather than a directory walk: no URL ever becomes part of
  * a filesystem path, so there is no traversal to get wrong. Read per request on purpose — the
@@ -829,7 +832,9 @@ function readOrigin(raw: unknown): { value?: RunOrigin } | { error: string } {
 const PAGE: ReadonlyMap<string, { file: string; type: string }> = new Map([
   ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
   ['/app.css', { file: 'app.css', type: 'text/css; charset=utf-8' }],
-  ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
+  // Its code. The names are what is in that folder when the engine starts, not what a URL asks for.
+  ...fs.readdirSync(path.join(publicDir, 'page')).map((name) =>
+    [`/page/${name}`, { file: `page/${name}`, type: 'text/javascript; charset=utf-8' }] as const),
   /*
    * Monaco, made out of `node_modules` by `packages/engine/scripts/vendor-monaco.mjs` and served
    * like the rest of the page: behind the bearer, as two literal entries in this allowlist, with no
@@ -847,13 +852,12 @@ const PAGE: ReadonlyMap<string, { file: string; type: string }> = new Map([
   ['/vendor/xterm/xterm.js', { file: 'vendor/xterm/xterm.js', type: 'text/javascript; charset=utf-8' }],
 ]);
 
-const publicDir = resolvePublicDir(import.meta.url);
-const pageFile = (name: string): string => fs.readFileSync(path.join(publicDir, name), 'utf8');
-
 /**
- * Headers for every byte of the page. The page fetches its own CSS and JS as text and inserts
- * them as inline elements, because a browser cannot put a bearer on a `<link>` or a
- * `<script src>`; so `'unsafe-inline'` is not avoidable here. What the policy still buys is the
+ * Headers for every byte of the page. The page fetches its own CSS and JS as text, because a
+ * browser cannot put a bearer on a `<link>`, a `<script src>` or an import. It inserts the CSS as
+ * an inline element and hands each JS file to the browser as a blob, so `'unsafe-inline'` and
+ * `blob:` are not avoidable here. A blob is made by a script that already runs in this page, so
+ * that opens no door the first one had closed. What the policy still buys is the
  * part that matters for a workbench that renders command output: with `default-src 'none'` and
  * `connect-src 'self'`, nothing the page displays can fetch, frame or beacon to another origin.
  *
@@ -862,11 +866,12 @@ const pageFile = (name: string): string => fs.readFileSync(path.join(publicDir, 
  * words: "'font-src' was not explicitly set, so 'default-src' is used as a fallback. The action
  * has been blocked." A `data:` font is bytes out of a file this app already serves over this same
  * connection; it reaches no origin, which is the property the rest of this policy exists to keep.
- * There is still NO `worker-src`, deliberately: see `packages/engine/scripts/vendor-monaco.mjs`.
+ * Workers are refused by name, because without it `script-src blob:` would let them in: see
+ * `packages/engine/scripts/vendor-monaco.mjs`.
  */
 const PAGE_HEADERS: Readonly<Record<string, string>> = {
   'content-security-policy':
-    "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; " +
+    "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline' blob:; worker-src 'none'; " +
     "style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; " +
     "form-action 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',

@@ -220,7 +220,7 @@ describe('isServiceUrl', () => {
 
   it('allows the service and nothing that merely starts with its text', () => {
     expect(isServiceUrl('http://127.0.0.1:60133/', launch)).toBe(true);
-    expect(isServiceUrl('http://127.0.0.1:60133/app.js', launch)).toBe(true);
+    expect(isServiceUrl('http://127.0.0.1:60133/page/boot.js', launch)).toBe(true);
     expect(isServiceUrl(`http://127.0.0.1:60133/#token=${launch.token}`, launch)).toBe(true);
     // A host that CONTAINS the origin's text. A prefix comparison would have let this through.
     expect(isServiceUrl('http://127.0.0.1:60133.example.com/', launch)).toBe(false);

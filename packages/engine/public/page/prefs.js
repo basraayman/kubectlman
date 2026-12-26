@@ -1,0 +1,292 @@
+/*
+  The preferences.
+
+  A dialog in this page, not a second native window: the desktop shell has no preload by design,
+  so there is no bridge a native window could use to tell the page to open a panel. One
+  implementation, both front ends, and that property kept.
+
+  Every string that reaches the DOM here goes through textContent or an input's value, exactly
+  as command output does -- a kubectl path and a cluster context name are no more trustworthy
+  than a log line.
+*/
+
+import { api } from './api.js';
+import { updatePicked } from './browse.js';
+import { readTargets } from './clusters.js';
+import { $, $$, clear, copies, el } from './dom.js';
+import { ed, monacoTheme } from './editor.js';
+import { loadHistory } from './history.js';
+import { applyPanels } from './layout.js';
+import { applyWrap } from './result.js';
+import { renderSignInPane } from './signin.js';
+import { state } from './state.js';
+import { terminalTheme } from './terminal.js';
+import { followUpdate } from './updates.js';
+import { loadBinaries, renderHelmPane, renderKubectlPane } from './versions.js';
+
+export const prefsDialog = $('prefsDialog');
+const media = window.matchMedia('(prefers-color-scheme: light)');
+
+/** The stored document, plus what the engine says is installed and available. */
+export const pstate = { prefs: null, releases: null, binaries: null, storage: null, verdicts: {} };
+
+/**
+  `data-theme` always holds a CONCRETE light or dark. The stored preference may be `system`,
+  which is resolved here and re-resolved when the OS flips, so the light palette lives in one
+  CSS block instead of being duplicated inside a prefers-color-scheme query.
+*/
+function applyTheme(appearance) {
+  const resolved = appearance === 'system' ? (media.matches ? 'light' : 'dark') : appearance;
+  document.documentElement.setAttribute('data-theme', resolved);
+  // Monaco carries its own theme and does not read `data-theme`, so a page that re-themed
+  // around a dark editor would be two half-themes rather than one.
+  if (ed.editor) window.monaco.editor.setTheme(monacoTheme());
+  for (const tab of state.tabs) if (tab.result && tab.result.term) tab.result.term.xterm.options.theme = terminalTheme();
+}
+media.addEventListener('change', () => {
+  if (pstate.prefs && pstate.prefs.appearance === 'system') applyTheme('system');
+});
+
+export function prefsStatus(text, bad) {
+  const n = $('prefsStatus');
+  n.textContent = text || '';
+  n.classList.toggle('bad', !!bad);
+}
+
+/** Replace the whole document. The engine answers with what it actually stored; that wins. */
+export async function savePrefs(next) {
+  prefsStatus('saving…');
+  const r = await api('PUT', '/v1/prefs', next);
+  if (r.status !== 200) {
+    prefsStatus('could not save: ' + ((r.body && r.body.reason) || r.status), true);
+    return false;
+  }
+  pstate.prefs = r.body;
+  applyTheme(r.body.appearance);
+  // The readout beside Ingest derives from the stored prefs, and a write can change it.
+  updatePicked();
+  prefsStatus('saved');
+  setTimeout(() => prefsStatus(''), 1500);
+  return true;
+}
+
+export async function loadPrefs() {
+  const r = await api('GET', '/v1/prefs');
+  if (r.status === 200) {
+    pstate.prefs = r.body;
+    applyTheme(r.body.appearance);
+    applyPanels(r.body);
+    $('wrapLogs').checked = r.body.wrapLogs !== false;
+    applyWrap();
+    // The same readout at boot and every time the dialog opens: it must not wait for a tick.
+    updatePicked();
+  } else {
+    // No preferences on this service: the page still works, on the dark default.
+    applyTheme('dark');
+  }
+}
+
+export const prow = (label, sub) => {
+  const row = el('div', 'prow');
+  const grow = el('span', 'grow', label);
+  if (sub !== undefined) grow.append(el('span', 'sub', sub));
+  row.append(grow);
+  return row;
+};
+
+/**
+ * The ingest-limit row of the Storage pane. Built here rather than shipped in the HTML because
+ * it reads `pstate.prefs`, which arrives after the dialog opens -- the kubectl pane rebuilds
+ * the same way. A service with no prefs leaves `pstate.prefs` null, and the control then shows
+ * the default: 'all' checked, the number input disabled, there being no document to read.
+ */
+let ingestRow = null;
+function ingestLimitRow() {
+  if (ingestRow) return ingestRow;
+  const head = el('h3', undefined, 'Ingest limit');
+  const row = prow('How many objects one ingest pulls',
+    "'all' means every object, up to the ceiling of 2000.");
+  const box = el('label');
+  const all = el('input');
+  all.type = 'checkbox';
+  all.id = 'prefIngestAll';
+  box.append(all, el('span', undefined, ' all'));
+  const num = el('input');
+  num.type = 'number';
+  num.id = 'prefIngestLimit';
+  num.min = '1';
+  num.step = '1';
+  const save = async () => {
+    num.disabled = all.checked;
+    if (all.checked) {
+      if (await savePrefs({ ...pstate.prefs, ingestLimit: 'all' })) await refreshPrefsPanes();
+      return;
+    }
+    const n = Number(num.value);
+    if (!Number.isInteger(n) || n < 1) {
+      return prefsStatus('the ingest limit must be a whole number of at least 1', true);
+    }
+    if (await savePrefs({ ...pstate.prefs, ingestLimit: n })) await refreshPrefsPanes();
+  };
+  all.addEventListener('change', save);
+  num.addEventListener('change', save);
+  row.append(box, num);
+  $('prefPaths').after(head, row);
+  ingestRow = { all, num };
+  return ingestRow;
+}
+
+function renderStoragePane() {
+  const st = pstate.storage;
+  const paths = $('prefPaths');
+  clear(paths);
+  const { all, num } = ingestLimitRow();
+  const limit = pstate.prefs ? pstate.prefs.ingestLimit : 'all';
+  all.checked = limit === 'all';
+  num.disabled = all.checked;
+  if (typeof limit === 'number') num.value = String(limit);
+  if (st === null) {
+    paths.append(el('p', 'hint', 'Loading…'));
+    return;
+  }
+  for (const [label, value] of [['Application data', st.dataDir], ['Run history', st.historyDir],
+    ['Collections', st.collectionsDir || 'not enabled on this service'],
+    ['Environments', st.environmentsDir || 'not enabled on this service'],
+    ['Downloaded kubectl', st.binariesDir]]) {
+    paths.append(prow(label, value));
+  }
+  $('prefKeep').max = String(st.maxKeep);
+  $('prefKeep').value = String(st.keep);
+  $('prefRunCount').textContent = st.historyConfigured
+    ? (st.runs === 0 ? 'Nothing stored.' : st.runs + ' run(s) stored on this machine.')
+    : 'History is not enabled on this service.';
+  $('prefClear').disabled = !st.historyConfigured || st.runs === 0;
+}
+
+export async function refreshPrefsPanes() {
+  const [b, s, h] = await Promise.all([api('GET', '/v1/binaries'), api('GET', '/v1/storage'), api('GET', '/v1/helm')]);
+  pstate.helm = h.status === 200 ? h.body.installed : null;
+  pstate.binaries = b.status === 200 ? b.body : { binaries: [] };
+  pstate.storage = s.status === 200 ? s.body : null;
+  renderKubectlPane();
+  renderHelmPane();
+  renderSignInPane();
+  renderStoragePane();
+  renderKubeconfigs();
+  // The header line names the binary a run would use, which an install or a pin just changed.
+  loadBinaries();
+}
+
+export async function openPrefs() {
+  prefsStatus('');
+  pstate.releases = null;
+  prefsDialog.showModal();
+  await loadPrefs();
+  for (const r of $('prefTheme').querySelectorAll('input')) {
+    r.checked = r.value === (pstate.prefs ? pstate.prefs.appearance : 'dark');
+  }
+  $('checkUpdates').checked = Boolean(pstate.prefs && pstate.prefs.checkUpdates);
+  await refreshPrefsPanes();
+  const own = await api('GET', '/v1/version');
+  if (own.status === 200) $('appVersion').textContent = 'kubectlman ' + own.body.version;
+  followUpdate();
+  const add = await api('GET', '/v1/assistant');
+  if (add.status === 200) {
+    $('assistantClaude').value = add.body.claudeCode;
+    $('assistantConfig').value = add.body.config;
+  }
+  // Last, and separately: this is the one call here that leaves the machine, so the rest of the
+  // window is usable while it is in flight or if it never answers.
+  const rel = await api('GET', '/v1/releases');
+  pstate.releases = rel.status === 200
+    ? rel.body
+    : { error: (rel.body && rel.body.reason) || ('the service answered ' + rel.status) };
+  renderKubectlPane();
+}
+
+export const refusal = (r) => (r.body && r.body.reason) || 'the service answered ' + r.status;
+
+for (const id of ['updateUrl', 'assistantClaude', 'assistantConfig']) $(id).addEventListener('focus', () => $(id).select());
+copies($('copyAssistantClaude'), () => $('assistantClaude').value);
+copies($('copyAssistantConfig'), () => $('assistantConfig').value);
+
+/** Which kubeconfig files there are, and what is wrong with one that gives no clusters. */
+async function renderKubeconfigs() {
+  const r = await api('GET', '/v1/kubeconfigs');
+  if (r.status !== 200) return;
+  const box = $('prefKubeconfigs');
+  clear(box);
+  const row = ({ file, clusters, problem }, own) => {
+    const it = prow(file.replace(/^.*[\\/]/, ''), file);
+    it.firstChild.append(el('span', 'sub' + (problem && own ? ' bad' : ''),
+      (problem || clusters + (clusters === 1 ? ' cluster' : ' clusters')) + (own ? '' : ' · what kubectl itself uses')));
+    return it;
+  };
+  for (const f of r.body.usual) box.append(row(f, false));
+  for (const f of r.body.added) {
+    const it = row(f, true);
+    const out = el('button', 'mini rm', 'Remove');
+    out.title = 'Stop using this file. The file itself stays.';
+    out.addEventListener('click', () => changeKubeconfigs('/remove', { file: f.file }));
+    it.append(out);
+    box.append(it);
+  }
+  $('chooseKubeconfig').hidden = !r.body.canChoose;
+}
+
+/** Add one or take one out, and then everything that depended on which clusters there are. */
+async function changeKubeconfigs(what, body) {
+  prefsStatus('');
+  const r = await api('POST', '/v1/kubeconfigs' + what, body);
+  if (r.status !== 200) { prefsStatus(refusal(r), true); return false; }
+  if (r.body.cancelled) return false;
+  await readTargets();
+  await refreshPrefsPanes();
+  return true;
+}
+
+async function addTyped() {
+  if (await changeKubeconfigs('', { file: $('kubeconfigPath').value })) $('kubeconfigPath').value = '';
+}
+$('addKubeconfig').addEventListener('click', addTyped);
+$('kubeconfigPath').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addTyped(); } });
+$('chooseKubeconfig').addEventListener('click', () => changeKubeconfigs('/choose', {}));
+
+$('openPrefs').addEventListener('click', openPrefs);
+$('binaryLine').addEventListener('click', openPrefs);
+$('prefsClose').addEventListener('click', () => prefsDialog.close());
+document.addEventListener('keydown', (e) => {
+  if (e.key === ',' && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    if (!prefsDialog.open) openPrefs();
+  }
+});
+export function showPane(name) {
+  for (const t of $$('.ptab')) {
+    t.classList.toggle('on', t.dataset.ptab === name);
+    $('ppane-' + t.dataset.ptab).hidden = t.dataset.ptab !== name;
+  }
+}
+for (const t of $$('.ptab')) t.addEventListener('click', () => showPane(t.dataset.ptab));
+for (const r of $('prefTheme').querySelectorAll('input')) {
+  r.addEventListener('change', () => {
+    if (r.checked) savePrefs({ ...pstate.prefs, appearance: r.value });
+  });
+}
+$('prefKeepSave').addEventListener('click', async () => {
+  const n = Number($('prefKeep').value);
+  if (!Number.isFinite(n) || n < 1) return prefsStatus('runs kept must be at least 1', true);
+  if (await savePrefs({ ...pstate.prefs, keep: n })) await refreshPrefsPanes();
+});
+$('prefClear').addEventListener('click', async () => {
+  $('prefClear').disabled = true;
+  const r = await api('POST', '/v1/runs/clear', {});
+  if (r.status !== 200) {
+    prefsStatus('could not clear history: ' + r.status, true);
+    $('prefClear').disabled = false;
+    return;
+  }
+  prefsStatus('cleared ' + r.body.cleared + ' run(s)');
+  await refreshPrefsPanes();
+  loadHistory();
+});

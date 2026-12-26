@@ -24,6 +24,11 @@ import {
 const fixture = (name: string) =>
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
 
+const codeDir = fileURLToPath(new URL('../public/page/', import.meta.url));
+/** The page's code, all of its files behind each other. */
+const pageCode = async (): Promise<string> =>
+  (await Promise.all((await fs.readdir(codeDir)).map((name) => fs.readFile(path.join(codeDir, name), 'utf8')))).join('\n');
+
 /*
  * One function out of the page source, by name, counted to its matching brace.
  *
@@ -341,7 +346,7 @@ describe('the served page', () => {
 
   it('serves no byte of the workbench without the bearer token', async () => {
     await serve();
-    for (const url of ['/', '/app.css', '/app.js']) {
+    for (const url of ['/', '/app.css', '/page/boot.js']) {
       const res = await app.inject({ method: 'GET', url, headers: { host: host() } });
       expect([url, res.statusCode]).toEqual([url, 401]);
       expect(res.body).not.toContain('id="literal"');
@@ -357,7 +362,7 @@ describe('the served page', () => {
     // workbench: no command bar, no tree, no target, no binary.
     expect(res.body).toContain('location.hash');
     expect(res.body).not.toContain('id="literal"');
-    expect(res.body).not.toContain('app.js');
+    expect(res.body).not.toContain('boot.js');
   });
 
   it('answers the challenge for a launch URL that carries a query, which a bookmark does', async () => {
@@ -373,7 +378,7 @@ describe('the served page', () => {
     }
     // And only the page's own path gets it: everything else is still the JSON 401, so the
     // challenge cannot be used to probe which routes exist.
-    for (const url of ['/app.js', '/v1/runs', '/healthz', '/x', '//', '/%2F']) {
+    for (const url of ['/page/boot.js', '/v1/runs', '/healthz', '/x', '//', '/%2F']) {
       const res = await app.inject({ method: 'GET', url, headers: { host: host() } });
       expect([url, res.statusCode, res.json()]).toEqual([url, 401, { error: 'unauthorized' }]);
     }
@@ -402,18 +407,19 @@ describe('the served page', () => {
     expect(css.statusCode).toBe(200);
     expect(css.headers['content-type']).toContain('text/css');
 
-    const js = await get('/app.js');
-    expect(js.statusCode).toBe(200);
-    expect(js.headers['content-type']).toContain('javascript');
-    // The token may not be written anywhere a later visit could read it. Matched with a trailing
-    // dot so the page's own comment about never doing it is not the thing that passes the test.
-    for (const sink of ['localStorage.', 'sessionStorage.', 'document.cookie', 'indexedDB']) {
-      expect(js.body).not.toContain(sink);
-      expect(page.body).not.toContain(sink);
+    const names = await fs.readdir(codeDir);
+    expect(names).toContain('boot.js');
+    for (const name of names) {
+      const js = await get('/page/' + name);
+      expect([name, js.statusCode, js.headers['content-type']]).toEqual([name, 200, expect.stringContaining('javascript')]);
+      // The token may not be written anywhere a later visit could read it. Matched with a trailing
+      // dot so the page's own comment about never doing it is not the thing that passes the test.
+      // And command output is inserted as text: nothing in the page assigns markup.
+      for (const sink of ['localStorage.', 'sessionStorage.', 'document.cookie', 'indexedDB', '.innerHTML', 'insertAdjacentHTML(']) {
+        expect([name, sink, js.body.includes(sink)]).toEqual([name, sink, false]);
+        expect([sink, page.body.includes(sink)]).toEqual([sink, false]);
+      }
     }
-    // Command output is inserted as text. Nothing in the page assigns markup.
-    expect(js.body).not.toContain('.innerHTML');
-    expect(js.body).not.toContain('insertAdjacentHTML(');
   });
 
   /*
@@ -461,7 +467,7 @@ describe('the served page', () => {
     await serve();
     const csp = (await get('/')).headers['content-security-policy'] as string;
     expect(csp).toContain('font-src data:');
-    expect(csp).not.toContain('worker-src');
+    expect(csp).toContain("worker-src 'none'");
     expect(csp).not.toContain('child-src');
     // And nothing was widened on the way: the two that keep output from reaching another origin.
     expect(csp).toContain("default-src 'none'");
@@ -484,22 +490,26 @@ describe('the served page', () => {
       '/vendor/monaco/LICENSE',
       '/vendor/monaco/',
       '/vendor/',
+      '/page/',
+      '/page/../src/service.ts',
+      '/page/%2e%2e/%2e%2e/src/service.ts',
+      '/page/nothing.js',
     ]) {
       const res = await get(url);
       expect([url, res.statusCode]).toEqual([url, 404]);
     }
     /*
       MEASURED, and the reason this test does not simply assert 404 for every twisted spelling:
-      the router normalises `%2e%2e` before matching, so `/vendor/monaco/%2e%2e/%2e%2e/app.js`
-      becomes `/app.js` and is served. That is not a traversal -- normalisation can only ever land
+      the router normalises `%2e%2e` before matching, so `/vendor/monaco/%2e%2e/%2e%2e/app.css`
+      becomes `/app.css` and is served. That is not a traversal -- normalisation can only ever land
       on a route this service registered, which is to say on another entry in the same allowlist,
       and the file it reads is still the literal spelled in that entry. It is pinned here because
       a reader who found it in a log would otherwise have to work that out from scratch.
     */
-    const sideways = await get('/vendor/monaco/%2e%2e/%2e%2e/app.js');
+    const sideways = await get('/vendor/monaco/%2e%2e/%2e%2e/app.css');
     expect(sideways.statusCode).toBe(200);
-    expect(sideways.headers['content-type']).toContain('javascript');
-    expect(sideways.body).toBe((await get('/app.js')).body);
+    expect(sideways.headers['content-type']).toContain('css');
+    expect(sideways.body).toBe((await get('/app.css')).body);
   });
 });
 
@@ -546,7 +556,7 @@ describe('resolvePublicDir', () => {
     const dir = resolvePublicDir(pathToFileURL(
       path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'service.ts'),
     ).href);
-    for (const file of ['index.html', 'bootstrap.html', 'app.css', 'app.js']) {
+    for (const file of ['index.html', 'bootstrap.html', 'app.css', 'page/boot.js']) {
       await expect(fs.readFile(path.join(dir, file), 'utf8')).resolves.toContain('');
     }
   });
@@ -565,10 +575,7 @@ describe('the page’s copy of the approval encoding', () => {
    * would put a network round trip on the approval path — the one path that has to work when
    * things are already going wrong. A test runs the real bytes and changes no runtime.
    */
-  const pageSource = async (): Promise<string> =>
-    fs.readFile(fileURLToPath(new URL('../public/app.js', import.meta.url)), 'utf8');
-
-  /** `app.js` is an IIFE, so its functions are extracted by source text and rebuilt here. */
+  /** Its file reaches for the page as it loads, so the function is taken out by its text and rebuilt here. */
   function extract(source: string, name: string): string {
     const head = `async function ${name}(`;
     const start = source.indexOf(head);
@@ -587,7 +594,7 @@ describe('the page’s copy of the approval encoding', () => {
     ) as (argv: string[]) => Promise<string>;
 
   it('computes the same approval the engine checks, for the words that make encodings differ', async () => {
-    const source = await pageSource();
+    const source = await pageCode();
     const token = 'c'.repeat(64);
     const approvalFor = await browserApproval(source, token);
     for (const argv of [
@@ -611,13 +618,13 @@ describe('the page’s copy of the approval encoding', () => {
   it('fails this test if the page’s encoding drifts by one character', async () => {
     // The mutation this test exists to catch, run here so the test is not trusted on faith: the
     // colon the length prefix ends with, removed.
-    const source = (await pageSource()).replace("+ ':' + word", "+ word");
+    const source = (await pageCode()).replace("+ ':' + word", "+ word");
     const approvalFor = await browserApproval(source, 'c'.repeat(64));
     expect(await approvalFor(['a', 'b'])).not.toBe(approvalToken(['a', 'b'], 'c'.repeat(64)));
   });
 
   it('keeps the page’s key the launch token and its digest SHA-256, where the engine has them', async () => {
-    const source = await pageSource();
+    const source = await pageCode();
     // Named here so a change to either side is a visible edit rather than a silent mismatch.
     expect(source).toContain("'kubectlman/approval/v1'");
     expect(source).toContain("hash: 'SHA-256'");
@@ -1158,7 +1165,7 @@ describe('the preferences window, against the real page source', () => {
 
   /** `applyTheme` with a stub document and matchMedia, so the resolution rule can be asserted. */
   const themeApplier = async (systemIsLight: boolean) => {
-    const src = functionNamed(await read('app.js'), 'applyTheme');
+    const src = functionNamed(await pageCode(), 'applyTheme');
     const set: string[] = [];
     const doc = { documentElement: { setAttribute: (_k: string, v: string) => { set.push(v); } } };
     // `ed` is the editor module's state. The rule under test is the light/dark resolution, so
@@ -1200,7 +1207,7 @@ describe('the preferences window, against the real page source', () => {
 
   it('wires every control the preferences code reaches for', async () => {
     const html = await read('index.html');
-    const js = await read('app.js');
+    const js = await pageCode();
     const ids = [...js.matchAll(/\$\('([A-Za-z-]+)'\)/g)].map((m) => m[1]!);
     const prefIds = ids.filter((id) => id.startsWith('pref') || id === 'openPrefs');
     expect(prefIds.length).toBeGreaterThan(8);
@@ -1217,7 +1224,7 @@ describe('the preferences window, against the real page source', () => {
    * Ingest refreshes without a reload.
    */
   it('gives the storage pane an ingest-limit control', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain('prefIngestAll');
     expect(js).toContain('prefIngestLimit');
   });
@@ -1226,7 +1233,7 @@ describe('the preferences window, against the real page source', () => {
 
   it('wires every control the capability code reaches for', async () => {
     const html = await read('index.html');
-    const js = await read('app.js');
+    const js = await pageCode();
     for (const id of ['caps', 'capWhat', 'capWhy', 'kinds']) {
       expect(js).toContain(`$('${id}')`);
       expect(html).toContain(`id="${id}"`);
@@ -1241,7 +1248,7 @@ describe('the preferences window, against the real page source', () => {
   it('ships an empty kinds datalist and fills it from discovery', async () => {
     const html = await read('index.html');
     expect(html).toMatch(/<datalist id="kinds"><\/datalist>/);
-    expect(await read('app.js')).toContain('function renderKinds');
+    expect(await pageCode()).toContain('function renderKinds');
   });
 
   /**
@@ -1252,7 +1259,7 @@ describe('the preferences window, against the real page source', () => {
    * would be a second authority, and the quiet one would be the wrong one.
    */
   it('takes the destructive marker from the capability, not from a list in the page', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain("c.effect === 'confirm'");
     expect(js).toContain("c.permission === 'denied'");
     // No verb-to-danger table anywhere in the page.
@@ -1265,7 +1272,7 @@ describe('the preferences window, against the real page source', () => {
 
   it('wires every control the enhance panel and the cluster browser reach for', async () => {
     const html = await read('index.html');
-    const js = await read('app.js');
+    const js = await pageCode();
     const ids = ['enhance', 'enhancePanel', 'enhanceGroups', 'enhanceSummary', 'enhanceNote',
       'enhanceApply', 'enhanceClose', 'diffHost', 'fBrowseNamespace', 'clusterRefresh',
       'clusterNote', 'clusterTypes', 'ingestSelected', 'ingestCount', 'selectAllBtn', 'ingestLimitHint'];
@@ -1285,7 +1292,7 @@ describe('the preferences window, against the real page source', () => {
    * reaches the DOM as text and never as markup, and a schema description is no different.
    */
   it('escapes the schema\'s own prose before Monaco renders it as markdown', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     const line = /const md = (\(s\) =>[^;]+);/.exec(js);
     expect(line).not.toBeNull();
     const md = new Function(`return ${line![1]!}`)() as (s: string) => string;
@@ -1300,7 +1307,7 @@ describe('the preferences window, against the real page source', () => {
   });
 
   it('asks for a hover with the same route and the same provider registration as completion', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain("registerHoverProvider('yaml'");
     expect(js).toContain("registerCompletionItemProvider('yaml'");
     // One body builder for both, so a hover cannot quietly ask the cluster for more than a
@@ -1314,14 +1321,14 @@ describe('the preferences window, against the real page source', () => {
    * (`defaultOn`), and the page reads that rather than carrying a list of its own.
    */
   it('takes the default group selection from the engine, not from a list in the page', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain('g.defaultOn');
     expect(js).not.toMatch(/\bDEFAULT_TRANSFORMS\b|'strip',\s*'empty'/);
   });
 
   /** A 413 is the HTTP server's: it answers before a route has looked, so there is no reason in it. */
   it('explains the 413 the HTTP server answers, which carries no reason of its own', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain('r.status === 413');
     expect(js).toContain('function checkManifest');
     // One explanation, used by every caller, rather than a status check per request site.
@@ -1330,7 +1337,7 @@ describe('the preferences window, against the real page source', () => {
   });
 
   it('never offers a verb RBAC refuses, and never hides it either', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain('o.disabled = !runnable(here)');
     expect(js).toContain("const runnable = (c) => c.effect !== 'reject' && c.permission !== 'denied'");
   });
@@ -1341,7 +1348,7 @@ describe('the preferences window, against the real page source', () => {
    * empty until the page was reloaded. Only a 200 goes in the page's cache.
    */
   it('caches a capability answer but never a capability failure', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     const body = functionNamed(js, 'askCapabilities');
     expect(body).toContain('state.caps[key] = r.body;');
     expect(body.match(/state\.caps\[key\] =/g)).toHaveLength(1);
@@ -1353,7 +1360,7 @@ describe('the preferences window, against the real page source', () => {
    */
   it('never claims a download was verified', async () => {
     const html = await read('index.html');
-    const js = await read('app.js');
+    const js = await pageCode();
     // The engine's words are rendered; the page states nothing about verification itself.
     expect(js).toContain('r.body.provenance.summary');
     expect(js).toContain('releases.verification ? releases.verification.summary');
@@ -1508,7 +1515,7 @@ describe('the manifest editor, against the real page source', () => {
   const read = (name: string) => fs.readFile(path.join(pageDir, name), 'utf8');
 
   it('loads Monaco with the bearer and never as a script src', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     // The two vendored files are fetched, which `api`/`fetch` does with the Authorization header.
     expect(js).toContain("grab('/vendor/monaco/monaco.css')");
     expect(js).toContain("grab('/vendor/monaco/monaco.js')");
@@ -1525,7 +1532,7 @@ describe('the manifest editor, against the real page source', () => {
     on, which is the whole failure this avoids.
   */
   it('asks the engine for every suggestion and every diagnostic', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain("api('POST', '/v1/manifest'");
     // No YAML in the page, by any spelling. (`JSON.parse` is not on this list: the page reads the
     // engine's own JSON answers, which is the opposite of forming a second opinion about them.)
@@ -1539,7 +1546,7 @@ describe('the manifest editor, against the real page source', () => {
   });
 
   it('turns off the Monaco features that would want a worker or offer the buffer back', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     // Word-based suggestions would offer words out of the document being edited -- in a manifest,
     // a value from somebody's stringData block, as a completion.
     expect(js).toContain("wordBasedSuggestions: 'off'");
@@ -1552,14 +1559,14 @@ describe('the manifest editor, against the real page source', () => {
     Monaco renders both as "No suggestions", so the engine's reason has to land somewhere else.
   */
   it('says why a completion list is empty rather than letting Monaco say nothing', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain("if (c.items.length === 0 && c.status !== 'cluster' && c.reason !== '')");
     expect(js).toContain("banner($('completionNote'), '', 'no suggestions here', c.reason)");
     expect(await read('index.html')).toContain('id="completionNote"');
   });
 
   it('sends the manifest with no target when there is none, so the tab works with no cluster', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain("...(state.targetId !== null ? { targetId: state.targetId } : {})");
   });
 });
@@ -1604,7 +1611,7 @@ describe('the collection rail, against the real page source', () => {
 
   it('wires every control import, export and paging reach for', async () => {
     const html = await read('index.html');
-    const js = await read('app.js');
+    const js = await pageCode();
     const ids = ['importCollection', 'importFile', 'collectionPager', 'collectionPrev',
       'collectionNext', 'collectionCount'];
     for (const id of ids) {
@@ -1623,7 +1630,7 @@ describe('the collection rail, against the real page source', () => {
    * make it work would be to put the token in the query string.
    */
   it('downloads an export through the bearer and never through a link to the route', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain("api('GET', collUrl(summary.id) + '/file')");
     expect(js).toContain('URL.createObjectURL');
     expect(js).toContain("a.download = summary.id + '.yaml'");
@@ -1639,7 +1646,7 @@ describe('the collection rail, against the real page source', () => {
    * would be a second authority, and the quiet one would be the wrong one.
    */
   it('lets the engine judge an imported filename rather than testing it in the page', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain("r.body.error === 'bad-id'");
     const fn = functionNamed(js, 'importCollectionFile');
     // The one pattern the import path may hold is the one that takes the extension off the
@@ -1651,7 +1658,7 @@ describe('the collection rail, against the real page source', () => {
 
   /** A drag a keyboard cannot do is a reorder a keyboard cannot do. Both end in one function. */
   it('moves an item from a drop and from the arrow keys, through one function', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     const calls = [...js.matchAll(/await moveItem\(id, \{ itemId/g)];
     expect(calls.length).toBeGreaterThanOrEqual(2);
     expect(js).toContain("grip.addEventListener('keydown'");
@@ -1667,7 +1674,7 @@ describe('the collection rail, against the real page source', () => {
    * changes the file and not the summary, so it has to force the same re-read.
    */
   it('re-reads the file after a move, not just the listing, on both paths out', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     const fn = functionNamed(js, 'moveItem');
     // BOTH paths: the one that moved the item and the one that failed. Asserting the string is
     // merely present passed when the success path was changed to a cached read, because the
@@ -1681,7 +1688,7 @@ describe('the collection rail, against the real page source', () => {
 
   /** A page of the directory, asked for as one, with what came back believed over what was sent. */
   it('asks for a window of the listing and pages by what the engine applied', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain("'/v1/collections?offset=' + offset + '&limit=' + limit");
     expect(js).toContain('state.page = { offset: r.body.offset, limit: r.body.limit, total: r.body.total }');
   });
@@ -1703,14 +1710,14 @@ describe('following a log, against the real page source', () => {
    * a stream that printed no Forwarding line says nothing about a port.
    */
   it('shows the port a forward bound on the line it ended with', async () => {
-    const fn = functionNamed(await read('app.js'), 'endFollow');
+    const fn = functionNamed(await pageCode(), 'endFollow');
     expect(fn).toContain('ended.forwards');
     expect(fn).toContain("' · forwarded '");
   });
 
   /** The Receipt tab shows the same fact, and only when the frame carried one. */
   it('shows the forwarded port on the Receipt tab only when kubectl printed one', async () => {
-    const fn = functionNamed(await read('app.js'), 'showStreamReceipt');
+    const fn = functionNamed(await pageCode(), 'showStreamReceipt');
     expect(fn).toContain('ended.forwards');
     expect(fn).toContain("'forwarded'");
   });
@@ -1720,7 +1727,7 @@ describe('following a log, against the real page source', () => {
    * block travels in it, so a day later the row still says what the forward bound.
    */
   it('shows the port in the history row, from the summary the listing carries', async () => {
-    const fn = functionNamed(await read('app.js'), 'loadHistory');
+    const fn = functionNamed(await pageCode(), 'loadHistory');
     expect(fn).toContain('run.stream');
     expect(fn).toContain("'forwarded '");
   });
@@ -1731,7 +1738,7 @@ describe('following a log, against the real page source', () => {
    * authority on a question whose answer depends on the verb, and the quiet one would be wrong.
    */
   it('asks the engine which transport, rather than looking for a flag itself', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(js).toContain('state.streams = view.streams === true;');
     // One place decides, and it reads the engine's answer and nothing else.
     expect(functionNamed(js, 'startFollow')).not.toMatch(/--follow|'-f'|"-f"/);
@@ -1748,13 +1755,13 @@ describe('following a log, against the real page source', () => {
    * is stored. The route's default stays redacted, for the caller that is not a person.
    */
   it('asks for the bytes as they are, from the one function that starts a stream', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     expect(functionNamed(js, 'startFollow')).toContain("output: 'verbatim'");
     expect(js.match(/output: 'verbatim'/g)).toHaveLength(1);
   });
 
   it('carries the bearer in a header and never in the stream URL', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     const fn = functionNamed(js, 'startFollow');
     expect(fn).toContain("Authorization: 'Bearer ' + token");
     expect(fn).toContain("fetch('/v1/stream'");
@@ -1767,7 +1774,7 @@ describe('following a log, against the real page source', () => {
 
   /** Every reason the engine can give has words here, so no row ever reads as a code. */
   it('has plain words for every reason a stream can end with', async () => {
-    const js = await read('app.js');
+    const js = await pageCode();
     for (const reason of ['completed', 'stopped', 'disconnected', 'service-stopped', 'deadline']) {
       expect(js).toContain(`${reason.includes('-') ? `'${reason}'` : reason}:`);
     }
