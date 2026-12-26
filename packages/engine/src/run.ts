@@ -87,6 +87,8 @@ export type Display = {
   argv: string[];
   stdout: string;
   stderr: string;
+  /** What the program that signs in to the cluster said, when it failed and nothing got there. */
+  signInFailure?: string;
 };
 
 /**
@@ -790,6 +792,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       : redactFiltered(child.stdout, child.source, { literals, secretContext: decision.touchesSecrets.stdout || otherFiles, description });
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
     const typed = pipe === undefined ? typedValues(argv, redactArgv(argv)) : typedIn(pipe);
+    const signInFailure = session.signInFailure();
     const untyped = (text: string): string => typed.reduce((t, value) => t.replaceAll(value, '[redacted]'), text);
     for (const part of [out, err]) {
       const text = untyped(part.text);
@@ -830,6 +833,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
         argv: executed,
         stdout: child.stdout,
         stderr: child.stderr,
+        ...(signInFailure !== undefined && { signInFailure }),
       },
       calls: typed.length === 0 ? session.calls() : JSON.parse(untyped(JSON.stringify(session.calls()))) as WireCall[],
       ...(signInRefused(session.calls()) && { signInRefused: true as const }),

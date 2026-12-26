@@ -84,6 +84,8 @@ type Plan = {
   readStdin?: boolean;
   /** A file to write, for a command whose result is one. */
   writes?: string;
+  /** What `kubectl proxy` writes to stderr, where a sign-in program has its say as well. */
+  proxySays?: string;
 };
 
 const controlPath = () => path.join(dir, 'plan.json');
@@ -107,6 +109,7 @@ const http = require('node:http');
 const plan = JSON.parse(fs.readFileSync(${JSON.stringify(controlPath())}, 'utf8'));
 const argv = process.argv.slice(2);
 if (argv[0] === 'proxy') {
+  if (plan.proxySays) process.stderr.write(plan.proxySays);
   console.log('Starting to serve on 127.0.0.1:' + plan.upstreamPort);
   setInterval(() => {}, 1 << 30);
   return;
@@ -170,6 +173,12 @@ function request(binary: Binary, over: Partial<RunRequest> = {}): RunRequest {
   };
 }
 
+/** A run for which the sign-in program was started, and failed. */
+const UNSIGNED = {
+  calls: ['/api?unsigned'], exit: 1,
+  proxySays: 'Token for my-sso has expired. Please run: aws sso login\nE1226 10:52:00.403396   16951 proxy_server.go:147] Error while proxying request: getting credentials: exec: executable aws failed with exit code 255\n',
+} satisfies Plan;
+
 const run = async (plan: Plan, over: Partial<RunRequest> = {}): Promise<Receipt> =>
   runCommand(request(await fakeKubectl(plan), over));
 
@@ -210,6 +219,7 @@ beforeEach(async () => {
   upstream = http.createServer((req, res) => {
     upstreamSeen.push(req.url ?? '');
     if (/refused/.test(req.url ?? '')) res.statusCode = 401;
+    if (/unsigned/.test(req.url ?? '')) res.statusCode = 500;
     res.setHeader('content-type', 'application/json');
     // `/typed` has a value in it that a command line had as well.
     const items = /typed/.test(req.url ?? '') ? [{ metadata: { name: 'web-1', annotations: { pw: 'hunter2hunter2' } } }] : [];
@@ -255,6 +265,14 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect((await run({ stderr: 'error: You must be logged in to the server (Unauthorized)', exit: 1 })).signInRefused).toBeUndefined();
     // An application behind the cluster has a sign-in of its own, which is not this one.
     expect((await run({ calls: ['/api/v1/namespaces/a/services/b/proxy/refused'] })).signInRefused).toBeUndefined();
+  });
+
+  it('says what the sign-in program said when it failed, on the screen and nowhere else', async () => {
+    const r = await run(UNSIGNED);
+    expect(r.display.signInFailure).toBe('Token for my-sso has expired. Please run: aws sso login');
+    expect(JSON.stringify({ ...r, display: undefined })).not.toContain('my-sso');
+    expect(JSON.stringify(storable(r))).not.toContain('my-sso');
+    expect((await run({ calls: ['/api'], proxySays: UNSIGNED.proxySays })).display).not.toHaveProperty('signInFailure');
   });
 
   it('always passes an explicit --request-timeout where kubectl parses flags', async () => {
@@ -619,6 +637,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
       kubeconfigPath,
       sessionSecret: 'reused-session-secret',
       calls: () => [{ id: 'a', verb: 'GET', path: '/version', status: 200, ms: 1, redacted: [] }],
+      signInFailure: () => undefined,
       stop: async () => {
         stopped = true;
       },
@@ -1637,6 +1656,13 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const b = (await caps()).json();
       expect(b.signInRefused).toBe(true);
       expect(b.notes).toEqual(['The cluster did not accept your sign-in']);
+    });
+
+    it('says once that nobody is signed in, with what the sign-in program said about it', async () => {
+      await serveCaps([['api-resources', '', 1], ['--raw /apis', '', 1], ['can-i', '', 1]], UNSIGNED);
+      const b = (await caps()).json();
+      expect(b.signInFailure).toBe('Token for my-sso has expired. Please run: aws sso login');
+      expect(b.notes).toEqual(['You are not signed in to this cluster']);
     });
 
     it('reports a subresource as unconfirmed when the schema could not be read', async () => {

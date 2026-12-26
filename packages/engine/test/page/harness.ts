@@ -53,6 +53,8 @@ export type Rule = {
   shell?: boolean;
   /** The cluster answers 401 to it, as it does to a token that has expired. */
   refused?: boolean;
+  /** The program that signs in fails, and says this. */
+  unsigned?: string;
   /** Never exit. What a watch, a hung cluster or a `wait` that is not satisfied looks like. */
   hang?: boolean;
 };
@@ -151,7 +153,13 @@ if (argv[0] === 'version') {
   console.log(JSON.stringify({ clientVersion: { gitVersion: 'v1.36.1' } }));
 } else if (argv[0] === 'proxy') {
   fs.appendFileSync(path.join(here, 'proxies.log'), process.env.KUBECONFIG + '\\n');
-  const s = http.createServer((q, r) => { if (/refused/.test(q.url)) r.statusCode = 401; r.setHeader('content-type', 'application/json'); r.end('{}'); });
+  const s = http.createServer((q, r) => {
+    const said = q.url.split('?unsigned=')[1];
+    if (said) process.stderr.write(decodeURIComponent(said) + '\\nE1226 10:52:00.403396   16951 proxy_server.go:147] Error while proxying request: getting credentials: exec: executable x failed with exit code 1\\n');
+    r.statusCode = said ? 500 : /refused/.test(q.url) ? 401 : 200;
+    r.setHeader('content-type', 'application/json');
+    r.end('{}');
+  });
   s.listen(0, '127.0.0.1', () => console.log('Starting to serve on 127.0.0.1:' + s.address().port));
 } else {
   const words = argv.filter((w) => !w.startsWith('--kuberc=') && !w.startsWith('--request-timeout='));
@@ -176,9 +184,9 @@ if (argv[0] === 'version') {
     });
     return;
   }
-  if (rule.refused) {
+  if (rule.refused || rule.unsigned) {
     const server = /server:\\s*(\\S+)/.exec(fs.readFileSync(process.env.KUBECONFIG, 'utf8'))[1];
-    http.get(server + '/api?refused', (r) => { r.resume(); r.on('end', answer); });
+    http.get(server + (rule.refused ? '/api?refused' : '/api?unsigned=' + encodeURIComponent(rule.unsigned)), (r) => { r.resume(); r.on('end', answer); });
   } else answer();
   function answer() { setTimeout(() => {
     if (rule.stderr) process.stderr.write(rule.stderr);

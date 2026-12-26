@@ -63,6 +63,26 @@ export type WireCall = {
  */
 export const signInRefused = (calls: readonly Pick<WireCall, 'status' | 'path'>[]): boolean =>
   calls.some((c) => c.status === 401 && !/\/proxy(\/|$)/.test(c.path));
+
+/** What `kubectl proxy` writes about a request it could not send, behind what a sign-in program wrote. */
+const NOT_SENT = /[EWIF]\d{4} \S+ +\d+ proxy_server\.go:\d+\] Error while proxying request: /;
+const NO_CREDENTIALS = 'getting credentials: ';
+
+/**
+ * Why nobody is signed in, from what `kubectl proxy` wrote to stderr: the sign-in program's own words,
+ * or kubectl's if it had none. Each request starts the program again, so only the last time counts.
+ * `undefined` when it did not fail, or was not allowed to run, which the app asks about itself.
+ */
+export function whyNotSignedIn(stderr: string): string | undefined {
+  const parts = stderr.split(NOT_SENT);
+  const why = parts.at(-1)!;
+  if (parts.length === 1 || !why.startsWith(NO_CREDENTIALS) || why.startsWith(`${NO_CREDENTIALS}plugin `)) return undefined;
+  const before = parts.at(-2)!;
+  // All but the first start with the end of what kubectl wrote about the request before.
+  const words = (parts.length === 2 ? before : before.slice(before.indexOf('\n') + 1)).trim();
+  return words || why.slice(NO_CREDENTIALS.length).trim();
+}
+
 export type ProxySession = {
   capturePort: number;
   kubeconfigPath: string;
@@ -73,11 +93,18 @@ export type ProxySession = {
    */
   sessionSecret: string;
   calls(): WireCall[];
+  /**
+   * Why the program that signs in did not, when nothing has reached the cluster since. For the user's
+   * own screen, like `Display`: these are a program's own words, and they name accounts and folders.
+   */
+  signInFailure(): string | undefined;
   stop(): Promise<void>;
 };
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const PORT_TIMEOUT_MS = 15_000;
+/** How much is kept of what `kubectl proxy` and the sign-in program write. The end is what matters. */
+const MAX_SAID = 16 * 1024;
 const BODY_WITHHELD = '[withheld: body was not complete JSON within the size cap]';
 
 /** Never passed upstream: layer A owns the credentials, and a caller must not be able to add or swap any. */
@@ -219,8 +246,7 @@ type Upstream = { host: string; port: number } | { path: string };
 
 /**
  * Resolves with where `kubectl proxy` listens, read from its "Starting to serve on" line. The
- * listeners come off as soon as it settles: stderr is kept only while it can still go into an
- * error, never for the life of the session.
+ * listeners come off as soon as it settles.
  */
 export function readUpstream(child: ChildProcess, literals: readonly string[], socketPath?: string): Promise<Upstream> {
   return new Promise((resolve, reject) => {
@@ -421,12 +447,13 @@ export async function startProxySession(
   // and kill() can emit 'error' synchronously.
   guardLateErrors(child);
   endWithEngine(child);
+  let said = '';
+  child.stderr!.setEncoding('utf8').on('data', (text: string) => { said = (said + text).slice(-MAX_SAID); });
   const layerA = await readUpstream(child, literals, socketPath).catch(async (e: Error) => {
     await fs.rm(dir, { recursive: true, force: true });
     throw e;
   });
   child.stdout!.resume();
-  child.stderr!.resume();
 
   const recorded: WireCall[] = [];
   const sockets = new Set<Duplex>();
@@ -612,6 +639,10 @@ export async function startProxySession(
     kubeconfigPath,
     sessionSecret,
     calls: () => recorded.slice(),
+    signInFailure() {
+      const last = recorded.at(-1)?.status ?? 0;
+      return last >= 200 && last < 500 ? undefined : whyNotSignedIn(said);
+    },
     async stop() {
       // Awaited, and before the removal below: that directory holds the kubeconfig this child may
       // still have open, and `stop()` resolving while it serves is the one outcome its caller

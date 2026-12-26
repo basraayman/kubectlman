@@ -582,6 +582,10 @@ function printReceipt(r: any, o: PrintOpts, io: Io): void {
   e.push(`calls    ${r.calls.length}`);
   for (const c of r.calls) e.push(`  ${c.verb.padEnd(6)} ${String(c.status).padEnd(3)} ${String(c.ms).padStart(5)} ms  ${c.path}`);
   io.stderr.write(`${e.join('\n')}\n`);
+  const said = r.display?.signInFailure;
+  if (said !== undefined) {
+    io.stderr.write(`kubectlman: the program that signs you in failed${o.raw ? `. It says:\n${said}\n` : ' (re-run with --raw to read what it says)\n'}`);
+  }
 
   for (const stream of ['stdout', 'stderr'] as const) {
     const w = r.redaction?.[stream]?.withheld as string | undefined;

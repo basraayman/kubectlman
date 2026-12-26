@@ -9,7 +9,7 @@ import type { Target } from '../src/kubeconfig.js';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { guardLateErrors, readUpstream, splitSessionPath, startProxySession, warningHeaders, type ProxySession } from '../src/proxy.js';
+import { guardLateErrors, readUpstream, splitSessionPath, startProxySession, warningHeaders, whyNotSignedIn, type ProxySession } from '../src/proxy.js';
 
 /**
  * Every layer-A stand-in below is a `#!/bin/sh` script, which Windows cannot execute. Guarded at
@@ -87,6 +87,7 @@ beforeEach(async () => {
       res.setHeader('content-type', 'application/json');
       return void res.end(JSON.stringify({ kind: 'Secret', metadata: { name: 'y' }, data: { password: PW } }));
     }
+    if (req.url === '/unsigned') { res.statusCode = 500; return void res.end('getting credentials: exec: executable /x/aws failed with exit code 1'); }
     if (req.url === '/notfound') { res.statusCode = 404; return void res.end('{"kind":"Status"}'); }
     if (req.url === '/text') return void res.end('plain text ' + PW);
     if (req.url === '/garbage') {
@@ -673,6 +674,66 @@ describe('late child errors', () => {
  * validating webhooks and field validation report back. Parsed outside the posix guard because it
  * is pure.
  */
+/** As kubectl 1.36.1 and 1.38.0 write it, after whatever the sign-in program wrote. */
+const notSent = (why: string): string => `E1226 10:52:00.403396   16951 proxy_server.go:147] Error while proxying request: ${why}\n`;
+const SIGNED_OUT = 'ERROR: You do not currently have an active account selected.\nPlease run:\n\n  $ gcloud auth login';
+const FAILED = notSent('getting credentials: exec: executable /x/gke-gcloud-auth-plugin failed with exit code 1');
+
+describe('whyNotSignedIn', () => {
+  it('is what the sign-in program said, once, however many requests asked for it', () => {
+    expect(whyNotSignedIn(`${SIGNED_OUT}\n${FAILED}`.repeat(5))).toBe(SIGNED_OUT);
+  });
+
+  it('is that too when the program does not end its last line', () => {
+    expect(whyNotSignedIn(`${SIGNED_OUT}${FAILED}`.repeat(2))).toBe(SIGNED_OUT);
+  });
+
+  it('is what kubectl makes of a program that said nothing', () => {
+    expect(whyNotSignedIn(FAILED.repeat(2))).toBe('exec: executable /x/gke-gcloud-auth-plugin failed with exit code 1');
+    const missing = 'exec: executable aws not found\n\nIt looks like you are trying to use a client-go credential plugin that is not installed.\n\nInstall it from https://example.com';
+    expect(whyNotSignedIn(notSent(`getting credentials: ${missing}`))).toBe(missing);
+  });
+
+  it('is nothing for a program that was not allowed, which the app asks about itself', () => {
+    expect(whyNotSignedIn(notSent('getting credentials: plugin "/x/aws" not allowed: policy set to "DenyAll"'))).toBeUndefined();
+    expect(whyNotSignedIn(notSent('getting credentials: plugin path "/x/aws" is not permitted by the credential plugin allowlist'))).toBeUndefined();
+  });
+
+  it('is nothing when the program did sign in, whatever it said, and the cluster was not there', () => {
+    expect(whyNotSignedIn('')).toBeUndefined();
+    expect(whyNotSignedIn('this version is old\n')).toBeUndefined();
+    expect(whyNotSignedIn(`this version is old\n${notSent('dial tcp 10.0.0.1:443: i/o timeout')}`)).toBeUndefined();
+  });
+});
+
+describe.skipIf(!posixOnly)('a session in which the sign-in program fails', () => {
+  const failing = async (says: string) => (session = await startProxySession(
+    target,
+    await fakeKubectl('#!/bin/sh\nprintf \'%s\' "$STUB_SAYS" >&2\necho "Starting to serve on 127.0.0.1:$STUB_PORT"\nexec sleep 600\n'),
+    { PATH: process.env.PATH, STUB_PORT: String(upstreamPort), STUB_SAYS: says }, kubercPath(),
+  ));
+
+  it('knows what the program said', async () => {
+    const s = await failing(`${SIGNED_OUT}\n${FAILED}`);
+    await get(s, '/unsigned');
+    expect(s.signInFailure()).toBe(SIGNED_OUT);
+  });
+
+  it('does not bring it up once the cluster has answered', async () => {
+    const s = await failing(`${SIGNED_OUT}\n${FAILED}`);
+    await get(s, '/unsigned');
+    await get(s, '/api');
+    expect(s.signInFailure()).toBeUndefined();
+  });
+
+  it('keeps the end of a long story', async () => {
+    const s = await failing(`${'x'.repeat(100_000)} and that was it\n${FAILED}`);
+    await get(s, '/unsigned');
+    expect(s.signInFailure()).toMatch(/x and that was it$/);
+    expect(s.signInFailure()!.length).toBeLessThan(20_000);
+  });
+});
+
 describe('warningHeaders', () => {
   it('returns the quoted text of each Warning, dropping the code and agent', () => {
     expect(warningHeaders(['Warning', '299 - "v1 Widget is deprecated"'])).toEqual(['v1 Widget is deprecated']);

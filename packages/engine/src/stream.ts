@@ -128,6 +128,8 @@ export type StreamFrame =
     forwards?: Array<{ local: number; remote: string }>;
     /** The cluster did not accept the sign-in. */
     signInRefused?: true;
+    /** `Display.signInFailure`, for a screen: only on a verbatim stream. */
+    signInFailure?: string;
     /** How the tests that came with it went. */
     tests?: TestResult[];
   };
@@ -382,6 +384,7 @@ export async function startStream(
       const durationMs = Math.round(performance.now() - started);
       const redacted = { stdout: redactors.stdout.categories(), stderr: redactors.stderr.categories() };
       const refused = signInRefused(session.calls()) ? { signInRefused: true as const } : {};
+      const signInFailure = verbatim ? session.signInFailure() : undefined;
       send({
         type: 'ended',
         id,
@@ -396,6 +399,7 @@ export async function startStream(
         // No line, no field, as on the receipt: the frame claims only what kubectl printed.
         ...(forwards.found.length > 0 && { forwards: [...forwards.found] }),
         ...refused,
+        ...(signInFailure !== undefined && { signInFailure }),
       });
       const receipt: Receipt = {
         command: pipe === undefined ? quoteCommand(redactArgv(argv)) : pipelineText(pipe, true),

@@ -169,8 +169,8 @@
     current: null,
     /** The kubeconfig of each cluster that came out of a file somebody added. */
     files: {},
-    /** The clusters that did not accept the sign-in, the last time one was asked anything. */
-    refused: new Set(),
+    /** The clusters that let nobody in, the last time one was asked anything, and what the sign-in program said about it. */
+    notSignedIn: new Map(),
     /** The sign-in programs this kubeconfig needs, as `GET /v1/plugins` reports them. */
     plugins: { plugins: [], unusedGrants: [] },
     /** Namespaces learned per context by running `kubectl get ns -o name`. */
@@ -818,24 +818,35 @@
   }
 
   /**
-   * What an answer says about signing in: the cluster refused it, or let it in. One from the
-   * engine's memory says nothing, because the token can have run out since.
+   * What an answer says about signing in: the program for it failed, the cluster refused it, or let
+   * it in. One from the engine's memory says nothing, because the token can have run out since.
    */
   function heardOfSignIn(id, body) {
-    if (body.signInRefused) state.refused.add(id);
+    const said = body.signInFailure || (body.display && body.display.signInFailure);
+    if (body.signInRefused || said) state.notSignedIn.set(id, said || '');
     else if (body.cached === false
-      || (Array.isArray(body.calls) && body.calls.some((c) => c.status >= 200 && c.status < 500))) state.refused.delete(id);
+      || (Array.isArray(body.calls) && body.calls.some((c) => c.status >= 200 && c.status < 500))) state.notSignedIn.delete(id);
     renderSignIn();
   }
 
   function renderSignIn() {
     const need = signInNeeded(state.targetId);
-    const refused = need === undefined && state.refused.has(state.targetId);
-    $('signIn').hidden = need === undefined && !refused;
+    // What the program said, or nothing at all when it was the cluster that said no.
+    const said = need === undefined ? state.notSignedIn.get(state.targetId) : undefined;
+    $('signIn').hidden = need === undefined && said === undefined;
+    $('signInSaid').hidden = !said;
+    $('signInSaid').textContent = said || '';
     if ($('signIn').hidden) return;
     const text = $('signInText');
     clear(text);
-    if (refused) {
+    if (said) {
+      const program = state.plugins.plugins.find((p) => p.contexts.includes(state.targetId));
+      text.append(el('b', null, (program ? program.command : 'Your sign-in program') + ' could not sign you in to ' + targetName(state.targetId)));
+      text.append(document.createTextNode('. Solve what it says here, then send again.'));
+      $('signInAllow').hidden = true;
+      return;
+    }
+    if (need === undefined) {
       const file = state.files[state.targetId];
       text.append(el('b', null, targetName(state.targetId) + ' does not accept your sign-in'));
       text.append(document.createTextNode('. It has expired or is wrong. '
@@ -845,7 +856,7 @@
     }
     text.append(el('b', null, targetName(state.targetId) + ' signs in with ' + need.command));
     text.append(document.createTextNode(need.resolved === undefined
-      ? ', and ' + need.command + ' could not be found on this machine. Install it, then reload.'
+      ? ', which is in none of the folders on your PATH. Install it, then refresh the clusters. If you have it already, add its folder to your PATH and start kubectlman again.'
       : '. It needs your permission to run before anything can reach this cluster.'));
     $('signInAllow').hidden = need.resolved === undefined;
   }
@@ -1023,7 +1034,9 @@
   function describeSelectedVerb(answer) {
     if (answer === null || state.helm) return;
     if ((answer.types || []).length === 0) {
-      setCaps('this cluster could not be asked what it offers', (answer.notes || [])[0] || '', 'warn');
+      // Why is above the results already, when it is about signing in.
+      if (state.notSignedIn.has(state.targetId)) setCaps('', '');
+      else setCaps('this cluster could not be asked what it offers', (answer.notes || [])[0] || '', 'warn');
       return;
     }
     if (answer.type === null || answer.type === undefined) {

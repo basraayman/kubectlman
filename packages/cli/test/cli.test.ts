@@ -222,6 +222,17 @@ describe('run', () => {
     expect(out).toBe('');
   });
 
+  it('says that the sign-in failed, and why to who asks for everything', async () => {
+    const r = receipt({ exitCode: 1 });
+    await serve(async () => ({ ...r, display: { ...r.display, signInFailure: 'Please run: aws sso login' } }));
+    await main(['run', '--', 'kubectl get pods'], io());
+    expect(errOut).toMatch(/signs you in failed.*--raw/);
+    expect(errOut).not.toContain('sso');
+    errOut = '';
+    await main(['run', '--raw', '--', 'kubectl get pods'], io());
+    expect(errOut).toContain('signs you in failed. It says:\nPlease run: aws sso login\n');
+  });
+
   it('sends a usage error for run without a command, and for an unknown subcommand', async () => {
     expect(await main(['run'], io())).toBe(EXIT.usage);
     expect(await main(['frobnicate'], io())).toBe(EXIT.usage);

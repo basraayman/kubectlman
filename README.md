@@ -42,8 +42,8 @@ Every file you add is used for its own clusters only. When its token runs out th
 you put the new file in place of the old one.
 
 On EKS, GKE or AKS, the app first asks if it may run the sign-in program from your kubeconfig, such as
-`aws` or `gke-gcloud-auth-plugin`. Allow it once and you're set. That has only been tested with a fake
-sign-in program so far, so reports from real accounts are very welcome.
+`aws` or `gke-gcloud-auth-plugin`. Allow it once and you're set. That hasn't been tested with a real
+account yet, so reports are very welcome.
 
 ## What else it does
 

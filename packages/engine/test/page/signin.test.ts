@@ -63,12 +63,15 @@ describe.skipIf(!can)('a cluster that signs in with a helper program', PAGE, () 
     await w.sees('#signIn', /aws-stub/);
   });
 
-  it('says a program that is not installed is not installed, and offers nothing to allow', async () => {
+  it('says that a program is not there, and offers nothing to allow', async () => {
     await open(EKS);
     fs.rmSync(`${w.dir}/bin/aws-stub`);
     await w.reload();
-    await w.sees('#signIn', /aws-stub.*(not installed|could not be found)/);
+    await w.sees('#signIn', /my-eks signs in with aws-stub, which is in none of the folders on your PATH. Install it, then refresh the clusters/);
     expect(await w.page.isVisible('#signInAllow')).toBe(false);
+    fs.writeFileSync(`${w.dir}/bin/aws-stub`, '#!/bin/sh\n', { mode: 0o755 });
+    await w.page.click('#refreshTargets');
+    await w.page.waitForSelector('#signInAllow', { state: 'visible' });
   });
 
   it('lists what is allowed in Preferences and takes it back', async () => {
@@ -83,6 +86,46 @@ describe.skipIf(!can)('a cluster that signs in with a helper program', PAGE, () 
     await w.sees('#prefPlugins', /not allowed/i);
     await w.page.click('#prefsClose');
     await w.sees('#signIn', /aws-stub/);
+  });
+});
+
+/** Allowed, and it fails. Mostly because the sign-in to the cloud has run out. */
+describe.skipIf(!can)('a sign-in program that fails', PAGE, () => {
+  const WORDS = 'You do not have an active account.\nPlease run:\n\n  $ gcloud auth login';
+  const SIGNED_OUT: Rule = { match: '.', unsigned: WORDS, stderr: 'error: getting credentials: exec: executable gke-stub failed with exit code 1\n', exit: 1 };
+  const signedOut = async (): Promise<void> => {
+    await open({ contexts: [{ name: 'my-gke', exec: 'gke-stub' }], rules: [SIGNED_OUT] });
+    await w.page.click('#signInAllow');
+    await w.page.click('#signInConfirm');
+    await w.sees('#signIn', /gke-stub could not sign you in to my-gke/);
+  };
+
+  it('has its own words on the screen, and one reason for all that did not work', async () => {
+    await signedOut();
+    expect(await w.page.textContent('#signInSaid')).toBe(WORDS);
+    expect(await w.page.isVisible('#signInAllow')).toBe(false);
+    await w.sees('#discoveryNotes', /^discovery — You are not signed in to this cluster$/);
+    expect(await w.page.isVisible('#caps')).toBe(false);
+  });
+
+  it('is forgotten once it works, and the cluster is read again', async () => {
+    await signedOut();
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#runStatus', /exit 1/);
+    w.rules([]);
+    await w.send();
+    await w.sees('#stdout', /web-2/);
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+    await w.sees('#caps', /Pod/);
+    expect(await w.page.textContent('#discoveryNotes')).not.toMatch(/not signed in/);
+  });
+
+  it('is noticed in something that is followed', async () => {
+    await open({ contexts: [{ name: 'my-gke' }], rules: [{ ...SIGNED_OUT, match: '^logs' }] });
+    await w.type('kubectl logs -f web-1');
+    await w.send();
+    await w.sees('#signInSaid', /gcloud auth login/);
   });
 });
 

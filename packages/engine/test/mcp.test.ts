@@ -66,7 +66,7 @@ async function kubectl(req: any): Promise<Receipt> {
     path: ['/Users/someone/bin'], pathSource: 'login-shell', env: { HOME: '/Users/someone' },
     exitCode: a.exitCode ?? 0, signal: null, timedOut: false, truncated: false, durationMs: 12,
     stdout, stderr, redaction: { stdout: { redacted: [] }, stderr: { redacted: [] } },
-    display: { command: req.command, argv: [], stdout: `raw hunter2 ${stdout}`, stderr },
+    display: { command: req.command, argv: [], stdout: `raw hunter2 ${stdout}`, stderr, signInFailure: 'raw hunter2' },
     ...(a.nothingArrived && { nothingArrived: true }),
     calls: [{ id: '1', verb: 'GET', path: '/api/v1/pods', status: 200, ms: 7, redacted: [] }],
   } as unknown as Receipt;

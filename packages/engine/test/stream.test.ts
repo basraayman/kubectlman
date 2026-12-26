@@ -41,6 +41,8 @@ type Plan = {
   stderr?: string;
   /** Ask the cluster for this first, through the capture proxy. */
   asks?: string;
+  /** What `kubectl proxy` writes to stderr, where a sign-in program has its say as well. */
+  proxySays?: string;
   /** Ignore SIGTERM, which is what the SIGKILL backstop exists for. */
   ignoreTerm?: boolean;
   /** Write these exact chunks to stdout, with no newline added, one per tick. */
@@ -65,6 +67,7 @@ const fs = require('node:fs');
 const plan = JSON.parse(fs.readFileSync(${JSON.stringify(controlPath())}, 'utf8'));
 const argv = process.argv.slice(2);
 if (argv[0] === 'proxy') {
+  if (plan.proxySays) process.stderr.write(plan.proxySays);
   console.log('Starting to serve on 127.0.0.1:' + plan.upstreamPort);
   setInterval(() => {}, 1 << 30);
   return;
@@ -179,6 +182,7 @@ beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'streamtest-'));
   upstream = http.createServer((req, res) => {
     if (/refused/.test(req.url ?? '')) res.statusCode = 401;
+    if (/unsigned/.test(req.url ?? '')) res.statusCode = 500;
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ kind: 'PodList', apiVersion: 'v1', items: [] }));
   });
@@ -467,6 +471,21 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     const live = await startStream(request(await fakeKubectl({ lines: 3, asks: '/api?refused', exit: 1 }), {}), s.send);
     const receipt = await live.done;
     expect([s.ended()?.signInRefused, receipt.signInRefused]).toEqual([true, true]);
+  });
+
+  it('says what the sign-in program said when it failed, to the screen and not to an assistant', async () => {
+    const plan: Plan = {
+      lines: 1, asks: '/api?unsigned', exit: 1,
+      proxySays: 'Please run: aws sso login\nE1226 10:52:00.403396   16951 proxy_server.go:147] Error while proxying request: getting credentials: exec: executable aws failed with exit code 255\n',
+    };
+    const said = async (output: 'verbatim' | 'redacted'): Promise<string> => {
+      const s = sink();
+      const receipt = await (await startStream(request(await fakeKubectl(plan), { output }), s.send)).done;
+      expect(JSON.stringify(storable(receipt))).not.toContain('sso');
+      return JSON.stringify([s.frames, receipt]);
+    };
+    expect(await said('verbatim')).toContain('"signInFailure":"Please run: aws sso login"');
+    expect(await said('redacted')).not.toContain('sso');
   });
 
   it('sends the forwarded port on the ended frame', async () => {

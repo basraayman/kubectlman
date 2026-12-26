@@ -211,6 +211,8 @@ type CapabilitySnapshot = {
   permissions: Permissions;
   /** The cluster did not accept the sign-in, so none of this is an answer. */
   signInRefused?: true;
+  /** Nor is it when there was none: `Display.signInFailure`. */
+  signInFailure?: string;
   /** Everything this pass could not establish, in this app's own words. */
   notes: string[];
   /** HTTP requests the capture proxy recorded across the pass. */
@@ -1674,6 +1676,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       );
       calls = session.calls().length;
       const refused = signInRefused(session.calls());
+      const signInFailure = session.signInFailure();
 
       for (const p of [types.problem, groups.problem, can.problem]) if (p !== undefined) notes.push(p);
 
@@ -1715,8 +1718,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         missing,
         permissions,
         // One reason for all of it, instead of what each question ran into because of it.
-        notes: refused ? ['The cluster did not accept your sign-in'] : notes,
+        notes: refused ? ['The cluster did not accept your sign-in']
+          : signInFailure !== undefined ? ['You are not signed in to this cluster'] : notes,
         ...(refused && { signInRefused: true as const }),
+        ...(signInFailure !== undefined && { signInFailure }),
         calls,
         binary: binary.path,
         fetchedAt: Date.now(),
@@ -1893,6 +1898,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       permissions: snapshot.permissions,
       notes,
       ...(snapshot.signInRefused && { signInRefused: true }),
+      ...(snapshot.signInFailure !== undefined && { signInFailure: snapshot.signInFailure }),
       calls: snapshot.calls,
       fetchedAt: new Date(snapshot.fetchedAt).toISOString(),
       cached,
