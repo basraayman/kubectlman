@@ -1722,9 +1722,11 @@
     grip.addEventListener('keydown', (e) => stepItem(e, id, item));
     const b = el('button', 'node leaf');
     if (item.type === 'manifest') {
-      b.append(el('span', 'kind', item.kind));
-      b.append(el('span', null, item.namespace ? item.namespace + '/' + item.name : item.name));
-      b.title = item.apiVersion + ' ' + item.kind + ' ' + item.name
+      // An ingest files by namespace and type. In those folders all the room is for the name.
+      const filed = (item.folder || '').startsWith((item.namespace || 'cluster-wide') + '/');
+      if (!filed) b.append(el('span', 'kind', item.kind));
+      b.append(el('span', null, item.namespace && !filed ? item.namespace + '/' + item.name : item.name));
+      b.title = item.apiVersion + ' ' + item.kind + ' ' + item.name + (item.namespace ? ' in ' + item.namespace : '')
         + (file.collection.source ? '\nfrom ' + file.collection.source.context + ' at ' + file.collection.source.at : '')
         + (item.applied.length ? '\nenhanced: ' + item.applied.join(', ') : '');
       b.addEventListener('click', () => openManifest(item, id));

@@ -386,7 +386,20 @@ describe.skipIf(!can)('what comes out of a cluster', PAGE, () => {
     await folder('default');
     expect(await tree()).toEqual(['▸ cluster-wide 1', '▾ default 3', '▸ configmaps 2', '▸ deployments 1']);
     await folder('configmaps');
-    expect((await tree()).slice(3, 5)).toEqual([expect.stringContaining('one'), expect.stringContaining('two')]);
+    // The folders say the rest, and next to a long type or namespace there is no room for the name.
+    expect((await tree()).slice(3, 5)).toEqual(['one', 'two']);
+    expect(await w.page.getAttribute('#collectionTree .leaf:has-text("one")', 'title')).toContain('ConfigMap one in default');
+  });
+
+  it('says its type and namespace when it is in another folder, and lines up with the rest', async () => {
+    const manifest = (kind: string, name: string): object => ({
+      id: name, type: 'manifest', name, folder: '', apiVersion: 'v1', kind, namespace: 'shop', applied: [], reformatted: false, notes: [], text: `kind: ${kind}\n`,
+    });
+    await open({ data: { 'collections/mine-1.yaml': JSON.stringify({ schema: 1, name: 'Mine', items: [manifest('ConfigMap', 'a'), manifest('Service', 'b-longer')] }) } });
+    await w.page.click('.collhead .icon');
+    await expect.poll(tree).toEqual(['ConfigMap shop/a', 'Service shop/b-longer']);
+    const [first, second] = await w.page.$$eval('#collectionTree .leaf .kind', (kinds) => kinds.map((k) => k.getBoundingClientRect().x));
+    expect(first).toBe(second);
   });
 
   it('is complete, or it says above the new collection what is missing', async () => {

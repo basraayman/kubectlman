@@ -697,6 +697,8 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .collname:focus { background: var(--bg2); border-color: var(--accent); outline: none; }
 .itemrow { align-items: center; gap: .15rem; }
 .itemrow .node { flex: 1; min-width: 0; }
+.itemrow .node .kind { margin-left: 0; padding-left: 0; }
+.itemrow .node span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .itemrow .icon { opacity: 0; flex: none; }
 .itemrow:hover .icon, .itemrow .icon:focus { opacity: 1; }
 .icon.rm:hover { color: var(--bad); }
