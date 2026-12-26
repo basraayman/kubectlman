@@ -2418,7 +2418,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const raw: unknown = req.body;
     if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
     const id = (req.params as { id: string }).id;
-    const target = (await deps.targets()).find((t) => t.id === id);
+    const targets = await deps.targets();
+    const target = targets.find((t) => t.id === id);
     if (target === undefined) {
       return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
     }
@@ -2529,7 +2530,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     });
 
     return reply.code(200).send({
-      name: `${target.context} · ${localStamp(new Date())}`,
+      name: `${displayNames(targets)[id]!} · ${localStamp(new Date())}`,
       source: {
         targetId: id,
         context: target.context,

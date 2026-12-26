@@ -2829,6 +2829,15 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         expect(b.notes).toEqual(['virtualmachines is not a type this cluster serves and lets you read']);
       });
 
+      it('calls the collection what the clusters list calls the cluster', async () => {
+        const gke = { ...target, context: 'gke_my-project-123456_europe-west4_shop' };
+        await serve({ targets: () => [gke, { ...target, id: 'other' }], binaryFor: () => ({ choice: { kind: 'latest' }, binary: invBinary, reason: 'r' }) });
+        invBinary = await fakeKubectl({ answers: ANSWERS, stdout: '' });
+        const b = (await post('ingest', { objects: [ref] })).json();
+        expect(b.name).toMatch(/^shop · \d{4}-/);
+        expect(b.source.context).toBe(gke.context);
+      });
+
       it('says which transforms it applied and what each one did', async () => {
         await serveInv();
         const b = (await post('ingest', { objects: [ref] })).json();
