@@ -13,6 +13,7 @@
 import { api, whyFailed } from './api.js';
 import { $, $$, banner, clear, commitOn, el } from './dom.js';
 import { openManifest } from './editor.js';
+import { announce } from './log.js';
 import { overflow } from './menu.js';
 import { openRunner } from './runner.js';
 import { addCurrentCommand, addItem, forgetSaved, loadRequest, removeCollection, renameItem } from './saving.js';
@@ -29,6 +30,7 @@ export async function loadCollections(onlyIfNew) {
   if (r.status === 503) { state.collections = null; renderCollections(); return; }
   if (r.status !== 200) {
     banner($('collectionNote'), 'err', 'the collections could not be read', whyFailed(r));
+    announce('err', 'the collections could not be read', whyFailed(r));
     return;
   }
   if (onlyIfNew) {
@@ -83,7 +85,7 @@ export async function openCollectionFile(id, force) {
   if (state.open[id] && !force) return state.open[id];
   const r = await api('GET', collUrl(id));
   if (r.status !== 200) {
-    banner($('collectionNote'), 'err', 'this collection could not be read', whyFailed(r));
+    announce('err', 'the collection ' + id + ' could not be read', whyFailed(r));
     return null;
   }
   state.open[id] = { rev: r.body.rev, collection: r.body.collection };
@@ -106,18 +108,13 @@ export async function saveCollection(id, collection, what) {
   if (r.status === 409) {
     await openCollectionFile(id, true);
     await loadCollections();
-    // AFTER the reload, not before: `loadCollections` clears this banner on success, so saying
-    // it first said nothing at all. Found by editing a collection in an editor and then saving
-    // from the page, which is the one case the revision exists for.
-    banner($('collectionNote'), 'err', 'this collection changed on disk',
-      'it has been re-read, so ' + what + ' was not saved. Make the change again.');
+    announce('err', what + ' was not saved', 'The file of ' + collection.name + ' was changed by something else, and has been read again. Make the change again.');
     return false;
   }
   if (r.status !== 200) {
-    banner($('collectionNote'), 'err', what + ' was not saved', whyFailed(r));
+    announce('err', what + ' was not saved', whyFailed(r));
     return false;
   }
-  $('collectionNote').hidden = true;
   await openCollectionFile(id, true);
   await loadCollections();
   return true;
@@ -198,7 +195,7 @@ function collectionGroup(summary) {
 
 async function toggleCollection(id) {
   if (state.expanded.has(id)) state.expanded.delete(id);
-  else { state.expanded.add(id); await openCollectionFile(id); }
+  else if (await openCollectionFile(id)) state.expanded.add(id);
   renderCollections();
 }
 
@@ -353,6 +350,9 @@ function itemRow(id, file, item) {
   return row;
 }
 
+/** Why an item stays in its collection. */
+const NOT_ACROSS = 'Those are two files, and one that is written and one that is not would leave it in both or in neither. Save it there and delete it here.';
+
 /**
  * Make a node accept a dropped item.
  *
@@ -375,13 +375,12 @@ function dropTarget(node, id, where) {
       A foreign collection. `dropEffect = 'none'` is the right pointer -- it says no before the
       button comes up -- but a browser then fires no `drop` event at all, so the refusal below
       never runs and the drag simply does nothing. Measured, by dragging between two open
-      collections and watching no banner appear. So the reason is said HERE, once per drag.
+      collections and seeing nothing said. So the reason is said HERE, once per drag.
     */
     e.dataTransfer.dropEffect = 'none';
     if (state.dragging.warned) return;
     state.dragging.warned = true;
-    banner($('collectionNote'), 'err', 'an item cannot be dragged to another collection',
-      'that would be two file writes with nothing atomic between them, so a half-finished move would leave the item in both files or in neither. Save it there and remove it here.');
+    announce('err', 'an item cannot be dragged to another collection', NOT_ACROSS);
   });
   node.addEventListener('dragleave', () => node.classList.remove('dragover'));
   node.addEventListener('drop', async (e) => {
@@ -390,11 +389,7 @@ function dropTarget(node, id, where) {
     const held = state.dragging;
     state.dragging = null;
     if (!held) return;
-    if (held.collectionId !== id) {
-      banner($('collectionNote'), 'err', 'an item cannot be dragged to another collection',
-        'that would be two file writes with nothing atomic between them. Save it there and remove it here.');
-      return;
-    }
+    if (held.collectionId !== id) { announce('err', 'an item cannot be dragged to another collection', NOT_ACROSS); return; }
     const target = where();
     if (target.before === held.itemId) return; // Dropped on itself.
     await moveItem(id, { itemId: held.itemId, ...target });
@@ -454,7 +449,7 @@ async function moveItem(id, move) {
   if (!file) return false;
   const r = await api('POST', collUrl(id) + '/move', { rev: file.rev, ...move });
   if (r.status !== 200) {
-    banner($('collectionNote'), 'err', 'this item was not moved', whyFailed(r));
+    announce('err', 'the item was not moved', whyFailed(r));
     await openCollectionFile(id, true);
     renderCollections();
     return false;
@@ -465,8 +460,7 @@ async function moveItem(id, move) {
   // or a keyboard move loses its place after every step.
   await loadCollections();
   if (r.body.reapplied) {
-    banner($('collectionNote'), '', 'this collection had changed on disk',
-      'the move was applied to the file as it now stands, so nothing of the other edit was lost');
+    announce('', file.collection.name + ' had changed on disk', 'The item was moved in the file as it is now, so nothing of the other change is lost.');
   }
   return true;
 }

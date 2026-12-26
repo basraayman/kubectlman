@@ -2,6 +2,7 @@
 
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Discovery } from '../discovery.js';
+import type { Log } from '../log.js';
 import { MAX_MANIFEST_BYTES } from '../manifest.js';
 import type { ServiceOptions } from '../options.js';
 import type { Runs } from '../resolve.js';
@@ -16,6 +17,7 @@ export type Shared = Readonly<{
   token: string;
   discovery: Discovery;
   runs: Runs;
+  log: Log;
   signIns: SignIns;
   streams: StreamRegistry;
   /** The pages that are open. They hear what nobody asked for, such as a program that wants a code. */

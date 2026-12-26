@@ -1,8 +1,9 @@
 /** A newer version of this app: looking for one, and downloading it. */
 
-import { api } from './api.js';
+import { api, whyFailed } from './api.js';
 import { $ } from './dom.js';
-import { openPrefs, prefsDialog, pstate, refusal, savePrefs, showPane } from './prefs.js';
+import { jot } from './log.js';
+import { openPrefs, prefsDialog, pstate, savePrefs, showPane } from './prefs.js';
 
 /** What the engine knows of a newer version. It keeps downloading while this window is closed. */
 function paintUpdate({ update, download }) {
@@ -41,20 +42,24 @@ export async function followUpdate() {
   }
 }
 
+/** Why nothing came of it, if nothing did. */
 async function checkForUpdate() {
   $('checkUpdate').disabled = true;
   $('updateAnswer').textContent = 'Asking github.com…';
   const r = await api('POST', '/v1/update', {});
   $('checkUpdate').disabled = false;
-  if (r.status === 200) paintUpdate({ update: r.body, download: null });
-  else $('updateAnswer').textContent = refusal(r);
+  if (r.status === 200) { paintUpdate({ update: r.body, download: null }); return ''; }
+  $('updateAnswer').textContent = whyFailed(r);
+  return whyFailed(r);
 }
 /** At the start. A window opened again, or loaded again, goes by what the engine already knows. */
 export async function lookForUpdate() {
   const r = await api('GET', '/v1/update');
   if (r.status !== 200) return;
-  if (r.body.update) paintUpdate(r.body);
-  else if (pstate.prefs && pstate.prefs.checkUpdates) await checkForUpdate();
+  if (r.body.update) { paintUpdate(r.body); return; }
+  if (!pstate.prefs || !pstate.prefs.checkUpdates) return;
+  const why = await checkForUpdate();
+  if (why !== '') jot('nobody could say whether there is a new version', why);
 }
 
 $('checkUpdate').addEventListener('click', checkForUpdate);
@@ -63,6 +68,6 @@ $('checkUpdates').addEventListener('change', () => savePrefs({ ...pstate.prefs, 
 $('getUpdate').addEventListener('click', async () => {
   const does = $('getUpdate').dataset.does;
   const r = await api('POST', '/v1/update/' + does, {});
-  if (r.status >= 400) $('updateAnswer').textContent = refusal(r);
+  if (r.status >= 400) $('updateAnswer').textContent = whyFailed(r);
   else if (does === 'download') followUpdate();
 });

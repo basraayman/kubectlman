@@ -5,8 +5,9 @@ import {
   collUrl, loadCollections, openCollectionFile, openFolder, renderCollections, saveCollection,
 } from './collections.js';
 import { literal } from './command-bar.js';
-import { $, banner, clear } from './dom.js';
+import { $, clear } from './dom.js';
 import { renderRequestScope } from './history.js';
+import { announce } from './log.js';
 import { saveManifest } from './manifest.js';
 import { state } from './state.js';
 import { activate, openTab, renderTabs } from './tabs.js';
@@ -69,8 +70,7 @@ export async function changeItem(id, itemId, change, what) {
   const file = await openCollectionFile(id, true);
   if (!file) return false;
   if (!file.collection.items.some((i) => i.id === itemId)) {
-    banner($('collectionNote'), 'err', what + ' was not saved',
-      'that item is no longer in the collection. Save again to put it somewhere.');
+    announce('err', what + ' was not saved', 'The item is no longer in ' + file.collection.name + '. Save again to put it somewhere.');
     forgetSaved(id, itemId);
     return false;
   }
@@ -118,7 +118,7 @@ export async function askAndAdd(title, suggested, itemNamed) {
   }
   const r = await api('POST', '/v1/collections', { collection: { schema: 1, name: answer.collectionName, items: [item] } });
   if (r.status !== 201) {
-    banner($('collectionNote'), 'err', answer.name + ' was not saved', whyFailed(r));
+    announce('err', answer.name + ' was not saved', whyFailed(r));
     return null;
   }
   state.expanded.add(r.body.id);
@@ -173,7 +173,7 @@ export async function renameItem(id, item) {
 async function newCollection() {
   const r = await api('POST', '/v1/collections', { name: 'Collection ' + new Date().toISOString().slice(0, 10) });
   if (r.status !== 201) {
-    banner($('collectionNote'), 'err', 'the collection could not be created', whyFailed(r));
+    announce('err', 'the collection could not be created', whyFailed(r));
     return;
   }
   state.expanded.add(r.body.id);
@@ -192,7 +192,7 @@ export async function removeCollection(summary) {
   if (!confirm('Delete the collection "' + summary.name + '"? Its file is removed from disk.')) return;
   const r = await api('DELETE', collUrl(summary.id));
   if (r.status !== 200) {
-    banner($('collectionNote'), 'err', 'this collection was not deleted', whyFailed(r));
+    announce('err', 'the collection ' + summary.name + ' was not deleted', whyFailed(r));
     return;
   }
   delete state.open[summary.id];

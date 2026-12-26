@@ -187,7 +187,7 @@ describe.skipIf(!can)('manifests in tabs', PAGE, () => {
     await w.page.click('#rows >> text=web-1');
     await w.page.click('.menu >> text=Clean copy');
     await w.sees('#editorHost', /nginx/);
-    await w.sees('#schemaNote', /./);
+    await w.sees('#problemCount', /./);
     await w.page.click('#saveItem');
     await w.sees('#saveTitle', /Save this manifest/);
     expect(await w.page.inputValue('#saveName')).toBe('web-1');

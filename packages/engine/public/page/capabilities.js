@@ -16,9 +16,10 @@
 
 import { api } from './api.js';
 import { clusterUrl } from './browse.js';
-import { note } from './clusters.js';
+import { targetName } from './clusters.js';
 import { fKind, fNamespace, fVerb, isHelm, literal, quietly, readNow } from './command-bar.js';
 import { $, clear, el } from './dom.js';
+import { jot } from './log.js';
 import { heardOfSignIn, signInNeeded } from './signin.js';
 import { state } from './state.js';
 
@@ -216,14 +217,12 @@ export function describeSelectedVerb(answer) {
 }
 
 /**
- * Partial discovery, and anything else the pass could not establish. These go in the left rail
- * beside the kubeconfig's own warnings, because they are facts about the cluster rather than
- * about the command being written.
+ * What the cluster did not say when it was asked what it offers. In the Log, and once: it is no news the
+ * second time, and says nothing about the command being written. Nothing when nobody could sign in.
  */
-function renderCapabilityNotes(answer) {
-  if (answer === null) return;
-  clear($('discoveryNotes'));
-  for (const n of answer.notes || []) $('discoveryNotes').append(note('warn', 'discovery', n));
+export function jotGaps(notes, targetId) {
+  if (state.notSignedIn.has(targetId)) return;
+  for (const n of notes) jot('not everything about ' + targetName(targetId) + ' could be read', n);
 }
 
 /** Re-ask for the kind in the bar, then rebuild the dropdown around it. */
@@ -233,11 +232,12 @@ export function refreshCapabilities() {
   capsTimer = setTimeout(async () => {
     const about = () => (state.helm ? '' : fKind.value.trim());
     const kind = about();
+    const asked = state.targetId;
     const answer = await askCapabilities(kind);
+    if (answer !== null) jotGaps(answer.notes, asked);
     if (kind !== about()) return; // typed on: a later question answers for this one
     if (answer === null) { state.verbs = null; return; }
     renderKinds(answer.types || []);
-    renderCapabilityNotes(answer);
     state.verbs = kind ? (answer.capabilities || []) : null;
     quietly(() => setVerbOptions(fVerb.value));
     describeSelectedVerb(answer);

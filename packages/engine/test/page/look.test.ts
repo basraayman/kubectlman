@@ -23,7 +23,10 @@ const contrast = (selector: string): Promise<number> => w.page.$eval(selector, (
 
 describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
   it.each(['light', 'dark'])('in the %s theme', async (appearance) => {
-    await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) } });
+    await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) }, rules: [{ match: '^get nodes', stderr: 'no\n', exit: 1 }] });
+    await w.type('kubectl get nodes');
+    await w.send();
+    await w.sees('#runStatus', /exit 1/);
     await w.type('kubectl get pods -n shop');
     await w.page.click('.nsread');
     await w.sees('#tree', /kube-system/);
@@ -34,11 +37,14 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
     await w.send();
     await w.sees('#runStatus', /exit 0/);
     expect(await w.page.getAttribute('html', 'data-theme')).toBe(appearance);
+    await w.page.click('#footLog');
     const low: string[] = [];
     for (const s of [
       '.node.ctx.on', '.ctxrow.on .nsread', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server',
       '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
       '.reqtab.on .reqname', '.reqtab:not(.on) .reqname', '#rows th', '.rowname', '#send',
+      '#footProblems', '#footLog', '#logAbout', '#logShow', '.logline .at', '.logline .who', '.logline .what', '.logline.quiet .what',
+      '.logline .where', '.logline .how', '.logline.bad .how', '.logline.bad pre',
     ]) {
       const c = await contrast(s);
       if (c < 4.5) low.push(`${s} ${c.toFixed(2)}`);

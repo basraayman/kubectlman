@@ -33,23 +33,18 @@ describe.skipIf(!can)('the namespaces of a cluster', PAGE, () => {
     expect(await w.page.evaluate(() => document.activeElement?.className)).toContain('nsread');
   });
 
-  it('say why there are none, once', async () => {
+  it('say why there are none', async () => {
     const no = 'Error from server (Forbidden): namespaces is forbidden: User "ada" cannot list resource "namespaces" in API group "" at the cluster scope\n';
     w = await launch({ rules: [{ match: '^get ns -o name', stderr: no, exit: 1 }] });
-    for (const times of [1, 2]) {
-      await w.page.click('.nsread');
-      await expect.poll(() => w.ran().filter((c) => c === 'get ns -o name').length).toBe(times);
-      await expect.poll(() => w.page.getAttribute('.nsread', 'aria-busy')).toBe('false');
-      await w.sees('#treeNotes', /your account may not list the namespaces/);
-    }
-    expect(await w.page.$$eval('#treeNotes .note', (n) => n.length)).toBe(1);
+    await w.page.click('.nsread');
+    await w.sees('#footSays', /^the namespaces of dev could not be listed — your account may not list the namespaces/);
   });
 
   it('give what kubectl says in the end, without the log lines before it', async () => {
     const log = 'E1226 13:25:06.196049     396 memcache.go:265] "Unhandled Error" err="couldn\'t get current server API group list"\n';
     w = await launch({ rules: [{ match: '^get ns -o name', stderr: `${log}${log}Unable to connect to the server: net/http: TLS handshake timeout\n`, exit: 1 }] });
     await w.page.click('.nsread');
-    await w.sees('#treeNotes', /— Unable to connect to the server: net\/http: TLS handshake timeout$/);
+    await w.sees('#footSays', /— Unable to connect to the server: net\/http: TLS handshake timeout$/);
   });
 
   it('leave it to the message about the sign-in when that is what is missing', async () => {
@@ -58,7 +53,7 @@ describe.skipIf(!can)('the namespaces of a cluster', PAGE, () => {
     await w.page.click('.nsread');
     await w.asked('get ns -o name');
     await expect.poll(() => w.page.getAttribute('.nsread', 'aria-busy')).toBe('false');
-    expect(await w.page.textContent('#treeNotes')).toBe('');
+    expect(await w.page.isVisible('#footSays')).toBe(false);
   });
 });
 
@@ -106,6 +101,29 @@ describe.skipIf(!can)('which cluster a command goes to', PAGE, () => {
   it('uses the only one there is', async () => {
     await open({ contexts: [{ name: 'dev' }] });
     expect(await picked()).toBe('dev');
+  });
+
+  it('is in the list, or the Log says why it cannot be used', async () => {
+    await open({ contexts: [{ name: 'dev' }, { name: 'odd', exec: './helper' }] });
+    await w.sees('#tree', /dev/);
+    expect(await w.page.textContent('#tree')).not.toMatch(/odd|helper/);
+    expect(await w.page.isVisible('#footSays')).toBe(false);
+    await w.page.click('#footLog');
+    await w.sees('#log', /odd is not in the list of clusters.*"\.\/helper" is a relative path/s);
+  });
+
+  it('says what is wrong with a kubeconfig, also where the clusters should be', async () => {
+    await open({ contexts: [{ name: 'dev' }] });
+    fs.writeFileSync(path.join(w.dir, 'kubeconfig'), 'contexts: [oops');
+    for (let i = 0; i < 2; i++) {
+      const read = w.page.waitForResponse('**/v1/targets');
+      await w.page.click('#refreshTargets');
+      await read;
+    }
+    await w.sees('#tree', /No clusters yet\..*kubeconfig — /s);
+    await w.sees('#footSays', /kubeconfig could not be used — /);
+    // It is no news the second time.
+    expect(await w.page.textContent('#logUnseen')).toBe('1');
   });
 
   it('does not say there are no clusters while it is still looking', async () => {

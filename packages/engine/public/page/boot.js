@@ -20,17 +20,18 @@ import { loadTargets, renderNamespaceList } from './clusters.js';
 import { loadCollections, renderCollections } from './collections.js';
 import { setSync } from './command-bar.js';
 import { loadEnvironments } from './environments.js';
+import { listen } from './events.js';
 import { loadHistory } from './history.js';
-import { restoreSplits } from './layout.js';
-import { loadPrefs } from './prefs.js';
-import { listen, loadPlugins, renderSignIn } from './signin.js';
+import { applyPanels, restoreSplits } from './layout.js';
+import { loadPrefs, pstate } from './prefs.js';
+import { loadPlugins, renderSignIn } from './signin.js';
 import { openTab } from './tabs.js';
 import { loadTestKinds } from './tests.js';
 import { lookForUpdate } from './updates.js';
 import { loadBinaries } from './versions.js';
 
-// Makes the dividers draggable. The sizes themselves come from the preferences, which
-// `loadPrefs` applies when they arrive: the page is not allowed to read web storage.
+// Makes the dividers draggable. The sizes themselves come with the preferences: the page is not
+// allowed to read web storage.
 restoreSplits();
 
 renderCollections();
@@ -39,6 +40,7 @@ listen();
 // The remembered environment and the remembered target are both in the preferences, so both
 // wait for them.
 loadPrefs().then(() => {
+  applyPanels(pstate.prefs);
   loadEnvironments();
   lookForUpdate();
   Promise.all([loadTargets(), loadPlugins()]).then(() => {

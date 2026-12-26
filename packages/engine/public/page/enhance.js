@@ -10,6 +10,7 @@
 import { api, whyFailed } from './api.js';
 import { $, banner, clear, el } from './dom.js';
 import { ed, monacoTheme, scheduleCheck } from './editor.js';
+import { announce } from './log.js';
 import { state } from './state.js';
 
 const enh = { base: '', groups: [], on: new Set(), text: '', diff: null, models: null };
@@ -21,7 +22,7 @@ async function askEnhance(apply) {
     ...(state.targetId !== null ? { targetId: state.targetId } : {}),
   });
   if (r.status !== 200) {
-    banner($('enhanceNote'), 'err', 'this manifest could not be enhanced', whyFailed(r));
+    announce('err', 'this manifest could not be enhanced', whyFailed(r));
     return null;
   }
   return r.body;

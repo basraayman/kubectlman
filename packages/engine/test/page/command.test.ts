@@ -152,16 +152,16 @@ describe.skipIf(!can)('the command bar', PAGE, () => {
 
   it('says something about discovery once', async () => {
     await open({ rules: [{ match: '^get --raw /apis$', stderr: 'nope', exit: 1 }] });
-    const notes = (): Promise<number> => w.page.$$eval('.notes .note', (n) => n.filter((x) => /discovery/.test(x.textContent ?? '')).length);
+    await w.page.click('#footLog');
+    const notes = (): Promise<number> => w.page.$$eval('#log .logline', (n) => n.filter((x) => /not everything about dev.*raw \/apis` exited/s.test(x.textContent ?? '')).length);
     await w.type('kubectl get pods');
-    await expect.poll(notes).toBeGreaterThan(0);
-    const first = await notes();
+    await expect.poll(notes).toBe(1);
     for (const kind of ['nodes', 'services', 'secrets']) {
       const answered = w.page.waitForResponse((r) => r.url().includes('/capabilities'));
       await w.type(`kubectl get ${kind}`);
       await answered;
     }
     await w.page.waitForTimeout(100);
-    expect(await notes()).toBe(first);
+    expect(await notes()).toBe(1);
   });
 });

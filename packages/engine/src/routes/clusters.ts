@@ -3,7 +3,7 @@
 import { capabilitiesFor, findType } from '../capabilities.js';
 import { capabilityKey, isFresh } from '../discovery.js';
 import { isRecord } from '../json.js';
-import { RefusedError, runCommand, type Receipt } from '../run.js';
+import { RefusedError, type Receipt } from '../run.js';
 import { checkSkew } from '../skew.js';
 import type { Shared } from './shared.js';
 
@@ -34,7 +34,7 @@ function serverGitVersion(stdout: string): string | undefined {
  */
 export const NAMESPACE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 
-export function clusterRoutes({ app, opts, signIns, token, discovery }: Shared): void {
+export function clusterRoutes({ app, opts, signIns, token, discovery, log }: Shared): void {
   const { capabilityCache, discover, keepSnapshot, sessionRequest, subresourcesFor } = discovery;
 
   /**
@@ -70,7 +70,7 @@ export function clusterRoutes({ app, opts, signIns, token, discovery }: Shared):
     const argv = ['version', '-o', 'json'];
     let receipt: Receipt;
     try {
-      receipt = await (deps.run ?? runCommand)({
+      receipt = await log.run(deps, 'app', {
         ...await sessionRequest(deps, target, selection.binary),
         argv,
         selection,

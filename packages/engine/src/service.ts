@@ -4,9 +4,11 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import { createDiscovery } from './discovery.js';
+import { createLog } from './log.js';
 import type { ServiceOptions } from './options.js';
 import { clusterRoutes } from './routes/clusters.js';
 import { commandRoutes } from './routes/commands.js';
@@ -97,12 +99,14 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
   app.get('/healthz', async () => ({ ok: true }));
 
+  const log = createLog({ about: opts.app && `kubectlman ${opts.app.version} on ${process.platform} ${process.arch}, ${os.release()}` });
+  app.addHook('onError', async (req, _reply, e) => log.trouble(`${req.method} ${pathOf(req.url)}`, e));
   /** Who is signing in to a cluster right now, with the program its kubeconfig names. */
   const signIns = createSignIns();
-  const discovery = createDiscovery(token, signIns);
-  const runs = createRuns(app, opts, token, discovery);
+  const discovery = createDiscovery(token, signIns, log);
+  const runs = createRuns(opts, token, discovery, log);
   const shared: Shared = {
-    app, opts, token, discovery, runs, signIns, streams: createStreamRegistry(), listeners: new Set<FastifyReply>(),
+    app, opts, token, discovery, runs, log, signIns, streams: createStreamRegistry(), listeners: new Set<FastifyReply>(),
   };
   for (const routes of [
     pageRoutes, kubeconfigRoutes, versionRoutes, prefsRoutes, clusterRoutes, manifestRoutes, ingestRoutes,

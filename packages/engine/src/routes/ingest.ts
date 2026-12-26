@@ -229,6 +229,7 @@ export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
     }
 
     const objects: (ObjectEntry)[] = [];
+    let problem: string | undefined;
     if (chosen.length > 0) {
       // ONE command for every type asked about. `kubectl get a,b,c -o name` is one request per
       // type at the server and one process here, where a command apiece is one process apiece.
@@ -244,7 +245,8 @@ export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
       } finally {
         await session.session.stop();
       }
-      if (got.problem !== undefined) notes.push(got.problem);
+      problem = got.problem;
+      if (problem !== undefined) notes.push(problem);
       for (const o of parseObjectNames(got.stdout ?? got.partial ?? '')) {
         const type = findType(snapshot.catalogue, o.group === '' ? o.resource : `${o.resource}.${o.group}`);
         objects.push({
@@ -273,6 +275,8 @@ export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
         made: t.made,
       })),
       objects,
+      /** Why these are not all there are. The notes have it too, and what they say about the cluster. */
+      ...(problem !== undefined && { problem }),
       notes,
       fetchedAt: new Date(snapshot.fetchedAt).toISOString(),
     });

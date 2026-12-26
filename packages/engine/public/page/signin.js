@@ -7,14 +7,15 @@
   in the words of the decision, and put the decision one click away.
 */
 
-import { api, eachFrame, token, whyFailed } from './api.js';
+import { api, whyFailed } from './api.js';
 import { browseCluster, renderInventory } from './browse.js';
 import { askCapabilities, refreshCapabilities } from './capabilities.js';
 import { targetName } from './clusters.js';
 import { fKind } from './command-bar.js';
 import { $, clear, el } from './dom.js';
+import { scheduleCheck } from './editor.js';
+import { announce } from './log.js';
 import { prow } from './prefs.js';
-import { setStatus } from './send.js';
 import { state } from './state.js';
 import { newTerminal, sendTyped } from './terminal.js';
 
@@ -27,6 +28,7 @@ $('signInAgain').addEventListener('click', async () => {
   renderSignIn();
   await askCapabilities(fKind.value.trim(), true);
   refreshCapabilities();
+  scheduleCheck(0);
 });
 
 export async function loadPlugins() {
@@ -47,21 +49,8 @@ export function heardOfSignIn(id, body) {
   renderSignIn();
 }
 
-/** What the engine has to tell without being asked, for as long as this page is open. */
-export async function listen() {
-  for (;;) {
-    try {
-      const answer = await fetch('/v1/events', { headers: { Authorization: 'Bearer ' + token } });
-      if (answer.status === 200) await eachFrame(answer, heard);
-    } catch { /* The engine is gone, and `api` says that. */ }
-    // What is still going on is told again at the start of the next answer.
-    state.signingIn = [];
-    renderSignIn();
-    await new Promise((r) => { setTimeout(r, 1000); });
-  }
-}
-
-function heard(frame) {
+/** A frame of `GET /v1/events` about a program that signs somebody in. */
+export function heardSignIn(frame) {
   if (frame.type === 'sign-in') state.signingIn.push(frame.signIn);
   if (frame.type === 'sign-in-ended') {
     state.signingIn = state.signingIn.filter((s) => s.id !== frame.id);
@@ -119,7 +108,7 @@ function renderSigningIn(s) {
     open.title = link;
     open.addEventListener('click', async () => {
       const r = await api('POST', signInAt(s) + '/open', { link });
-      if (r.status !== 204) setStatus('the browser would not open: ' + whyFailed(r), false);
+      if (r.status !== 204) announce('err', 'the browser would not open', whyFailed(r));
     });
     $('signInLinks').append(open);
   }
@@ -196,7 +185,7 @@ $('signInConfirm').addEventListener('click', async () => {
 async function changeSignIn(act, command) {
   const r = await api('POST', '/v1/plugins/' + act, { command });
   if (r.status !== 200) {
-    setStatus('that could not be changed: ' + whyFailed(r), false);
+    announce('err', 'whether ' + command + ' may run could not be changed', whyFailed(r));
     return;
   }
   await loadPlugins();
@@ -216,6 +205,8 @@ export function readClusterAnew() {
   renderInventory();
   if (!$('cluster').hidden && state.targetId !== null) browseCluster();
   refreshCapabilities();
+  // The schemas it was checked against were the other one's.
+  scheduleCheck();
 }
 
 export function renderSignInPane() {

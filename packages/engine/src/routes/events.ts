@@ -1,22 +1,26 @@
-/** What the engine tells without being asked: that a program is signing somebody in, and what it wants. */
+/** What the engine tells without being asked: what it does, and that a program wants something to sign somebody in. */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { isRecord } from '../json.js';
+import type { LogFrame } from '../log.js';
 import { readSize } from '../pty.js';
-import type { OpenSignIn } from '../signin.js';
+import type { OpenSignIn, SignInFrame } from '../signin.js';
 import type { Shared } from './shared.js';
 
-export function eventRoutes({ app, opts, signIns, listeners }: Shared): void {
+export function eventRoutes({ app, opts, signIns, log, listeners }: Shared): void {
   /** One long answer, a line of JSON for each thing that happens: `POST /v1/stream` says why not a socket. */
   app.get('/v1/events', async (_req, reply) => {
     reply.hijack();
     reply.raw.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
     reply.raw.flushHeaders();
     listeners.add(reply);
-    const leave = signIns.watch((frame) => reply.raw.write(`${JSON.stringify(frame)}\n`));
-    reply.raw.once('close', () => { leave(); listeners.delete(reply); });
+    const tell = (frame: LogFrame | SignInFrame): void => { reply.raw.write(`${JSON.stringify(frame)}\n`); };
+    const leave = [log.watch(tell), signIns.watch(tell)];
+    reply.raw.once('close', () => { for (const go of leave) go(); listeners.delete(reply); });
     return reply;
   });
+
+  app.post('/v1/log/clear', async (_req, reply) => { log.clear(); return reply.code(204).send(); });
 
   /** For who can't listen, or doesn't want to be asked: the CLI shows what a program says while it waits. */
   app.get('/v1/sign-ins', async (_req, reply) => reply.code(200).send({ signIns: signIns.list() }));

@@ -6,12 +6,12 @@ import { asksForTerminal } from '../gate.js';
 import { isRecord } from '../json.js';
 import { isKubectl } from '../pipeline.js';
 import { readSize } from '../pty.js';
-import { asked } from '../resolve.js';
+import { asked, forWhom } from '../resolve.js';
 import { RefusedError } from '../run.js';
 import { startStream, type LiveStream, type StreamFrame } from '../stream.js';
 import { MANIFEST_BODY, type Shared } from './shared.js';
 
-export function streamRoutes({ app, opts, streams, runs, discovery }: Shared): void {
+export function streamRoutes({ app, opts, streams, runs, discovery, log }: Shared): void {
   const { hold, remember, requestOf, resolveRun } = runs;
   const { invalidateCapabilities } = discovery;
 
@@ -104,6 +104,7 @@ export function streamRoutes({ app, opts, streams, runs, discovery }: Shared): v
       held.stop.abort();
       if (!finished) void live?.stop(why);
     });
+    const line = log.begin(forWhom(origin), resolved.value);
     try {
       live = await startStream({
         ...await requestOf(deps, resolved.value),
@@ -120,10 +121,12 @@ export function streamRoutes({ app, opts, streams, runs, discovery }: Shared): v
          * finish can read the run out of history; the other order left a window where it could not.
          */
         await remember(receipt, origin, check?.(receipt));
+        line.ended(receipt);
         finished = true;
         reply.raw.end();
       });
     } catch (e) {
+      line.failed(e);
       if (e instanceof RefusedError) {
         return e.kind === 'confirmation-required'
           ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], ...asked(target, argv, pipe, manifest) })

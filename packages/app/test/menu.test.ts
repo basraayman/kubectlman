@@ -17,6 +17,7 @@ describe.each(['darwin', 'win32', 'linux'] as const)('the menu on %s', (platform
     ['Save', 'CmdOrCtrl+S', { key: 'S' }],
     ['Save As…', 'CmdOrCtrl+Shift+S', { key: 'S', shift: true }],
     ['Preferences…', 'CmdOrCtrl+,', { key: ',' }],
+    ['Problems and Log', 'CmdOrCtrl+J', { key: 'J' }],
   ])('%s presses its key in the page', (label, accelerator, chord) => {
     pressed.length = 0;
     expect(labelled(label).accelerator).toBe(accelerator);
@@ -31,6 +32,10 @@ describe.each(['darwin', 'win32', 'linux'] as const)('the menu on %s', (platform
     expect(close.map((i) => i.accelerator)).toEqual(['CmdOrCtrl+Shift+W']);
     const keys = items.flatMap((i) => i.accelerator ?? []);
     expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('can still make everything bigger, which the stock View menu did', () => {
+    expect(items.flatMap((i) => i.role ?? [])).toEqual(expect.arrayContaining(['zoomIn', 'zoomOut', 'resetZoom', 'togglefullscreen', 'reload', 'toggleDevTools']));
   });
 
   it('has a way to quit', () => {

@@ -207,7 +207,8 @@ describe.skipIf(!can)('Helm on the page', PAGE, () => {
     await w.page.keyboard.type('replicas: 2');
     await w.sees('#editorTitle', /Values/);
     await w.page.waitForTimeout(500); // longer than the check waits
-    expect(await w.page.$$eval('#schemaNote, #applyManifest, #dryRun, #enhance', (all) => all.filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => e.id))).toEqual([]);
+    expect(await w.page.$$eval('#applyManifest, #dryRun, #enhance', (all) => all.filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => e.id))).toEqual([]);
+    expect(await w.page.textContent('#problemCount')).toBe('');
     const sent = w.page.waitForRequest((r) => r.url().endsWith('/v1/run'));
     await w.send();
     expect((await sent).postDataJSON().manifest).toBe('replicas: 2');

@@ -3,6 +3,7 @@
 import { api, whyFailed } from './api.js';
 import { refreshCapabilities } from './capabilities.js';
 import { $, banner, clear, commitOn, el } from './dom.js';
+import { announce } from './log.js';
 import { pstate, savePrefs } from './prefs.js';
 import { state } from './state.js';
 
@@ -60,6 +61,7 @@ export async function loadEnvironments() {
   if (r.status === 503) { state.environments = null; renderEnvironments(); renderEnvPicker(); return; }
   if (r.status !== 200) {
     banner($('environmentNote'), 'err', 'the environments could not be read', whyFailed(r));
+    announce('err', 'the environments could not be read', whyFailed(r));
     return;
   }
   state.environments = r.body.environments || [];
@@ -153,7 +155,7 @@ async function openEnvironmentFile(id, force) {
   if (state.envOpen[id] && !force) return state.envOpen[id];
   const r = await api('GET', envUrl(id));
   if (r.status !== 200) {
-    banner($('environmentNote'), 'err', 'this environment could not be read', whyFailed(r));
+    announce('err', 'the environment ' + id + ' could not be read', whyFailed(r));
     return null;
   }
   state.envOpen[id] = { rev: r.body.rev, environment: r.body.environment };
@@ -203,7 +205,7 @@ function valuesOf(id) {
   save.addEventListener('click', async () => {
     const values = {};
     for (const [k, v] of draft) if (k !== '') values[k] = v;
-    const ok = await saveEnvironment(id, { ...file.environment, values }, 'these values');
+    const ok = await saveEnvironment(id, { ...file.environment, values }, 'the change');
     if (ok && state.environmentId === id) await loadActiveEnvironment();
   });
   bar.append(add, save);
@@ -217,16 +219,13 @@ async function saveEnvironment(id, environment, what) {
   if (r.status === 409) {
     await openEnvironmentFile(id, true);
     await loadEnvironments();
-    // After the reload: see the same branch in `saveCollection`.
-    banner($('environmentNote'), 'err', 'this environment changed on disk',
-      'it has been re-read, so ' + what + ' was not saved. Make the change again.');
+    announce('err', what + ' was not saved', 'The file of ' + environment.name + ' was changed by something else, and has been read again. Make the change again.');
     return false;
   }
   if (r.status !== 200) {
-    banner($('environmentNote'), 'err', what + ' was not saved', whyFailed(r));
+    announce('err', what + ' was not saved', whyFailed(r));
     return false;
   }
-  $('environmentNote').hidden = true;
   await openEnvironmentFile(id, true);
   await loadEnvironments();
   return true;
@@ -234,7 +233,7 @@ async function saveEnvironment(id, environment, what) {
 
 async function toggleEnvironment(id) {
   if (state.envExpanded.has(id)) state.envExpanded.delete(id);
-  else { state.envExpanded.add(id); await openEnvironmentFile(id); }
+  else if (await openEnvironmentFile(id)) state.envExpanded.add(id);
   renderEnvironments();
 }
 
@@ -242,7 +241,7 @@ async function removeEnvironment(summary) {
   if (!confirm('Delete the environment "' + summary.name + '"? Its file is removed from disk.')) return;
   const r = await api('DELETE', envUrl(summary.id));
   if (r.status !== 200) {
-    banner($('environmentNote'), 'err', 'this environment was not deleted', whyFailed(r));
+    announce('err', 'the environment ' + summary.name + ' was not deleted', whyFailed(r));
     return;
   }
   delete state.envOpen[summary.id];
@@ -253,7 +252,7 @@ async function removeEnvironment(summary) {
 $('newEnvironment').addEventListener('click', async () => {
   const r = await api('POST', '/v1/environments', { name: 'Environment ' + new Date().toISOString().slice(0, 10) });
   if (r.status !== 201) {
-    banner($('environmentNote'), 'err', 'the environment could not be created', whyFailed(r));
+    announce('err', 'the environment could not be created', whyFailed(r));
     return;
   }
   state.envExpanded.add(r.body.id);

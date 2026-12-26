@@ -1068,7 +1068,14 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const events = await fetch(`http://${host()}/v1/events`, { headers: { authorization: `Bearer ${token}` } });
       const answered = post({ text: 'kubectl get pods' });
       const reader = events.body!.getReader();
-      const next = async (): Promise<{ type: string; signIn: { id: string }; failure?: string }> => JSON.parse(new TextDecoder().decode((await reader.read()).value));
+      const frames: { type: string; signIn: { id: string }; failure?: string }[] = [];
+      const next = async () => {
+        while (frames.length === 0) {
+          const lines = new TextDecoder().decode((await reader.read()).value).split('\n').filter(Boolean).map((l) => JSON.parse(l) as typeof frames[0]);
+          frames.push(...lines.filter((f) => f.type !== 'log'));
+        }
+        return frames.shift()!;
+      };
       const frame = await next();
       expect(frame).toMatchObject({ type: 'sign-in', signIn: { targetId: target.id, program: 'aws', links: [link] } });
       const at = `/v1/sign-ins/${frame.signIn.id}`;
@@ -2840,6 +2847,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
           { resource: 'configmap', group: '', name: 'settings', kind: 'ConfigMap', namespace: 'shop', made: false },
           { resource: 'deployment', group: 'apps', name: 'web', kind: 'Deployment', namespace: 'shop', made: false },
         ]);
+        expect(b).not.toHaveProperty('problem');
         const gets = (await ranWith()).map((e) => e.argv.join(' ')).filter((a) => a.includes('-o name'));
         expect(gets).toHaveLength(1);
         expect(gets[0]).toContain('configmaps,deployments.apps');
@@ -3003,7 +3011,9 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         await serveInv(ANSWERS.map(([m, out]) => (m === '-o name' ? [m, out, 1] : [m, out])));
         const b = (await post('inventory', { types: ['configmaps', 'deployments.apps'], namespace: 'shop' })).json();
         expect(b.objects.map((o: { name: string }) => o.name)).toEqual(['settings', 'web']);
-        expect(b.notes.join(' ')).toMatch(/exited 1/);
+        // Apart from what else there is to say, or an empty list would look like there is nothing.
+        expect(b.problem).toMatch(/exited 1/);
+        expect(b.notes).toContain(b.problem);
       });
 
       it('refuses a reference that is not one, and builds every argument itself', async () => {

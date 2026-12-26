@@ -43,12 +43,15 @@ is everything the app adds:
   value. It's refused if it would become a verb or a flag, or split into two words.
 - **Sign-in programs only run if you allowed them.** Each run may use only the one its cluster needs. You
   see what it says and can answer it. A link it gives opens in your browser when you click it. What it
-  says and what you type aren't kept, and an assistant doesn't get them.
+  says and what you type are never written to disk, and an assistant doesn't get them.
 - **History is cleaned before it's written.** Secret contents, registry logins and authorization
   headers are left out. So are the values you type after `set env`, `--env` or Helm's `--set`, and a
   `patch -p` that looks like it holds a password. If such a value looks like a password, it's also taken
   out of the output and the API calls of that run. Live output, such as `logs -f`, isn't kept at all, and
   neither is anything you type or see in a shell.
+- **The Log at the bottom of the window is only in memory.** It's cleaned like the history and it's gone when
+  you quit. It never has the output of a command, only what went wrong: what the command itself said about
+  it (stderr), or your sign-in program.
 - **An assistant can't change a cluster on its own.** You see the command first, with the cluster it's
   for, and your approval is good for that one command. If the assistant's program can't ask you, the
   command is refused. After three times no, it can't ask again for ten minutes. It also has to ask

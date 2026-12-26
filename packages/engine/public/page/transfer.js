@@ -12,7 +12,8 @@
 
 import { api, whyFailed } from './api.js';
 import { collUrl, openCollectionFile, renderCollections } from './collections.js';
-import { $, banner, el } from './dom.js';
+import { $, el } from './dom.js';
+import { announce } from './log.js';
 import { showCollection } from './saving.js';
 import { state } from './state.js';
 
@@ -28,7 +29,7 @@ import { state } from './state.js';
 export async function exportCollection(summary) {
   const r = await api('GET', collUrl(summary.id) + '/file');
   if (r.status !== 200) {
-    banner($('collectionNote'), 'err', 'this collection could not be exported', whyFailed(r));
+    announce('err', summary.name + ' could not be exported', whyFailed(r));
     return;
   }
   const url = URL.createObjectURL(new Blob([r.text], { type: 'application/yaml' }));
@@ -43,8 +44,8 @@ export async function exportCollection(summary) {
   // Revoked on the next turn of the loop: the click has already handed the blob to the
   // downloader by then, and holding the URL keeps the whole file in memory.
   setTimeout(() => URL.revokeObjectURL(url), 0);
-  banner($('collectionNote'), '', 'exported ' + summary.id + '.yaml',
-    'the file as it is on disk. It carries whatever this collection holds, which for an ingested one is objects pulled from a cluster.');
+  announce('', 'exported ' + summary.id + '.yaml',
+    'It is the file as it is on disk, with everything in this collection. For one you ingested, that is objects from a cluster.');
 }
 
 /**
@@ -68,15 +69,15 @@ const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 async function importCollectionFile(file) {
   if (!file) return;
   if (file.size > MAX_IMPORT_BYTES) {
-    banner($('collectionNote'), 'err', 'this file is too large to be a collection',
-      file.size + ' bytes; a collection holds ' + MAX_IMPORT_BYTES);
+    announce('err', file.name + ' is too large to be a collection',
+      'It is ' + Math.round(file.size / 1e6) + ' MB, and a collection is at most ' + Math.floor(MAX_IMPORT_BYTES / 1e6) + ' MB.');
     return;
   }
   let text;
   try {
     text = await file.text();
   } catch (e) {
-    banner($('collectionNote'), 'err', 'this file could not be read', String(e && e.message));
+    announce('err', file.name + ' could not be read', String(e && e.message));
     return;
   }
   const stem = file.name.replace(/\.ya?ml$/i, '');
@@ -92,21 +93,21 @@ async function importCollectionFile(file) {
     */
     const copy = confirm('You already have a collection stored as ' + stem
       + '. Nothing has been overwritten. Import this file as a second collection?');
-    if (!copy) { banner($('collectionNote'), '', 'nothing was imported', 'the collection you have was left as it is'); return; }
+    if (!copy) { announce('', 'nothing was imported', 'The collection you have was left as it is.'); return; }
     r = await api('POST', '/v1/collections/import', { text });
   }
   if (r.status !== 201) {
-    banner($('collectionNote'), 'err', 'this file was not imported', whyFailed(r));
+    announce('err', file.name + ' was not imported', whyFailed(r));
     return;
   }
   state.expanded.add(r.body.id);
   await showCollection(r.body.id);
   await openCollectionFile(r.body.id);
   renderCollections();
-  banner($('collectionNote'), '', 'imported ' + r.body.name,
+  announce('', 'imported ' + r.body.name,
     r.body.requests + ' request(s), ' + r.body.manifests + ' manifest(s)'
     + (r.body.rewritten
-      ? '. This file was rewritten in this app\u2019s own format, so comments and any field this version does not model are not in it.'
+      ? '. It was written again in this app\u2019s own format, so its comments and any field this version does not know are gone.'
       : '.'));
 }
 

@@ -9,11 +9,13 @@
 */
 
 import { api, whyFailed } from './api.js';
-import { namespaceToAsk } from './capabilities.js';
+import { jotGaps, namespaceToAsk } from './capabilities.js';
+import { targetName } from './clusters.js';
 import { openCollectionFile, renderCollections } from './collections.js';
 import { $, banner, clear, el } from './dom.js';
 import { openManifest } from './editor.js';
 import { showRail } from './layout.js';
+import { announce } from './log.js';
 import { pstate } from './prefs.js';
 import { showCollection } from './saving.js';
 import { signInNeeded } from './signin.js';
@@ -47,14 +49,15 @@ async function loadInventory(types) {
   // target's own namespace. The engine revalidates whatever it is sent.
   const ns = browseScope();
   const where = ns ? { namespace: ns } : {};
+  const asked = state.targetId;
   const r = await api('POST', clusterUrl('inventory'), { ...where, ...(types ? { types } : {}) });
   if (r.status !== 200) {
-    const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
-    banner($('clusterNote'), 'err', 'this cluster could not be browsed', why);
+    banner($('clusterNote'), 'err', 'this cluster could not be browsed', whyFailed(r));
+    announce('err', targetName(asked) + ' could not be browsed', whyFailed(r));
     return null;
   }
-  if (r.body.notes.length > 0) banner($('clusterNote'), '', 'about this cluster', r.body.notes.join(' · '));
-  else $('clusterNote').hidden = true;
+  $('clusterNote').hidden = true;
+  jotGaps(r.body.notes, asked);
   return r.body;
 }
 
@@ -71,8 +74,9 @@ async function readInventory() {
   state.inventory = got;
   state.picked = new Map();
   renderInventory();
-  if (got.types.length === 0 && got.notes.length === 0) {
-    banner($('clusterNote'), '', 'nothing to browse here', 'your account may not list anything in the namespace ' + got.namespace + '. Type one it can use above');
+  if (got.types.length === 0) {
+    banner($('clusterNote'), '', 'nothing to browse here', got.notes.join(' · ')
+      || 'your account may not list anything in the namespace ' + got.namespace + '. Type one it can use above');
   }
 }
 
@@ -149,7 +153,8 @@ async function expandType(group) {
   const got = await loadInventory([spelled]);
   if (!got) return;
   const list = el('div', 'objects');
-  if (got.objects.length === 0) list.append(el('p', 'hint', 'No ' + type.name + ' here.'));
+  if (got.problem) list.append(el('p', 'hint', 'These could not all be listed: ' + got.problem));
+  else if (got.objects.length === 0) list.append(el('p', 'hint', 'No ' + type.name + ' here.'));
   for (const o of got.objects) {
     const row = el('label', 'node leaf pick');
     const tick = el('input');
@@ -258,18 +263,21 @@ async function ingestPicked() {
   if (state.picked.size === 0 || state.targetId === null) return;
   const btn = $('ingestSelected');
   const types = state.inventory ? state.inventory.types : [];
-  updatePicked('reading ' + (state.picked.size === 1 ? 'it' : String(state.picked.size) + ' objects') + ' from the cluster…');
+  const wanted = state.picked.size;
+  const objects = (n) => String(n) + (n === 1 ? ' object' : ' objects');
+  // What is over the limit is left out, as the hint beside the button said.
+  const most = Math.min(wanted, pstate.prefs?.ingestLimitEffective ?? wanted);
+  announce('busy', 'reading ' + objects(wanted) + ' from ' + targetName(state.targetId) + '…');
   btn.disabled = true;
   try {
     const r = await api('POST', clusterUrl('ingest'), { objects: [...state.picked.values()] });
     if (r.status !== 200) {
-      const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
-      banner($('clusterNote'), 'err', 'these objects could not be ingested', why);
+      announce('err', objects(wanted) + ' could not be ingested', whyFailed(r));
       return;
     }
-    const about = (box) => { if (r.body.notes.length > 0) banner(box, '', 'about this ingest', r.body.notes.join(' · ')); };
-    $('clusterNote').hidden = true;
-    if (r.body.items.length === 0) { about($('clusterNote')); return; }
+    const got = r.body.items.length;
+    const said = r.body.notes.join('\n');
+    if (got === 0) { announce('err', 'nothing was ingested', said); return; }
     /*
       Straight to a file. The whole collection goes in one POST rather than being created and
       then replaced, so what the cluster answered is on disk before the editor opens. Each item
@@ -317,11 +325,11 @@ async function ingestPicked() {
       await openCollectionFile(saved.body.id);
       renderCollections();
       showRail('collections');
-      about($('collectionNote'));
+      announce(got < most ? 'err' : '', (got === wanted ? '' : String(got) + ' of ') + objects(wanted) + ' ingested into ' + r.body.name, said);
     } else {
       // Said out loud, because the editor is about to open the manifest either way and a
       // collection the user believes is saved and is not is the worst of the three outcomes.
-      banner($('clusterNote'), 'err', 'these objects were pulled but not saved', whyFailed(saved));
+      announce('err', objects(got) + ' came from the cluster but could not be saved', whyFailed(saved));
     }
     // With the collection it was just filed under, so Save works straight away. The ingest
     // response and the stored item share an id, which is what makes this the same item.

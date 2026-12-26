@@ -2,12 +2,13 @@
 
 import { api, whyFailed } from './api.js';
 import { askCapabilities, typeNamed } from './capabilities.js';
-import { selectTarget } from './clusters.js';
+import { selectTarget, targetName } from './clusters.js';
 import { fKind, fName, settle } from './command-bar.js';
 import { $, clear, el } from './dom.js';
 import { openManifest } from './editor.js';
+import { announce } from './log.js';
 import { openMenu } from './menu.js';
-import { send, setStatus } from './send.js';
+import { send } from './send.js';
 import { state } from './state.js';
 import { openTab } from './tabs.js';
 
@@ -155,7 +156,7 @@ function rowName(res, cell, namespace) {
 async function lineFor(structured) {
   const r = await api('POST', '/v1/command', { structured });
   if (r.status === 200) return r.body.text;
-  setStatus('that could not be built: ' + whyFailed(r), false);
+  announce('err', 'that command could not be built', whyFailed(r));
   return null;
 }
 
@@ -181,13 +182,13 @@ async function copyRow(res, kind, name, namespace) {
   if (res.targetId !== state.targetId) selectTarget(res.targetId);
   if (!typeNamed(kind)) await askCapabilities('');
   const type = typeNamed(kind);
-  if (!type) { setStatus('that could not be opened: this cluster did not say what ' + kind + ' is', false); return; }
+  if (!type) { announce('err', name + ' could not be opened', targetName(res.targetId) + ' did not say what ' + kind + ' is'); return; }
   const r = await api('POST', '/v1/targets/' + encodeURIComponent(res.targetId) + '/ingest', {
     objects: [{ resource: type.name, group: type.group, name, ...(namespace && { namespace }) }],
   });
   const item = r.status === 200 ? r.body.items[0] : undefined;
   if (!item) {
-    setStatus('that could not be opened: ' + (r.status === 200 ? r.body.notes.join(' · ') : whyFailed(r)), false);
+    announce('err', name + ' could not be opened', r.status === 200 ? r.body.notes.join('\n') : whyFailed(r));
     return;
   }
   openManifest(item);

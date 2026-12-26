@@ -7,8 +7,8 @@ import { helmShape, rehearsalOf } from '../helm.js';
 import { documentsIn } from '../manifest.js';
 import { approvalWords, isHelm, pipelineShape, pipelineText, weigh, type Pipeline } from '../pipeline.js';
 import { compareManifests, hooksFor } from '../releasediff.js';
-import { asked } from '../resolve.js';
-import { RefusedError, runCommand, type Receipt } from '../run.js';
+import { asked, forWhom } from '../resolve.js';
+import { RefusedError, type Receipt } from '../run.js';
 import { manifestWarning } from './manifest.js';
 import { MANIFEST_BODY, type Shared } from './shared.js';
 
@@ -21,7 +21,7 @@ export function shaped<T extends { argv: string[]; pipe?: { name: string }[] }>(
   return shape === undefined ? receipt : { ...receipt, shape };
 }
 
-export function runRoutes({ app, opts, token, runs, discovery }: Shared): void {
+export function runRoutes({ app, opts, token, runs, discovery, log }: Shared): void {
   const { hold, remember, requestOf, resolveRun, running } = runs;
   const { invalidateCapabilities } = discovery;
 
@@ -37,10 +37,9 @@ export function runRoutes({ app, opts, token, runs, discovery }: Shared): void {
     if (held === undefined) return reply;
 
     try {
-      const run = deps.run ?? runCommand;
       let receipt: Receipt;
       try {
-        receipt = await run({ ...await requestOf(deps, resolved.value), signal: held.stop.signal });
+        receipt = await log.run(deps, forWhom(origin), { ...await requestOf(deps, resolved.value), signal: held.stop.signal });
       } catch (e) {
         if (e instanceof RefusedError) {
           const warning = manifest === undefined ? undefined : manifestWarning(argv, manifest);
@@ -124,7 +123,7 @@ export function runRoutes({ app, opts, token, runs, discovery }: Shared): void {
       if (argv === undefined) return undefined;
       const line: Pipeline = { ...(fed && pipe!.input !== undefined && { input: pipe!.input }), steps: [{ name: 'helm', argv }] };
       const { stdin, ...rest } = base;
-      return (deps.run ?? runCommand)({
+      return log.run(deps, 'app', {
         ...rest, ...(fed && stdin !== undefined && { stdin }), argv, pipe: line, command: pipelineText(line), approval: approvalToken(approvalWords(line), token),
       });
     };

@@ -70,6 +70,10 @@ tried it on EKS or AKS yet, so reports are very welcome.
   `get -w` and `port-forward` run until you hit Stop, for an hour at most.
 - **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl
   made. Live output and shells aren't kept.
+- **Problems and Log:** ⌘J (Ctrl+J) opens them at the bottom of the window. Problems has what's wrong with
+  your manifest, and a click takes you to the line. The Log has every command that ran, also the ones from
+  the app itself and your assistant, and why something didn't work. **Copy** gives you the text for an
+  issue. Read it first, because it names your clusters and objects.
 
 ## Let your assistant at it
 

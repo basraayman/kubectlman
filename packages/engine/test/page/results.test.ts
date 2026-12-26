@@ -276,9 +276,12 @@ describe.skipIf(!can)('the room a result has', PAGE, () => {
     await open({ rules: [{ match: '^logs', stdout: 'line\n'.repeat(400) }] });
     for (const [command, id] of [['kubectl get pods', '#rows'], ['kubectl logs web-1', '#stdout']] as const) {
       await run(command);
-      const box = await w.page.locator(id).boundingBox();
-      expect(820 - (box!.y + box!.height)).toBeLessThan(24);
+      const [box, bar] = await Promise.all([id, '.foot'].map((s) => w.page.locator(s).boundingBox()));
+      expect(bar!.y - (box!.y + box!.height)).toBeLessThan(12);
     }
+    await w.page.click('[data-tab=editor]');
+    const [box, bar] = await Promise.all(['#editorHost', '.foot'].map((s) => w.page.locator(s).boundingBox()));
+    expect(bar!.y - (box!.y + box!.height)).toBeLessThan(12);
   });
 
   it('does not call a category or a list a type the cluster lacks', async () => {

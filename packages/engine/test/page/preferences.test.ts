@@ -94,6 +94,24 @@ describe.skipIf(!can)('looking for a newer version when the app starts', PAGE, (
   });
 });
 
+describe.skipIf(!can)('what Preferences could not do', PAGE, () => {
+  it('is said at the bottom when they are not open', async () => {
+    w = await launch();
+    await w.page.route('**/v1/prefs', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 500, json: { reason: 'the disk is full' } }) : r.continue()));
+    await w.page.focus('#splitShell');
+    await w.page.keyboard.press('ArrowRight');
+    await w.sees('#footSays', /^your preferences could not be saved — the disk is full$/);
+  });
+
+  it('is in the Log when that was to look for a new version', async () => {
+    w = await launch({ data: { 'prefs.json': JSON.stringify({ schema: 1, checkUpdates: true }) } });
+    await w.page.route('**/v1/update', (r) => (r.request().method() === 'GET' ? r.fulfill({ json: {} }) : r.fulfill({ status: 502, json: { reason: 'could not reach api.github.com' } })));
+    await w.reload();
+    await w.page.click('#footLog');
+    await w.sees('#log', /nobody could say whether there is a new version.*could not reach api\.github\.com/s);
+  });
+});
+
 describe.skipIf(!can)('downloading a newer version of the app', PAGE, () => {
   const update = { current: '0.5.0', latest: '9.9.9', newer: true, url: URL_OF_IT, installer: { name: 'k.dmg', size: 160_119_805, sha256: 'a' } };
   const running = { version: '9.9.9', state: 'running', received: 80_000_000, size: 160_119_805 };

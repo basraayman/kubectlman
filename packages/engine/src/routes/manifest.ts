@@ -10,8 +10,8 @@ import {
   completeAt, documentsIn, hoverAt, namesAnObject, referenceAt, tooBigToApply, tooLarge, validate, versionsIn,
   type LiveValues, type Resolve,
 } from '../manifest.js';
-import { readOrigin, whereOf } from '../resolve.js';
-import { RefusedError, runCommand, type Receipt } from '../run.js';
+import { forWhom, readOrigin, whereOf } from '../resolve.js';
+import { RefusedError, type Receipt } from '../run.js';
 import { schemaForKind, type SchemaDocumentRef, type SchemaSet } from '../schema.js';
 import { NAMESPACE } from './clusters.js';
 import { MANIFEST_BODY, type Shared } from './shared.js';
@@ -197,7 +197,7 @@ const REPLACE_DRY_RUN_ACTION: ManifestAction = Object.freeze({
 const applying = (text: string, argv: readonly string[] = APPLY_ACTION.argv): string[] =>
   (argv[0] === 'apply' && tooBigToApply(text) ? ['apply', '--server-side', ...argv.slice(1)] : [...argv]);
 
-export function manifestRoutes({ app, opts, token, discovery, runs }: Shared): void {
+export function manifestRoutes({ app, opts, token, discovery, runs, log }: Shared): void {
   const { capabilityCache, invalidateCapabilities, liveNamesFor, schemaIndexCache, schemasFor, sessionRequest, snapshotFor } = discovery;
   const { remember } = runs;
 
@@ -432,7 +432,7 @@ export function manifestRoutes({ app, opts, token, discovery, runs }: Shared): v
     const writes = !argv.includes('--dry-run=server');
     let receipt: Receipt;
     try {
-      receipt = await (deps.run ?? runCommand)({
+      receipt = await log.run(deps, forWhom(origin.value), {
         ...await sessionRequest(deps, target, selection.binary, false),
         argv,
         selection,

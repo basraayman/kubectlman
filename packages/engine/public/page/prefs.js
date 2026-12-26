@@ -10,13 +10,13 @@
   than a log line.
 */
 
-import { api } from './api.js';
+import { api, whyFailed } from './api.js';
 import { updatePicked } from './browse.js';
 import { readTargets } from './clusters.js';
 import { $, $$, clear, copies, el } from './dom.js';
 import { ed, monacoTheme } from './editor.js';
 import { loadHistory } from './history.js';
-import { applyPanels } from './layout.js';
+import { announce } from './log.js';
 import { applyWrap } from './result.js';
 import { renderSignInPane } from './signin.js';
 import { state } from './state.js';
@@ -53,12 +53,18 @@ export function prefsStatus(text, bad) {
   n.classList.toggle('bad', !!bad);
 }
 
+/** What came of something you did here. In the Log too: this window may be shut before it is over. */
+export function prefsSaid(kind, words, said) {
+  prefsStatus(said ? words + ': ' + said : words, kind === 'err');
+  announce(kind, words, said);
+}
+
 /** Replace the whole document. The engine answers with what it actually stored; that wins. */
 export async function savePrefs(next) {
   prefsStatus('saving…');
   const r = await api('PUT', '/v1/prefs', next);
   if (r.status !== 200) {
-    prefsStatus('could not save: ' + ((r.body && r.body.reason) || r.status), true);
+    prefsSaid('err', 'your preferences could not be saved', whyFailed(r));
     return false;
   }
   pstate.prefs = r.body;
@@ -75,7 +81,6 @@ export async function loadPrefs() {
   if (r.status === 200) {
     pstate.prefs = r.body;
     applyTheme(r.body.appearance);
-    applyPanels(r.body);
     $('wrapLogs').checked = r.body.wrapLogs !== false;
     applyWrap();
     // The same readout at boot and every time the dialog opens: it must not wait for a tick.
@@ -204,8 +209,6 @@ export async function openPrefs() {
   renderKubectlPane();
 }
 
-export const refusal = (r) => (r.body && r.body.reason) || 'the service answered ' + r.status;
-
 for (const id of ['updateUrl', 'assistantClaude', 'assistantConfig']) $(id).addEventListener('focus', () => $(id).select());
 copies($('copyAssistantClaude'), () => $('assistantClaude').value);
 copies($('copyAssistantConfig'), () => $('assistantConfig').value);
@@ -238,7 +241,7 @@ async function renderKubeconfigs() {
 async function changeKubeconfigs(what, body) {
   prefsStatus('');
   const r = await api('POST', '/v1/kubeconfigs' + what, body);
-  if (r.status !== 200) { prefsStatus(refusal(r), true); return false; }
+  if (r.status !== 200) { prefsStatus(whyFailed(r), true); return false; }
   if (r.body.cancelled) return false;
   await readTargets();
   await refreshPrefsPanes();
@@ -282,7 +285,7 @@ $('prefClear').addEventListener('click', async () => {
   $('prefClear').disabled = true;
   const r = await api('POST', '/v1/runs/clear', {});
   if (r.status !== 200) {
-    prefsStatus('could not clear history: ' + r.status, true);
+    prefsSaid('err', 'History could not be cleared', whyFailed(r));
     $('prefClear').disabled = false;
     return;
   }

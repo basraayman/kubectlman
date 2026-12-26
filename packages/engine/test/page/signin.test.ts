@@ -109,12 +109,15 @@ describe.skipIf(!can)('a sign-in program that fails', PAGE, () => {
     await w.sees('#signIn', /gke-stub could not sign you in to my-gke/);
   };
 
-  it('has its own words on the screen, and one reason for all that did not work', async () => {
+  it('has its own words on the screen, and nothing is said about all that did not work after that', async () => {
     await signedOut();
     expect(await w.page.textContent('#signInSaid')).toBe(WORDS);
     expect(await w.page.isVisible('#signInAllow')).toBe(false);
-    await w.sees('#discoveryNotes', /^discovery — You are not signed in to this cluster$/);
-    expect(await w.page.isVisible('#caps')).toBe(false);
+    await expect.poll(() => w.page.isVisible('#caps')).toBe(false);
+    expect(await w.page.isVisible('#footSays')).toBe(false);
+    await w.page.click('#footLog');
+    await w.sees('#log', /api-resources/);
+    expect(await w.page.textContent('#log')).not.toMatch(/could be read/);
   });
 
   it('is forgotten once it works, and the cluster is read again', async () => {
@@ -128,7 +131,6 @@ describe.skipIf(!can)('a sign-in program that fails', PAGE, () => {
     await w.sees('#stdout', /web-2/);
     await w.page.waitForSelector('#signIn', { state: 'hidden' });
     await w.sees('#caps', /Pod/);
-    expect(await w.page.textContent('#discoveryNotes')).not.toMatch(/not signed in/);
   });
 
   it('is noticed in something that is followed, when it was fine at the start', async () => {
@@ -314,7 +316,7 @@ describe.skipIf(!can)('a sign-in that the cluster no longer accepts', PAGE, () =
     await open({ contexts: [{ name: 'lab' }], rules: [REFUSED] });
     await w.sees('#signIn', /lab does not accept your sign-in.*expired/);
     expect(await w.page.isVisible('#signInAllow')).toBe(false);
-    await w.sees('#discoveryNotes', /^discovery — The cluster did not accept your sign-in$/);
+    expect(await w.page.isVisible('#footSays')).toBe(false);
     w.rules([FINE]);
     await w.type('kubectl get pods');
     await w.send();

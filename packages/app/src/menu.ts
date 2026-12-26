@@ -1,7 +1,7 @@
 /**
  * The menu, as data. Not Electron's stock File menu, whose ⌘W closes the window: here it closes a tab.
  *
- * Tabs, saving and Preferences belong to the page, and the page has no bridge to this process on
+ * Tabs, saving, the panel and Preferences belong to the page, and the page has no bridge to this process on
  * purpose. So an item for one of them presses its key in the page, which handles it as it would the
  * keyboard's. Whether the menu or the page gets a keystroke first then makes no difference.
  */
@@ -38,7 +38,14 @@ export function menuTemplate(platform: NodeJS.Platform, name: string, press: (ch
       ],
     },
     { role: 'editMenu' },
-    { role: 'viewMenu' },
+    {
+      label: 'View',
+      submenu: [
+        inPage('Problems and Log', { key: 'J' }), line,
+        { role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, line,
+        { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, line, { role: 'togglefullscreen' },
+      ],
+    },
     // The stock one has a Close on Ctrl+W everywhere but on a Mac.
     mac ? { role: 'windowMenu' } : { label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }] },
   ];

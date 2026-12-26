@@ -7,6 +7,7 @@ import { askApproval, openConfirm } from './confirm.js';
 import { $, banner } from './dom.js';
 import { ed, fill, manifestBody } from './editor.js';
 import { loadHistory } from './history.js';
+import { announce } from './log.js';
 import { showReceipt } from './receipt.js';
 import { blank } from './result.js';
 import { askAndAdd, changeItem, saveRequest } from './saving.js';
@@ -160,15 +161,6 @@ $('unsavedSave').addEventListener('click', () => $('unsavedDialog').close('save'
 // The browser asks in its own words. The desktop window has none, so it asks in `main.ts`.
 window.addEventListener('beforeunload', (e) => { if (state.tabs.some(dirty)) e.preventDefault(); });
 
-/**
- * What came of saving `text`. It stays until the text is another one: a check of it can still be
- * under way, and used to put its own answer over this as soon as it had one.
- */
-function sayOfSave(text, kind, head, detail) {
-  ed.said = text;
-  banner($('schemaNote'), kind, head, detail);
-}
-
 /** Save the manifest in the editor: back where it came from, or somewhere new when `elsewhere`. */
 export async function saveManifest(elsewhere) {
   const { tab } = state;
@@ -182,7 +174,7 @@ export async function saveManifest(elsewhere) {
     const r = await api('POST', '/v1/manifest', manifestBody(text));
     const about = r.status === 200 && r.body.documents[0];
     if (!about || !about.kind || !about.apiVersion) {
-      sayOfSave(text, 'err', 'this manifest was not saved', 'a saved manifest needs an apiVersion and a kind');
+      announce('err', 'this manifest was not saved', r.status === 200 ? 'a saved manifest needs an apiVersion and a kind' : whyFailed(r));
       return false;
     }
     const made = await askAndAdd('Save this manifest', tab.label || about.name || about.kind, (name) => ({
@@ -194,7 +186,7 @@ export async function saveManifest(elsewhere) {
   }
   tab.saved = text;
   renderTabs();
-  sayOfSave(text, '', 'saved to ' + tab.editing.name, 'The collection file now holds this text.');
+  announce('', 'saved to ' + tab.editing.name);
   return true;
 }
 $('saveItem').addEventListener('click', () => saveManifest());

@@ -36,11 +36,8 @@ export type RunOrigin = {
   assistant?: true;
 };
 
-export type RunSummary = {
-  id: string;
-  at: string;
-  command: string;
-  targetId: string;
+/** How a run went, without what came out of it. */
+export type Outcome = {
   exitCode: number | null;
   timedOut: boolean;
   /** Somebody stopped it, so its exit code says nothing about whether it worked. */
@@ -49,7 +46,6 @@ export type RunSummary = {
   nothingArrived?: true;
   durationMs: number;
   callCount: number;
-  origin?: RunOrigin;
   /**
    * Present only for a run whose output arrived over time: why it ended, and how much came
    * through. In the SUMMARY and not only in the run, because the history list is what a person
@@ -57,9 +53,25 @@ export type RunSummary = {
    * and no counts of anything else -- see `StreamRecord`.
    */
   stream?: StreamRecord;
+};
+
+export type RunSummary = Outcome & {
+  id: string;
+  at: string;
+  command: string;
+  targetId: string;
+  origin?: RunOrigin;
   /** How its tests went, when it had any. */
   tests?: { passed: number; failed: number };
 };
+
+export const outcomeOf = (r: Pick<Receipt, 'exitCode' | 'timedOut' | 'cancelled' | 'nothingArrived' | 'durationMs' | 'calls' | 'stream'>): Outcome => ({
+  exitCode: r.exitCode, timedOut: r.timedOut,
+  ...(r.cancelled === true && { cancelled: true as const }),
+  ...(r.nothingArrived === true && { nothingArrived: true as const }),
+  durationMs: r.durationMs, callCount: r.calls.length,
+  ...(r.stream !== undefined && { stream: r.stream }),
+});
 
 /** What a stored file holds: the storable receipt plus when it was recorded. */
 export type StoredRun = Omit<Receipt, 'display'> & { id: string; at: string; origin?: RunOrigin; tests?: TestResult[] };
@@ -105,12 +117,8 @@ export async function appendRun(
     ...(tests !== undefined && { tests }),
   };
   const summary: RunSummary = {
-    id, at: stored.at, command: stored.command, targetId: stored.target.id, exitCode: stored.exitCode,
-    timedOut: stored.timedOut, ...(stored.cancelled && { cancelled: true as const }),
-    ...(stored.nothingArrived && { nothingArrived: true as const }),
-    durationMs: stored.durationMs, callCount: stored.calls.length,
+    id, at: stored.at, command: stored.command, targetId: stored.target.id, ...outcomeOf(r),
     ...(origin !== undefined && { origin }),
-    ...(stored.stream !== undefined && { stream: stored.stream }),
     ...countTests(tests),
   };
   // Sidecar first, run second: a run file with no sidecar is a run still listed (see listRuns),
@@ -253,12 +261,8 @@ export async function listRuns(dir: string, limit: number, where: RunFilter = {}
       }
       const r = await readRun(dir, id);
       const rebuilt: RunSummary = {
-        id, at: r.at, command: r.command, targetId: r.target.id, exitCode: r.exitCode,
-        timedOut: r.timedOut, ...(r.cancelled === true && { cancelled: true as const }),
-        ...(r.nothingArrived === true && { nothingArrived: true as const }),
-        durationMs: r.durationMs, callCount: r.calls.length,
+        id, at: r.at, command: r.command, targetId: r.target.id, ...outcomeOf(isStream(r.stream) ? r : { ...r, stream: undefined }),
         ...(isOrigin(r.origin) && r.origin !== undefined && { origin: r.origin }),
-        ...(isStream(r.stream) && r.stream !== undefined && { stream: r.stream }),
         ...countTests(r.tests),
       };
       if (matches(rebuilt, where)) out.push(rebuilt);

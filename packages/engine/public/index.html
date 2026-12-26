@@ -39,10 +39,6 @@
     <section class="rail-sec cluster">
       <h2>Clusters <button class="icon refresh" id="refreshTargets" title="Refresh the clusters from your kubeconfig" aria-label="Refresh the clusters"><svg class="sym" aria-hidden="true"><use href="#sym-refresh"/></svg></button></h2>
       <div class="tree" id="tree"></div>
-      <div class="notes" id="treeNotes"></div>
-      <!-- What the last question about the cluster could not find out. Apart, because each answer
-           replaces the one before it. -->
-      <div class="notes" id="discoveryNotes"></div>
     </section>
     <!-- Dragging this changes how the rail's height is split. role=separator with aria-valuenow
          is what a screen reader needs to say it is adjustable and where it sits. -->
@@ -293,16 +289,8 @@
       </div>
       <!-- For kubectl edit: which live object this is, and how saving it went. -->
       <div class="banner" id="liveNote" role="status" hidden></div>
-      <!-- What the suggestions and the problems below are derived from, and what they are not. -->
-      <div class="banner" id="schemaNote" hidden></div>
-      <!--
-        Why a suggestion list came back empty. Its own line, because "there are none here" and
-        "nobody asked the cluster" are different answers and Monaco says "No suggestions" to both.
-      -->
-      <div class="banner" id="completionNote" hidden></div>
+      <div class="banner" id="editorNote" hidden></div>
       <div class="editorhost" id="editorHost"></div>
-      <h3>Problems <span class="sub" id="problemCount"></span></h3>
-      <div class="problems" id="problems"></div>
     </div>
 
     <div class="pane" id="pane-receipt" hidden>
@@ -318,8 +306,47 @@
       <div class="calls mono" id="rCalls"></div>
     </div>
 
+    <!-- What there is to say about the manifest, and what happened. It opens from the bar under the
+         window and never by itself. -->
+    <div class="split split-h" id="splitPanel" role="separator" aria-orientation="horizontal"
+         aria-label="Resize the panel" tabindex="0" aria-valuemin="10" aria-valuemax="80"
+         aria-valuenow="30" title="Drag to resize. Double-click to reset." hidden></div>
+    <section class="panel" id="panel" aria-label="Problems and Log" hidden>
+      <nav class="panelhead">
+        <button class="tab" data-panel="problems">Problems</button>
+        <button class="tab" data-panel="log">Log</button>
+        <div class="logtools" id="logTools">
+          <input id="logFilter" class="fld" placeholder="filter" spellcheck="false" autocomplete="off"
+                 aria-label="Show only the lines that contain this">
+          <select id="logShow" class="env" aria-label="Which lines to show">
+            <option value="">Everything</option>
+            <option value="yours">Without the app’s own commands</option>
+            <option value="bad">What went wrong</option>
+          </select>
+          <button id="logCopy" class="ghost" title="Copy these lines">Copy</button>
+          <button id="logClear" class="ghost" title="Start with an empty Log. History keeps what it has.">Clear</button>
+        </div>
+        <button class="icon" id="panelClose" title="Close (⌘J or Ctrl+J)" aria-label="Close the panel">×</button>
+      </nav>
+      <div id="problemsPane">
+        <p class="hint" id="problemsAbout"></p>
+        <div id="problems"></div>
+      </div>
+      <div id="log">
+        <p class="hint" id="logAbout"></p>
+        <div id="logLines"></div>
+      </div>
+    </section>
+
   </section>
 </main>
+
+<footer class="foot">
+  <button id="footProblems" data-panel="problems" aria-controls="panel" title="What is wrong with the manifest in the Editor">Problems <span id="problemCount"></span></button>
+  <button id="footLog" data-panel="log" aria-controls="panel" title="What the app did, and what went wrong (⌘J or Ctrl+J)">Log <span id="logUnseen" hidden></span></button>
+  <!-- The last thing there was to say. The Log has them all. -->
+  <div class="footsays" role="status"><button id="footSays" title="Show it in the Log" hidden></button></div>
+</footer>
 
 <dialog id="confirmDialog">
   <h2 id="confirmTitle">Run this command?</h2>

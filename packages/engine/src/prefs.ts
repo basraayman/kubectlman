@@ -52,13 +52,21 @@ export type BinaryChoice =
 export const PANEL_BOUNDS = {
   rail: { min: 180, max: 560, default: 264 },
   cluster: { min: 12, max: 88, default: 55 },
+  bottom: { min: 10, max: 80, default: 30 },
 } as const;
+
+/** What the panel at the bottom can show. */
+const BOTTOM = ['problems', 'log'] as const;
 
 export type Panels = {
   /** Rail width in CSS pixels. */
   rail: number;
   /** The cluster panel's share of the rail's height, as a percentage. */
   cluster: number;
+  /** The same for the panel at the bottom, of the height beside the rail. */
+  bottom: number;
+  /** What it shows, or null while it is shut. */
+  open: typeof BOTTOM[number] | null;
 };
 
 /**
@@ -82,8 +90,8 @@ export type Prefs = {
   /** Per-target choice, keyed by `Target.id`. A target with no entry is on `latest`. */
   kubectl: Record<string, BinaryChoice>;
   /**
-   * Where the two draggable dividers sit: the rail's width in CSS pixels, and the cluster panel's
-   * share of the rail's height as a percentage.
+   * Where the draggable dividers sit, and whether the panel at the bottom is open: the rail's width
+   * in CSS pixels, and the two heights as a percentage.
    *
    * Here rather than in the browser's localStorage because the page is forbidden from touching web
    * storage at all -- `service.test.ts` asserts the served JS contains no `localStorage.`,
@@ -91,8 +99,8 @@ export type Prefs = {
    * persisted by anyone editing that file later. A sidebar width is not worth a hole in that, and
    * this file is already per-machine, which is the only property the sizes needed.
    *
-   * A percentage for the height on purpose: stored in pixels it would keep its absolute size as
-   * the window got shorter, until it pushed the collections tree off the bottom.
+   * A percentage for a height on purpose: stored in pixels it would keep its absolute size as the
+   * window got shorter, until it pushed what is under or above it out of the window.
    */
   panels: Panels;
   /**
@@ -126,8 +134,8 @@ export const PREFS_FILE = 'prefs.json';
 export function defaultPrefs(): Prefs {
   return {
     schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
-    ingestLimit: 'all', panels: { rail: PANEL_BOUNDS.rail.default, cluster: PANEL_BOUNDS.cluster.default },
-    wrapLogs: true, checkUpdates: false,
+    ingestLimit: 'all', wrapLogs: true, checkUpdates: false,
+    panels: { rail: PANEL_BOUNDS.rail.default, cluster: PANEL_BOUNDS.cluster.default, bottom: PANEL_BOUNDS.bottom.default, open: null },
   };
 }
 
@@ -215,7 +223,8 @@ export function parsePrefs(
   // hand-edited file, and the nearest usable size is a better answer than discarding the rest of
   // the preferences. A non-finite value (NaN, Infinity) falls through to the default.
   if (isRecord(raw.panels)) {
-    for (const k of ['rail', 'cluster'] as const) {
+    out.panels.open = BOTTOM.find((name) => name === (raw.panels as Record<string, unknown>).open) ?? null;
+    for (const k of ['rail', 'cluster', 'bottom'] as const) {
       const v = (raw.panels as Record<string, unknown>)[k];
       if (typeof v === 'number' && Number.isFinite(v)) {
         const b = PANEL_BOUNDS[k];

@@ -47,6 +47,36 @@ describe.skipIf(!can)('the text over a field', PAGE, () => {
   });
 });
 
+/** Monaco says "No suggestions" when there are none, and also when nobody could look. */
+describe.skipIf(!can)('suggestions that are not there', PAGE, () => {
+  it('have a reason, which is given once', async () => {
+    w = await launch();
+    await w.page.click('[data-tab=editor]');
+    await w.page.click('#editorHost .view-line:has-text("greeting")');
+    for (let i = 0; i < 2; i++) {
+      const asked = w.page.waitForResponse((r) => r.url().endsWith('/v1/manifest') && /"offset"/.test(r.request().postData() ?? ''));
+      await w.page.keyboard.press('Control+Space');
+      await asked;
+      await w.sees('#footSays', /^no suggestions here — this cluster's schema for v1 was not read$/);
+      await w.page.keyboard.press('Escape');
+    }
+    expect(await w.page.isVisible('#logUnseen')).toBe(false);
+    await w.page.click('#footLog');
+    expect(await w.page.$$eval('#log .logline', (all) => all.filter((n) => n.textContent!.includes('no suggestions')).length)).toBe(1);
+  });
+});
+
+describe.skipIf(!can)('a manifest that was changed on its way in', PAGE, () => {
+  it('has what there is to know about that in the Log', async () => {
+    w = await launch({ data: { [FILE]: SHOP.replace('"notes":[]', '"notes":["its layout could not be kept"]') } });
+    await w.page.click('.collhead .icon >> nth=0');
+    await w.page.click('.itemrow:has-text("one") .leaf');
+    await w.sees('#editorHost', /name:.*one/);
+    await w.page.click('#footLog');
+    await w.sees('#log', /about ConfigMap one.*its layout could not be kept/s);
+  });
+});
+
 describe.skipIf(!can)('edits that were not saved', PAGE, () => {
   const shut = (): Promise<void> => w.page.click('#tabStrip .reqtab.on .reqclose');
 
@@ -80,7 +110,7 @@ describe.skipIf(!can)('edits that were not saved', PAGE, () => {
     const asked: string[] = [];
     w.page.on('dialog', (d) => { asked.push(d.type()); void d.accept(); });
     await w.page.click('#saveItem');
-    await w.sees('#schemaNote', /saved to one/);
+    await w.sees('#footSays', /^saved to one$/);
     await w.reload();
     expect(asked).toEqual([]);
     await w.page.click('.collhead .icon >> nth=0');
@@ -92,7 +122,7 @@ describe.skipIf(!can)('edits that were not saved', PAGE, () => {
     expect(asked).toEqual(['beforeunload']);
   });
 
-  it('are said to be saved until something else is typed, also when the check of the text is slow', async () => {
+  it('are said to be saved, also when the check of the text is slow', async () => {
     let checks = 0;
     await edited();
     await w.page.route('**/v1/manifest', async (r) => {
@@ -102,13 +132,11 @@ describe.skipIf(!can)('edits that were not saved', PAGE, () => {
     w.page.on('requestfinished', (r) => { if (r.url().endsWith('/v1/manifest') && r.postData()?.includes('# mine!')) checks += 1; });
     await w.page.keyboard.type('!');
     await w.page.click('#saveItem');
-    await w.sees('#schemaNote', /saved to one/);
+    await w.sees('#footSays', /^saved to one$/);
     await expect.poll(() => checks).toBeGreaterThan(0);
     await w.page.waitForTimeout(100);
-    expect(await w.page.textContent('#schemaNote')).toMatch(/saved to one/);
-    await w.page.click('#editorHost .view-lines');
-    await w.page.keyboard.type('?');
-    await w.sees('#schemaNote', /not checked against any schema/);
+    expect(await w.page.textContent('#footSays')).toBe('saved to one');
+    expect(await w.page.isVisible('#footSays')).toBe(true);
   });
 
   it('show on the tab while they are there', async () => {

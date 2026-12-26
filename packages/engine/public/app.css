@@ -316,11 +316,9 @@ h2 > .icon.refresh { min-width: 24px; padding: 0; margin-right: -.35rem; }
 .group { margin-bottom: .35rem; }
 .group > .label { color: var(--dim); font-size: 11px; padding: .2rem .3rem; font-weight: 600; }
 
-.notes { flex: none; max-height: 7rem; overflow: auto; margin-top: .35rem; }
 .note { font-size: 11px; line-height: 1.45; padding: .25rem .35rem; border-radius: 4px;
         background: var(--bg2); color: var(--dim); margin-top: .25rem; }
-.note b { color: var(--warn); font-weight: 600; }
-.note.bad b { color: var(--bad); }
+.note b { color: var(--bad); font-weight: 600; }
 
 /* ------------------------------------------------------------------ work column */
 
@@ -355,7 +353,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 /* A command the fields cannot hold: what is left is the choice of command. */
 .fields.off > :not(#fVerb) { display: none; }
 /* Values for a chart are no manifest: there is nothing to check them against and nowhere to apply them. */
-#pane-editor.values :is(#enhance, #saveItem, #dryRun, #applyManifest, #schemaNote, #completionNote, #problems, h3:not(#editorTitle)) { display: none; }
+#pane-editor.values :is(#enhance, #saveItem, #dryRun, #applyManifest) { display: none; }
 
 .sync { display: flex; align-items: center; gap: .4rem;
         font-size: 11px; color: var(--ok); min-height: 1.1rem; }
@@ -518,6 +516,63 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
                    letter-spacing: .08em; padding-top: .1rem; }
 .call-warn .wtext { color: var(--text); white-space: pre-wrap; word-break: break-word; }
 
+/* ------------------------------------------------------------------ the panel, and the bar under it */
+
+/* As high as it was made, and less where that leaves nothing for what is above it. */
+.panel { flex: 0 1 var(--panel-h, 30%); min-height: 5rem; display: flex; flex-direction: column; background: var(--bg1); }
+.panelhead { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: .2rem; padding: 0 .4rem 0 .7rem;
+             border-bottom: 1px solid var(--line); }
+.logtools { flex: 1 1 0; min-width: 14rem; display: flex; align-items: center; justify-content: flex-end; gap: .4rem; }
+.logtools .fld { flex: 0 1 11rem; min-width: 3rem; padding: .15rem .35rem; }
+.logtools .env { flex: 0 1 auto; min-width: 3rem; }
+.logtools .ghost { flex: none; padding: .1rem .6rem; }
+#panelClose { flex: none; margin-left: auto; width: 1.6rem; font-size: 15px; }
+#problemsPane, #log { flex: 1 1 0; min-height: 0; overflow: auto; padding: .3rem 0 .5rem; }
+#panel .hint { margin: 0; padding: .15rem .7rem .25rem; }
+
+.problem { display: flex; gap: .6rem; width: 100%; padding: .25rem .7rem; background: none; border: none;
+           border-left: 3px solid var(--line); font: inherit; text-align: left; cursor: pointer; align-items: baseline; }
+.problem:hover { background: var(--bg2); }
+.problem.error { border-left-color: var(--bad); }
+.problem.warning { border-left-color: var(--warn); }
+.problem .pline { color: var(--dim); flex: none; min-width: 3.2rem; }
+.problem .pmsg { color: var(--text); overflow-wrap: anywhere; }
+
+/* A line of the Log. What a command said about it folds open under it. */
+.logline { border-left: 3px solid transparent; font-size: 12px; }
+.logline:hover { background: var(--bg2); }
+.logline.bad { border-left-color: var(--bad); }
+.logline > .row { display: flex; align-items: baseline; gap: .7rem; padding: .1rem .7rem .1rem .3rem; }
+.logline > .row::before { content: ''; flex: none; width: .7rem; color: var(--dim); }
+.logline > summary.row { cursor: pointer; }
+.logline > summary.row::before { content: '▸'; }
+.logline[open] > summary.row::before { content: '▾'; }
+.logline .at { flex: none; color: var(--faint); font-family: var(--mono); font-size: 11.5px; }
+.logline .who { flex: none; width: 3.6rem; color: var(--dim); }
+.logline .what { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.logline[open] .what { white-space: normal; overflow-wrap: anywhere; }
+.logline .where { flex: none; margin: 0 0 0 auto; color: var(--dim); }
+.logline .how { flex: none; color: var(--dim); }
+.logline.bad .how, .logline.bad .what.words { color: var(--bad); }
+/* The app's own, which nobody asked for. */
+.logline.quiet .what, .logline.quiet .who { color: var(--faint); }
+.logline pre { margin: 0; padding: 0 .7rem .25rem 2rem; color: var(--dim); font: 11.5px/1.5 var(--mono);
+               white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.foot { flex: none; height: 25px; display: flex; align-items: stretch; padding: 0 .35rem; font-size: 11.5px;
+        background: var(--bg1); border-top: 1px solid var(--line); }
+.foot button { background: none; border: none; font: inherit; color: var(--dim); cursor: pointer; padding: 0 .5rem; white-space: nowrap; }
+.foot button:hover, .foot button[aria-expanded="true"] { background: var(--bg3); color: var(--text); }
+.foot button:focus-visible { outline-offset: -2px; }
+#problemCount { color: var(--dim); }
+#problemCount.warning { color: var(--warn); }
+#problemCount.error { color: var(--bad); }
+#problemCount:is(.warning, .error) { font-weight: 600; }
+#logUnseen { padding: 0 .35rem; border-radius: .6rem; background: var(--bad); color: var(--sel-text); font-size: 11px; font-weight: 600; }
+.footsays { flex: 1; min-width: 0; display: flex; }
+#footSays { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#footSays.bad { color: var(--bad); }
+
 /* ------------------------------------------------------------------ confirm dialog */
 
 dialog {
@@ -635,20 +690,11 @@ input.unstored-field { outline: 1px solid var(--bad); }
   `automaticLayout` on and a zero-height host, the editor renders nothing and reports no error.
   The pane scrolls; this does not, because an editor inside a scrolling parent scrolls twice.
 */
-#pane-editor { display: flex; flex-direction: column; overflow: hidden; }
-.editorhost { flex: 1; min-height: 14rem; border: 1px solid var(--line); border-radius: 5px;
+#pane-editor { display: flex; flex-direction: column; overflow: hidden; padding-bottom: .6rem; }
+.editorhost { flex: 1; min-height: 4rem; border: 1px solid var(--line); border-radius: 5px;
               overflow: hidden; }
 #pane-editor h3 { flex: none; }
-#pane-editor .problems { flex: none; max-height: 11rem; overflow: auto; }
 #pane-editor .panehead .acts button { padding: .25rem .6rem; }
-
-.problem { display: flex; gap: .6rem; padding: .25rem .4rem; border-left: 2px solid var(--line);
-           cursor: pointer; align-items: baseline; }
-.problem:hover { background: var(--bg2); }
-.problem.error { border-left-color: var(--bad); }
-.problem.warning { border-left-color: var(--warn); }
-.problem .ppath { color: var(--dim); flex: none; }
-.problem .pmsg { color: var(--text); }
 
 /* The warning that comes with a 409, inside the confirmation dialog. */
 .warning { margin: .5rem 0; padding: .5rem .7rem .5rem 1.6rem; border: 1px solid var(--line);
@@ -819,7 +865,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
                   border: 1px solid var(--line); border-radius: 6px; }
 #signInTerminal:focus-within { border-color: var(--accent); }
 #signInTerminal > div { height: 100%; }
-.banner.signin pre { flex-basis: 100%; margin: 0; max-height: 11rem; overflow: auto; color: var(--fg);
+.banner.signin pre { flex-basis: 100%; margin: 0; max-height: 11rem; overflow: auto; color: var(--text);
                      font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .consent { margin: .6rem 0; padding-left: 1.1rem; font-size: 12px; line-height: 1.55; color: var(--dim);
            overflow-wrap: anywhere; }

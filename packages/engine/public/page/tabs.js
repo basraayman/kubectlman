@@ -7,6 +7,7 @@ import { ed, openEditor } from './editor.js';
 import { closeEnhance } from './enhance.js';
 import { renderRequestScope } from './history.js';
 import { maySaveFirst, paintLive, saveLive, saveManifest } from './manifest.js';
+import { paintProblems } from './problems.js';
 import { paintTab } from './result.js';
 import { paintRunner, stopRunner } from './runner.js';
 import { saveRequest } from './saving.js';
@@ -79,6 +80,7 @@ function comeForward(tab) {
   paintTab();
   if (tab.runner) paintRunner(tab);
   paintLive();
+  paintProblems();
   renderTabs();
   const front = $('tabStrip').querySelector('.on');
   if (front) front.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -160,12 +162,12 @@ document.addEventListener('keydown', (e) => {
 
 export function showTab(name) {
   state.tab.pane = name;
-  for (const t of $$('.tab')) t.classList.toggle('on', t.dataset.tab === name);
+  for (const t of $$('[data-tab]')) t.classList.toggle('on', t.dataset.tab === name);
   for (const pane of ['response', 'tests', 'editor', 'receipt', 'runner']) $('pane-' + pane).hidden = pane !== name;
   // Lazily, on the first visit: Monaco is 3.9 MB and most sessions never open this tab.
   if (name === 'editor') openEditor();
 }
-for (const t of $$('.tab')) {
+for (const t of $$('[data-tab]')) {
   t.addEventListener('click', () => {
     showTab(t.dataset.tab);
     // What Send would do with the manifest, where there is no command yet. Not a change of the tab.

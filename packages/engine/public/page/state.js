@@ -32,6 +32,11 @@ export const freshTab = () => ({
   model: null,
   saved: '',
   view: null,
+  /**
+   * What came of the last check of it: `{ answer, targetId }`, `{ why }` when there was no answer, or
+   * `{ values: true }` for the values of a chart, which nothing checks.
+   */
+  checked: null,
   /** What to call the manifest, and the item it came from when it came from one. */
   label: '',
   editing: null,

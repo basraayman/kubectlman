@@ -970,6 +970,26 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     await w.finished();
   }, 30000);
 
+  it('is in the log for as long as it runs, and with how it ended', async () => {
+    await serve({ everyMs: 30 });
+    const logged = async () => {
+      const w = watch(await fetch(`${base()}/v1/events`, { headers: bare() }));
+      await w.until((f) => f.length > 0);
+      await w.close();
+      return (w.got[0] as unknown as { entries: object[] }).entries;
+    };
+    expect((await open({ text: 'kubectl exec -it web-1 -- sh' })).status).toBe(403);
+    const w = watch(await open({ text: 'kubectl logs -f web-1' }));
+    expect(await w.until((f) => f.length > 0)).toBe(true);
+    const line = { by: 'you', command: 'kubectl logs -f web-1' };
+    expect(await logged()).toMatchObject([{ by: 'you', refused: 'rejected' }, { ...line, running: true }]);
+    await fetch(`${base()}/v1/streams/${(w.got[0] as { id: string }).id}/stop`, { method: 'POST', headers: bare() });
+    await w.finished();
+    const [, ended] = await logged();
+    expect(ended).toMatchObject({ ...line, ended: { stream: { reason: 'stopped' } } });
+    expect(ended).not.toHaveProperty('running');
+  }, 30000);
+
   /** A kubectl left running after the engine stopped is the bug this whole file is about. */
   it('stops every live stream when the service closes', async () => {
     await serve({ everyMs: 30 });

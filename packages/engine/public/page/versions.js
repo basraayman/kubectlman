@@ -3,7 +3,7 @@
 import { api, whyFailed } from './api.js';
 import { targetName } from './clusters.js';
 import { $, clear, el } from './dom.js';
-import { prefsStatus, prow, pstate, refreshPrefsPanes, savePrefs } from './prefs.js';
+import { prefsSaid, prefsStatus, prow, pstate, refreshPrefsPanes, savePrefs } from './prefs.js';
 import { state } from './state.js';
 
 export async function loadBinaries() {
@@ -129,7 +129,7 @@ export function renderHelmPane() {
   const row = here ? prow(here.version, here.path + ' · signature ' + here.signature) : prow('Not here yet', 'A Helm command offers it too');
   const get = el('button', here ? 'mini' : 'mini go', here ? 'Get the newest' : 'Download');
   get.addEventListener('click', async () => {
-    if (await getHelm(get, (why) => prefsStatus('Helm could not be downloaded: ' + why, true))) prefsStatus('Helm ' + pstate.helm.version + ' is here');
+    if (await getHelm(get, (why) => prefsSaid('err', 'Helm could not be downloaded', why))) prefsSaid('', 'Helm ' + pstate.helm.version + ' is here');
     renderHelmPane();
   });
   row.append(get);
@@ -138,7 +138,7 @@ export function renderHelmPane() {
     rm.addEventListener('click', async () => {
       const r = await api('POST', '/v1/helm/remove');
       if (r.status === 200) pstate.helm = r.body.installed;
-      else prefsStatus('could not remove: ' + whyFailed(r), true);
+      else prefsSaid('err', 'Helm could not be removed', whyFailed(r));
       renderHelmPane();
     });
     row.append(rm);
@@ -165,11 +165,11 @@ async function installVersion(version, button) {
   button.textContent = was;
   if (r.status !== 200) {
     button.disabled = false;
-    prefsStatus('install failed: ' + ((r.body && r.body.reason) || r.status), true);
+    prefsSaid('err', 'kubectl ' + version + ' could not be installed', whyFailed(r));
     return;
   }
   // What was actually checked, in the engine's own words. Never "verified".
-  prefsStatus('installed ' + r.body.installed.version + ' — ' + r.body.provenance.summary);
+  prefsSaid('', 'kubectl ' + r.body.installed.version + ' is here', r.body.provenance.summary);
   await refreshPrefsPanes();
 }
 
@@ -178,7 +178,7 @@ async function removeVersion(version, button) {
   const r = await api('POST', '/v1/binaries/remove', { version });
   if (r.status !== 200) {
     button.disabled = false;
-    prefsStatus('could not remove: ' + ((r.body && r.body.reason) || r.status), true);
+    prefsSaid('err', 'kubectl ' + version + ' could not be removed', whyFailed(r));
     return;
   }
   prefsStatus(r.body.removed ? 'removed ' + version : version + ' was not installed');

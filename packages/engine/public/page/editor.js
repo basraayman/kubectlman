@@ -16,9 +16,10 @@
 */
 
 import { api, token, whyFailed } from './api.js';
-import { note } from './clusters.js';
 import { fNamespace, literal, readNow } from './command-bar.js';
-import { $, banner, clear, el } from './dom.js';
+import { $, banner } from './dom.js';
+import { jot } from './log.js';
+import { paintProblems } from './problems.js';
 import { tabsOf } from './saving.js';
 import { APPLY, state } from './state.js';
 import { activate, openTab, renderTabs, showTab } from './tabs.js';
@@ -36,8 +37,8 @@ export async function openManifest(item, collectionId) {
     label: item.name,
     editing: collectionId ? { collectionId, itemId: item.id, name: item.name } : null,
   });
-  if (!await fill(tab, item.text)) return;
-  if (item.notes.length > 0) banner($('schemaNote'), '', 'ingested from ' + item.apiVersion, item.notes.join(' · '));
+  await fill(tab, item.text);
+  if (item.notes.length > 0) jot('about ' + item.kind + ' ' + item.name, item.notes.join('\n'));
 }
 
 /** Put a text in the editor of a tab that was just opened. True when that tab is still in front. */
@@ -59,12 +60,8 @@ export const ed = {
   editor: null,
   /** The load promise, so two clicks on the tab do not fetch 3.9 MB twice. */
   loading: null,
-  /** The text a save last said something about, while that is still in the note above the editor. */
-  said: null,
   /** The create promise, so two callers do not build two editors on the one host. */
   opening: null,
-  /** Engine notes already shown, so a debounced check does not stack the same sentence. */
-  notes: new Set(),
 };
 
 const STARTER = [
@@ -134,7 +131,7 @@ async function openEditorOnce() {
   try {
     await loadMonaco();
   } catch (e) {
-    banner($('schemaNote'), 'err', 'the editor could not be loaded', e.message);
+    banner($('editorNote'), 'err', 'the editor could not be loaded', e.message);
     return;
   }
   ed.editor = window.monaco.editor.create(host, {
@@ -194,8 +191,6 @@ function showModel() {
   if (ed.editor.getModel() === tab.model) return;
   ed.editor.setModel(tab.model);
   if (tab.view) ed.editor.restoreViewState(tab.view);
-  $('completionNote').hidden = true;
-  ed.said = null;
   scheduleCheck(0);
 }
 
@@ -211,14 +206,9 @@ async function provideCompletions(model, position) {
   /*
     An empty list that means "there are none here" and an empty list that means "nobody asked
     the cluster" are different answers, and Monaco renders both as "No suggestions". So the
-    engine's own reason is shown instead -- on its own line, not in the schema banner, which is
-    about the document and would otherwise flip back and forth as someone types.
+    engine's own reason is said too, but once: Monaco asks at every colon.
   */
-  if (c.items.length === 0 && c.status !== 'cluster' && c.reason !== '') {
-    banner($('completionNote'), '', 'no suggestions here', c.reason);
-  } else {
-    $('completionNote').hidden = true;
-  }
+  if (c.items.length === 0 && c.status !== 'cluster' && c.reason !== '') jot('no suggestions here', c.reason, '');
   const start = model.getPositionAt(c.wordStart);
   const kinds = window.monaco.languages.CompletionItemKind;
   return {
@@ -312,25 +302,17 @@ export function scheduleCheck(ms) {
 */
 let checkSeq = 0;
 async function checkManifest() {
-  const model = ed.editor && ed.editor.getModel();
+  const { tab } = state;
+  const { model } = tab;
   if (!model) return;
   const mine = ++checkSeq;
-  if (holdsValues()) {
-    window.monaco.editor.setModelMarkers(model, 'kubectlman', []);
-    return;
-  }
-  const r = await api('POST', '/v1/manifest', manifestBody(model.getValue()));
-  if (mine !== checkSeq || model !== ed.editor.getModel()) return;
-  const said = ed.said === model.getValue();
-  if (r.status !== 200) {
-    if (!said) banner($('schemaNote'), 'err', 'this manifest could not be checked', whyFailed(r));
-    window.monaco.editor.setModelMarkers(model, 'kubectlman', []);
-    return;
-  }
-  setMarkers(model, r.body);
-  renderSchemaNote(r.body, said);
-  renderProblems(r.body);
-  followManifest(r.body.applyWith);
+  const { targetId } = state;
+  const r = holdsValues() ? null : await api('POST', '/v1/manifest', manifestBody(model.getValue()));
+  if (mine !== checkSeq || tab !== state.tab || model !== tab.model) return;
+  tab.checked = r === null ? { values: true } : r.status === 200 ? { answer: r.body, targetId } : { why: whyFailed(r) };
+  setMarkers(model, tab.checked.answer ? r.body.diagnostics : []);
+  paintProblems();
+  if (tab.checked.answer) followManifest(r.body.applyWith);
 }
 
 /** A large object needs other words to apply it. A command that somebody chose stays. */
@@ -348,8 +330,8 @@ function followManifest(line) {
 
 const SEVERITY = () => window.monaco.MarkerSeverity;
 
-function setMarkers(model, answer) {
-  const markers = answer.diagnostics.map((d) => {
+function setMarkers(model, diagnostics) {
+  const markers = diagnostics.map((d) => {
     const from = model.getPositionAt(d.start);
     const to = model.getPositionAt(d.end);
     return {
@@ -362,56 +344,4 @@ function setMarkers(model, answer) {
     };
   });
   window.monaco.editor.setModelMarkers(model, 'kubectlman', markers);
-}
-
-/**
- * Where the suggestions came from, which is the one thing a user must not have to guess.
- *
- * A suggestion from the cluster is a fact about that cluster; the absence of one is not a
- * statement that a field is wrong. The four statuses say which of those applies, in the
- * engine's words, per document.
- */
-function renderSchemaNote(answer, said) {
-  const docs = answer.documents || [];
-  const checked = docs.filter((d) => d.status === 'cluster');
-  const other = docs.filter((d) => d.status !== 'cluster');
-  const head = checked.length === 0
-      ? 'not checked against any schema'
-      : checked.length + ' of ' + docs.length + ' documents checked against this cluster';
-  const why = other.map((d) => (d.kind || 'a document') + ': ' + d.reason).join(' · ');
-  // Only when something was NOT checked. What was is on the Problems line, where the answer is.
-  if (!said) {
-    if (other.length === 0) $('schemaNote').hidden = true;
-    else banner($('schemaNote'), '', head, why);
-  }
-  // Each note ONCE. This runs on a debounced keystroke, so appending unconditionally would
-  // stack the same sentence about an unreadable schema document a hundred times in a minute.
-  for (const n of answer.notes || []) {
-    if (ed.notes.has(n)) continue;
-    ed.notes.add(n);
-    $('treeNotes').append(note('warn', 'schema', n));
-  }
-}
-
-function renderProblems(answer) {
-  const box = $('problems');
-  clear(box);
-  const list = answer.diagnostics || [];
-  $('problemCount').textContent = list.length === 0
-    ? (answer.local ? 'nothing the parser could object to; no schema was consulted'
-      : 'none' + ((answer.documents || []).length > 0 ? ', checked against this cluster’s own schemas' : ''))
-    : list.length + (answer.truncated ? '+ (more than this were found)' : '');
-  for (const d of list) {
-    const row = el('div', 'problem ' + d.severity);
-    row.append(el('span', 'ppath mono', d.path || 'document'));
-    row.append(el('span', 'pmsg', d.message));
-    row.addEventListener('click', () => {
-      if (!ed.editor) return;
-      const at = ed.editor.getModel().getPositionAt(d.start);
-      ed.editor.revealPositionInCenter(at);
-      ed.editor.setPosition(at);
-      ed.editor.focus();
-    });
-    box.append(row);
-  }
 }

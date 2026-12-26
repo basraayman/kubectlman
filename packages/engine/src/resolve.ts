@@ -2,7 +2,7 @@
 
 import crypto from 'node:crypto';
 import os from 'node:os';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyReply } from 'fastify';
 import { hasPlugin, type Binary } from './binaries.js';
 import {
   commandMeant, editAsGet, expandHome, filePathSites, findVariables, freeze, interpolate, InterpolationError,
@@ -14,6 +14,7 @@ import { classify, type Grants } from './gate.js';
 import { helmNamespace, readHelm, readsValues } from './helm.js';
 import { isRecord } from './json.js';
 import type { Target } from './kubeconfig.js';
+import type { By, Log } from './log.js';
 import { objectsToSend, tooLarge } from './manifest.js';
 import type { RunDeps, ServiceOptions } from './options.js';
 import { namesOneFile } from './paths.js';
@@ -243,7 +244,10 @@ type ResolvedRun = {
   check?: (ran: Checked) => TestResult[];
 };
 
-export function createRuns(app: FastifyInstance, opts: ServiceOptions, token: string, discovery: Discovery) {
+/** Whom a command is for that came in from outside the engine. */
+export const forWhom = (origin: RunOrigin | undefined): By => (origin?.assistant === true ? 'assistant' : 'you');
+
+export function createRuns(opts: ServiceOptions, token: string, discovery: Discovery, log: Log) {
   const { sessionRequest } = discovery;
 
   async function resolveRun(
@@ -480,9 +484,7 @@ export function createRuns(app: FastifyInstance, opts: ServiceOptions, token: st
     // The user's own `keep`, read now rather than at startup, so lowering it in the preferences
     // window prunes on the next run. A service with no prefs configured keeps the store default.
     const keep = opts.prefs === undefined ? undefined : (await opts.prefs.read()).keep;
-    await appendRun(opts.historyDir, receipt, new Date(), keep, origin, tests).catch((e: unknown) => {
-      app.log.warn({ err: e }, 'run history could not be written');
-    });
+    await appendRun(opts.historyDir, receipt, new Date(), keep, origin, tests).catch((e: Error) => log.trouble('this run is not in History', e));
   };
 
   return {

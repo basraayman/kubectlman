@@ -1,10 +1,11 @@
-/** Which list is open in the rail, and where the dividers are. */
+/** Which list is open in the rail, where the dividers are, and whether the panel is open. */
 
 import { browseCluster } from './browse.js';
 import { loadCollections, reopenCollections } from './collections.js';
 import { $, $$, refreshes } from './dom.js';
 import { reopenEnvironments } from './environments.js';
 import { loadHistory } from './history.js';
+import { openPanel, showPanel } from './panel.js';
 import { pstate, savePrefs } from './prefs.js';
 import { state } from './state.js';
 
@@ -44,18 +45,19 @@ for (const t of $$('.railtab')) {
 }
 
 /**
-  The two dividers. Sizes live in `prefs.json`, through `PUT /v1/prefs`, and in no browser-side
+  The three dividers. Sizes live in `prefs.json`, through `PUT /v1/prefs`, and in no browser-side
   store: this page writes to none of the four the browser offers, and a test in `service.test.ts`
   asserts that by searching these bytes for their names — which is why they are not spelled here
   either. The engine is the only thing that remembers, which is also why `applyPanels` runs when
   the preferences arrive rather than at boot.
 
-  The rail's width is stored in CSS pixels, the cluster panel's height as a percentage of the
-  rail. A width is what the pointer gives you directly; a height stored in pixels would keep its
+  The rail's width is stored in CSS pixels, the height of the clusters and of the panel at the
+  bottom as a percentage of what they are in. A width is what the pointer gives you directly; a height stored in pixels would keep its
   absolute size when the window got shorter, until it pushed the collections tree off the bottom.
 */
 const RAIL_MIN = 180, RAIL_MAX = 560, RAIL_DEFAULT = 264;
 const CLUSTER_MIN = 12, CLUSTER_MAX = 88, CLUSTER_DEFAULT = 55;
+const BOTTOM_MIN = 10, BOTTOM_MAX = 80, BOTTOM_DEFAULT = 30;
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
@@ -77,18 +79,24 @@ function setClusterHeight(pct) {
   return v;
 }
 
+function setPanelHeight(pct) {
+  const v = clamp(Math.round(pct * 10) / 10, BOTTOM_MIN, BOTTOM_MAX);
+  document.documentElement.style.setProperty('--panel-h', v + '%');
+  $('splitPanel').setAttribute('aria-valuenow', String(Math.round(v)));
+}
+
 /**
   Write the sizes back, at most once every 400 ms. A pointermove fires per frame, so saving on
   each one would be ~60 PUTs a second for one drag. The trailing call is the one that counts:
   whatever the last frame set is what lands.
 */
 let saveTimer = null;
-function savePanels() {
+export function savePanels() {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
     saveTimer = null;
     if (!pstate.prefs) return; // Preferences have not arrived; there is nothing to merge into.
-    const panels = { rail: currentRail(), cluster: currentCluster() };
+    const panels = { rail: currentRail(), cluster: currentCluster(), bottom: currentBottom(), open: openPanel() };
     await savePrefs({ ...pstate.prefs, panels });
   }, 400);
 }
@@ -100,6 +108,7 @@ const readVar = (name, fallback) => {
 };
 const currentRail = () => readVar('--rail-w', RAIL_DEFAULT);
 const currentCluster = () => readVar('--cluster-h', CLUSTER_DEFAULT);
+const currentBottom = () => readVar('--panel-h', BOTTOM_DEFAULT);
 
 /**
   One divider. `setPointerCapture` is what makes a drag survive leaving the 7px handle: without
@@ -160,9 +169,11 @@ export function applyPanels(prefs) {
   if (!prefs || !prefs.panels) return;
   setRailWidth(prefs.panels.rail);
   setClusterHeight(prefs.panels.cluster);
+  setPanelHeight(prefs.panels.bottom);
+  showPanel(prefs.panels.open);
 }
 
-/** Make both dividers draggable. The sizes themselves arrive with the preferences. */
+/** Make the dividers draggable. The sizes themselves arrive with the preferences. */
 export function restoreSplits() {
   const rail = $('splitShell'), railSec = document.querySelector('.rail');
 
@@ -185,4 +196,11 @@ export function restoreSplits() {
       : ((cur + step * 24) / box.height) * 100;
     setClusterHeight(next); savePanels();
   }, () => { setClusterHeight(CLUSTER_DEFAULT); savePanels(); }, 'row-resize');
+
+  // The one that grows when its divider goes up.
+  wireSplit('splitPanel', (e, step) => {
+    const box = document.querySelector('.work').getBoundingClientRect();
+    const next = e ? box.bottom - e.clientY : $('panel').getBoundingClientRect().height - step * 24;
+    setPanelHeight((next / box.height) * 100); savePanels();
+  }, () => { setPanelHeight(BOTTOM_DEFAULT); savePanels(); }, 'row-resize');
 }

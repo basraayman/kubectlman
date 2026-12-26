@@ -8,9 +8,10 @@ import {
   parseSubresources, type Catalogue, type InventoryType, type Permissions, type ResourceType,
 } from './capabilities.js';
 import type { Target } from './kubeconfig.js';
+import type { Log } from './log.js';
 import type { RunDeps } from './options.js';
 import { signInRefused, type ProxySession } from './proxy.js';
-import { openSession, RefusedError, runCommand, type SessionRequest } from './run.js';
+import { openSession, RefusedError, type SessionRequest } from './run.js';
 import { groupVersionOf, parseOpenApiIndex, parseSchemaSet, type SchemaDocumentRef, type SchemaSet } from './schema.js';
 import type { SignIns } from './signin.js';
 
@@ -112,7 +113,7 @@ export const isFresh = (
 export const qualified = (type: ResourceType): string =>
   type.group === '' ? type.name : `${type.name}.${type.group}`;
 
-export function createDiscovery(token: string, signIns: SignIns) {
+export function createDiscovery(token: string, signIns: SignIns, log: Log) {
   /**
    * What one pass learned, per (target, namespace). In memory and in this closure: it is derived
    * from the cluster, it holds nothing a restart would need, and writing it to disk would create
@@ -223,7 +224,7 @@ export function createDiscovery(token: string, signIns: SignIns) {
     limitMs = DISCOVERY_TIMEOUT_MS,
   ): Promise<{ stdout?: string; stderr?: string; problem?: string; partial?: string; tooMuch?: true }> {
     try {
-      const receipt = await (deps.run ?? runCommand)({
+      const receipt = await log.run(deps, 'app', {
         ...base,
         argv,
         session,

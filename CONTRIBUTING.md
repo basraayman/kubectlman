@@ -62,6 +62,12 @@ but outside the time limit of the command, because somebody may have to type a c
 talks to a cluster gets what it needs for that from `sessionRequest` in `discovery.ts`. What the program
 says goes to the page over `GET /v1/events`.
 
+Everything that runs a command does it through `log.run` or `log.begin` (`log.ts`), also when it's the app
+that wants to know something. That's how the page's Log gets to see it. In the page, `announce` and `jot`
+in `page/log.js` are for what there is to say about something that's over. Don't put that in a box next to
+the thing itself. A question you have to answer does stay where it is, and so does the reason why a list is
+empty.
+
 A line with a pipe or a redirect becomes a `Pipeline` (`pipeline.ts`): programs with their own words, and
 the files at the ends. Both routes take it along next to the first kubectl's words. `weigh` asks the gate
 about every kubectl in it, and `FILTERS` has the programs that run without a question. `startPipeline`

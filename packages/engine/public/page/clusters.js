@@ -1,31 +1,32 @@
 /** The clusters and their namespaces, at the top of the rail. */
 
-import { api, complaint } from './api.js';
+import { api, complaint, whyFailed } from './api.js';
 import { fNamespace, fromFields, setSync } from './command-bar.js';
 import { $, clear, el, oneTurn, refreshes, symbol } from './dom.js';
+import { announce, jot } from './log.js';
 import { openPrefs, pstate, savePrefs, showPane } from './prefs.js';
 import { heardOfSignIn, loadPlugins, readClusterAnew, renderSignIn, signInNeeded } from './signin.js';
 import { state } from './state.js';
 
+/** The files that give no clusters, and why. */
+let unreadable = [];
+
 export async function loadTargets() {
-  const notes = $('treeNotes');
-  clear(notes);
   const r = await api('GET', '/v1/targets');
-  if (r.status !== 200) {
-    notes.append(note('bad', 'targets', 'the service answered ' + r.status +
-      ((r.body && r.body.error) ? ' (' + r.body.error + ')' : '')));
-    return;
-  }
+  if (r.status !== 200) { announce('err', 'your clusters could not be read', whyFailed(r)); return; }
   state.targets = r.body.targets || [];
   state.targetsKnown = true;
   state.names = r.body.names || {};
   state.files = r.body.files || {};
   state.current = r.body.current || null;
   if (!state.targets.some((t) => t.id === state.targetId)) state.targetId = targetToStartOn();
+  unreadable = r.body.fileErrors || [];
   renderTree();
   renderTargetPicker();
-  for (const w of r.body.warnings || []) notes.append(note('warn', w.context, w.kind + ': ' + w.detail));
-  for (const f of r.body.fileErrors || []) notes.append(note('bad', f.file, f.reason));
+  for (const f of unreadable) jot(f.file + ' could not be used', f.reason, 'err');
+  for (const w of r.body.warnings || []) {
+    jot(state.targets.some((t) => t.context === w.context) ? 'about ' + w.context : w.context + ' is not in the list of clusters', w.detail);
+  }
 }
 
 /** The list again, after something may have changed it. The cluster in use may be gone from it. */
@@ -51,13 +52,6 @@ function targetToStartOn() {
 
 export const targetName = (id) => state.names[id] || id;
 
-export function note(kind, head, detail) {
-  const n = el('div', 'note' + (kind === 'bad' ? ' bad' : ''));
-  n.append(el('b', null, head + ' — '));
-  n.append(document.createTextNode(detail));
-  return n;
-}
-
 /** The clusters whose namespaces are being asked for. */
 const askingNamespaces = new Set();
 
@@ -69,6 +63,11 @@ export function renderTree() {
   if (state.targets.length === 0) {
     if (!state.targetsKnown) return;
     tree.append(el('div', 'hint', 'No clusters yet.'));
+    for (const { file, reason } of unreadable) {
+      const n = el('div', 'note');
+      n.append(el('b', null, file), ' — ' + reason);
+      tree.append(n);
+    }
     const add = el('button', 'ghost', 'Add a kubeconfig…');
     add.addEventListener('click', () => { showPane('clusters'); openPrefs(); });
     tree.append(add);
@@ -122,19 +121,14 @@ export function renderTree() {
  */
 async function listNamespaces(t) {
   const r = await api('POST', '/v1/run', { text: 'kubectl get ns -o name', vars: {}, targetId: t.id });
-  for (const said of [...$('treeNotes').children]) if (said.dataset.namespacesOf === t.id) said.remove();
-  const cannot = (why) => {
-    const said = note('warn', targetName(t.id), why);
-    said.dataset.namespacesOf = t.id;
-    $('treeNotes').append(said);
-  };
-  if (r.status !== 200) return cannot('could not list namespaces (' + r.status + ')');
+  const cannot = (why) => announce('err', 'the namespaces of ' + targetName(t.id) + ' could not be listed', why);
+  if (r.status !== 200) return cannot(whyFailed(r));
   heardOfSignIn(t.id, r.body);
   if (r.body.exitCode !== 0) {
     // What is wrong with the sign-in is told above the command already.
     if (!signInNeeded(t.id) && !state.notSignedIn.has(t.id)) {
       cannot(/\(Forbidden\)/.test(r.body.stderr) ? 'your account may not list the namespaces. Type the one you use after -n'
-        : complaint(r.body.stderr)[0] || 'could not list namespaces');
+        : complaint(r.body.stderr)[0]);
     }
     return;
   }

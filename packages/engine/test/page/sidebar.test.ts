@@ -65,6 +65,15 @@ describe.skipIf(!can)('the sidebar', PAGE, () => {
     await w.sees('#collectionTree', /nodes too/);
   });
 
+  it('closes a collection that could not be read, and says why', async () => {
+    await open({ data: { 'collections/checks-1.yaml': JSON.stringify({ schema: 1, name: 'Checks', items: [] }) } });
+    await w.sees('.collhead .icon >> nth=0', /▸/);
+    await w.page.route('**/v1/collections/checks-1', (r) => r.fulfill({ status: 500, json: { reason: 'the disk is gone' } }));
+    await w.page.click('.collhead .icon >> nth=0');
+    await w.sees('#footSays', /^the collection checks-1 could not be read — the disk is gone$/);
+    expect(await w.page.textContent('#collectionTree')).toMatch(/▸(?!.*Reading)/s);
+  });
+
   it('says that it is refreshing, long enough to be seen', async () => {
     await open();
     for (const id of ['#refreshRail', '#refreshTargets']) {
@@ -142,13 +151,13 @@ describe.skipIf(!can)('the editor', PAGE, () => {
   it('says nothing while there is nothing to say', async () => {
     await open();
     await w.page.click('[data-tab=editor]');
-    await w.sees('#problemCount', /none/);
+    await w.sees('#problemCount', /^not checked$/);
     await w.page.click('#editorHost .view-lines');
     await w.page.keyboard.press('ControlOrMeta+Home');
     await w.page.keyboard.type('# a comment');
     await w.page.keyboard.press('Control+Space');
     await w.page.waitForTimeout(700);
-    expect(await w.page.isVisible('#completionNote')).toBe(false);
+    expect(await w.page.isVisible('#footSays')).toBe(false);
   });
 });
 
@@ -295,6 +304,14 @@ describe.skipIf(!can)('Browse, for somebody who may only use one namespace', PAG
     expect(await w.page.isVisible('#clusterNote')).toBe(false);
   });
 
+  it('does not say that there is none of something it could not list', async () => {
+    await open({ rules: [{ match: '^get configmaps .*-o name', stderr: 'Error from server (Forbidden): configmaps is forbidden\n', exit: 1 }] });
+    await w.page.click('[data-rail=cluster]');
+    await w.page.click('#clusterTypes >> text=configmaps');
+    await w.sees('#clusterTypes', /could not all be listed.*configmaps is forbidden/);
+    expect(await w.page.textContent('#clusterTypes')).not.toMatch(/No configmaps here/);
+  });
+
   it('ticks what is in that namespace when Select all is what you click next', async () => {
     await open(limited);
     await w.page.click('[data-rail=cluster]');
@@ -380,9 +397,8 @@ describe.skipIf(!can)('what comes out of a cluster', PAGE, () => {
     }
     await w.sees('#ingestCount', /4/);
     await w.page.click('#ingestSelected');
-    await w.sees('#ingestLimitHint', /^reading 4 objects from the cluster…/);
+    await w.sees('#footSays', /^reading 4 objects from dev…$/);
     await expect.poll(tree).toEqual(['▸ cluster-wide 1', '▸ default 3']);
-    expect(await w.page.isVisible('#ingestLimitHint')).toBe(false);
     await folder('default');
     expect(await tree()).toEqual(['▸ cluster-wide 1', '▾ default 3', '▸ configmaps 2', '▸ deployments 1']);
     await folder('configmaps');
@@ -402,7 +418,7 @@ describe.skipIf(!can)('what comes out of a cluster', PAGE, () => {
     expect(first).toBe(second);
   });
 
-  it('is complete, or it says above the new collection what is missing', async () => {
+  it('is complete, or it says at the bottom how much of it is there, and in the Log what is missing', async () => {
     await open({
       rules: [
         { match: '^get configmaps .*-o name', stdout: 'configmap/one\nconfigmap/two\n' },
@@ -417,7 +433,9 @@ describe.skipIf(!can)('what comes out of a cluster', PAGE, () => {
     await w.sees('#ingestCount', /2/);
     await w.page.click('#ingestSelected');
     await expect.poll(tree).toContainEqual(expect.stringContaining('default 1'));
-    await w.sees('#collectionNote', /1 of 2 objects could not be read.*"two" not found/);
-    expect(await w.page.isVisible('#collectionNote')).toBe(true);
+    await w.sees('#footSays', /^1 of 2 objects ingested into dev/);
+    expect(await w.page.getAttribute('#footSays', 'class')).toBe('bad');
+    await w.page.click('#footSays');
+    await w.sees('#log .logline:has-text("ingested into")', /1 of 2 objects could not be read.*"two" not found/s);
   });
 });
