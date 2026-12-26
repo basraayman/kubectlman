@@ -90,6 +90,15 @@ describe.skipIf(!can)('the command bar', PAGE, () => {
     expect([await w.page.inputValue('#fKind'), await w.page.inputValue('#fName')]).toEqual(['deployment', 'web']);
   });
 
+  it('offers an output format where there is one to choose', async () => {
+    await open();
+    for (const [command, has] of [['get pods', true], ['logs web-1', false], ['port-forward svc/web 8080:80', false], ['scale deploy web --replicas=2', true], ['rollout status deploy/web', false], ['rollout restart deploy/web', true]] as const) {
+      await w.type('kubectl ' + command);
+      await expect.poll(() => w.page.isVisible('#fOutput'), { message: command }).toBe(has);
+      expect(await w.page.isVisible('#fNamespace')).toBe(true);
+    }
+  });
+
   it('offers what kubectl takes on the resource that is filled in', async () => {
     await open();
     await w.type('kubectl get pods');

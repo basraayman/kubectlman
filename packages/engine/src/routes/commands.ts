@@ -41,7 +41,7 @@ type CommandView = {
    * `streamsOutput` is the one answer, and both routes read it.
    */
   streams: boolean;
-  /** The pipes and redirects after the first kubectl, which is what `parsed` is about. */
+  /** What comes after the fields: what has none, see `Parsed`, and the pipes and redirects behind the first kubectl. */
   rest?: string;
   /** Whether it reads a manifest from standard input, which has to come with it then. */
   manifest: boolean;
@@ -57,7 +57,7 @@ type CommandView = {
 function viewOf(as: string): CommandView {
   const text = withKubectl(as);
   let parsed = parseCommand(text);
-  let rest = '';
+  let pipes = '';
   let others: string[][] = [];
   let fed = false;
   /** The command, when that is one of Helm: `get values`. */
@@ -81,7 +81,7 @@ function viewOf(as: string): CommandView {
       others = ours.slice(1).filter((t) => !isHelmText(t)).map(freeze);
       const leads = ours[0] === line.parts[0]!.text;
       parsed = leads ? parseCommand(ours[0]!) : { kind: 'unstructured', reason: 'it does not start with kubectl' };
-      if (leads) rest = line.rest;
+      if (leads) pipes = line.rest;
       fed = !leads || line.input !== undefined;
     }
     // Inside the same try as `freeze`: `findVariables` scans the text too, so unbalanced quoting
@@ -93,6 +93,7 @@ function viewOf(as: string): CommandView {
     freezeError = e.message;
   }
   const words = argv ?? [];
+  const rest = [parsed.kind === 'structured' ? parsed.rest : undefined, pipes].filter(Boolean).join(' ');
   if (helm !== undefined) {
     const needs = helmNeeds(words);
     const word = `helm ${helm}`;
@@ -129,7 +130,7 @@ function viewOf(as: string): CommandView {
     streams: [words, ...others].some(streamsOutput),
     manifest: !fed && readsManifest(words),
     endless: [words, ...others].some(runsUntilStopped),
-    terminal: rest === '' && !fed && asksForTerminal(words),
+    terminal: pipes === '' && !fed && asksForTerminal(words),
     ...(rest !== '' && { rest }),
     ...(needs !== undefined && { needs }),
   };
@@ -189,10 +190,10 @@ export function commandRoutes({ app }: Shared): void {
     if (raw.structured !== undefined) {
       const s = readStructured(raw.structured);
       if ('error' in s) return reply.code(400).send({ error: 'bad-request', reason: s.error });
+      const rest = isString(raw.rest) ? raw.rest : '';
       let text: string;
       try {
-        text = renderCommand(s.value);
-        if (isString(raw.rest) && raw.rest !== '') text += ` ${raw.rest}`;
+        text = [renderCommand(s.value), rest].filter(Boolean).join(' ');
       } catch (e) {
         // renderCommand refuses a field that would not survive the round trip (empty, or starting
         // with a dash, or a name with no kind). That is a message for the field, not a protocol
@@ -200,7 +201,8 @@ export function commandRoutes({ app }: Shared): void {
         if (!(e instanceof TypeError)) throw e;
         return reply.code(400).send({ error: 'bad-structure', reason: e.message });
       }
-      return reply.code(200).send(viewOf(text));
+      // As it was: without a name in front of it, a port reads as one.
+      return reply.code(200).send({ ...viewOf(text), ...(rest !== '' && { rest }) });
     }
     if (!isString(raw.text)) {
       return reply.code(400).send({ error: 'bad-request', reason: 'give either text (a string) or structured (an object)' });

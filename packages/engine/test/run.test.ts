@@ -2757,7 +2757,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
    * like every other command, and the inventory does not offer a type the gate would refuse or
    * RBAC would deny.
    */
-  describe('POST /v1/targets/:id/inventory, /ingest and /why', () => {
+  describe('POST /v1/targets/:id/inventory, /ingest, /why and /behind', () => {
     const CATALOGUE = JSON.stringify({
       kind: 'APIResourceList',
       resources: [
@@ -2970,6 +2970,36 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
           expect([JSON.stringify(bad), (await post('why', bad)).statusCode]).toEqual([JSON.stringify(bad), 400]);
         }
         expect((await post('why', { objects: [of('pods', 'a')] }, 'nope')).statusCode).toBe(404);
+      });
+
+      /** What that is for each kind is in `behind.test.ts`. */
+      describe('and what is behind one', () => {
+        const web = { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'shop' }, spec: {
+          selector: { matchLabels: { app: 'web' } }, template: { spec: { containers: [{ name: 'app', env: [{ name: 'TOKEN', value: 'hunter2' }], ports: [{ containerPort: 61234 }, { containerPort: 80 }] }] } },
+        } };
+
+        it('is its pods, and its ports with one on this computer for each', async () => {
+          await serveInv([...discovery, [' deployments.apps/web', list([web])]]);
+          const { ports, ...rest } = (await post('behind', of('deployment', 'web'))).json();
+          expect(rest).toEqual({ selector: 'app=web' });
+          expect(ports.map((p: { port: number }) => p.port)).toEqual([61234, 80]);
+          // Something may be using one of these here. Never the same one twice, and never one for root alone.
+          expect(new Set(ports.map((p: { local: number }) => p.local)).size).toBe(2);
+          for (const { local } of ports) expect(local).toBeGreaterThan(1023);
+          expect(await reads()).toEqual(['get deployments.apps/web -n shop -o json']);
+        });
+
+        it('says what kubectl said when it cannot be read, and never reads a Secret', async () => {
+          await serveInv([...discovery, [' pods/', '', 1, 'Error from server (Forbidden): pods "a" is forbidden']]);
+          const r = await post('behind', of('pods', 'a'));
+          expect([r.statusCode, r.json().reason]).toEqual([404, expect.stringMatching(/pods "a" is forbidden/)]);
+          for (const none of [of('secrets', 'db'), of('nothing', 'x')]) expect((await post('behind', none)).statusCode).toBe(404);
+          expect((await ranWith()).filter((e) => e.argv.join(' ').includes('secrets'))).toEqual([]);
+          for (const bad of [{}, of('--raw', 'x'), of('pods', '../x'), of('pods', 'a', '-A')]) {
+            expect([JSON.stringify(bad), (await post('behind', bad)).statusCode]).toEqual([JSON.stringify(bad), 400]);
+          }
+          expect((await post('behind', of('pods', 'a'), 'nope')).statusCode).toBe(404);
+        });
       });
     });
 

@@ -19,20 +19,23 @@ function closeMenu() {
   if (anchor.isConnected) anchor.setAttribute('aria-expanded', 'false');
 }
 
-/** Open this menu under this button, or close it when it is the one already open. */
+/** Open this menu under this button, or close it when it is the one already open. An item that is null is a line between two groups. */
 export function openMenu(button, items) {
   const mine = openMenuNode && openMenuNode.anchor === button;
   closeMenu();
   if (mine) return;
   const menu = el('div', 'menu');
   menu.setAttribute('role', 'menu');
-  const buttons = items.map(([text, run, cls]) => {
+  const buttons = [];
+  for (const item of items) {
+    if (!item) { if (menu.lastChild && menu.lastChild.nodeName !== 'HR') menu.append(el('hr')); continue; }
+    const [text, run, cls] = item;
     const b = el('button', cls || null, text);
     b.setAttribute('role', 'menuitem');
     b.addEventListener('click', () => { closeMenu(); button.focus(); run(); });
     menu.append(b);
-    return b;
-  });
+    buttons.push(b);
+  }
   menu.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') { ev.preventDefault(); closeMenu(); button.focus(); return; }
     if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;

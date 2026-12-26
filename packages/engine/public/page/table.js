@@ -113,11 +113,12 @@ export function addBlock(res, columns) {
 
 /** A row in this place among the others. */
 export function addRow(res, block, cells, at) {
-  const { nameAt, spaceAt, rows } = block;
+  const { columns, nameAt, spaceAt, rows } = block;
   const row = { cells: [], object: objectIn(res.shape, cells[nameAt], cells[spaceAt]), waits: false, tr: el('tr'), reason: null, why: null };
+  const under = (name) => row.cells[columns.findIndex((c) => c.name === name)] || '';
   cells.forEach((cell, i) => {
     const td = el('td');
-    if (i === nameAt) td.append(rowName(res, cell, spaceAt === -1 ? res.shape.namespace : cells[spaceAt], row.object));
+    if (i === nameAt) td.append(rowName(res, cell, spaceAt === -1 ? res.shape.namespace : cells[spaceAt], row.object, under));
     row.tr.append(td);
   });
   fillRow(block, row, cells);

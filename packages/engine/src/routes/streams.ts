@@ -173,11 +173,10 @@ export function streamRoutes({ app, opts, streams, runs, discovery, log }: Share
    * and then counts processes gets the answer it expects.
    */
   app.post('/v1/streams/:id/stop', async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const live = streams.get(id);
-    if (live === undefined) return reply.code(404).send({ error: 'not-found', reason: 'no stream with that id is running' });
+    const live = liveOf(req, reply);
+    if (live === undefined) return reply;
     await live.stop('stopped');
-    return reply.code(200).send({ stopped: id });
+    return reply.code(200).send({ stopped: live.id });
   });
 
   /** What somebody typed. Neither logged nor kept: the next thing typed may be a password. */
@@ -199,11 +198,33 @@ export function streamRoutes({ app, opts, streams, runs, discovery, log }: Share
     return reply.code(204).send();
   });
 
-  /** The terminal of the stream a request names, or undefined with the answer already sent. */
-  function terminalOf(req: FastifyRequest, reply: FastifyReply): LiveStream['terminal'] {
+  /**
+   * Opens a port that a `port-forward` has on this computer in the browser. The address is made here, out of
+   * a number that kubectl said it listens on. Whether that speaks TLS nobody says, but one that ends in 443 does.
+   */
+  app.post('/v1/streams/:id/open', async (req, reply) => {
+    const live = liveOf(req, reply);
+    if (live === undefined) return reply;
+    const port = isRecord(req.body) ? req.body.port : undefined;
+    const forward = live.forwards.find((f) => f.local === port);
+    if (forward === undefined) return reply.code(400).send({ error: 'bad-request', reason: 'that is not a port this command forwards' });
+    if (opts.openLink === undefined) return reply.code(503).send({ error: 'no-browser', reason: 'this service was started without a way to open a browser' });
+    const tls = [String(forward.local), forward.remote].some((p) => p.endsWith('443'));
+    await opts.openLink(`${tls ? 'https' : 'http'}://localhost:${String(forward.local)}/`);
+    return reply.code(204).send();
+  });
+
+  /** The stream a request names, or undefined with the answer already sent. */
+  function liveOf(req: FastifyRequest, reply: FastifyReply): LiveStream | undefined {
     const live = streams.get((req.params as { id: string }).id);
     if (live === undefined) void reply.code(404).send({ error: 'not-found', reason: 'no stream with that id is running' });
-    else if (live.terminal === undefined) void reply.code(409).send({ error: 'no-terminal', reason: 'this command does not read what is typed' });
+    return live;
+  }
+
+  /** Its terminal, or undefined with the answer already sent. */
+  function terminalOf(req: FastifyRequest, reply: FastifyReply): LiveStream['terminal'] {
+    const live = liveOf(req, reply);
+    if (live !== undefined && live.terminal === undefined) void reply.code(409).send({ error: 'no-terminal', reason: 'this command does not read what is typed' });
     return live?.terminal;
   }
 

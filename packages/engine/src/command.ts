@@ -30,7 +30,8 @@ export type Structured = {
   flags: Flag[];
 };
 export type Parsed =
-  | { kind: 'structured'; value: Structured }
+  /** `rest` is what has no field, as it is written: the ports of a port-forward, and from `--` on what runs in the container. */
+  | { kind: 'structured'; value: Structured; rest?: string }
   | { kind: 'unstructured'; reason: string };
 
 /** A variable in a verb or flag-name position, or a value that would become a flag. */
@@ -881,6 +882,7 @@ const unstructured = (reason: string): Parsed => ({ kind: 'unstructured', reason
 /** Split the text into the structured fields, or say truthfully why it cannot be. */
 export function parseCommand(text: string): Parsed {
   let tokens: Token[];
+  let rest = '';
   try {
     tokens = scan(text, true);
   } catch (e) {
@@ -890,6 +892,11 @@ export function parseCommand(text: string): Parsed {
   const words = tokens.map((t) =>
     t.pieces.map((p) => (p.variable ? p.raw : p.text)).join(''),
   );
+  if (words[1] === 'exec' && words.includes('--')) {
+    const [inside] = tokens.splice(words.indexOf('--'));
+    words.length = tokens.length;
+    rest = text.slice(inside!.start).trimEnd();
+  }
 
   if (words.length === 0) return unstructured('the command is empty');
   const helm = words[0] === 'helm';
@@ -934,6 +941,12 @@ export function parseCommand(text: string): Parsed {
     const eq = w.startsWith('--') ? w.indexOf('=') : -1;
     const name = eq === -1 ? w : w.slice(0, eq);
     let value: string | undefined = eq === -1 ? undefined : w.slice(eq + 1);
+    // `-it`, which is `-i -t`.
+    const letters = /^-[A-Za-z]{2,}$/.test(w) ? [...w.slice(1)].map((l) => `-${l}`) : [];
+    if (letters.length > 0 && letters.every((l) => flagArity(l, verb) === 'bool')) {
+      for (const l of letters) flags.push({ name: l, enabled: true });
+      continue;
+    }
     // Asked of THIS verb, not of a flat table: the structured view is only ever built for one of
     // four verbs, so the verb is always in hand, and `kubectl get --timeout 5s` is not a command.
     const arity = flagArity(name, verb);
@@ -958,7 +971,8 @@ export function parseCommand(text: string): Parsed {
   }
 
   if (SLASH_VERBS.has(verb)) {
-    if (positional.length > 1) return unstructured('has more after the name than the fields can hold');
+    if (verb === 'port-forward') rest = positional.splice(1).join(' ');
+    if (positional.length > 1) return unstructured('it has more after the name than the fields can hold');
     const [only] = positional;
     if (only !== undefined) {
       const parts = only.split('/');
@@ -989,6 +1003,7 @@ export function parseCommand(text: string): Parsed {
       ...(namespace !== undefined && { namespace }),
       flags,
     },
+    ...(rest !== '' && { rest }),
   };
 }
 

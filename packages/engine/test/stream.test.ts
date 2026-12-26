@@ -12,7 +12,7 @@ import { freeze } from '../src/command.js';
 import { approvalToken } from '../src/gate.js';
 import type { Target } from '../src/kubeconfig.js';
 import { RefusedError, storable } from '../src/run.js';
-import type { RunDeps } from '../src/options.js';
+import type { RunDeps, ServiceOptions } from '../src/options.js';
 import { createService } from '../src/service.js';
 import { listRuns, readRun } from '../src/store.js';
 import {
@@ -481,12 +481,15 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
    * (both the IPv4 bind and the [::1] bind) and nothing on stderr. The fake's stdout fields are
    * where the real line lives, so the scan is pinned against the pipe kubectl actually writes.
    */
+  const argv = freeze('kubectl port-forward pod/web-1 8080:80');
+  const FORWARD = { argv, approval: approvalToken(argv, SECRET) };
+
   it('records the port kubectl forwarded, from the line it printed', async () => {
     const s = sink();
     const live = await startStream(request(await fakeKubectl({
       lines: 1,
       line: 'Forwarding from 127.0.0.1:8080 -> 53',
-    }), {}), s.send);
+    }), FORWARD), s.send);
     const receipt = await live.done;
     expect(receipt.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
   });
@@ -523,7 +526,7 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     const live = await startStream(request(await fakeKubectl({
       lines: 1,
       line: 'Forwarding from 127.0.0.1:18080 -> 80',
-    }), {}), s.send);
+    }), FORWARD), s.send);
     await live.done;
     expect(s.ended()?.forwards).toEqual([{ local: 18080, remote: '80' }]);
   });
@@ -535,11 +538,10 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
    */
   it('claims no port kubectl never printed, even one its own argv asked for', async () => {
     const s = sink();
-    const argv = freeze('kubectl port-forward pod/web-1 8080:80');
     const live = await startStream(request(await fakeKubectl({
       lines: 1,
       line: 'error: unexpected EOF',
-    }), { argv, approval: approvalToken(argv, SECRET) }), s.send);
+    }), FORWARD), s.send);
     const receipt = await live.done;
     expect(receipt.stream?.forwards).toBeUndefined();
     // And on the frame, which is fed by the same scan: no line, no field there either.
@@ -556,10 +558,28 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     const live = await startStream(request(await fakeKubectl({
       lines: 1,
       line: 'Forwarding from 127.0.0.1:8080 -> 53',
-    }), { output: 'verbatim' }), s.send);
+    }), { ...FORWARD, output: 'verbatim' }), s.send);
     const receipt = await live.done;
     expect(s.text('stdout')).toContain('Forwarding from 127.0.0.1:8080 -> 53');
     expect(receipt.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
+  });
+
+  it('says which port it is as soon as that is there, and only once', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({
+      lines: 4, chunks: ['Forwarding from 127.0.0.1:18080 -> 80\nForwarding from [::1]:18080 -> 80\n', 'Handling connection for 18080\n', 'Forwarding from 127.0.0.1:8443 -> 10250\n', 'x\n'],
+    }), { ...FORWARD, output: 'verbatim' }), s.send);
+    await live.done;
+    expect(s.frames.filter((f) => f.type === 'forward')).toEqual([{ type: 'forward', local: 18080, remote: '80' }, { type: 'forward', local: 8443, remote: '10250' }]);
+    expect(live.forwards).toEqual([{ local: 18080, remote: '80' }, { local: 8443, remote: '10250' }]);
+  });
+
+  it('takes nothing that a log says for a port', async () => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ lines: 1, line: 'Forwarding from 127.0.0.1:8080 -> 80' }), { output: 'verbatim' }), s.send);
+    const receipt = await live.done;
+    expect(s.text('stdout')).toContain('Forwarding from');
+    expect([s.frames.filter((f) => f.type === 'forward'), live.forwards, receipt.stream?.forwards, s.ended()?.forwards]).toEqual([[], [], undefined, undefined]);
   });
 
   it('records a Forwarding line split across two reads', async () => {
@@ -568,7 +588,7 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
       lines: 2,
       everyMs: 40,
       chunks: ['Forwarding from 127.0.0.1:8', '080 -> 53\n'],
-    }), {}), s.send);
+    }), FORWARD), s.send);
     const receipt = await live.done;
     expect(receipt.stream?.forwards).toEqual([{ local: 8080, remote: '53' }]);
   });
@@ -694,7 +714,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
   /** For a request with no body at all. */
   const bare = () => ({ authorization: `Bearer ${token}`, origin: base() });
 
-  async function serve(plan: Plan = { everyMs: 30 }, over: Partial<RunDeps> = {}): Promise<Binary> {
+  async function serve(plan: Plan = { everyMs: 30 }, over: Partial<RunDeps> = {}, more: Partial<ServiceOptions> = {}): Promise<Binary> {
     const binary = await fakeKubectl(plan);
     const tokenPath = path.join(dir, 'token');
     token = await issueToken(tokenPath);
@@ -713,6 +733,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
         timeoutMs: 5000,
         ...over,
       },
+      ...more,
     });
     await app.listen({ host: '127.0.0.1', port: 0 });
     return binary;
@@ -910,6 +931,21 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     await w.finished();
     expect((await listRuns(historyDir, 10))[0]!.stream?.reason).toBe('stopped');
   }, 30000);
+
+  it('opens a port it forwards in the browser, and no other address', async () => {
+    const opened: string[] = [];
+    const text = 'kubectl port-forward pod/web-1 8080:80 8443:443';
+    await serve({ line: 'Forwarding from 127.0.0.1:8080 -> 80\nForwarding from 127.0.0.1:8443 -> 443', everyMs: 60_000 }, {}, { openLink: async (link) => { opened.push(link); } });
+    const w = watch(await open({ text, approval: approvalToken(freeze(text), token) }));
+    expect(await w.until((f) => f.filter((x) => x.type === 'forward').length === 2)).toBe(true);
+    const { id } = w.got[0] as { id: string };
+    const ask = async (body: unknown) => (await fetch(`${base()}/v1/streams/${id}/open`, { method: 'POST', headers: headers(), body: JSON.stringify(body) })).status;
+    expect([await ask({ port: 8080 }), await ask({ port: 8443 })]).toEqual([204, 204]);
+    for (const no of [{}, { port: 80 }, { port: '8080' }, { port: 9999 }, { port: '8080@evil.example' }]) expect([no, await ask(no)]).toEqual([no, 400]);
+    expect(opened).toEqual(['http://localhost:8080/', 'https://localhost:8443/']);
+    await w.close();
+    expect(await waitFor(async () => await ask({ port: 8080 }) === 404)).toBe(true);
+  }, 20000);
 
   const send = async (id: string, what: 'input' | 'size', body: unknown) =>
     (await fetch(`${base()}/v1/streams/${id}/${what}`, { method: 'POST', headers: headers(), body: JSON.stringify(body) })).status;

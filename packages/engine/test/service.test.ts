@@ -307,6 +307,24 @@ describe('POST /v1/command', () => {
     }
   });
 
+  it('keeps the ports and the command in the container when a field changes', async () => {
+    await serve();
+    for (const [text, rest, want] of [
+      ['kubectl port-forward svc/web 8080:80 -n dev', '8080:80', 'kubectl port-forward svc/web -n prod 8080:80'],
+      ["kubectl exec -it web-1 -n dev -- sh -c 'ls | wc'", "-- sh -c 'ls | wc'", "kubectl exec pods/web-1 -n prod -i -t -- sh -c 'ls | wc'"],
+      ['kubectl exec web-1 -n dev -- env | grep A > /tmp/x', '-- env | grep A > /tmp/x', 'kubectl exec pods/web-1 -n prod -- env | grep A > /tmp/x'],
+    ] as const) {
+      const view = (await post('/v1/command', { text })).json();
+      expect([view.parsed.value.namespace, view.rest]).toEqual(['dev', rest]);
+      const changed = (await post('/v1/command', { structured: { ...view.parsed.value, namespace: 'prod' }, rest })).json();
+      expect([changed.text, changed.rest]).toEqual([want, rest]);
+    }
+    expect((await post('/v1/command', { text: 'kubectl exec -it web-1 -- sh' })).json().terminal).toBe(true);
+    // Somebody empties the field of the name to type another one in it.
+    const emptied = (await post('/v1/command', { structured: { verb: 'port-forward', kind: 'svc', flags: [] }, rest: '8080:80' })).json();
+    expect([emptied.text, emptied.rest]).toEqual(['kubectl port-forward 8080:80', '8080:80']);
+  });
+
   it('answers 400 for a body that is neither text nor a structure it can render', async () => {
     await serve();
     for (const payload of [{}, { text: 42 }, { structured: { verb: 42 } }, { structured: { verb: 'get', flags: [{}] } }]) {

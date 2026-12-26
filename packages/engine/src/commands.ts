@@ -4,7 +4,7 @@
  * What the cluster and its RBAC say about a type comes from `capabilities.ts`. This is the part that
  * no cluster knows: that a command exists at all, and which types kubectl itself takes it on.
  */
-import { freeze, parseCommand, readsManifest } from './command.js';
+import { flagArity, freeze, parseCommand, readsManifest } from './command.js';
 import { classify } from './gate.js';
 
 type Command = {
@@ -68,11 +68,12 @@ export const COMMANDS: readonly Command[] = [
 ];
 
 /** The list as the page gets it: what is true of each comes from the parser and the gate. */
-export function commandList(platform: NodeJS.Platform = process.platform): (Command & { fields: boolean; manifest: boolean; asks: boolean })[] {
+export function commandList(platform: NodeJS.Platform = process.platform): (Command & { fields: boolean; output: boolean; manifest: boolean; asks: boolean })[] {
   // On Windows every path has a colon in it, and `kubectl cp` reads what is before that as a pod.
   return COMMANDS.filter((c) => c.verb !== 'cp' || platform !== 'win32').map((c) => ({
     ...c,
     fields: parseCommand(`kubectl ${c.verb} pods`).kind === 'structured',
+    output: flagArity('-o', c.verb) === 'value',
     manifest: readsManifest(freeze(c.example)),
     asks: classify(freeze(c.example), { plugins: [] }, platform).decision === 'confirm',
   }));

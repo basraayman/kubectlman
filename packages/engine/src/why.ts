@@ -16,7 +16,9 @@ export type Why = {
 };
 
 type Condition = { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string };
-type Terminated = { exitCode?: number; reason?: string; message?: string };
+type Terminated = { exitCode?: number; reason?: string; message?: string; finishedAt?: string };
+type Port = { port?: number; containerPort?: number; protocol?: string };
+type Container = { name: string; restartPolicy?: string; ports?: Port[] };
 type ContainerStatus = {
   name: string; ready?: boolean; started?: boolean; restartCount?: number; image?: string;
   state?: { waiting?: { reason?: string; message?: string }; running?: { startedAt?: string }; terminated?: Terminated };
@@ -27,8 +29,8 @@ export type KubeObject = {
   metadata?: { name?: string; namespace?: string; uid?: string; creationTimestamp?: string; deletionTimestamp?: string; finalizers?: string[] };
   spec?: {
     nodeName?: string; schedulerName?: string; schedulingGates?: { name: string }[]; replicas?: number; type?: string;
-    restartPolicy?: string; suspend?: boolean;
-    containers?: { name: string }[]; initContainers?: { name: string; restartPolicy?: string }[];
+    restartPolicy?: string; suspend?: boolean; ports?: Port[];
+    containers?: Container[]; initContainers?: Container[]; template?: { spec?: { containers?: Container[]; initContainers?: Container[] } };
     selector?: { matchLabels?: Record<string, string>; matchExpressions?: { key: string; operator: string; values?: string[] }[] };
   };
   status?: {

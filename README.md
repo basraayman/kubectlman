@@ -34,8 +34,8 @@ GKE. The Windows and Linux builds haven't been. If something breaks for you, ple
 2. Type `get pods -A`, or fill in the fields above the command line. Either one updates the other.
 3. Hit Enter.
 
-Click any name in the result to describe it, read its logs, open a shell in it, see its YAML, edit it or
-delete it.
+Click any name in the result for what you can do with it: read its logs, open a shell in it, forward its
+ports, see its pods, scale it, restart it, edit it or delete it.
 
 If something isn't ready, the line under it says whether it's **starting** or **stuck**, and on what: an
 image that isn't there, a node that's still being added, a ConfigMap somebody forgot. The app looks that
@@ -74,7 +74,8 @@ tried it on EKS or AKS yet, so reports are very welcome.
   lists the objects it would touch. The first time, the app offers to download Helm 4 for you. It
   doesn't use a Helm you already have, but it does know the chart repositories you added there.
 - **Shells and live output:** `kubectl exec -it web-1 -- sh` opens a terminal in the tab. `logs -f`,
-  `get -w` and `port-forward` run until you hit Stop, for an hour at most.
+  `get -w` and `port-forward` run until you hit Stop, for an hour at most. A forwarded port gets a button
+  that opens it in your browser.
 - **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl
   made. Live output and shells aren't kept.
 - **Problems and Log:** ⌘J (Ctrl+J) opens them at the bottom of the window. Problems has what's wrong with

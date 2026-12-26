@@ -483,6 +483,9 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #rows .ways [aria-pressed="true"] { background: var(--bg3); border-color: currentColor; }
 .rowname { background: none; border: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
 .rowname:hover, .rowname:focus-visible { text-decoration: underline; }
+.rowname[aria-busy="true"] { opacity: .5; animation: asks .6s ease-in-out infinite alternate; }
+@keyframes asks { from { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .rowname[aria-busy="true"] { animation: none; } }
 
 .acts { display: inline-flex; gap: .35rem; }
 
@@ -830,6 +833,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
   transition: background-color 90ms ease;
 }
 .menu button:hover { background: var(--bg3); }
+.menu hr { width: 100%; margin: .15rem 0; border: none; border-top: 1px solid var(--line); }
 .menu button.rm { color: var(--bad); }
 .icon.more { font-weight: 700; letter-spacing: 0; }
 

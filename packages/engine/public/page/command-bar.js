@@ -74,11 +74,11 @@ function dressFields(word) {
   const helm = isHelm(word);
   if (helm !== state.helm) fVerb.after(helm ? fName : fKind);
   state.helm = helm;
-  const { takes, output } = (helm && commandNamed(word)) || { takes: ['release', 'chart'], output: true };
+  const { takes = ['release', 'chart'], output } = commandNamed(word) || { output: true };
   const other = takes.find((t) => t !== 'release');
   fName.hidden = helm && !takes.includes('release');
   fKind.hidden = helm && other === undefined;
-  fOutput.hidden = helm && !output;
+  fOutput.hidden = !output;
   fName.placeholder = fName.title = helm ? 'release' : 'name';
   fKind.placeholder = fKind.title = helm ? other || '' : 'resource';
   fName.setAttribute('list', helm ? '' : 'names');
@@ -98,7 +98,8 @@ function emptyFields(verb) {
 /** Apply one `/v1/command` answer to the page. `fields` false when the fields caused it. */
 function applyView(view, fields) {
   const before = state.structured + ' ' + fKind.value + ' ' + fNamespace.value;
-  dressFields(view.dispatched.kind === 'name' ? view.dispatched.word : '');
+  // The dispatched word of a rollout is the first of its two.
+  dressFields(view.parsed.kind === 'structured' ? view.parsed.value.verb : view.dispatched.kind === 'name' ? view.dispatched.word : '');
   state.structured = view.parsed.kind === 'structured';
   fieldsRow.classList.toggle('off', !state.structured);
   for (const f of FIELDS) f.disabled = f !== fVerb && !state.structured;

@@ -100,6 +100,9 @@ async function readFrames(answer, res) {
         if (onScreen(res)) { paintHead(res); if (res.watch) paintOutput(res); }
         if (res.term) connectTerminal(res);
         if (res.running.stopping) stopRun(res);
+      } else if (frame.type === 'forward') {
+        res.forwards.push(frame.local);
+        paint(res);
       } else if (frame.type === 'out' && res.term) {
         // Not before it is on the screen: a page that reads ahead of itself has nowhere to put it.
         await new Promise((done) => { res.term.xterm.write(frame.text, done); });

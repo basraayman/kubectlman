@@ -1,10 +1,12 @@
-/** Why the objects in a table are not ready, for the words under their rows. */
+/** What the page asks about the rows of a table: why one isn't ready, and what is behind it. */
 
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { behind, localPort, selectorOf } from '../behind.js';
 import { findType } from '../capabilities.js';
 import { isRecord } from '../json.js';
 import { redactText } from '../trace.js';
 import { hasPods, why, type KubeEvent, type KubeObject, type Why } from '../why.js';
-import { keyOf, known, objectsIn, readObjectRefs, readObjects, type Place, type Ref } from './objects.js';
+import { keyOf, known, objectsIn, readObjectRefs, readObjects, type ObjectRef, type Place, type Ref } from './objects.js';
 import type { Shared } from './shared.js';
 
 /** How many programs this has running at a time. Each asks a cluster that somebody else uses as well. */
@@ -26,18 +28,22 @@ function inTurn(places: number) {
   };
 }
 
-/** The selector of what makes pods, the way kubectl takes one. */
-function selectorOf(object: KubeObject): string {
-  const { matchLabels = {}, matchExpressions = [] } = object.spec?.selector ?? {};
-  return [
-    ...Object.entries(matchLabels).map(([key, value]) => `${key}=${value}`),
-    ...matchExpressions.map(({ key, operator, values = [] }) => (operator === 'Exists' ? key
-      : operator === 'DoesNotExist' ? `!${key}` : `${key} ${operator.toLowerCase()} (${values.join(',')})`)),
-  ].join(',');
-}
-
-export function whyRoutes({ app, opts, discovery }: Shared): void {
+export function rowRoutes({ app, opts, discovery, signIns }: Shared): void {
   const { catalogueFor, discoveryRead, openReusableSession } = discovery;
+
+  /** The objects that are asked about and what to ask with, or undefined with the answer already sent. */
+  async function asked(req: FastifyRequest, reply: FastifyReply, objects: unknown) {
+    const deps = opts.run;
+    if (deps === undefined) return void reply.code(503).send({ error: 'runs-not-configured' });
+    const { id } = req.params as { id: string };
+    const target = (await deps.targets()).find((t) => t.id === id);
+    if (target === undefined) return void reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+    const refs = readObjectRefs(objects, target.namespace);
+    if ('error' in refs) return void reply.code(400).send({ error: 'bad-request', reason: refs.error });
+    const { binary, unmet, reason } = await deps.binaryFor(target);
+    if (binary === undefined) return void reply.code(503).send({ error: 'no-kubectl', unmet, reason });
+    return { deps, target, binary, refs: refs.value };
+  }
 
   /**
    * What each of these objects waits for, or what is wrong with it: `{ state, words }`, or null for
@@ -52,19 +58,12 @@ export function whyRoutes({ app, opts, discovery }: Shared): void {
    *   503 runs are not configured, or there is no kubectl to ask with
    */
   app.post('/v1/targets/:id/why', async (req, reply) => {
-    const deps = opts.run;
-    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
-    const { id } = req.params as { id: string };
-    const target = (await deps.targets()).find((t) => t.id === id);
-    if (target === undefined) return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-    const asked = readObjectRefs(isRecord(req.body) ? req.body.objects : undefined, target.namespace);
-    if ('error' in asked) return reply.code(400).send({ error: 'bad-request', reason: asked.error });
-    const { binary, unmet, reason } = await deps.binaryFor(target);
-    if (binary === undefined) return reply.code(503).send({ error: 'no-kubectl', unmet, reason });
-
+    const about = await asked(req, reply, isRecord(req.body) ? req.body.objects : undefined);
+    if (about === undefined) return reply;
+    const { deps, target, binary } = about;
     const catalogue = await catalogueFor(deps, target, binary);
     const places = new Map<string, Ref[]>();
-    const keys = asked.value.map(({ resource, name, namespace }) => {
+    const keys = about.refs.map(({ resource, name, namespace }) => {
       const type = findType(catalogue, resource);
       // A Secret takes an approval to read, which this has none of. Nor does one get stuck.
       if (type === undefined || type.name === 'secrets') return undefined;
@@ -87,6 +86,41 @@ export function whyRoutes({ app, opts, discovery }: Shared): void {
       }
     }
     return reply.code(200).send({ why: keys.map((key) => (key !== undefined && said.get(key)) || null) });
+  });
+
+  /**
+   * What is behind the object in the body: see `behind`. Each port comes with one on this computer that it
+   * can be forwarded from. Somebody clicked for this, so it may ask them to sign in.
+   *
+   *   400 that is not an object
+   *   404 no target with that id, or the object could not be read, with why
+   *   503 runs are not configured, or there is no kubectl to ask with
+   */
+  app.post('/v1/targets/:id/behind', async (req, reply) => {
+    const about = await asked(req, reply, [req.body]);
+    if (about === undefined) return reply;
+    const { deps, target, binary, refs: [{ resource, name, namespace }] } = about as typeof about & { refs: [ObjectRef] };
+    signIns.wanted(target.id);
+    const type = findType(await catalogueFor(deps, target, binary), resource);
+    // Nothing is behind a Secret, and reading one takes a yes.
+    if (type === undefined || type.name === 'secrets') return reply.code(404).send({ error: 'not-read', reason: `this cluster has no ${resource} to look behind` });
+    const notes: string[] = [];
+    const opened = await openReusableSession(deps, target, binary);
+    try {
+      const [object] = await readObjects({ deps, read: discoveryRead, opened, scope: type.namespaced ? namespace : '', notes }, [{ type, name }]);
+      if (object === undefined) return reply.code(404).send({ error: 'not-read', reason: notes.join('\n') });
+      const { ports, ...rest } = behind(object as KubeObject);
+      const taken = new Set<number>();
+      const forwards: { port: number; local: number }[] = [];
+      for (const port of ports) {
+        const local = await localPort(port, taken);
+        taken.add(local);
+        forwards.push({ port, local });
+      }
+      return reply.code(200).send({ ...rest, ports: forwards });
+    } finally {
+      await opened.session.stop();
+    }
   });
 
   async function explain(place: Place, refs: readonly Ref[], said: Map<string, Why | undefined>): Promise<void> {

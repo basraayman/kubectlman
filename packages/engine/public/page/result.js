@@ -1,9 +1,11 @@
 /** The result on screen: whose it is, and whichever way its output is best read. */
 
+import { api, whyFailed } from './api.js';
 import { targetName } from './clusters.js';
 import { checkUnstored, fromLiteral, literal } from './command-bar.js';
 import { $, banner, clear, copies, el } from './dom.js';
 import { loadMonaco, monacoTheme } from './editor.js';
+import { announce } from './log.js';
 import { isLog, startLog } from './loglines.js';
 import { pstate, savePrefs } from './prefs.js';
 import { paintStatus, send } from './send.js';
@@ -26,6 +28,7 @@ import { programOf, wentInto, when } from './words.js';
  *   note             a line of our own above the output: `[kind, head, detail]`
  *   running          while kubectl is: `{ since, tick, say, note, id }`. `id` stops a run
  *   live             while it streams: `{ id }`, which stops a stream
+ *   forwards         the ports on this computer that it forwards while it does
  *   tests, tested    how its tests went, from the engine, and the tests that were sent
  *   term             the terminal it runs in, for a command that asked for one: see `openTerminal`
  *   table, why       its rows, see `tableOf`, and by their names what those that aren't ready wait for
@@ -35,7 +38,7 @@ import { programOf, wentInto, when } from './words.js';
  */
 export const blank = (command, targetId, tab = state.tab) => ({
   tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, receipt: null, facts: null, note: null,
-  shape: null, status: { text: '', ok: null }, running: null, live: null, term: null, table: null, why: null,
+  shape: null, status: { text: '', ok: null }, running: null, live: null, forwards: [], term: null, table: null, why: null,
   sorted: [], watch: null, tests: null, tested: [],
 });
 
@@ -75,6 +78,10 @@ function paintHidden(res, name) {
     });
     node.append(get);
   }
+  if (name === 'stdout' && res.live && res.forwards.length > 0) {
+    banner(node, '', 'Reachable on this computer until you stop it');
+    for (const port of res.forwards) node.append(opensPort(res.live.id, port));
+  }
   if (!res.receipt || (res.receipt.stream && name === 'stdout')) return;
   const { withheld, redacted = [] } = hiddenIn(res.receipt, name);
   if (!withheld && redacted.length === 0) return;
@@ -88,6 +95,15 @@ function paintHidden(res, name) {
   const b = el('button', 'ghost', res.raw ? 'Hide' : 'Show');
   b.addEventListener('click', () => { res.raw = !res.raw; paint(res); });
   node.append(b);
+}
+
+function opensPort(id, port) {
+  const open = el('button', 'ghost', 'Open localhost:' + port);
+  open.addEventListener('click', async () => {
+    const r = await api('POST', '/v1/streams/' + id + '/open', { port });
+    if (r.status !== 204) announce('err', 'the browser would not open', whyFailed(r));
+  });
+  return open;
 }
 
 export const onScreen = (res) => res.tab === state.tab && res === state.tab.result;

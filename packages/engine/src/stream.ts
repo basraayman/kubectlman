@@ -30,7 +30,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { kubercArgs } from './childenv.js';
-import { outputShape, quoteCommand, showsChanges, type OutputShape } from './command.js';
+import { locateCommandName, outputShape, quoteCommand, showsChanges, type OutputShape } from './command.js';
 import { endProxyChild, endWithEngine, signInRefused } from './proxy.js';
 import { loadPty, spawnInTerminal, type Child, type Size, type TerminalChild } from './pty.js';
 import { pipelineShape, pipelineText, startPipeline, type Piped } from './pipeline.js';
@@ -58,6 +58,8 @@ import { createStreamRedactor, MAX_STREAM_LINE_BYTES, redactArgv } from './trace
 export type StreamEndReason =
   | 'completed' | 'stopped' | 'disconnected' | 'service-stopped' | 'deadline';
 
+export type Forward = { local: number; remote: string };
+
 /**
  * What a receipt says about a stream, in place of the output it does not hold.
  *
@@ -77,7 +79,7 @@ export type StreamRecord = {
    * does not: a local port the user did not choose. Absent unless kubectl printed the line.
    * argv is not a source, and a receipt never claims a port the child did not name.
    */
-  forwards?: Array<{ local: number; remote: string }>;
+  forwards?: Forward[];
   /** It ran in a terminal, with somebody typing. Nothing of either side is kept. */
   terminal?: true;
 };
@@ -109,6 +111,8 @@ export type StreamFrame =
     shape?: OutputShape;
   }
   | { type: 'out'; stream: 'stdout' | 'stderr'; text: string }
+  /** kubectl listens on this port of this computer now, and what comes in goes to that one of a pod. */
+  | ({ type: 'forward' } & Forward)
   | {
     type: 'ended';
     id: string;
@@ -125,7 +129,7 @@ export type StreamFrame =
      * What kubectl said it forwarded, so the page can show the port at the end of the stream
      * without the receipt. The receipt's fact, by the same scan: no line, no field here either.
      */
-    forwards?: Array<{ local: number; remote: string }>;
+    forwards?: Forward[];
     /** The cluster did not accept the sign-in. */
     signInRefused?: true;
     /** `Display.signInFailure`, for a screen: only on a verbatim stream. */
@@ -149,6 +153,8 @@ export type LiveStream = {
   /** Stop reading from kubectl, which then has to wait, until `resume`. For a page that is behind. */
   pause(): void;
   resume(): void;
+  /** What it forwards, as far as kubectl has said so. */
+  forwards: readonly Forward[];
   /** Present when it has a terminal. */
   terminal?: Pick<TerminalChild, 'write' | 'resize'>;
 };
@@ -302,6 +308,9 @@ export async function startStream(
     See createForwardScan.
   */
   const forwards = createForwardScan();
+  const at = locateCommandName(argv);
+  // A log can have a line in it that says the same.
+  const forwarding = pipe === undefined && at.kind === 'name' && argv[at.index] === 'port-forward';
 
   for (const which of ['stdout', 'stderr'] as const) {
     const pipe = child[which];
@@ -315,7 +324,7 @@ export async function startStream(
       counts[which].bytes += Buffer.byteLength(chunk, 'utf8');
       // Before the channel split, and on both paths: the toggle decides what the page sees, not
       // what the receipt knows. See createForwardScan.
-      if (which === 'stdout') forwards.push(chunk);
+      if (forwarding && which === 'stdout') for (const forward of forwards.push(chunk)) send({ type: 'forward', ...forward });
       /*
         Fed on both paths. On the redacted path its return value is what goes out. On the verbatim
         path the return value is dropped and only `categories()` is kept, so the receipt can still
@@ -484,6 +493,7 @@ export async function startStream(
     done,
     pause,
     resume,
+    forwards: forwards.found,
     ...(terminal !== undefined && {
       terminal: {
         write: (data: string) => {
@@ -519,11 +529,10 @@ const FORWARDING_LINE = /^Forwarding from ([^\s:]+):(\d+) -> (\d+)$/;
  * cannot grow this without bound, and an unterminated line that crosses the cap is discarded
  * unread. A `Forwarding from` line split across reads is only lost if it is still incomplete when
  * its partial crosses the cap, and kubectl's line is tens of bytes, so the policy never fires in
- * practice. Dropping it is silent because there is no page to mark -- this scan never sends
- * anything.
+ * practice. Dropping it is silent because there is no page to mark.
  */
 function createForwardScan() {
-  const found: Array<{ local: number; remote: string }> = [];
+  const found: Forward[] = [];
   let carry = '';
   const line = (text: string): void => {
     const m = FORWARDING_LINE.exec(text);
@@ -531,7 +540,9 @@ function createForwardScan() {
   };
   return {
     found,
-    push(chunk: string): void {
+    /** Answers the ones that are new. */
+    push(chunk: string): Forward[] {
+      const before = found.length;
       carry += chunk;
       for (;;) {
         const cut = carry.indexOf('\n');
@@ -540,6 +551,7 @@ function createForwardScan() {
         carry = carry.slice(cut + 1);
       }
       if (Buffer.byteLength(carry, 'utf8') > MAX_STREAM_LINE_BYTES) carry = '';
+      return found.slice(before);
     },
     /** The tail, as the redactors' flush does: the last line counts even if it never ended. */
     flush(): void {

@@ -154,7 +154,7 @@ export interface ServiceOptions {
   port?: number;
   /** Omit to serve a service that cannot run commands: `POST /v1/run` then answers 503. */
   run?: RunDeps;
-  /** Opens a web address in the browser. */
+  /** Opens a web address in the browser: one that a sign-in program gave, or a port that is forwarded. */
   openLink?(link: string): Promise<void>;
   /** Omit to serve a service that does not know its own version: its two routes then answer 503. */
   app?: AppDeps;

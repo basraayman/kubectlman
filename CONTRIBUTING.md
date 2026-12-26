@@ -68,6 +68,12 @@ in `page/log.js` are for what there is to say about something that's over. Don't
 the thing itself. A question you have to answer does stay where it is, and so does the reason why a list is
 empty.
 
+A table is the text kubectl printed, cut into columns by `page/table.js`. With `-w` it's `page/watch.js` that
+keeps it up to date, from what `--output-watch-events` says happened to each row. What a table doesn't say
+comes from the object itself, over `src/routes/rows.ts`. `why.ts` has the words for something that isn't
+ready. To teach it another type, add a function to `BY_KIND`. `behind.ts` finds the pods and ports for the
+menu of a row, and `CAN` in `page/rowmenu.js` says which types get which items.
+
 A line with a pipe or a redirect becomes a `Pipeline` (`pipeline.ts`): programs with their own words, and
 the files at the ends. Both routes take it along next to the first kubectl's words. `weigh` asks the gate
 about every kubectl in it, and `FILTERS` has the programs that run without a question. `startPipeline`

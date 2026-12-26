@@ -60,7 +60,8 @@ describe('parseCommand', () => {
   });
 
   it.each([
-    ['kubectl exec pod -- sh -c "a && b"', /a -- in it/],
+    ['kubectl get pods -- x', /a -- in it/],
+    ['kubectl exec "my pod" -- sh', /quoted/],
     ['kubectl get pods,svc', /several resource types/],
     ["kubectl get -o jsonpath='{.items[*].metadata.name}'", /quoted/],
     ['kubectl node-shell node-1', /not one of kubectl's own commands/],
@@ -75,8 +76,6 @@ describe('parseCommand', () => {
       expect(reasonOf(text)).not.toMatch(/own commands/);
       expect(reasonOf(text)).toMatch(/has no fields/);
     }
-    // `exec` with `--` is blamed on the separator, not on the verb.
-    expect(reasonOf('kubectl exec web-1 -- ls')).not.toMatch(/own commands|has no fields/);
   });
 
   it.each([
@@ -1060,8 +1059,20 @@ describe('the verbs that name one object as kind/name', () => {
   it('read a bare name as a pod, which is how kubectl reads it', () => {
     expect(structured('kubectl logs web-1 --tail=5')).toMatchObject({ verb: 'logs', kind: 'pods', name: 'web-1' });
     expect(structured('kubectl logs -l app=web')).toEqual({ verb: 'logs', flags: [{ name: '-l', value: 'app=web', enabled: true }] });
-    expect(parseCommand('kubectl logs web-1 app').kind).toBe('unstructured');
-    expect(parseCommand('kubectl port-forward pods/web 8080:80').kind).toBe('unstructured');
+    expect(reasonOf('kubectl logs web-1 app')).toMatch(/^it has more after the name/);
+  });
+  it('leave what has no field as it is written: the ports, and what runs in the container', () => {
+    const web = { kind: 'svc', name: 'web', namespace: 'shop' };
+    expect(parseCommand('kubectl port-forward svc/web 8080:80 -n shop  {{port}}:443')).toEqual({
+      kind: 'structured', value: { verb: 'port-forward', ...web, flags: [] }, rest: '8080:80 {{port}}:443',
+    });
+    const inside = `-- sh -c 'ls "$HOME" | wc' -n x`;
+    expect(parseCommand(`kubectl exec -it svc/web -n shop ${inside}`)).toEqual({
+      kind: 'structured', value: { verb: 'exec', ...web, flags: [{ name: '-i', enabled: true }, { name: '-t', enabled: true }] }, rest: inside,
+    });
+    expect(parseCommand('kubectl exec web-1')).not.toHaveProperty('rest');
+    // Only letters that take no value can be read apart: the next word belongs to this `c`.
+    expect(reasonOf('kubectl exec -ic app web-1 -- sh')).toMatch(/-ic is not recognised/);
   });
 });
 
