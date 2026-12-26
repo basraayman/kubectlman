@@ -57,6 +57,10 @@ let kubercPath: string;
 let resolved: ResolvedPath;
 
 /** What the fake kubectl does when it is run. */
+/** More than the app reads of one answer, and a command that does not end by itself. */
+const TOO_MUCH = 8 * 1024 * 1024 + 1;
+const NEVER = -1;
+
 type Plan = {
   upstreamPort?: number;
   /** Paths to fetch through the capture proxy before printing anything. */
@@ -70,7 +74,7 @@ type Plan = {
    * gave the same answer to all four would be testing nothing about which answer went where.
    * `stdout` above remains the answer when nothing matches.
    */
-  answers?: [match: string, stdout: string, exit?: number, stderr?: string][];
+  answers?: [match: string, stdout: string | typeof TOO_MUCH, exit?: number | typeof NEVER, stderr?: string][];
   /** Bytes of 'a' to write to stdout, for the size cap. */
   fillBytes?: number;
   exit?: number;
@@ -130,7 +134,8 @@ const get = (p) => new Promise((resolve) => {
   for (const p of plan.calls || []) await get(p);
   const hit = (plan.answers || []).find(([match]) => argv.join(' ').includes(match));
   if (hit) {
-    process.stdout.write(hit[1]);
+    if (hit[2] === ${String(NEVER)}) { setInterval(() => {}, 1 << 30); return; }
+    process.stdout.write(typeof hit[1] === 'number' ? 'a'.repeat(hit[1]) : hit[1]);
     if (hit[3]) process.stderr.write(hit[3]);
     process.exitCode = hit[2] || 0;
     return;
@@ -2727,8 +2732,8 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     ];
 
     let invBinary!: Binary;
-    const serveInv = async (answers = ANSWERS, prefs?: PrefsDeps): Promise<void> => {
-      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: invBinary, reason: 'r' }) }, prefs);
+    const serveInv = async (answers: Plan['answers'] = ANSWERS, prefs?: PrefsDeps, over: Partial<RunDeps> = {}): Promise<void> => {
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: invBinary, reason: 'r' }), ...over }, prefs);
       invBinary = await fakeKubectl({ answers, stdout: '' });
     };
 
@@ -2945,21 +2950,61 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         }
       });
 
+      const maps = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => ({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: `c${String(from + i)}`, namespace: 'shop' } }));
+      const list = (items: object[]): string => JSON.stringify({ apiVersion: 'v1', kind: 'List', items });
+      const ticked = (objects: { metadata: { name: string } }[]) => objects.map((o) => ({ resource: 'configmaps', name: o.metadata.name, namespace: 'shop' }));
+      const upToJson = ANSWERS.slice(0, 3);
+      /** What is said about the objects. This stand-in has no schemas, which is a note of its own. */
+      const said = (b: { notes: string[] }): string[] => b.notes.filter((n) => !n.includes('schema index'));
+      const reads = async (): Promise<string[]> => (await ranWith())
+        .map((e) => e.argv.filter((a) => !/^--(kuberc|request-timeout)=/.test(a)).join(' '))
+        .filter((a) => a.startsWith('get ') && a.includes('-o json'));
+
       /**
-       * The old 50-cap answered 400 here. The cap is a preference now, and with no preference set
-       * it is 'all' — the ceiling — so fifty-one refs are honoured, not refused.
+       * kubectl asks for named objects one after the other. On GKE, 160 of them took 30 seconds and
+       * the list they are in 0.3.
        */
-      it('honours fifty-one refs with no preference set, which the old 50-cap refused', async () => {
-        await serveInv();
-        const many = Array.from({ length: 51 }, (_, i) => ({ resource: 'configmaps', name: `c${String(i)}`, namespace: 'shop' }));
-        const r = await post('ingest', { objects: many });
+      it('reads the whole type when many of it are ticked, and keeps those', async () => {
+        await serveInv([...upToJson, ['-o json', list(maps(0, 60))]]);
+        const r = await post('ingest', { objects: ticked(maps(0, 51)) });
         expect(r.statusCode).toBe(200);
-        // And all fifty-one were asked for, in the one command per namespace. The `startsWith`
-        // is the existing filter's: `api-resources -o json` is a discovery read, not this fetch.
-        const gets = (await ranWith()).map((e) => e.argv.join(' '))
-          .filter((a) => a.startsWith('get ') && a.includes('-o json'));
-        expect(gets).toHaveLength(1);
-        expect(gets[0]).toContain('configmaps/c50');
+        expect(r.json().items.map((i: { name: string }) => i.name)).toEqual(maps(0, 51).map((o) => o.metadata.name));
+        expect(said(r.json())).toEqual([]);
+        expect(await reads()).toEqual(['get configmaps -n shop -o json']);
+      });
+
+      it.each<[string, NonNullable<RunDeps['run']>]>([
+        ['was stopped', runCommand],
+        ['was done by then, and says all is well', async (request) => {
+          const receipt = await runCommand(request);
+          return receipt.truncated ? { ...receipt, exitCode: 0, signal: null } : receipt;
+        }],
+      ])('asks for less when one answer is too big, and loses nothing: kubectl %s', async (_, run) => {
+        const web = { apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name: 'web', namespace: 'shop' } };
+        await serveInv([
+          ...upToJson,
+          [' configmaps,deployments.apps ', TOO_MUCH], [' configmaps ', TOO_MUCH],
+          [' configmaps/', list(maps(0, 25))], [' deployments.apps', list([web])],
+        ], undefined, { run });
+        const b = (await post('ingest', { objects: [...ticked(maps(0, 25)), ref] })).json();
+        expect(said(b)).toEqual([]);
+        expect(b.items.map((i: { name: string }) => i.name)).toEqual([...maps(0, 25).map((o) => o.metadata.name), 'web']);
+      });
+
+      it('says how many of the ticked objects it did not get', async () => {
+        await serveInv([...upToJson, ['-o json', list(maps(0, 30))]]);
+        const b = (await post('ingest', { objects: ticked(maps(0, 35)) })).json();
+        expect(b.items).toHaveLength(30);
+        expect(said(b)).toEqual(['5 of 35 objects could not be read']);
+      });
+
+      it('says in a few words that the cluster took too long', async () => {
+        await serveInv([...upToJson, ['-o json', '', NEVER]], undefined, { timeoutMs: 1500 });
+        const b = (await post('ingest', { objects: ticked(maps(1000, 1020)) })).json();
+        expect(b.items).toEqual([]);
+        expect(b.notes[0]).toBe('20 of 20 objects could not be read');
+        expect(b.notes[1]).toMatch(/^`kubectl get configmaps\/c1000 .*…` took longer than 1.5 seconds$/);
+        expect(b.notes[1].length).toBeLessThan(180);
       });
 
       /**

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
 import { freeze, interpolate, InterpolationError } from '../src/command.js';
 import { collectionsDir, environmentsDir, historyDir } from '../src/paths.js';
-import { defaultPrefs, parsePrefs, readPrefs, writePrefs } from '../src/prefs.js';
+import { defaultPrefs, MAX_INGEST_CEILING, parsePrefs, readPrefs, writePrefs } from '../src/prefs.js';
 import type { Receipt } from '../src/run.js';
 import { createService, type RunDeps } from '../src/service.js';
 import { appendRun, listRuns } from '../src/store.js';
@@ -234,7 +234,7 @@ describe('the collection file', () => {
   });
 
   it('counts bytes and not letters, so that whatever it saves it can open again', async () => {
-    const big = collection({ items: [{ ...manifestItem, text: 'é'.repeat(700_000) }] });
+    const big = collection({ items: [{ ...manifestItem, text: 'é'.repeat(MAX_COLLECTION_BYTES * 0.6) }] });
     await expect(createCollection(dir(), big)).rejects.toMatchObject({ kind: 'too-large' });
     await expect(importCollection(dir(), JSON.stringify(big))).rejects.toMatchObject({ kind: 'too-large' });
     const { id, rev } = await createCollection(dir(), collection());
@@ -702,8 +702,20 @@ describe('the workspace routes', () => {
     expect(r.json().requests).toBe(40);
   });
 
+  /** On a new GKE cluster, all there is to ingest was 405 objects and 4.4 MB. It could not be saved. */
+  it('holds as much as one ingest may bring, and takes it back from an export', async () => {
+    const items = Array.from({ length: MAX_INGEST_CEILING }, (_, i) => ({
+      ...manifestItem, id: `v1/ConfigMap/a/c${String(i)}`, name: `c${String(i)}`, text: `kind: ConfigMap\ndata:\n  a: ${'v'.repeat(5000)}\n`,
+    }));
+    const made = await post('/v1/collections', { collection: collection({ items }) });
+    expect([made.statusCode, made.json().reason]).toEqual([201, undefined]);
+    const back = (await get(`/v1/collections/${made.json().id as string}`)).json().collection;
+    expect(back.items).toHaveLength(MAX_INGEST_CEILING);
+    expect((await post('/v1/collections/import', { text: renderCollection(back) })).statusCode).toBe(201);
+  });
+
   it('says why a file too large for a collection was refused, rather than answering a bare 413', async () => {
-    const r = await post('/v1/collections/import', { text: 'schema: 1\nname: Big\nitems: []\n' + '#'.repeat(1024 * 1024) });
+    const r = await post('/v1/collections/import', { text: 'schema: 1\nname: Big\nitems: []\n' + '#'.repeat(MAX_COLLECTION_BYTES) });
     expect(r.statusCode).toBe(413);
     expect(r.json().reason).toContain('bytes');
   });

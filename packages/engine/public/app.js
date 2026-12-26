@@ -2120,7 +2120,8 @@
    * import is retried without one. What an id may be is the ENGINE's answer, never a second
    * opinion in this file: the page reads `bad-id` off the refusal and does not test the stem.
    */
-  const MAX_IMPORT_BYTES = 1024 * 1024;
+  /** What a collection file may be, as the engine has it. */
+  const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 
   async function importCollectionFile(file) {
     if (!file) return;
@@ -2710,6 +2711,7 @@
     if (state.picked.size === 0 || state.targetId === null) return;
     const btn = $('ingestSelected');
     const types = state.inventory ? state.inventory.types : [];
+    updatePicked('reading ' + (state.picked.size === 1 ? 'it' : String(state.picked.size) + ' objects') + ' from the cluster…');
     btn.disabled = true;
     try {
       const r = await api('POST', clusterUrl('ingest'), { objects: [...state.picked.values()] });
@@ -2718,9 +2720,9 @@
         banner($('clusterNote'), 'err', 'these objects could not be ingested', why);
         return;
       }
-      if (r.body.notes.length > 0) banner($('clusterNote'), '', 'about this ingest', r.body.notes.join(' · '));
-      else $('clusterNote').hidden = true;
-      if (r.body.items.length === 0) return;
+      const about = (box) => { if (r.body.notes.length > 0) banner(box, '', 'about this ingest', r.body.notes.join(' · ')); };
+      $('clusterNote').hidden = true;
+      if (r.body.items.length === 0) { about($('clusterNote')); return; }
       /*
         Straight to a file. The whole collection goes in one POST rather than being created and
         then replaced, so what the cluster answered is on disk before the editor opens. Each item
@@ -2768,6 +2770,7 @@
         await openCollectionFile(saved.body.id);
         renderCollections();
         showRail('collections');
+        about($('collectionNote'));
       } else {
         // Said out loud, because the editor is about to open the manifest either way and a
         // collection the user believes is saved and is not is the worst of the three outcomes.

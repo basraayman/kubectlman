@@ -371,7 +371,7 @@ describe.skipIf(!can)('what comes out of a cluster', PAGE, () => {
         { match: '^get deployments\\S* .*-o name', stdout: 'deployment.apps/web\n' },
         { match: '^get nodes .*-o name', stdout: 'node/n1\n' },
         { match: '^get .*nodes/n1', stdout: list(object('v1', 'Node', 'n1')) },
-        { match: '^get .*configmaps/one', stdout: list(object('v1', 'ConfigMap', 'one', 'default'), object('v1', 'ConfigMap', 'two', 'default'), object('apps/v1', 'Deployment', 'web', 'default')) },
+        { match: '^get .*configmaps/one', delayMs: 700, stdout: list(object('v1', 'ConfigMap', 'one', 'default'), object('v1', 'ConfigMap', 'two', 'default'), object('apps/v1', 'Deployment', 'web', 'default')) },
       ],
     });
     await w.page.click('[data-rail=cluster]');
@@ -380,10 +380,31 @@ describe.skipIf(!can)('what comes out of a cluster', PAGE, () => {
     }
     await w.sees('#ingestCount', /4/);
     await w.page.click('#ingestSelected');
+    await w.sees('#ingestLimitHint', /^reading 4 objects from the cluster…/);
     await expect.poll(tree).toEqual(['▸ cluster-wide 1', '▸ default 3']);
+    expect(await w.page.isVisible('#ingestLimitHint')).toBe(false);
     await folder('default');
     expect(await tree()).toEqual(['▸ cluster-wide 1', '▾ default 3', '▸ configmaps 2', '▸ deployments 1']);
     await folder('configmaps');
     expect((await tree()).slice(3, 5)).toEqual([expect.stringContaining('one'), expect.stringContaining('two')]);
+  });
+
+  it('is complete, or it says above the new collection what is missing', async () => {
+    await open({
+      rules: [
+        { match: '^get configmaps .*-o name', stdout: 'configmap/one\nconfigmap/two\n' },
+        {
+          match: '^get .*configmaps/one', exit: 1, stderr: 'Error from server (NotFound): configmaps "two" not found\n',
+          stdout: JSON.stringify({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'one', namespace: 'default' } }),
+        },
+      ],
+    });
+    await w.page.click('[data-rail=cluster]');
+    await w.page.click('#clusterTypes .group-head:has-text("configmaps") .mini');
+    await w.sees('#ingestCount', /2/);
+    await w.page.click('#ingestSelected');
+    await expect.poll(tree).toContainEqual(expect.stringContaining('default 1'));
+    await w.sees('#collectionNote', /1 of 2 objects could not be read.*"two" not found/);
+    expect(await w.page.isVisible('#collectionNote')).toBe(true);
   });
 });

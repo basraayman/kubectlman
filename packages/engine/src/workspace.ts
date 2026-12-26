@@ -143,18 +143,15 @@ export type EnvironmentSummary = { id: string; rev: string; name: string; variab
 export const COLLECTION_FILE_SUFFIX = '.yaml';
 
 /**
- * How large one collection file may be.
- *
- * How much one ingest pulls is a preference: `ingestLimit` in prefs.ts, 'all' by default or a
- * number clamped to [1, MAX_INGEST_CEILING], which is 2000. A Pod is 13 KiB of YAML on
- * docker-desktop, so a ceiling-sized select-all runs to ~26 MB: past this cap and past MAX_ITEMS =
- * 500, and the save fails loudly with the byte count or the item count rather than silently. A
- * megabyte is a file a person can open. The HTTP routes that carry one set their own body limit
- * above this, because JSON escaping of a manifest's newlines nearly doubles it on the wire.
+ * How large one collection file may be. An ingest becomes one, and custom resource definitions are
+ * big: everything on a new GKE cluster is 405 objects and 4.4 MB. Reading or writing that takes 30 ms.
+ * The HTTP routes that carry one set their own body limit above this, because JSON escaping of a
+ * manifest's newlines nearly doubles it on the wire.
  */
-export const MAX_COLLECTION_BYTES = 1024 * 1024;
+export const MAX_COLLECTION_BYTES = 16 * 1024 * 1024;
 export const MAX_ENVIRONMENT_BYTES = 64 * 1024;
-export const MAX_ITEMS = 500;
+/** Also the most one ingest brings: see `MAX_INGEST_CEILING`. */
+export const MAX_ITEMS = 2000;
 /**
  * How many collections one listing reads: the ceiling on a page, not on the directory.
  *

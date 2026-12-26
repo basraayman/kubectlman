@@ -177,6 +177,16 @@ function serverGitVersion(stdout: string): string | undefined {
 
 /* ------------------------------------------------------------------ capability discovery */
 
+/**
+ * With more objects than this to ingest from one place, their types are read whole. kubectl asks for
+ * named objects one after the other: on GKE 160 of them took 30 seconds, and the list they are in 0.3.
+ */
+const READ_BY_NAME = 20;
+
+/** `all`, in parts of at most `size`. */
+const inParts = <T>(all: readonly T[], size: number): T[][] =>
+  Array.from({ length: Math.ceil(all.length / size) }, (_, i) => all.slice(i * size, (i + 1) * size));
+
 /** How long each of capability discovery's three reads gets. */
 const DISCOVERY_TIMEOUT_MS = 20_000;
 
@@ -1626,7 +1636,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    */
   async function discoveryRead(
     deps: RunDeps, base: SessionRequest, session: ProxySession, argv: string[], command: string,
-  ): Promise<{ stdout?: string; stderr?: string; problem?: string; partial?: string }> {
+    limitMs = DISCOVERY_TIMEOUT_MS,
+  ): Promise<{ stdout?: string; stderr?: string; problem?: string; partial?: string; tooMuch?: true }> {
     try {
       const receipt = await (deps.run ?? runCommand)({
         ...base,
@@ -1634,16 +1645,20 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         session,
         secret: token,
         grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
-        timeoutMs: Math.min(DISCOVERY_TIMEOUT_MS, deps.timeoutMs),
+        timeoutMs: Math.min(limitMs, deps.timeoutMs),
         command,
       });
-      if (receipt.exitCode !== 0) {
+      // An answer that was cut off can come from a kubectl that was done, with exit code 0.
+      if (receipt.exitCode !== 0 || receipt.truncated) {
         // The REDACTED stderr, never `display.stderr`: this string is put in a note the page
         // renders, so it is on the same terms as any other stored output.
         const why = receipt.stderr.trim().split('\n')[0] ?? '';
+        const how = receipt.timedOut ? `took longer than ${String(Math.min(limitMs, deps.timeoutMs) / 1000)} seconds`
+          : receipt.truncated ? 'answered more than this app reads at once' : `exited ${String(receipt.exitCode)}`;
         return {
-          problem: `\`${command}\` exited ${String(receipt.exitCode)}${why === '' ? '' : `: ${why}`}`,
+          problem: `\`${command}\` ${how}${why === '' ? '' : `: ${why}`}`,
           partial: receipt.display.stdout,
+          ...(receipt.truncated && { tooMuch: true }),
         };
       }
       return { stdout: receipt.display.stdout, stderr: receipt.stderr };
@@ -2455,7 +2470,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
     /* Resolved through the catalogue, grouped by namespace, and refused where the filter says so. */
     const once = (said: string): void => { if (!notes.includes(said)) notes.push(said); };
-    const byNamespace = new Map<string, { type: ResourceType; name: string }[]>();
+    type Ref = { type: ResourceType; name: string };
+    const byNamespace = new Map<string, Ref[]>();
     // Per namespace, because that is how access is given: what you may read in one can be shut in the next.
     const readable = new Map<string, { catalogue: Catalogue; browsable: InventoryType[] }>();
     for (const { namespace } of kept) {
@@ -2481,37 +2497,49 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       list.push({ type, name: ref.name });
     }
 
-    const pulled: PulledObject[] = [];
-    for (const [scope, refs] of byNamespace) {
-      // One command per namespace. `kubectl get a/x b/y -o json` answers with a List, which is one
-      // process and one proxy session for however many objects were picked in that namespace.
-      //
-      // `-o json` and not `-o yaml` because a List has to be split into its items, and JSON parses
-      // one way. Each item is re-emitted as YAML below, which is the form a manifest is written in.
+    /** What one object is known by, in a manifest and in what was ticked. */
+    const known = (group: string, kind: string, name: string): string => `${group}/${kind}/${name}`;
+    /**
+     * The ticked objects of one place. `-o json` and not `-o yaml` because a List has to be split into
+     * its items, and JSON parses one way. `display.stdout` is the bytes kubectl wrote: the retained copy
+     * has been through the reducers, and a ConfigMap with a certificate comes out of those with
+     * `[redacted]` in it, still parsing. Ingesting that would write a manifest that only looks complete.
+     */
+    const pull = async (scope: string, refs: readonly Ref[], opened: Awaited<ReturnType<typeof openReusableSession>>): Promise<PulledObject[]> => {
+      const types = [...new Set(refs.map((r) => qualified(r.type)))];
+      const whole = refs.length > READ_BY_NAME;
       const argv = [
-        'get', ...refs.map((r) => `${qualified(r.type)}/${r.name}`),
+        'get', ...(whole ? [types.join(',')] : refs.map((r) => `${qualified(r.type)}/${r.name}`)),
         ...(scope === '' ? [] : ['-n', scope]), '-o', 'json',
       ];
-      const session = await openReusableSession(deps, target, binary);
-      let got: { stdout?: string; problem?: string; partial?: string };
-      try {
-        got = await discoveryRead(deps, session.base, session.session, argv, `kubectl ${argv.join(' ')}`);
-      } finally {
-        await session.session.stop();
+      const line = `kubectl ${argv.join(' ')}`;
+      const got = await discoveryRead(deps, opened.base, opened.session, argv, line.length > 120 ? `${line.slice(0, 119)}…` : line, deps.timeoutMs);
+      if (got.tooMuch === true && refs.length > 1) {
+        const parts = whole && types.length > 1
+          ? inParts(types, Math.ceil(types.length / 2)).map((some) => refs.filter((r) => some.includes(qualified(r.type))))
+          : inParts(refs, whole ? READ_BY_NAME : Math.ceil(refs.length / 2));
+        const all: PulledObject[] = [];
+        for (const part of parts) all.push(...await pull(scope, part, opened));
+        return all;
       }
       if (got.problem !== undefined) notes.push(got.problem);
-      // `display.stdout` -- the bytes kubectl wrote. The retained copy of a real object has been
-      // through the document reducers: measured on docker-desktop, a ConfigMap holding a
-      // certificate comes back with the certificate replaced by `[redacted]` and the document
-      // STILL PARSING. Ingesting that would write out a manifest that looks complete and is not.
       const objects = objectsIn(got.stdout ?? got.partial ?? '');
-      if (objects === undefined) {
-        if (got.problem !== undefined) continue;
-        notes.push(`\`kubectl ${argv.join(' ')}\` answered, but not with objects this app could read`);
-        continue;
+      if (objects === undefined && got.problem === undefined) notes.push(`\`${line}\` answered, but not with objects this app could read`);
+      const ticked = new Set(refs.map((r) => known(r.type.group, r.type.kind, r.name)));
+      return (objects ?? []).filter((o) => ticked.has(known(o.apiVersion.includes('/') ? o.apiVersion.split('/')[0]! : '', o.kind, o.name)));
+    };
+
+    const pulled: PulledObject[] = [];
+    for (const [scope, refs] of byNamespace) {
+      const opened = await openReusableSession(deps, target, binary);
+      try {
+        pulled.push(...await pull(scope, refs, opened));
+      } finally {
+        await opened.session.stop();
       }
-      pulled.push(...objects);
     }
+    const asked = [...byNamespace.values()].flat().length;
+    if (pulled.length < asked) notes.unshift(`${String(asked - pulled.length)} of ${String(asked)} objects could not be read`);
 
     /*
       The schemas for what was actually pulled, so `strip` can find the ObjectMeta inside a pod
@@ -3472,8 +3500,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   };
 
   /**
-   * One page of what is saved, with a count per kind. Not the items: a collection can be a
-   * megabyte.
+   * One page of what is saved, with a count per kind. Not the items: those can be megabytes.
    *
    * `total` travels with every page and costs one `readdir`, because a collection missing from a
    * sidebar reads exactly like one that was deleted. `offset` and `limit` are echoed as applied,

@@ -23,7 +23,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { namesOneFile, replaceFile } from './paths.js';
-import { isWorkspaceId } from './workspace.js';
+import { isWorkspaceId, MAX_ITEMS } from './workspace.js';
 import { MAX_KEEP } from './store.js';
 
 export type Appearance = 'light' | 'dark' | 'system';
@@ -68,7 +68,7 @@ export type Panels = {
  * be ~260 MB, which is not. The ceiling is the guard that keeps a runaway select-all from asking
  * for an unbounded List; the preference can lower it, never raise it.
  */
-export const MAX_INGEST_CEILING = 2000;
+export const MAX_INGEST_CEILING = MAX_ITEMS;
 
 export type Prefs = {
   /** Bumped if the shape changes; an unknown schema reads as "no preferences yet". */
