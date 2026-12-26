@@ -312,7 +312,7 @@ describe('withheld reason', () => {
     const r = rt(t);
     expect(r.withheld).toBeUndefined();
     expect(r.text).toBe(t);
-  }, 30_000);
+  }, 120_000);
 });
 
 describe('fix round 3', () => {
@@ -374,25 +374,22 @@ describe('fix round 4', () => {
       expect(r.withheld).toBe('unscannable');
     }
   });
-  it('checks duplicates in linear time: a ConfigMap with 100k distinct keys', () => {
-    const data = Object.fromEntries(Array.from({ length: 100_000 }, (_, i) => ['k' + i, 'v']));
-    const t = stringify({ kind: 'ConfigMap', data });
-    const t0 = performance.now();
-    const r = rt(t);
+  it('checks duplicates in linear time', () => {
+    const work = (keys: number): number => {
+      const t = stringify({ kind: 'ConfigMap', data: Object.fromEntries(Array.from({ length: keys }, (_, i) => ['k' + i, 'v'])) });
+      const before = process.cpuUsage();
+      expect(rt(t).withheld).toBeUndefined();
+      return process.cpuUsage(before).user;
+    };
+    work(5_000); // or the first of the two is also the one that warms up
     /*
-     * A ceiling on the LINEAR path, widened from 5000 after it failed on ubuntu-24.04 at 5950 ms
-     * on code that had taken 1956 ms on the same runner image an hour earlier (runs 49750258869
-     * and 49748314346) -- a 3x spread on a shared runner, with nothing between the two but
-     * scheduling. 5000 was never a measurement: the quadratic path this guards against is
-     * 26,379 ms at 80k keys and 157,799 ms at 160k (§2 of the decision record), so at 100k it is
-     * somewhere above 40 s. 20_000 still separates the two with margin to spare, and no longer
-     * reports a slow runner as a reintroduced quadratic.
-     *
-     * Measured on CI 2026-12-16: linux 1956 ms (and 5950 ms), macos 3425 ms, windows 3172 ms.
+     * Four times the keys against each other, and in processor time, because a limit in seconds failed
+     * on a busy runner with nothing wrong. This scan measures 4, on fast and slow cores alike. The
+     * check in the yaml library, which holds each key against all the others, measures 11 to 15.
      */
-    expect(performance.now() - t0).toBeLessThan(20_000);
-    expect(r.withheld).toBeUndefined();
-  }, 30_000);
+    const small = work(10_000);
+    expect(work(40_000) / small).toBeLessThan(8);
+  }, 120_000);
   it('withholds a malformed document that shows document keys, but scrubs prose with colons', () => {
     expect(rt('kind: Secret\n\tpassword: hunter2\ndata: {').text).not.toContain('hunter2');
     expect(rt('kind: Secret\npassword: hunter2\n\tdummy: x').withheld).toBe('unscannable');

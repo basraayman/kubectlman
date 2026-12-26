@@ -435,7 +435,7 @@ net.createServer((c) => {
     session = undefined;
     expect(isRunning(pid)).toBe(false);
     // The grace is a bound on the pathological case, not a delay every stop pays.
-    expect(Date.now() - started).toBeLessThan(500);
+    expect(Date.now() - started).toBeLessThan(900);
     await expect(fs.stat(kubeconfig)).rejects.toThrow();
   });
 

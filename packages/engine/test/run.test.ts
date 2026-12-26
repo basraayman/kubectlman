@@ -342,9 +342,11 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
 
   it('stops when it is told to, keeps what was printed, and says it was stopped', async () => {
     const stop = new AbortController();
-    setTimeout(() => stop.abort(), 700);
+    const running = run({ sleepMs: 600_000, stdout: 'never' }, { timeoutMs: 60_000, signal: stop.signal });
+    await vi.waitFor(async () => { expect(await ranWith()).toHaveLength(1); }, { timeout: 15_000 });
     const started = Date.now();
-    const r = await run({ sleepMs: 600_000, stdout: 'never' }, { timeoutMs: 60_000, signal: stop.signal });
+    stop.abort();
+    const r = await running;
     expect([r.cancelled, r.timedOut]).toEqual([true, false]);
     expect(Date.now() - started).toBeLessThan(5000);
     expect(isRunning(r.pid)).toBe(false);
@@ -1294,12 +1296,11 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
 
     it('gets the time to write down that it was stopped', async () => {
       await serveHelm();
-      await fs.writeFile(path.join(dir, 'helm'), `#!${process.execPath}\nprocess.on('SIGTERM', () => { console.log('cancelled'); process.exit(1); });\nconsole.log('busy');\nsetInterval(() => {}, 1000);\n`, { mode: 0o755 });
+      await fs.writeFile(path.join(dir, 'helm'), `#!${process.execPath}\nprocess.on('SIGTERM', () => { console.log('cancelled'); process.exit(1); });\nconsole.log('busy');\nrequire('node:fs').writeFileSync(${JSON.stringify(path.join(dir, 'busy'))}, '');\nsetInterval(() => {}, 1000);\n`, { mode: 0o755 });
       deps.helm = async () => ({ path: path.join(dir, 'helm'), version: 'v4.3.3', managed: false });
       const runId = crypto.randomUUID();
       const run = post({ ...LIST, runId });
-      await vi.waitFor(async () => { if (!spawnCalls.some((c) => c.file.endsWith('/helm'))) throw new Error('not started'); });
-      await new Promise((resolve) => { setTimeout(resolve, 150); });
+      await vi.waitFor(() => fs.stat(path.join(dir, 'busy')), { timeout: 20_000 });
       const stopped = await app.inject({ method: 'POST', url: `/v1/run/${runId}/cancel`, headers: { host: host(), authorization: `Bearer ${token}` } });
       expect(stopped.statusCode).toBe(200);
       expect((await run).json()).toMatchObject({ cancelled: true, display: { stdout: 'busy\ncancelled\n' } });
