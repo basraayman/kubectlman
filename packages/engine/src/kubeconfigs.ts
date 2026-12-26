@@ -114,7 +114,8 @@ export function createKubeconfigs({ dir, usual, home, choose, platform = process
       if (id === context) return [...usual];
       const file = (await added()).find((f) => idIn(f, context) === id);
       // Never the usual ones: they can have a context of the same name, which is another cluster.
-      if (file === undefined) throw new Error('the kubeconfig of this cluster is no longer in Preferences');
+      // The page may still be asking about the cluster while its file is taken out: not found, no fault of the engine.
+      if (file === undefined) throw Object.assign(new Error('the kubeconfig of this cluster is no longer in Preferences'), { statusCode: 404 });
       return [file];
     },
 

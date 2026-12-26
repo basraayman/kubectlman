@@ -62,7 +62,7 @@ describe('a kubeconfig somebody added', () => {
     expect(gone.fileErrors).toEqual([{ file: a, reason: 'there is no such file any more' }]);
     expect(await k.pathsFor(added)).toEqual([a]);
     expect(await k.remove(a)).toBe(true);
-    await expect(k.pathsFor(added)).rejects.toThrow(/no longer/);
+    await expect(k.pathsFor(added)).rejects.toMatchObject({ message: expect.stringMatching(/no longer/), statusCode: 404 });
     expect(await k.remove(a)).toBe(false);
   });
 
