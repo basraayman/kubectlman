@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { freeze, GLOBAL_FLAG_ARITY, KUBECTL_VERBS } from '../src/command.js';
 import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
 import { asksForTerminal,
-  approvalToken, checkApproval, classify, documentationOutput, type Classification,
+  approvalToken, checkApproval, classify, classifyForAssistant, documentationOutput, type Classification,
 } from '../src/gate.js';
 
 const NO_GRANTS: { plugins: string[] } = { plugins: [] };
@@ -619,10 +619,8 @@ describe('local paths that no file flag names', () => {
   });
 
   it('still classifies kustomize as a read once its directory is named', () => {
-    // The verb table above records the BARE form, which is refused for its implicit directory;
-    // the verb itself is still a read and must not have become a confirmation.
     expect(decisionOf(['kustomize', abs('/work/overlay')])).toBe('allow');
-    expect(decisionOf(['kustomize', 'github.com/org/repo'])).toBe('allow');
+    expect(decisionOf(['kustomize', abs('/work/overlay'), '--v=2'])).toBe('allow');
   });
 });
 
@@ -1271,6 +1269,99 @@ describe('the documentation premise, pinned to the generated flag table', () => 
   it('is false for every verb that is not a documentation verb', () => {
     for (const argv of [['get', 'secret'], ['describe', 'secret'], ['diff', '-f', '/x.yaml'], []]) {
       expect([argv.join(' '), documentationOutput(argv)]).toEqual([argv.join(' '), false]);
+    }
+  });
+});
+
+describe('a read that can do more than read', () => {
+  it.each([
+    [['kustomize', abs('/w'), '--enable-helm', '--helm-command', abs('/w/x')], '--enable-helm'],
+    [['kustomize', '--helm-command=/w/x', abs('/w')], '--helm-command'],
+    [['kustomize', abs('/w'), '--enable-alpha-plugins'], '--enable-alpha-plugins'],
+    [['kustomize', abs('/w'), '-o', abs('/w/out.yaml')], '-o'],
+    [['kustomize', abs('/w'), `--output=${abs('/w/out.yaml')}`], '--output'],
+    [['kustomize', abs('/w'), '--load-restrictor=LoadRestrictionsNone'], '--load-restrictor'],
+  ])('asks about %j, and names the flag', (argv, flag) => {
+    expect(decisionOf(argv)).toBe('confirm');
+    expect(reasonOf(argv)).toContain(`${flag} `);
+  });
+
+  it.each([
+    [['kustomize', 'https://example.test/x']], [['kustomize', 'github.com/org/repo']],
+    [['diff', '-f', 'https://example.test/x?said=something']], [['diff', '--filename=HTTP://example.test/x']],
+    [['diff', '-f', abs('/w/a.yaml'), '-f', 'https://example.test/x']], [['diff', '-k', 'https://example.test/x']],
+    [['wait', '-f', 'https://example.test/x', '--for=delete']],
+  ])('asks before it fetches something from elsewhere: %j', (argv) => {
+    expect(decisionOf(argv)).toBe('confirm');
+    expect(reasonOf(argv)).toMatch(/fetches/);
+  });
+
+  it.each(['--cache-dir', '--log-file', '--log-dir'])('refuses %s, which writes files wherever it says', (flag) => {
+    expect(decisionOf(['get', 'pods', `${flag}=${abs('/w')}`])).toBe('reject');
+    expect(decisionOf([flag, abs('/w'), 'get', 'pods'])).toBe('reject');
+  });
+
+  // kubectl reads `--as_group` as `--as-group`.
+  it.each([
+    '--insecure_skip_tls_verify', '--client_certificate=/x', '--certificate_authority=/x', '--tls_server_name=x', '--as_group=x', '--as_user_extra=x',
+    '--request_timeout=0', '--cache_dir=/x', '--insecure-skip_tls-verify',
+  ])('refuses %s as it does the one with dashes', (flag) => {
+    expect(decisionOf(['get', 'pods', flag])).toBe('reject');
+    expect(decisionOf([flag, 'get', 'pods'])).toBe('reject');
+  });
+
+  it('refuses any other flag with an underscore, and says how to write it', () => {
+    expect(decisionOf(['get', 'pods', '--field_selector=x=y'])).toBe('reject');
+    expect(reasonOf(['get', 'pods', '--field_selector=x=y'])).toContain('--field-selector');
+    // The words of another program, and of a plugin, are theirs. So is a value.
+    expect(decisionOf(['exec', 'web', '--', 'app', '--my_flag'])).toBe('confirm');
+    expect(decisionOf(['myplugin', '--my_flag'])).toBe('confirm');
+    expect(decisionOf(['get', 'pods', '--selector=my_label=x'])).toBe('allow');
+  });
+});
+
+describe('a Secret that is not the first thing named', () => {
+  it.each([
+    [['get', 'cm/app', 'secret/db']], [['get', 'cm/app', 'secrets/db', '-o', 'yaml']], [['get', '-o', 'json', 'cm/app', '-n', 'x', 'Secret/db']],
+    [['get', 'cm/app', 'secrets.v1./db']], [['describe', 'pod/web', 'secret/db']], [['get', 'pod/a', 'pod/b', 'pod/c', 'secret/db']],
+    [['get', 'cm/app', '--', 'secret/db']], [['get', 'cm/app', '--flag-from-the-future', 'secret/db']],
+  ])('asks as if it were: %j', (argv) => {
+    expect(decisionOf(argv)).toBe('confirm');
+    expect(reasonOf(argv)).toMatch(/on Secrets returns credentials$/);
+    expect(classify(argv, NO_GRANTS).touchesSecrets.stdout).toBe(true);
+  });
+
+  it('is not one that only has the word in it', () => {
+    for (const argv of [['get', 'pod', 'web', 'secret'], ['get', 'cm/secret', 'cm/x'], ['get', 'pods', '-n', 'secret/x'], ['get', 'externalsecret/a', 'sealedsecrets/b']]) {
+      expect(decisionOf(argv)).toBe('allow');
+    }
+  });
+
+  it('asks before waiting for a value in one, which tells whether a guess was right', () => {
+    expect(decisionOf(['wait', '--for=jsonpath={.data.x}=eA', 'secret/db'])).toBe('confirm');
+    expect(decisionOf(['wait', 'cm/app', 'secret/db', '--for', 'jsonpath={.data.x}=eA'])).toBe('confirm');
+    expect(decisionOf(['wait', '--for=delete', 'secret/db'])).toBe('allow');
+    expect(decisionOf(['wait', '--for=jsonpath={.status.phase}=Running', 'pod/web'])).toBe('allow');
+  });
+});
+
+describe('what an assistant is asked about on top', () => {
+  const forAssistant = (argv: string[]) => classifyForAssistant(argv, NO_GRANTS);
+
+  it.each([
+    [['diff', '-f', abs('/w/key.json')]], [['diff', '-k', abs('/w')]], [['wait', '-f', abs('/w/x.yaml'), '--for=delete']], [['kustomize', abs('/w')]],
+    [['get', 'ns', '-o', `jsonpath-file=${abs('/w/x')}`]], [['get', 'ns', `--output=go-template-file=${abs('/w/x')}`]], [['get', 'ns', `-ocustom-columns-file=${abs('/w/x')}`]],
+    [['get', 'ns', '-o', 'go-template-file', `--template=${abs('/w/x')}`]], [['get', 'ns', '-o', 'templatefile', `--template=${abs('/w/x')}`]],
+  ])('a file on this computer: %j', (argv) => {
+    expect(decisionOf(argv)).toBe('allow');
+    const c = forAssistant(argv);
+    expect(c.decision).toBe('confirm');
+    expect(c.decision === 'confirm' && c.reason).toMatch(/file/);
+  });
+
+  it('and is otherwise the same', () => {
+    for (const argv of [['get', 'pods'], ['get', 'pods', '-o', 'jsonpath={.items}'], ['get', 'secret', 'x'], ['delete', 'pod', 'x'], ['get', 'pods', '--token=x'], ['logs', '-f', 'web']]) {
+      expect(forAssistant(argv)).toEqual(classify(argv, NO_GRANTS));
     }
   });
 });

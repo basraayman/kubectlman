@@ -252,13 +252,14 @@ export async function startStream(
       child = terminal = await spawnInTerminal(req.binary.path, executed, env, size);
       endWithEngine(child);
     } else {
-      child = spawn(req.binary.path, executed, {
+      const reader = spawn(req.binary.path, executed, {
         env,
-        // No stdin at all, rather than a pipe nobody writes to: a kubectl that decided to read one
-        // would otherwise wait for a deadline this transport deliberately does not set.
-        stdio: ['ignore', 'pipe', 'pipe'],
+        // Without a manifest no stdin at all, rather than a pipe nobody writes to: a kubectl that decided
+        // to read one would otherwise wait for a deadline this transport deliberately does not set.
+        stdio: [req.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
+      child = reader;
       endWithEngine(child);
       // Settled before anything else can happen to it. An ENOENT or EACCES on the binary arrives as
       // an 'error' event with no pid, and a stream whose child never started is not a stream: the
@@ -267,6 +268,8 @@ export async function startStream(
         child.once('spawn', resolve);
         child.once('error', reject);
       });
+      reader.stdin?.on('error', () => {});
+      reader.stdin?.end(req.stdin);
     }
   } catch (e) {
     if (ownSession) await session.stop();

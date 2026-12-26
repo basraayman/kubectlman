@@ -119,6 +119,26 @@ describe('managedKuberc', () => {
     expect(await fs.readFile(file, 'utf8')).not.toMatch(/credentialPluginAllowlist/);
   });
 
+  // kubectl takes an empty policy file for one that allows everything.
+  it('never lets anybody read half of it, however often it is asked for', async () => {
+    const file = await managedKuberc(dir, []);
+    let done = false;
+    const reads: string[] = [];
+    const reader = (async () => { while (!done) reads.push(await fs.readFile(file, 'utf8')); })();
+    for (let i = 0; i < 400; i++) await managedKuberc(dir, []);
+    done = true;
+    await reader;
+    expect(reads.length).toBeGreaterThan(20);
+    expect(new Set(reads).size).toBe(1);
+  });
+
+  it('puts right a file that somebody changed', async () => {
+    const file = await managedKuberc(dir, []);
+    await fs.writeFile(file, '');
+    await managedKuberc(dir, []);
+    expect(await fs.readFile(file, 'utf8')).toMatch(/DenyAll/);
+  });
+
   it('writes an Allowlist with one command entry per allowed command', async () => {
     const cmds = ['/usr/bin/gke-gcloud-auth-plugin', 'C:\\Tools\\kubelogin.exe', "/odd path/it's: #here"];
     const file = await managedKuberc(dir, cmds);

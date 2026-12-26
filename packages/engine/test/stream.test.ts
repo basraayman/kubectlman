@@ -822,6 +822,29 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     expect((await listRuns(historyDir, 10))[0]!.stream?.reason).toBe('disconnected');
   }, 30000);
 
+  it('ends it as well when the page went away before it had started', async () => {
+    let began = false;
+    await serve({ everyMs: 30 }, { kubercPath: async () => { began = true; await new Promise((r) => { setTimeout(r, 600); }); return kubercPath; } });
+    const control = new AbortController();
+    const res = open({ text: 'kubectl logs -f web-1' }, control.signal).catch(() => undefined);
+    expect(await waitFor(async () => began)).toBe(true);
+    control.abort();
+    await res;
+    expect(await waitFor(async () => (await listRuns(historyDir, 10)).length > 0)).toBe(true);
+    expect((await listRuns(historyDir, 10))[0]!.stream?.reason).toBe('disconnected');
+    expect(await untilGone()).toBe(true);
+  }, 30000);
+
+  it('hands on the manifest that came with it', async () => {
+    await serve({ shell: true });
+    const body = { text: 'kubectl get -w -f -', manifest: 'kind: Pod\nexit 0\n' };
+    const asked = await (await open(body)).json() as { argv: string[] };
+    const res = await open({ ...body, approval: approvalToken(asked.argv, token), output: 'verbatim' });
+    const w = watch(res);
+    expect(await w.until((f) => f.some((x) => x.type === 'ended'))).toBe(true);
+    expect(JSON.stringify(w.got)).toContain('got <kind: Pod>');
+  }, 20000);
+
   it('stops a stream by id, and 404s one it does not have', async () => {
     await serve({ everyMs: 30 });
     const res = await open({ text: 'kubectl logs -f web-1' });

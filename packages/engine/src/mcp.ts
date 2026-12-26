@@ -211,7 +211,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
    * Send something that may need a yes.
    *
    * The answer comes back as a new call, from outside. So a yes counts once, only for a question
-   * asked here, and only while the request and the frozen command are still the ones it was about.
+   * asked here, and only while the request, the frozen command and the cluster are still the ones it was about.
    */
   async function withApproval(
     ctx: ServerContext, server: McpServer, about: unknown,
@@ -221,7 +221,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
     if (r.status !== 409) return r;
     notSecrets(r);
     const command = quoteCommand(redactArgv(r.body.argv));
-    const key = JSON.stringify([about, r.body.argv]);
+    const key = JSON.stringify([about, r.body.argv, r.body.where.context, r.body.where.server]);
 
     const id = ctx.mcpReq.requestState<string>();
     const asked = id === undefined ? undefined : questions.get(id);
@@ -239,8 +239,8 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
 
     if (quietUntil > now()) throw new Problem('The user said no three times in a row, so they are not asked again for ten minutes. Nothing was run.');
     if (!canAsk(ctx, server)) {
-      throw new Problem('This can change the cluster, so a person has to approve it, and this assistant has no way to ask them.'
-        + ` Nothing was run. The user can run it in kubectlman or a terminal:\n\n${visible(command)}`);
+      throw new Problem('A person has to approve this, and this assistant has no way to ask them. Nothing was run.'
+        + ` The user can run it in kubectlman or a terminal:\n\n${visible(command)}\n\nWhy it needs a yes: ${question(r)}`);
     }
     for (const [old, q] of questions) if (q.until <= now()) questions.delete(old);
     const requestState = crypto.randomUUID();

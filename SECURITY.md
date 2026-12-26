@@ -28,20 +28,23 @@ is everything the app adds:
   the question. Your approval is only good for those exact words.
 - **A pipe is not a shell.** The app starts each program itself and passes the output on. Every kubectl
   in the line is checked like any other. Only programs that can do nothing but print, such as `grep`,
-  run without a question. Any other one asks, and so does writing a file. An assistant can't use pipes
-  or files.
+  run without a question. Any other one asks, and so does writing a file.
 - **Nothing can quietly switch cluster or user.** `--server`, `--kubeconfig`, `--token`, `--as`,
-  `--insecure-skip-tls-verify` and similar flags are always refused.
+  `--insecure-skip-tls-verify` and similar flags are always refused, however they're spelled.
+- **A harmless-looking command can't run something else.** `kubectl kustomize` asks as soon as a flag
+  lets it start a program or write a file. A command that fetches a file from a web address asks too,
+  because the address alone can carry information out.
 - **Files from other people can't change what a command does.** A variable's value stays one single
   value. It's refused if it would become a verb or a flag, or split into two words.
 - **Sign-in programs only run if you allowed them.** Each run may use only the one its cluster needs.
 - **History is cleaned before it's written.** Secret contents, registry logins and authorization
-  headers are left out. Live output, such as `logs -f`, isn't kept at all, and neither is anything you
-  type or see in a shell.
+  headers are left out. So are the values you type after `set env` or `--env`, and a `patch -p` that
+  looks like it holds a password. Live output, such as `logs -f`, isn't kept at all, and neither is
+  anything you type or see in a shell.
 - **An assistant can't change a cluster on its own.** You see the command first, with the cluster it's
   for, and your approval is good for that one command. If the assistant's program can't ask you, the
-  command is refused. After three times no, it can't ask again for ten minutes. An assistant can't read
-  Secrets or open a shell.
+  command is refused. After three times no, it can't ask again for ten minutes. It has to ask before it
+  reads a file on your computer as well. It can't read Secrets, use pipes or open a shell.
 - **The desktop window has no special powers.** Its page can't reach Node or your files, can't leave the
   app's own address and can't open other windows.
 

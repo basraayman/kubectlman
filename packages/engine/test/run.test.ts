@@ -1204,6 +1204,21 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe(POD);
     });
 
+    it('names the namespace on the command line, and every object in a list', async () => {
+      await serve();
+      const bare = 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n';
+      const where = async (text: string, manifest: string) => (await post({ text, manifest })).json().where;
+      expect(await where('kubectl apply -n prod -f -', bare)).toMatchObject({ namespaces: ['prod'], objects: [{ name: 'web', namespace: 'prod' }] });
+      expect(await where('kubectl apply -f -', bare)).toMatchObject({ namespaces: [target.namespace] });
+      const list = 'apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Pod\n  metadata: {name: a, namespace: prod}\n'
+        + '- {apiVersion: v1, kind: PodList, items: [{kind: Pod, metadata: {name: b}}]}\n';
+      expect(await where('kubectl apply -f -', list)).toMatchObject({
+        namespaces: ['prod', target.namespace], objects: [{ kind: 'Pod', name: 'a', namespace: 'prod' }, { kind: 'Pod', name: 'b', namespace: target.namespace }],
+      });
+      const many = Array.from({ length: 250 }, (_, i) => bare.replace('web', `p${String(i)}`)).join('---\n');
+      expect((await where('kubectl apply -f -', many)).objects).toHaveLength(250);
+    });
+
     it('comes with the same warning as the button that does the same', async () => {
       await serve();
       expect((await post({ text: 'kubectl apply -f -', manifest: POD })).json().warning.head).toMatch(/writes to the cluster/);
@@ -1515,6 +1530,21 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
      * A command the gate did not call a plain read may have installed a CRD or bound a RoleBinding.
      * The TTL cannot see that; this can, because every such command goes through this service.
      */
+    it('drops it after a manifest was applied from the editor, and not after a try', async () => {
+      await serveCaps();
+      const send = async (action: string) => {
+        const url = `/v1/targets/${target.id}/manifest/${action}`;
+        const go = (payload: object) => app.inject({ method: 'POST', url, headers: { host: host(), authorization: `Bearer ${token}` }, payload });
+        const body = { text: 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  resourceVersion: "1"\n' };
+        expect((await go({ ...body, approval: approvalToken((await go(body)).json().argv, token) })).statusCode).toBe(200);
+      };
+      for (const [action, cached] of [['dry-run', true], ['apply', false], ['replace-dry-run', true], ['replace', false]] as const) {
+        await caps();
+        await send(action);
+        expect([action, (await caps()).json().cached]).toEqual([action, cached]);
+      }
+    });
+
     it('drops the cached answer after a command the gate did not call a read', async () => {
       await serveCaps();
       await caps();
@@ -1607,6 +1637,42 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect((await post({ text: 'kubectl get pods -o yaml' })).json().shape).toEqual({ format: 'yaml' });
     expect((await post({ text: 'kubectl logs web' })).json().shape).toEqual({ format: 'log' });
     expect((await post({ text: 'kubectl describe pod web' })).json().shape).toBeUndefined();
+  });
+
+  it('leaves what describe says about an ordinary object as it is, also behind a pipe', async () => {
+    const said = 'Name:  web\nContainers:\n  app:\n    Image:  busybox:1.36\n';
+    await serve();
+    await fakeKubectl({ stdout: said });
+    const whole = (await post({ text: 'kubectl describe pod web' })).json();
+    expect([whole.stdout, whole.redaction.stdout.redacted]).toEqual([said, []]);
+    if (process.platform === 'win32') return; // no grep there
+    const some = (await post({ text: 'kubectl describe pod web | grep Image' })).json();
+    expect([some.stdout, some.redaction.stdout.redacted]).toEqual(['    Image:  busybox:1.36\n', []]);
+  });
+
+  it('says that there is no such command, and which one was probably meant', async () => {
+    await serve();
+    for (const [typed, meant] of [
+      ['lst pods', 'get'], ['list pods', 'get'], ['ls', 'get'], ['gte pods', 'get'], ['desribe pod web', 'describe'],
+      ['remove pod web', 'delete'], ['rm pod web', 'delete'], ['aply -f -', 'apply'],
+    ] as const) {
+      const r = await post({ text: `kubectl ${typed}`, ...(typed.endsWith('-f -') && { manifest: 'kind: Pod' }) });
+      expect([typed, r.statusCode, r.json().error]).toEqual([typed, 400, 'bad-command']);
+      expect(r.json().reason).toBe(`kubectl has no command "${typed.split(' ')[0]}", and there is no plugin of that name here. Did you mean "${meant}"?`);
+    }
+    expect((await post({ text: 'kubectl zzyzx' })).json().reason).toBe('kubectl has no command "zzyzx", and there is no plugin of that name here.');
+    expect(await ranWith()).toEqual([]);
+  });
+
+  it('asks about a plugin that is there, under every name kubectl would find it by', async () => {
+    const bin = path.join(dir, 'plugins');
+    await fs.mkdir(bin);
+    for (const name of ['kubectl-neat', 'kubectl-view_secret', 'kubectl-who-can']) await fs.writeFile(path.join(bin, name), '', { mode: 0o755 });
+    await serve({ resolvedPath: () => ({ ...resolved, path: [...resolved.path, 'not/absolute', path.join(dir, 'gone'), bin] }) });
+    for (const text of ['kubectl neat', 'kubectl view-secret db', 'kubectl who can get pods']) {
+      const r = await post({ text });
+      expect([text, r.statusCode, r.json().reason]).toEqual([text, 409, expect.stringMatching(/would run the plugin/)]);
+    }
   });
 
   it('runs a command typed without kubectl, and records it with', async () => {
@@ -2459,7 +2525,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       it('lists what this cluster serves and this user may read, from the snapshot it already has', async () => {
         await serveInv();
         const b = (await post('inventory', {})).json();
-        expect(b.types.map((t: { name: string }) => t.name)).toEqual(['configmaps', 'deployments', 'secrets']);
+        expect(b.types.map((t: { name: string }) => t.name)).toEqual(['deployments', 'configmaps', 'secrets']);
         expect(b.types.find((t: { name: string }) => t.name === 'secrets').ingestable).toBe(false);
         expect(b.types.find((t: { name: string }) => t.name === 'configmaps').ingestable).toBe(true);
         // `bindings` is create-only: there is no collection to browse.
@@ -2472,8 +2538,8 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         await serveInv();
         const b = (await post('inventory', { namespace: 'shop', types: ['configmaps', 'deployments'] })).json();
         expect(b.objects).toEqual([
-          { resource: 'configmap', group: '', name: 'settings', kind: 'ConfigMap', namespace: 'shop' },
-          { resource: 'deployment', group: 'apps', name: 'web', kind: 'Deployment', namespace: 'shop' },
+          { resource: 'configmap', group: '', name: 'settings', kind: 'ConfigMap', namespace: 'shop', made: false },
+          { resource: 'deployment', group: 'apps', name: 'web', kind: 'Deployment', namespace: 'shop', made: false },
         ]);
         const gets = (await ranWith()).map((e) => e.argv.join(' ')).filter((a) => a.includes('-o name'));
         expect(gets).toHaveLength(1);
@@ -2601,6 +2667,20 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         expect(b.items.map((i: { kind: string }) => i.kind)).toEqual(['Deployment']);
         expect(b.notes.join(' ')).toContain('Secret');
         expect((await ranWith()).filter((e) => e.argv.join(' ').includes('secrets'))).toEqual([]);
+      });
+
+      it('keeps what did come when one of them is gone by now', async () => {
+        await serveInv(ANSWERS.map(([m, out]) => (m === '-o json' ? [m, out, 1] : [m, out])));
+        const b = (await post('ingest', { objects: [{ resource: 'deployments', name: 'web', namespace: 'shop' }, { resource: 'configmaps', name: 'gone', namespace: 'shop' }] })).json();
+        expect(b.items.map((i: { name: string }) => i.name)).toEqual(['web']);
+        expect(b.notes.join(' ')).toMatch(/exited 1/);
+      });
+
+      it('lists the types it may read when one of them is refused', async () => {
+        await serveInv(ANSWERS.map(([m, out]) => (m === '-o name' ? [m, out, 1] : [m, out])));
+        const b = (await post('inventory', { types: ['configmaps', 'deployments.apps'], namespace: 'shop' })).json();
+        expect(b.objects.map((o: { name: string }) => o.name)).toEqual(['settings', 'web']);
+        expect(b.notes.join(' ')).toMatch(/exited 1/);
       });
 
       it('refuses a reference that is not one, and builds every argument itself', async () => {
@@ -2872,6 +2952,17 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       a person gave to a dry run cannot be replayed to write to their cluster. If this ever passes
       by accident, "validate against the cluster" becomes a way to apply without being asked.
     */
+    it('gets as long as any other change, and a try as long as a read', async () => {
+      await serve({ binaryFor: () => ({ choice: { kind: 'latest' }, binary: applyBinary, reason: 'r' }), timeoutMs: 1000, changeTimeoutMs: 60_000 });
+      applyBinary = await fakeKubectl({ readStdin: true, sleepMs: 2500, stdout: 'pod/web created\n' });
+      const [real, dry] = await Promise.all((['apply', 'dry-run'] as const).map(async (action) => {
+        const url = `/v1/targets/${target.id}/manifest/${action}`;
+        const { argv } = (await post(url, { text: POD })).json();
+        return (await post(url, { text: POD, approval: approvalToken(argv, token) })).json();
+      }));
+      expect([real.timedOut, real.exitCode, dry.timedOut]).toEqual([false, 0, true]);
+    }, 20_000);
+
     it('refuses an approval that was issued for the dry run', async () => {
       await serveApply();
       const dryArgv = (await post(`/v1/targets/${target.id}/manifest/dry-run`, { text: POD })).json().argv as string[];

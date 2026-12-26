@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  capabilitiesFor, findType, inventoryTypes, KUBECTL_VERBS, missingGroups, openApiPathFor,
+  capabilitiesFor, findType, inventoryTypes, KUBECTL_VERBS, madeByCluster, missingGroups, openApiPathFor,
   parseAdvertisedGroups, parseCatalogue, parseObjectNames, parsePermissions, parseSubresources,
   splitResource, typeForKind, type Capability, type Catalogue, type Permissions, type ResourceType,
 } from '../src/capabilities.js';
@@ -477,6 +477,14 @@ describe('capabilitiesFor', () => {
   const scoped = parsePermissions(SCOPED_CAN_I);
   const unknown: Permissions = { kind: 'unknown', reason: 'test', unparsed: 0 };
 
+  it('takes a rule on every resource for one on what is under them too, as RBAC does', () => {
+    const all = parsePermissions('Resources   Non-Resource URLs   Resource Names   Verbs\n*.*   []   []   [get list watch]\n');
+    const caps = capabilitiesFor(typeNamed('pods'), all);
+    expect([cap(caps, 'get')!.permission, cap(caps, 'logs')!.permission, cap(caps, 'exec')!.permission]).toEqual(['permitted', 'permitted', 'denied']);
+    const pods = parsePermissions('Resources   Non-Resource URLs   Resource Names   Verbs\npods   []   []   [get list watch]\n');
+    expect(cap(capabilitiesFor(typeNamed('pods'), pods), 'logs')!.permission).toBe('denied');
+  });
+
   /** The headline: because the server serves pods, and RBAC names pods/log, logs is available. */
   it('admits kubectl logs on pods because RBAC names the log subresource', () => {
     const caps = capabilitiesFor(typeNamed('pods'), scoped);
@@ -914,6 +922,25 @@ describe('inventoryTypes', () => {
     expect(got).toBeDefined();
     expect(got!.ingestable).toBe(false);
     expect(got!.reason).toContain('Secret');
+  });
+
+  it('starts with what people look for, and says which types the cluster fills by itself', () => {
+    const got = inventoryTypes(catalogue(), perms(ADMIN_CAN_I));
+    expect(got.map((t) => [t.type.name, t.made])).toEqual([
+      ['deployments', false], ['pods', true], ['configmaps', false], ['secrets', false], ['nodes', true], ['componentstatuses', true],
+    ]);
+  });
+
+  it('knows the few objects of another type that every namespace gets', () => {
+    const type = (name: string, group = ''): ResourceType => ({ ...typeNamed('pods'), name, group });
+    expect(madeByCluster(type('configmaps'), 'kube-root-ca.crt')).toBe(true);
+    expect(madeByCluster(type('configmaps'), 'app')).toBe(false);
+    expect(madeByCluster(type('serviceaccounts'), 'default')).toBe(true);
+    expect(madeByCluster(type('services'), 'kubernetes')).toBe(true);
+    expect(madeByCluster(type('replicasets', 'apps'))).toBe(true);
+    // Another program's type of the same name is somebody's own.
+    expect(madeByCluster(type('events', 'eventing.example.com'))).toBe(false);
+    expect(madeByCluster(type('pods', 'metrics.k8s.io'))).toBe(true);
   });
 
   it('says nothing at all when the permission list could not be read', () => {

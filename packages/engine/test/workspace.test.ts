@@ -233,6 +233,14 @@ describe('the collection file', () => {
     expect(back.collection.items.map((i) => (i.type === 'manifest' ? i.namespace : ''))).toEqual(['a', 'b']);
   });
 
+  it('counts bytes and not letters, so that whatever it saves it can open again', async () => {
+    const big = collection({ items: [{ ...manifestItem, text: 'é'.repeat(700_000) }] });
+    await expect(createCollection(dir(), big)).rejects.toMatchObject({ kind: 'too-large' });
+    await expect(importCollection(dir(), JSON.stringify(big))).rejects.toMatchObject({ kind: 'too-large' });
+    const { id, rev } = await createCollection(dir(), collection());
+    await expect(writeCollection(dir(), id, big, rev)).rejects.toMatchObject({ kind: 'too-large' });
+  });
+
   it('refuses a file larger than the cap rather than reading it into memory', async () => {
     await fs.mkdir(dir(), { recursive: true });
     await fs.writeFile(path.join(dir(), 'big' + COLLECTION_FILE_SUFFIX), 'x'.repeat(MAX_COLLECTION_BYTES + 1));

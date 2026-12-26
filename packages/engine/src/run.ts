@@ -52,7 +52,7 @@ import { childEnv, kubercArgs } from './childenv.js';
 import { copyTarget, freeze, insertFlags, locateCommandName, quoteCommand } from './command.js';
 import { assertStillVerified } from './download.js';
 import {
-  asksForTerminal, checkApproval, classify, documentationOutput, NEEDS_TERMINAL, type Classification, type Grants,
+  asksForTerminal, checkApproval, classify, classifyForAssistant, documentationOutput, NEEDS_TERMINAL, type Classification, type Grants,
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
 import { endWithEngine, helperLiterals, signInRefused, startProxySession, type ProxySession, type WireCall } from './proxy.js';
@@ -262,6 +262,8 @@ export type RunRequest = {
   secret: string;
   approval?: string;
   grants?: Grants;
+  /** An assistant asked for it, which is asked about more: see `classifyForAssistant`. */
+  assistant?: true;
   /** The bound on this run. `--request-timeout` is derived from it; the SIGKILL comes after. */
   timeoutMs: number;
   /** Stops the run when it fires: the child is killed and the receipt says `cancelled`. */
@@ -552,7 +554,7 @@ export function pipeFacts(pipe: Pipeline | undefined, child: { ran?: Ran[]; wrot
  * nothing here. And a line that is still in the cleaned text is one that was fine.
  */
 function redactFiltered(
-  text: string, source: string | undefined, opts: { literals: string[]; secretContext: boolean },
+  text: string, source: string | undefined, opts: { literals: string[]; secretContext: boolean; description: boolean },
 ): ReturnType<typeof redactText> {
   if (opts.secretContext || text === '') return redactText(text, opts);
   const before = source === undefined
@@ -626,6 +628,8 @@ export type Prepared = {
   literals: string[];
   /** Whether this argv's stdout is API schema documentation, asked of the gate and not of the bytes. */
   documentation: boolean;
+  /** Whether what kubectl prints here is a description of objects. */
+  description: boolean;
 };
 
 /**
@@ -640,7 +644,8 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   const argv = [...req.argv];
   const grants = req.grants ?? { plugins: [] };
   const { pipe } = req;
-  const decision: Classification = pipe === undefined ? classify(argv, grants) : weigh(pipe, grants);
+  const decision: Classification = pipe !== undefined ? weigh(pipe, grants)
+    : (req.assistant === true ? classifyForAssistant : classify)(argv, grants);
   /** What a yes is about. */
   const words = pipe === undefined ? argv : approvalWords(pipe);
 
@@ -672,9 +677,13 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   const helpers = await helperLiterals(proxyEnv);
   // The word cobra dispatches on is the verb, and it is `locateCommandName` that finds it, not
   // `locateVerb`: a flag before the verb moves the dispatched word (see command.ts).
-  const doors = new Set((pipe === undefined ? [argv] : pipe.steps.filter(isKubectl).map((s) => s.argv)).map((words) => {
+  const commands = pipe === undefined ? [argv] : pipe.steps.filter(isKubectl).map((s) => s.argv);
+  const verbOf = (words: readonly string[]): string | undefined => {
     const at = locateCommandName(words);
-    const verb = at.kind === 'name' ? words[at.index] : undefined;
+    return at.kind === 'name' ? words[at.index] : undefined;
+  };
+  const doors = new Set(commands.map((words) => {
+    const verb = verbOf(words);
     // `cp` is tar at both ends, and the one in the container is started with exec.
     return verb === 'exec' || verb === 'cp' ? 'exec' as const : verb === 'attach' || asksForTerminal(words) ? 'attach' as const : undefined;
   }));
@@ -707,6 +716,7 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
       // table. The `allow` guard stays as well: a confirmed explain has something in it the gate
       // wanted a human to look at, which is not a stream to pass through unreduced.
       documentation: pipe === undefined && decision.decision === 'allow' && documentationOutput(argv),
+      description: commands.every((words) => verbOf(words) === 'describe'),
     };
   } catch (e) {
     // Nothing above throws today, and a session left running until the service exits is exactly
@@ -730,7 +740,7 @@ async function writtenAt(file: string): Promise<string | undefined> {
 export async function runCommand(req: RunRequest): Promise<Receipt> {
   const argv = [...req.argv];
   const {
-    decision, executed, argvs, env, session, ownSession, literals, documentation,
+    decision, executed, argvs, env, session, ownSession, literals, documentation, description,
   } = await prepareExec(req, [requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)]);
 
   try {
@@ -757,8 +767,8 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
     const nothingArrived = copyTo !== undefined && child.exitCode === 0 && after !== 'folder' && after === before;
 
     const out = pipe === undefined || isKubectl(pipe.steps.at(-1)!)
-      ? redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation })
-      : redactFiltered(child.stdout, child.source, { literals, secretContext: decision.touchesSecrets.stdout || otherFiles });
+      ? redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation, description })
+      : redactFiltered(child.stdout, child.source, { literals, secretContext: decision.touchesSecrets.stdout || otherFiles, description });
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
 
     return {

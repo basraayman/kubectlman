@@ -434,7 +434,8 @@ const matchesField = (pattern: string, value: string): boolean => pattern === '*
 function ruleGrants(rule: Rule, group: string, resource: string, subresource: string, verb: string): boolean {
   if (!matchesField(rule.resource, resource)) return false;
   if (!matchesField(rule.group, group)) return false;
-  if (rule.subresource !== subresource) return false;
+  // A rule on every resource is about what is under them as well, such as `pods/log`.
+  if (rule.subresource !== subresource && !(rule.resource === '*' && rule.subresource === '')) return false;
   if (!rule.verbs.includes('*') && !rule.verbs.includes(verb)) return false;
   if (rule.names.length > 0 && COLLECTION_VERBS.has(verb)) return false;
   return true;
@@ -506,7 +507,7 @@ export const KUBECTL_VERBS: readonly KubectlVerb[] = Object.freeze([
   {
     verb: 'get',
     alternatives: [
-      alt([on('list')], 'lists every object of this type'),
+      alt([on('list')], 'lists them all, or shows the one you name'),
       alt([on('get')], 'reads one object you name; listing them needs list, which you do not have'),
     ],
   },
@@ -768,7 +769,36 @@ export type InventoryType = {
   ingestable: boolean;
   /** Why it is not ingestable, or how sure the permission is. This app's own words. */
   reason: string;
+  /** Whether the cluster fills it by itself. See `madeByCluster`. */
+  made: boolean;
 };
+
+/** Where Browse starts: what people write themselves and look for most. The rest follows as the cluster lists it. */
+const FIRST: readonly string[] = [
+  'deployments', 'statefulsets', 'daemonsets', 'cronjobs', 'jobs', 'pods', 'services', 'ingresses', 'configmaps', 'secrets',
+  'persistentvolumeclaims', 'serviceaccounts',
+];
+const BUILT_IN_GROUPS: ReadonlySet<string> = new Set(['', 'apps', 'batch', 'networking.k8s.io']);
+const placeOf = (t: ResourceType): number => {
+  const at = BUILT_IN_GROUPS.has(t.group) ? FIRST.indexOf(t.name) : -1;
+  return at === -1 ? FIRST.length : at;
+};
+
+/** Types whose objects follow from other objects, or that the cluster keeps for itself: `name.group`. */
+const MADE_TYPES: ReadonlySet<string> = new Set([
+  'pods.', 'replicasets.apps', 'controllerrevisions.apps', 'endpoints.', 'endpointslices.discovery.k8s.io', 'events.', 'events.events.k8s.io',
+  'leases.coordination.k8s.io', 'nodes.', 'componentstatuses.', 'csinodes.storage.k8s.io', 'csistoragecapacities.storage.k8s.io',
+  'volumeattachments.storage.k8s.io', 'ipaddresses.networking.k8s.io', 'servicecidrs.networking.k8s.io', 'persistentvolumes.',
+  'certificatesigningrequests.certificates.k8s.io',
+]);
+/** And the ones that every namespace gets, of types that people write too. */
+const MADE_OBJECTS: ReadonlySet<string> = new Set(['configmaps./kube-root-ca.crt', 'serviceaccounts./default', 'services./kubernetes']);
+
+/** Whether the cluster makes this by itself, so that a copy of it in a collection is of no use. */
+export function madeByCluster(type: ResourceType, name?: string): boolean {
+  const spelled = `${type.name}.${type.group}`;
+  return MADE_TYPES.has(spelled) || type.group === 'metrics.k8s.io' || MADE_OBJECTS.has(`${spelled}/${name ?? ''}`);
+}
 
 /**
  * Types this cluster serves that this user may list, for browsing what is actually running.
@@ -809,9 +839,10 @@ export function inventoryTypes(catalogue: Catalogue, perms: Permissions): Invent
           : got.permission === 'unrestricted'
             ? 'RBAC does not restrict listing here'
             : 'RBAC permits listing here',
+      made: madeByCluster(type),
     });
   }
-  return out;
+  return out.sort((a, b) => placeOf(a.type) - placeOf(b.type));
 }
 
 /** An object reference as `kubectl get -o name` prints one. */

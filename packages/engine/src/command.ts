@@ -57,6 +57,33 @@ export const KUBECTL_VERBS: ReadonlySet<string> = new Set([
   'kubectl',
 ]);
 
+/** What people type out of habit, and what kubectl calls it. */
+const HABITS: Readonly<Record<string, string>> = { list: 'get', ls: 'get', show: 'get', remove: 'delete', rm: 'delete', update: 'apply', ssh: 'exec', ps: 'get' };
+
+/** How many letters to add, drop, change or swap with the next one to get from `a` to `b`. */
+function typos(a: string, b: string): number {
+  const rows = [Array.from({ length: b.length + 1 }, (_, j) => j)];
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const same = a[i - 1] === b[j - 1];
+      row.push(Math.min(row[j - 1]! + 1, rows[i - 1]![j]! + 1, rows[i - 1]![j - 1]! + (same ? 0 : 1)));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) row[j] = Math.min(row[j]!, rows[i - 2]![j - 2]! + 1);
+    }
+    rows.push(row);
+  }
+  return rows[a.length]![b.length]!;
+}
+
+/** The kubectl command that was probably meant by a word that is none. */
+export function commandMeant(word: string): string | undefined {
+  const near = [...KUBECTL_VERBS, ...Object.keys(HABITS)]
+    .map((known) => ({ known, off: typos(word, known) }))
+    .filter(({ known, off }) => off <= (Math.min(known.length, word.length) > 4 ? 2 : 1))
+    .sort((x, y) => x.off - y.off)[0]?.known;
+  return near === undefined ? undefined : HABITS[near] ?? near;
+}
+
 /** Verbs whose grammar is exactly `verb [kind [name]] [flags]`, which is all the model holds. */
 const STRUCTURED_VERBS: ReadonlySet<string> = new Set([
   'get', 'describe', 'delete', 'top', 'explain', 'wait', 'patch', 'label', 'annotate', 'scale',
@@ -270,8 +297,8 @@ export type Line = {
   /** The file the first one reads and the one the last one writes, as they are written on the line. */
   input?: string;
   output?: { to: string; append: boolean };
-  /** Where the first program ends and the rest begins. */
-  at: number;
+  /** All of it that does not belong to the first program, as it is written: its files, and what comes after it. */
+  rest: string;
 };
 
 const OPERATOR = /^(?:2>&1|&>>?|\|\||\|&|&&|<<<?|>>|>&|\$\(|[|;<>`])/;
@@ -324,9 +351,9 @@ function bitsOf(text: string): Bit[] {
 /** The programs of a line and where its input and output go, or undefined for a single command. */
 export function splitLine(text: string): Line | undefined {
   const bits = bitsOf(text);
-  const first = bits.find((b) => 'op' in b);
-  if (first === undefined) return undefined;
-  const line: Line = { parts: [], at: first.start };
+  if (!bits.some((b) => 'op' in b)) return undefined;
+  const line: Line = { parts: [], rest: '' };
+  const others: string[] = [];
   let words: string[] = [];
   let errors: 'joined' | 'dropped' | undefined;
   const done = (): void => {
@@ -345,6 +372,11 @@ export function splitLine(text: string): Line | undefined {
       if (next === undefined || 'op' in next) throw new ParseError(`"${op}" does not say which file`);
       return next.word;
     };
+    if (line.parts.length === 0) {
+      const next = bits[i + 1];
+      others.push(op === '|' ? text.slice(bit.start)
+        : text.slice(bit.start, op !== '2>&1' && next !== undefined && 'word' in next ? next.start + next.word.length : bit.start + op.length));
+    }
     if (op === '|') {
       if (line.output !== undefined) throw new ParseError('only the last program can write to a file');
       done();
@@ -361,6 +393,7 @@ export function splitLine(text: string): Line | undefined {
     } else throw new ParseError(noShell(op));
   }
   done();
+  line.rest = others.join(' ');
   return line;
 }
 
@@ -580,7 +613,7 @@ export type VerbLocation =
  * kubectl would reject such a cluster outright ("unknown shorthand flag"), so nothing legitimate
  * is lost by refusing to guess at it.
  */
-function clusterArity(word: string, verb?: string): FlagArity {
+export function clusterArity(word: string, verb?: string): FlagArity {
   if (word.startsWith('--')) {
     return word.includes('=') ? 'bool' : flagArity(word, verb);
   }
@@ -841,7 +874,7 @@ export function parseCommand(text: string): Parsed {
   if (tokens[1]!.pieces.some((p) => p.variable)) {
     return unstructured('the verb is a template variable');
   }
-  if (!rollout && !KUBECTL_VERBS.has(verb)) return unstructured(`unknown verb "${verb}"`);
+  if (!rollout && !KUBECTL_VERBS.has(verb)) return unstructured(`"${verb}" is not one of kubectl's own commands`);
   if (!rollout && !STRUCTURED_VERBS.has(verb)) {
     return unstructured(`kubectl ${verb} has no fields`);
   }
@@ -1019,6 +1052,7 @@ export const readsManifest = (argv: readonly string[]): boolean =>
 
 /** A path kubectl reads from somewhere other than this machine's filesystem. */
 const REMOTE_PATH = /^(https?|ftp):\/\//i;
+export const isRemotePath = (value: string): boolean => REMOTE_PATH.test(value);
 
 /**
  * True when a file-flag value names a path that this machine would resolve against a working

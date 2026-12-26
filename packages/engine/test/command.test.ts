@@ -85,7 +85,7 @@ describe('parseCommand', () => {
     ['kubectl exec pod -- sh -c "a && b"', /a -- in it/],
     ['kubectl get pods,svc', /several resource types/],
     ["kubectl get -o jsonpath='{.items[*].metadata.name}'", /quoted/],
-    ['kubectl node-shell node-1', /unknown verb/],
+    ['kubectl node-shell node-1', /not one of kubectl's own commands/],
   ])('falls back to unstructured for %s', (text, reason) => {
     const p = parseCommand(text);
     expect(p.kind).toBe('unstructured');
@@ -94,11 +94,11 @@ describe('parseCommand', () => {
 
   it('does not call a real verb unknown when the reason is something else', () => {
     for (const text of ['kubectl rollout', 'kubectl config use-context dev', 'kubectl create ns shop']) {
-      expect(reasonOf(text)).not.toMatch(/unknown verb/);
+      expect(reasonOf(text)).not.toMatch(/own commands/);
       expect(reasonOf(text)).toMatch(/has no fields/);
     }
     // `exec` with `--` is blamed on the separator, not on the verb.
-    expect(reasonOf('kubectl exec web-1 -- ls')).not.toMatch(/unknown verb|has no fields/);
+    expect(reasonOf('kubectl exec web-1 -- ls')).not.toMatch(/own commands|has no fields/);
   });
 
   it.each([

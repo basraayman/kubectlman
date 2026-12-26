@@ -29,7 +29,7 @@
  */
 
 import os from 'node:os';
-import { longFlagName } from './command.js';
+import { isFlag, locateCommandName, longFlagName } from './command.js';
 import { isScalar, parse as parseYaml, parseAllDocuments, stringify as stringifyYaml, visit } from 'yaml';
 
 export const WITHHELD = '[redacted]';
@@ -415,8 +415,21 @@ function redactYaml(text: string, removed: Set<string>): string | undefined {
 const STRUCTURE_AT = /\{|\[\s*["{]/;
 const KEY_LINE = /^[+-]?\s*(?:-\s+)?(?:"[^"]*"|'[^']*'|[\w.\-/]+)\s*:(?:\s|$)/;
 
-/** Free text: scrub what looks like structure, leave prose. Used only when nothing parsed. */
-function scrubFreeText(text: string, removed: Set<string>): string {
+const WRITTEN_OUT_SECRET = /^\s*["']?kind["']?\s*:\s*["']?\w*secret/im;
+/**
+ * A line of `kubectl describe` with a credential typed into the object itself. One that comes from a
+ * Secret says which, in `<…>`, and that is worth reading.
+ */
+const TYPED_CREDENTIAL = /^\s*(?:-\s+)?(?!(?:SecretName|TokenExpirationSeconds):)[\w.-]*(?:passw|pwd|token|secret|credential|apikey|[_-]key)[\w.-]*:\s+(?!<)\S|:\/\/[^/\s:@]*:[^/\s@]+@/i;
+
+/**
+ * Free text: scrub what looks like structure, leave prose. Used only when nothing parsed.
+ *
+ * `description` is for `kubectl describe`, which is nothing but indented `Key: value` lines. Those
+ * stay, unless one of them holds a credential, or a Secret is written out somewhere in the text.
+ */
+function scrubFreeText(text: string, removed: Set<string>, description = false): string {
+  const fine = description && !WRITTEN_OUT_SECRET.test(text);
   const out: string[] = [];
   let withheld = false;
   const push = (line: string, w: boolean) => {
@@ -442,7 +455,8 @@ function scrubFreeText(text: string, removed: Set<string>): string {
       line = line.slice(0, at) + replacement;
     }
     const indented = /^[+-]|^\s/.test(line);
-    const structural = indented && (KEY_LINE.test(line) || /^\s+(?:-\s+\S|["{}[\]])/.test(line));
+    const structural = fine ? TYPED_CREDENTIAL.test(line)
+      : indented && (KEY_LINE.test(line) || /^\s+(?:-\s+\S|["{}[\]])/.test(line));
     if (structural) removed.add('line');
     push(line, structural);
   }
@@ -508,6 +522,8 @@ export type RedactTextOptions = {
    * checked first.
    */
   documentation?: boolean;
+  /** The caller knows from the argv that this is what `kubectl describe` printed. */
+  description?: boolean;
   /**
    * This input is one HTTP header value, not a stream of output — so the document reducers are
    * skipped for a reason that needs no argv: a header is a single short quoted string and cannot
@@ -574,8 +590,9 @@ function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextRes
     return { text: scrubOpaque(text, removed), redacted: [...removed].sort() };
   }
 
-  const structured = redactJson(text, removed) ?? redactDiff(text, removed) ?? redactYaml(text, removed);
-  if (structured === undefined) return { text: scrubFreeText(text, removed), redacted: [...removed].sort() };
+  const structured = opts.description === true ? undefined
+    : redactJson(text, removed) ?? redactDiff(text, removed) ?? redactYaml(text, removed);
+  if (structured === undefined) return { text: scrubFreeText(text, removed, opts.description), redacted: [...removed].sort() };
   // A document we did not change keeps its original bytes; re-serialising is only for output we altered.
   return { text: removed.size === 0 ? text : structured, redacted: [...removed].sort() };
 }
@@ -743,6 +760,7 @@ export function createStreamRedactor(opts: RedactTextOptions): StreamRedactor {
  *
  *   --from-literal     `key=value`: the key stays, the value goes
  *   --from-file        `key=path` or bare `path`: the key stays when there is one
+ *   --env              `NAME=value` for a container: the name stays. The same words go after `set env`
  *   --from-env-file    a path, every line of which is a `KEY=secret` pair
  *   --docker-password  a registry password, whole
  *   --docker-username  half of that credential pair
@@ -759,7 +777,7 @@ export function createStreamRedactor(opts: RedactTextOptions): StreamRedactor {
  * `--docker-server` is deliberately absent: a registry hostname is infrastructure, it identifies
  * nobody, and it is what makes the stored command intelligible at all.
  */
-const KEYED_CREDENTIAL_FLAGS: ReadonlySet<string> = new Set(['--from-literal', '--from-file']);
+const KEYED_CREDENTIAL_FLAGS: ReadonlySet<string> = new Set(['--from-literal', '--from-file', '--env']);
 
 /** The rest, whose value is one opaque string with no key side to keep. */
 const OPAQUE_CREDENTIAL_FLAGS: ReadonlySet<string> = new Set([
@@ -774,8 +792,13 @@ const OPAQUE_CREDENTIAL_FLAGS: ReadonlySet<string> = new Set([
 function redactFlagValue(flag: string, value: string): string {
   if (!KEYED_CREDENTIAL_FLAGS.has(flag)) return WITHHELD;
   const eq = value.indexOf('=');
-  return eq === -1 ? WITHHELD : `${value.slice(0, eq)}=${WITHHELD}`;
+  // `--env=prod` after a `--` is a word of some other program.
+  if (eq === -1) return flag === '--env' ? value : WITHHELD;
+  return `${value.slice(0, eq)}=${WITHHELD}`;
 }
+
+/** A piece of an object typed on the command line, unless it is plainly about something else, such as `replicas`. */
+const redactPiece = (json: string): string => (/\b(?:stringData|data|env)\b|pass|secret|token|cred/i.test(json) ? WITHHELD : json);
 
 /**
  * The argv as it may be remembered: the value of every credential-bearing flag replaced, the key
@@ -791,9 +814,21 @@ function redactFlagValue(flag: string, value: string): string {
  */
 export function redactArgv(argv: readonly string[]): string[] {
   const out: string[] = [];
+  const at = locateCommandName(argv);
+  const verb = at.kind === 'name' ? argv[at.index] : undefined;
+  const setsEnv = at.kind === 'name' && verb === 'set' && argv.slice(at.index + 1).find((w) => !isFlag(w)) === 'env';
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;
     const name = longFlagName(word);
+    const variable = setsEnv && !/^(?:-l|--selector)$/.test(argv[i - 1] ?? '') ? /^(?:-e=?)?[A-Za-z_][\w.-]*(?==)/.exec(word)?.[0] : undefined;
+    if (variable !== undefined) { out.push(`${variable}=${WITHHELD}`); continue; }
+    const piece = verb === 'patch' && word.startsWith('-p') ? word.slice(0, word[2] === '=' ? 3 : 2)
+      : name === '--patch' || name === '--overrides' ? word.slice(0, name.length + 1) : undefined;
+    if (piece !== undefined) {
+      out.push(piece + redactPiece(word.slice(piece.length)));
+      if (piece === word && argv[i + 1] !== undefined) out.push(redactPiece(argv[++i]!));
+      continue;
+    }
     if (!KEYED_CREDENTIAL_FLAGS.has(name) && !OPAQUE_CREDENTIAL_FLAGS.has(name)) {
       out.push(word);
       continue;

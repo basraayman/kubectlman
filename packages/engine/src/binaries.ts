@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { stringify } from 'yaml';
+import { replaceFile } from './paths.js';
 import { sha256File } from './verify.js';
 
 const execFileP = promisify(execFile);
@@ -270,6 +271,9 @@ export async function resolvePath(
  * is a different file, so nothing is clobbered. The set of files is bounded by the number of
  * distinct allowlists the user's grants can produce.
  *
+ * Left alone when it is right already, and otherwise put there whole: kubectl takes an empty policy
+ * file, which is what one is in the middle of being written, for one that allows everything.
+ *
  * DenyAll keeps the plain `kuberc` name: it is nearly every run, and it is the name the rest of
  * the code and the documentation already use.
  */
@@ -291,7 +295,8 @@ export async function managedKuberc(dir: string, allowedCommands: string[]): Pro
       .update(sorted.map((c) => `${Buffer.byteLength(c, 'utf8')}:${c}`).join('\n'))
       .digest('hex').slice(0, 16)}`;
   const file = path.join(dir, name);
-  await fs.writeFile(file, stringify(doc), { mode: 0o600 });
+  const text = stringify(doc);
+  if (await fs.readFile(file, 'utf8').catch(() => undefined) !== text) await replaceFile(file, text);
   return file;
 }
 
@@ -485,4 +490,12 @@ export async function discoverBinaries(
     }),
   );
   return results.filter((b): b is Binary => b !== undefined);
+}
+
+/** Whether kubectl would find a plugin for this word: `kubectl-<word>`, or a longer name that starts with it. */
+export async function hasPlugin(word: string, dirs: readonly string[]): Promise<boolean> {
+  // kubectl writes a dash in a command as an underscore in the name of the file.
+  const file = `kubectl-${word.replaceAll('-', '_')}`;
+  const names = await Promise.all(dirs.filter((d) => path.isAbsolute(d)).map((d) => fs.readdir(d).catch(() => [])));
+  return names.flat().some((n) => n === file || n.startsWith(`${file}-`) || n.startsWith(`${file}.`));
 }

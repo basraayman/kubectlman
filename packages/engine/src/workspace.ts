@@ -582,8 +582,8 @@ async function writeDoc<T>(dir: string, id: string, value: T, rev: string, codec
       );
     }
     const data = codec.render(value);
-    if (data.length > codec.max) {
-      throw new WorkspaceError('too-large', `this would be ${String(data.length)} bytes; the limit is ${String(codec.max)}`);
+    if (Buffer.byteLength(data) > codec.max) {
+      throw new WorkspaceError('too-large', `this would be ${String(Buffer.byteLength(data))} bytes; the limit is ${String(codec.max)}`);
     }
     await replace(file, data);
     return { id, rev: revOf(data) };
@@ -612,8 +612,8 @@ async function createDoc<T>(
 ): Promise<{ id: string; rev: string }> {
   await ensureDir(dir);
   const data = codec.render(value);
-  if (data.length > codec.max) {
-    throw new WorkspaceError('too-large', `this would be ${String(data.length)} bytes; the limit is ${String(codec.max)}`);
+  if (Buffer.byteLength(data) > codec.max) {
+    throw new WorkspaceError('too-large', `this would be ${String(Buffer.byteLength(data))} bytes; the limit is ${String(codec.max)}`);
   }
   for (let attempt = 0; attempt < 8; attempt++) {
     const id = `${stem}-${nonce()}`;
@@ -639,8 +639,8 @@ async function createDoc<T>(
 async function createDocAt<T>(dir: string, id: string, value: T, codec: Codec<T>): Promise<{ id: string; rev: string }> {
   const file = fileFor(dir, id, codec.suffix);
   const data = codec.render(value);
-  if (data.length > codec.max) {
-    throw new WorkspaceError('too-large', `this would be ${String(data.length)} bytes; the limit is ${String(codec.max)}`);
+  if (Buffer.byteLength(data) > codec.max) {
+    throw new WorkspaceError('too-large', `this would be ${String(Buffer.byteLength(data))} bytes; the limit is ${String(codec.max)}`);
   }
   await ensureDir(dir);
   try {
@@ -915,8 +915,8 @@ export async function moveItem(
     if ('error' in parsed) throw new WorkspaceError('invalid', parsed.error);
     const next = { ...parsed.value, items: applyMove(parsed.value.items, move) };
     const data = COLLECTION.render(next);
-    if (data.length > COLLECTION.max) {
-      throw new WorkspaceError('too-large', `this would be ${String(data.length)} bytes; the limit is ${String(COLLECTION.max)}`);
+    if (Buffer.byteLength(data) > COLLECTION.max) {
+      throw new WorkspaceError('too-large', `this would be ${String(Buffer.byteLength(data))} bytes; the limit is ${String(COLLECTION.max)}`);
     }
     await replace(file, data);
     return { id, rev: revOf(data), reapplied: revOf(bytes) !== rev };

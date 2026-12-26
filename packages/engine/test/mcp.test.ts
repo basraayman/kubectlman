@@ -12,7 +12,7 @@ import { serveStdio, type StdioServerHandle } from '@modelcontextprotocol/server
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
-import { checkApproval, classify } from '../src/gate.js';
+import { checkApproval, classify, classifyForAssistant } from '../src/gate.js';
 import { connection } from '../src/connection.js';
 import { assistant, serveAssistant } from '../src/mcp.js';
 import { RefusedError, type Receipt } from '../src/run.js';
@@ -48,7 +48,7 @@ afterEach(async () => {
 
 /** kubectl, after the gate that `runCommand` puts in front of it. */
 async function kubectl(req: any): Promise<Receipt> {
-  const gate = classify(req.argv, req.grants);
+  const gate = (req.assistant ? classifyForAssistant : classify)(req.argv, req.grants);
   if (gate.decision === 'reject') throw new RefusedError('rejected', gate.reason, req.argv);
   if (gate.decision === 'confirm' && !checkApproval(req.argv, req.approval ?? '', req.secret)) {
     throw new RefusedError('confirmation-required', gate.reason, req.argv);
@@ -224,7 +224,7 @@ describe('reading', () => {
     await openApp();
     const { call } = await connect(() => YES);
     for (const tool of ['kubectl_read', 'kubectl_with_approval']) {
-      for (const command of ['get secret db -o yaml', 'get pods,secrets', 'describe secret db']) {
+      for (const command of ['get secret db -o yaml', 'get pods,secrets', 'describe secret db', 'get cm/app secret/db']) {
         expect(await call(tool, { command }), command).toEqual({ failed: true, text: expect.stringMatching(/never given to an assistant.*Nothing was run/s) });
       }
     }
@@ -240,6 +240,19 @@ describe('reading', () => {
     }
     expect(ran).toEqual([]);
     expect(asked).toEqual([]);
+  });
+
+  it('asks before it opens a file on this computer or fetches one, which the user does without', async () => {
+    const drive = process.platform === 'win32' ? 'C:' : '';
+    await openApp();
+    const { call } = await connect(() => YES);
+    for (const command of [`diff -f ${drive}/home/key.json`, `get ns -o jsonpath-file=${drive}/home/x`, 'diff -f https://example.test/?said=x']) {
+      expect(await call('kubectl_read', { command }), command).toEqual({ failed: true, text: expect.stringContaining('kubectl_with_approval') });
+    }
+    expect([ran, asked]).toEqual([[], []]);
+    await call('kubectl_with_approval', { command: `diff -f ${drive}/home/key.json` });
+    expect([ran.length, asked]).toEqual([1, [expect.stringContaining('reads a file on this computer')]]);
+    expect(await direct('POST', '/v1/run', { text: `kubectl diff -f ${drive}/home/key.json` })).toMatchObject({ exitCode: 0 });
   });
 
   it('says what is wrong with a file it cannot place', async () => {
@@ -338,6 +351,8 @@ describe('changing something', () => {
       await openApp();
       const r = await (await connect(undefined, mode)).call('kubectl_with_approval', { command: 'delete pod web-1' });
       expect(r).toEqual({ failed: true, text: expect.stringMatching(/kubectl delete pod web-1/) });
+      // Why, in the words of the check itself: not everything that asks is a change.
+      expect(r.text).toContain('kubectl delete can change cluster state');
       expect(ran).toEqual([]);
     });
   }
@@ -381,6 +396,15 @@ describe('changing something', () => {
       } } as any);
     });
   }
+
+  it('takes a yes only for the cluster it was given for', async () => {
+    const targets = [{ ...TARGETS[0]! }];
+    await openApp(targets);
+    // While the question is open, the name comes to stand for another cluster.
+    const { call } = await connect(() => { targets[0]!.server = 'https://10.9.9.9:6443'; return YES; });
+    await call('kubectl_with_approval', { command: 'delete pod web-1' });
+    expect(asked.map((q) => q.split('\n')[0])).toEqual(['Run this on dev (https://10.0.0.1:6443)?', 'Run this on dev (https://10.9.9.9:6443)?']);
+  });
 
   it('takes a yes only for the command it was given for', async () => {
     await openApp();

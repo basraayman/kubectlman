@@ -14,8 +14,8 @@ describe('splitLine', () => {
     expect(parts('kubectl get pods|grep web')).toEqual(['kubectl get pods', 'grep web']);
     expect(parts('cat ~/x.yaml | k apply -f -')).toEqual(['cat ~/x.yaml', 'kubectl apply -f -']);
     expect(parts(`kubectl get pods -n {{ ns }} | awk '{print $1 "|" $2}'`)).toEqual(['kubectl get pods -n {{ ns }}', `awk '{print $1 "|" $2}'`]);
-    const line = 'kubectl get pods  | wc -l';
-    expect(line.slice(splitLine(line)!.at)).toBe('| wc -l');
+    expect(splitLine('kubectl get pods  | wc -l  > /x')!.rest).toBe('| wc -l  > /x');
+    expect(splitLine('kubectl get pods < /x -o wide 2>&1 | wc -l')).toMatchObject({ parts: [{ text: 'kubectl get pods -o wide' }, {}], rest: '< /x 2>&1 | wc -l' });
   });
 
   it('finds where the output and the errors go, and where the input comes from', () => {

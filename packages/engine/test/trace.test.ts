@@ -685,3 +685,77 @@ describe('createStreamRedactor', () => {
     expect(r.categories()).toEqual(['pem', 'token']);
   });
 });
+
+describe('what else on a command line is remembered without its value', () => {
+  it.each([
+    [['set', 'env', 'deploy/web', 'DB_PASSWORD=hunter2', 'A-'], ['set', 'env', 'deploy/web', 'DB_PASSWORD=[redacted]', 'A-']],
+    [['-n', 'x', 'set', 'env', 'deploy/web', '-e', 'P=hunter2'], ['-n', 'x', 'set', 'env', 'deploy/web', '-e', 'P=[redacted]']],
+    [['set', 'env', 'deploy/web', '--env=P=a=b', '-l', 'app=web'], ['set', 'env', 'deploy/web', '--env=P=[redacted]', '-l', 'app=web']],
+    [['run', 'x', '--image=y', '--env', 'P=hunter2'], ['run', 'x', '--image=y', '--env', 'P=[redacted]']],
+    [['patch', 'secret', 'db', '-p', '{"stringData":{"p":"hunter2"}}'], ['patch', 'secret', 'db', '-p', '[redacted]']],
+    [['patch', 'secret', 'db', '-p{"data":{"p":"aHVudGVyMg=="}}'], ['patch', 'secret', 'db', '-p[redacted]']],
+    [['patch', 'deploy', 'w', '--patch={"spec":{"env":[{"name":"P","value":"hunter2"}]}}'], ['patch', 'deploy', 'w', '--patch=[redacted]']],
+    [['patch', 'secret', 'db', '--type=json', '-p=[{"op":"add","path":"/data/p","value":"eA=="}]'], ['patch', 'secret', 'db', '--type=json', '-p=[redacted]']],
+    [['run', 'x', '--overrides={"spec":{"containers":[{"env":[]}]}}'], ['run', 'x', '--overrides=[redacted]']],
+  ])('%j', (argv, kept) => {
+    expect(redactArgv(argv)).toEqual(kept);
+    expect(redactArgv(kept)).toEqual(kept);
+  });
+
+  it('and what says nothing of the kind stays readable', () => {
+    for (const argv of [
+      ['patch', 'deploy', 'web', '-p', '{"spec":{"replicas":3}}'], ['logs', '-p', 'web', '-c', 'data'], ['set', 'image', 'deploy/web', 'web=nginx:1.27'],
+      ['get', 'pods', '-l', 'env=data'], ['label', 'pod', 'web', 'env=prod'],
+    ]) expect(redactArgv(argv)).toEqual(argv);
+  });
+});
+
+describe('what kubectl describe prints', () => {
+  const POD = [
+    'Name:             web-1',
+    'Labels:           app=web',
+    'Containers:',
+    '  app:',
+    '    Image:         busybox:1.36',
+    '    Port:          <none>',
+    '    Command:',
+    '      sleep',
+    '      3600',
+    '    Environment:',
+    '      LOG_LEVEL:    debug',
+    "      DB_PASSWORD:  <set to the key 'password' in secret 'db'>  Optional: false",
+    '    DB_HOST:        postgres://db:5432/shop',
+    'Volumes:',
+    '  creds:',
+    '    TokenExpirationSeconds:  3607',
+    '    Type:        Secret (a volume populated by a Secret)',
+    '    SecretName:  db',
+    'Events:          <none>',
+    '',
+  ].join('\n');
+
+  it('is all kept, down to which Secret a value comes from', () => {
+    expect(rt(POD, { description: true })).toEqual({ text: POD, redacted: [] });
+  });
+
+  it('loses a password that was given to the container as it is', () => {
+    for (const line of ['DB_PASSWORD:  hunter2', 'API_TOKEN:    hunter2', 'aws_secret_access_key:  hunter2', 'APIKEY: hunter2',
+      'DATABASE_URL:  postgres://shop:hunter2@db/shop']) {
+      const r = rt(POD.replace('LOG_LEVEL:    debug', line), { description: true });
+      expect(r.text, line).not.toContain('hunter2');
+      expect(r.text, line).toContain('busybox:1.36');
+      expect(r.redacted, line).toEqual(['line']);
+    }
+  });
+
+  it('is treated as before when a Secret is written out in it', () => {
+    const cm = `Name:  seed\n\nData\n====\ndb.yaml:\n----\napiVersion: v1\nkind: Secret\ndata:\n  password: ${PW}\n`;
+    expect(leaks(rt(cm, { description: true }).text)).toEqual([]);
+    const json = `Name:  seed\nAnnotations:  last: {"kind":"Secret","data":{"password":"${PW}"}}\n`;
+    expect(leaks(rt(json, { description: true }).text)).toEqual([]);
+  });
+
+  it('is nothing at all when it is about a Secret', () => {
+    expect(rt(POD, { description: true, secretContext: true }).withheld).toBe('secret-context');
+  });
+});

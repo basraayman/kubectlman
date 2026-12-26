@@ -289,6 +289,20 @@ describe('POST /v1/command', () => {
     expect((await post('/v1/command', { text: 'kubectl logs' })).json().needs).toMatch(/name/);
   });
 
+  it('keeps a word that comes after a file on the line in one place only', async () => {
+    await serve();
+    for (const [text, namespace, rest, want] of [
+      ["kubectl delete pod web > '/tmp/my file' -n dev", 'dev', "> '/tmp/my file'", "kubectl delete pod web -n prod > '/tmp/my file'"],
+      ['get pods 2>&1 -n dev | grep -c x >> /tmp/y -v', 'dev', '2>&1 | grep -c x >> /tmp/y -v', 'kubectl get pods -n prod 2>&1 | grep -c x >> /tmp/y -v'],
+      ['get pods 2>/dev/null -n dev>/tmp/x', 'dev', '2>/dev/null >/tmp/x', 'kubectl get pods -n prod 2>/dev/null >/tmp/x'],
+    ] as const) {
+      const view = (await post('/v1/command', { text })).json();
+      expect([view.parsed.value.namespace, view.rest]).toEqual([namespace, rest]);
+      const changed = (await post('/v1/command', { structured: { ...view.parsed.value, namespace: 'prod' }, rest: view.rest })).json();
+      expect(changed.text).toBe(want);
+    }
+  });
+
   it('answers 400 for a body that is neither text nor a structure it can render', async () => {
     await serve();
     for (const payload of [{}, { text: 42 }, { structured: { verb: 42 } }, { structured: { verb: 'get', flags: [{}] } }]) {

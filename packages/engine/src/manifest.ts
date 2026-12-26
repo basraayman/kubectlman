@@ -217,6 +217,27 @@ export function documentsIn(text: string): ManifestDocument[] {
   }));
 }
 
+/**
+ * What kubectl would send for this text, with what is in a List one by one: `kubectl get … -o yaml`
+ * writes one of those for several objects. All of them, because it is what somebody says yes to.
+ */
+export function objectsToSend(text: string): { kind: string; name: string; namespace: string }[] {
+  const word = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const flat = (v: unknown): { kind: string; name: string; namespace: string }[] => {
+    const { kind, metadata, items } = (v ?? {}) as { kind?: unknown; metadata?: { name?: unknown; namespace?: unknown }; items?: unknown };
+    if (word(kind).endsWith('List') && Array.isArray(items)) return items.flatMap(flat);
+    return word(kind) === '' ? [] : [{ kind: word(kind), name: word(metadata?.name), namespace: word(metadata?.namespace) }];
+  };
+  return parseAllDocuments(text).flatMap((doc) => {
+    try {
+      return flat(doc.toJS());
+    } catch {
+      // Aliases that would grow without end. kubectl refuses them too.
+      return [];
+    }
+  });
+}
+
 /** The version of the object that each document was read at, or '' for one that does not say. */
 export const versionsIn = (text: string): string[] =>
   parseAllDocuments(text).slice(0, MAX_DOCUMENTS).map((doc) => metaScalar(doc, 'resourceVersion'));

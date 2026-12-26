@@ -4,10 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
-import type { Binary, ResolvedPath } from './binaries.js';
+import { hasPlugin, type Binary, type ResolvedPath } from './binaries.js';
 import {
-  editAsGet, expandHome, findVariables, freeze, InterpolationError, interpolate, locateCommandName, locateVerb, namespaceOf,
-  outputShape, type OutputShape, parseCommand, ParseError, readsManifest, renderCommand, resolveLocalPaths, runsUntilStopped, splitLine, stillNeeds, streamsOutput,
+  commandMeant, editAsGet, expandHome, findVariables, freeze, InterpolationError, interpolate, KUBECTL_VERBS, locateCommandName, locateVerb,
+  namespaceOf, outputShape, type OutputShape, parseCommand, ParseError, readsManifest, renderCommand, resolveLocalPaths, runsUntilStopped, splitLine, stillNeeds, streamsOutput,
   type Flag, type Line, type Parsed, type Structured, withKubectl,
 } from './command.js';
 import { commandList } from './commands.js';
@@ -31,14 +31,14 @@ import {
 } from './stream.js';
 import { checkSkew, type BinarySelection } from './skew.js';
 import {
-  capabilitiesFor, findType, inventoryTypes, missingGroups, openApiPathFor, parseAdvertisedGroups,
+  capabilitiesFor, findType, inventoryTypes, madeByCluster, missingGroups, openApiPathFor, parseAdvertisedGroups,
   parseCatalogue, parseObjectNames, parsePermissions, parseSubresources, typeForKind,
   type Catalogue, type InventoryType, type Permissions, type ResourceType,
 } from './capabilities.js';
 import { stringify as stringifyYaml } from 'yaml';
 import { enhance, TRANSFORMS, type TransformId } from './enhance.js';
 import {
-  completeAt, documentsIn, hoverAt, MAX_MANIFEST_BYTES, namesAnObject, referenceAt, validate, versionsIn,
+  completeAt, documentsIn, hoverAt, MAX_MANIFEST_BYTES, namesAnObject, objectsToSend, referenceAt, validate, versionsIn,
   type LiveValues,
   type Resolve,
 } from './manifest.js';
@@ -411,6 +411,8 @@ type ObjectEntry = {
   kind: string;
   /** Empty for a cluster-scoped type, which is how the rest of this module spells "none". */
   namespace: string;
+  /** Whether the cluster makes it by itself. */
+  made: boolean;
 };
 
 /** One object, fetched and turned back into the form a manifest is written in. */
@@ -634,12 +636,12 @@ type Where = {
 
 function whereOf(target: Target, argv: readonly string[], manifest?: string): Where {
   const at = { targetId: target.id, context: target.context, server: target.server };
+  const scope = namespaceOf(argv);
   if (manifest !== undefined) {
-    const objects = documentsIn(manifest).filter((d) => d.kind !== '')
-      .map(({ kind, name, namespace }) => ({ kind, name, namespace: namespace || target.namespace }));
+    const otherwise = scope.kind === 'named' ? scope.name : target.namespace;
+    const objects = objectsToSend(manifest).map((o) => ({ ...o, namespace: o.namespace || otherwise }));
     return { ...at, namespaces: [...new Set(objects.map((o) => o.namespace))], from: 'manifest', objects };
   }
-  const scope = namespaceOf(argv);
   if (scope.kind === 'all') return { ...at, namespaces: [], from: 'everywhere' };
   if (scope.kind === 'named') return { ...at, namespaces: [scope.name], from: 'command' };
   return { ...at, namespaces: [target.namespace], from: 'context' };
@@ -649,10 +651,14 @@ function whereOf(target: Target, argv: readonly string[], manifest?: string): Wh
  * What a question says about where it is for. For a line with more than one kubectl that is the first
  * one that asks, and the line itself comes along as text: `argv` has marks in it that nobody can read.
  */
-function asked(target: Target, argv: readonly string[], pipe: Pipeline | undefined, manifest?: string): { where: Where; command?: string } {
-  if (pipe === undefined) return { where: whereOf(target, argv, manifest) };
-  const asks = pipe.steps.filter(isKubectl).find((s) => classify(s.argv, { plugins: [] }).decision !== 'allow');
-  return { where: whereOf(target, asks?.argv ?? argv, manifest), command: pipelineText(pipe) };
+function asked(target: Target, argv: readonly string[], pipe: Pipeline | undefined, manifest?: string): { where: Where; act?: 'delete' | 'look'; command?: string } {
+  const asks = pipe?.steps.filter(isKubectl).find((s) => classify(s.argv, { plugins: [] }).decision !== 'allow');
+  const words = asks?.argv ?? argv;
+  const at = locateCommandName(words);
+  const verb = at.kind === 'name' ? words[at.index] : undefined;
+  // A line with a pipe can ask for more than what its kubectl does, so it gets the general question.
+  const act = pipe !== undefined ? undefined : verb === 'delete' ? 'delete' : verb === 'get' || verb === 'describe' ? 'look' : undefined;
+  return { where: whereOf(target, words, manifest), ...(act && { act }), ...(pipe && { command: pipelineText(pipe) }) };
 }
 
 /** `replace` without a version overwrites whatever is there by now, so an edit is not sent without one. */
@@ -888,7 +894,7 @@ function viewOf(as: string): CommandView {
       [argv, ...others] = kubectls.map(freeze) as [string[], ...string[][]];
       const leads = kubectls[0] === line.parts[0]!.text;
       parsed = leads ? parseCommand(kubectls[0]!) : { kind: 'unstructured', reason: 'it does not start with kubectl' };
-      if (leads) rest = text.slice(line.at);
+      if (leads) rest = line.rest;
       fed = !leads || line.input !== undefined;
     }
     // Inside the same try as `freeze`: `findVariables` scans the text too, so unbalanced quoting
@@ -1543,11 +1549,12 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    *
    * A refusal or a non-zero exit is not thrown — it is returned as `undefined` with the stderr, so
    * one unreadable source degrades that one dimension instead of failing the whole pass. That is
-   * the partial-discovery rule applied to ourselves.
+   * the partial-discovery rule applied to ourselves. Asked for several things, kubectl prints the
+   * ones it did get before it fails about another: that is `partial`.
    */
   async function discoveryRead(
     deps: RunDeps, base: SessionRequest, session: ProxySession, argv: string[], command: string,
-  ): Promise<{ stdout?: string; problem?: string }> {
+  ): Promise<{ stdout?: string; problem?: string; partial?: string }> {
     try {
       const receipt = await (deps.run ?? runCommand)({
         ...base,
@@ -1562,7 +1569,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         // The REDACTED stderr, never `display.stderr`: this string is put in a note the page
         // renders, so it is on the same terms as any other stored output.
         const why = receipt.stderr.trim().split('\n')[0] ?? '';
-        return { problem: `\`${command}\` exited ${String(receipt.exitCode)}${why === '' ? '' : `: ${why}`}` };
+        return {
+          problem: `\`${command}\` exited ${String(receipt.exitCode)}${why === '' ? '' : `: ${why}`}`,
+          partial: receipt.display.stdout,
+        };
       }
       return { stdout: receipt.display.stdout };
     } catch (e) {
@@ -2276,14 +2286,14 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         ...(namespaced ? ['-n', namespace] : []), '-o', 'name',
       ];
       const session = await openReusableSession(deps, target, binary);
-      let got: { stdout?: string; problem?: string };
+      let got: { stdout?: string; problem?: string; partial?: string };
       try {
         got = await discoveryRead(deps, session.base, session.session, argv, `kubectl ${argv.join(' ')}`);
       } finally {
         await session.session.stop();
       }
       if (got.problem !== undefined) notes.push(got.problem);
-      for (const o of parseObjectNames(got.stdout ?? '')) {
+      for (const o of parseObjectNames(got.stdout ?? got.partial ?? '')) {
         const type = findType(snapshot.catalogue, o.group === '' ? o.resource : `${o.resource}.${o.group}`);
         objects.push({
           resource: o.resource,
@@ -2292,6 +2302,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           // The Kind comes from the catalogue, so an item carries what a manifest would say it is.
           kind: type?.kind ?? '',
           namespace: type?.namespaced === false ? '' : namespace,
+          made: type !== undefined && madeByCluster(type, o.name),
         });
       }
     }
@@ -2307,6 +2318,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         permission: t.permission,
         ingestable: t.ingestable,
         reason: t.reason,
+        made: t.made,
       })),
       objects,
       notes,
@@ -2396,19 +2408,20 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         ...(scope === '' ? [] : ['-n', scope]), '-o', 'json',
       ];
       const session = await openReusableSession(deps, target, binary);
-      let got: { stdout?: string; problem?: string };
+      let got: { stdout?: string; problem?: string; partial?: string };
       try {
         got = await discoveryRead(deps, session.base, session.session, argv, `kubectl ${argv.join(' ')}`);
       } finally {
         await session.session.stop();
       }
-      if (got.problem !== undefined) { notes.push(got.problem); continue; }
+      if (got.problem !== undefined) notes.push(got.problem);
       // `display.stdout` -- the bytes kubectl wrote. The retained copy of a real object has been
       // through the document reducers: measured on docker-desktop, a ConfigMap holding a
       // certificate comes back with the certificate replaced by `[redacted]` and the document
       // STILL PARSING. Ingesting that would write out a manifest that looks complete and is not.
-      const objects = objectsIn(got.stdout ?? '');
+      const objects = objectsIn(got.stdout ?? got.partial ?? '');
       if (objects === undefined) {
+        if (got.problem !== undefined) continue;
         notes.push(`\`kubectl ${argv.join(' ')}\` answered, but not with objects this app could read`);
         continue;
       }
@@ -2541,6 +2554,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
 
     const argv = [...action.argv];
+    const writes = !argv.includes('--dry-run=server');
     let receipt: Receipt;
     try {
       receipt = await (deps.run ?? runCommand)({
@@ -2554,7 +2568,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         secret: token,
         ...(typeof approval === 'string' && { approval }),
         grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
-        timeoutMs: Math.min(DRY_RUN_TIMEOUT_MS, deps.timeoutMs),
+        timeoutMs: writes ? deps.changeTimeoutMs ?? deps.timeoutMs : Math.min(DRY_RUN_TIMEOUT_MS, deps.timeoutMs),
         command: action.command,
         stdin: text,
         ...(deps.env !== undefined && { env: deps.env() }),
@@ -2571,6 +2585,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       }
       throw e;
     }
+    // As after any other command that changes something: see `runRoute`.
+    if (writes) invalidateCapabilities(target.id);
     await remember(receipt, origin.value);
     return reply.code(200).send(receipt);
   };
@@ -2773,6 +2789,17 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       if ('refused' in other) return { refused: reply.code(400).send({ error: 'bad-command', reason: other.refused }) };
       argv = other.argv;
     }
+    for (const words of pipe === undefined ? [argv] : pipe.steps.filter(isKubectl).map((step) => step.argv)) {
+      const at = locateCommandName(words);
+      const word = at.kind === 'name' ? words[at.index]! : '';
+      // A word that cannot be the name of a command is refused by the gate, which says what is wrong with it.
+      if (!/^[a-z0-9][\w.-]*$/i.test(word) || KUBECTL_VERBS.has(word) || await hasPlugin(word, (await deps.resolvedPath()).path)) continue;
+      const meant = commandMeant(word);
+      return { refused: reply.code(400).send({
+        error: 'bad-command',
+        reason: `kubectl has no command "${word}", and there is no plugin of that name here.${meant === undefined ? '' : ` Did you mean "${meant}"?`}`,
+      }) };
+    }
     const { manifest } = parsed.body;
     const wants = pipe === undefined ? readsManifest(argv) : pipe.input === undefined && isKubectl(pipe.steps[0]!) && readsManifest(argv);
     if (wants !== (manifest !== undefined && manifest.trim() !== '')) {
@@ -2879,6 +2906,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           secret: token,
           ...(approval !== undefined && { approval }),
           grants,
+          ...(origin?.assistant === true && { assistant: true }),
           timeoutMs,
           command: resolvedText,
           ...(manifest !== undefined && { stdin: manifest }),
@@ -3029,11 +3057,22 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       if (pending !== null) { pending.push(frame); return; }
       if (finished || reply.raw.write(`${JSON.stringify(frame)}\n`) || reply.raw.listenerCount('drain') > 0) return;
       // The page is behind, so kubectl waits, and not a queue in here that grows until memory runs out.
-      live.pause();
-      reply.raw.once('drain', () => live.resume());
+      live?.pause();
+      reply.raw.once('drain', () => live?.resume());
     };
 
-    let live: LiveStream;
+    /*
+     * The socket closing is the ONLY signal there is that a page has gone: a closed tab, a
+     * reloaded page, a browser that quit. It can come before there is anything to stop, because a
+     * sign-in program takes its time. `finished` tells it apart from the close this route performs
+     * itself when the stream has ended normally.
+     */
+    let live: LiveStream | undefined;
+    let gone = false;
+    reply.raw.on('close', () => {
+      gone = true;
+      if (!finished) void live?.stop('disconnected');
+    });
     try {
       live = await startStream({
         argv,
@@ -3078,6 +3117,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       throw e;
     }
     streams.add(live);
+    if (gone) void live.stop('disconnected');
     /*
      * Dropped at the START of a stream rather than at its end, which is where `POST /v1/run` drops
      * it. A stream ends when the user says so, which may be an hour later, and a cached catalogue
@@ -3097,15 +3137,6 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const queued = pending;
     pending = null;
     for (const frame of queued) write(frame);
-
-    /*
-     * The socket closing is the ONLY signal there is that a page has gone: a closed tab, a
-     * reloaded page, a browser that quit. `finished` tells that apart from the close this route
-     * performs itself when the stream has ended normally.
-     */
-    reply.raw.on('close', () => {
-      if (!finished) void live.stop('disconnected');
-    });
 
     // Nothing after this: the response is ended and the run remembered by the `onEnd` above, which
     // `done` resolving means has already happened.

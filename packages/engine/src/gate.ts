@@ -24,10 +24,11 @@
 
 import crypto from 'node:crypto';
 import {
-  copyDirection, filePathSites, flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, isRelativeFilePath,
+  clusterArity, copyDirection, filePathSites, flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, isRelativeFilePath, isRemotePath,
   KUBECTL_VERBS, localPathSites, locateCommandName, locateVerb, longFlagName, shortFlagTakesValue,
   shorthandLetters,
 } from './command.js';
+import { namesOneFile } from './paths.js';
 
 /**
  * Whether a command's output can carry Secret material, per stream. Not optional, and not a
@@ -126,8 +127,8 @@ const DENIED_FLAGS: ReadonlySet<string> = new Set([
   '--insecure-skip-tls-verify', '--tls-server-name', '--certificate-authority',
   // Impersonate.
   '--as', '--as-group', '--as-uid', '--as-user-extra',
-  // Write files from any verb, read verbs included.
-  '--profile', '--profile-output',
+  // Write files from any verb, read verbs included. The log ones are from before v1.26.
+  '--profile', '--profile-output', '--cache-dir', '--log-file', '--log-dir',
   // App-owned.
   '--kuberc', '--request-timeout',
 ]);
@@ -218,7 +219,7 @@ function deniedFlag(argv: readonly string[], verb?: string): string | undefined 
   for (const word of argv) {
     if (!isFlag(word)) continue;
     if (word.startsWith('--')) {
-      const name = longFlagName(word);
+      const name = withDashes(longFlagName(word));
       if (DENIED_FLAGS.has(name)) return name;
     } else {
       for (const ch of shorthandLetters(word, verb)) {
@@ -227,6 +228,18 @@ function deniedFlag(argv: readonly string[], verb?: string): string | undefined 
     }
   }
   return undefined;
+}
+
+/** kubectl reads `--as_group` as `--as-group`. */
+const withDashes = (flag: string): string => flag.replaceAll('_', '-');
+
+/**
+ * The first flag of kubectl's written with an underscore. Every table here and in the command model has
+ * the one with dashes, so the other would be a flag nobody knows. None of kubectl's own has one.
+ */
+function underscored(argv: readonly string[]): string | undefined {
+  const end = argv.indexOf('--');
+  return (end === -1 ? argv : argv.slice(0, end)).filter((w) => w.startsWith('--')).map(longFlagName).find((name) => name.includes('_'));
 }
 
 /**
@@ -389,6 +402,44 @@ function namesSecrets(kind: string): boolean {
         || type.startsWith('secret.') || type.startsWith('secrets.');
     });
 }
+
+/**
+ * Whether a resource after the first is a Secret: `get cm/app secret/db`. Only as `type/name`, because
+ * otherwise these are names. After a flag nobody knows the next word counts as well.
+ */
+function namesSecretLater(argv: readonly string[], verbIndex: number): boolean {
+  let plain = false;
+  for (let i = verbIndex + 1; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (!plain && word === '--') plain = true;
+    else if (!plain && isFlag(word)) i += clusterArity(word, argv[verbIndex]) === 'value' ? 1 : 0;
+    else if (word.includes('/') && namesSecrets(word)) return true;
+  }
+  return false;
+}
+
+/**
+ * What a `kustomize` does besides printing what one folder makes, or undefined. With a flag of its own it
+ * can start helm or a program that is named on the line, write a file, or read outside that folder.
+ */
+function kustomizeAlso(argv: readonly string[], verbIndex: number, platform: NodeJS.Platform): string | undefined {
+  for (let i = verbIndex + 1; i < argv.length; i++) {
+    const word = argv[i]!;
+    if (!isFlag(word)) {
+      if (word !== '--' && !namesOneFile(word, platform)) return FETCHES;
+      continue;
+    }
+    const name = word.startsWith('--') ? longFlagName(word) : word.slice(0, 2);
+    if (!GLOBAL_FLAG_ARITY.has(name)) return `with ${name} it can start other programs, write files or read outside that folder`;
+    if (clusterArity(word, 'kustomize') === 'value') i += 1;
+  }
+  return undefined;
+}
+const FETCHES = 'it fetches a file from an address on the internet, which tells whoever runs that what was asked';
+
+/** A flag with a template in a file: `-o jsonpath-file=…`. Its name says so. */
+const templateFile = (argv: readonly string[], verb: string): boolean =>
+  argv.some((_, i) => flagValueAt(argv, i, '--output', 'o', verb)?.split('=')[0]!.includes('file') === true);
 
 /**
  * How a `--raw` read is classified: by an allowlist of paths, with Secrets called out. The path
@@ -804,6 +855,7 @@ function secretExposure(argv: readonly string[]): SecretExposure {
     // A Secret resource argument, for ANY verb: `create secret generic … -o yaml` and
     // `patch secret db … -o yaml` echo the object they wrote, data included.
     || (kind !== 'none' && (kind === 'unknown' || namesSecrets(kind)))
+    || namesSecretLater(argv, at.index)
     // A word kubectl hands to the verb as a resource argument hides what is being read.
     || strandedPositional(argv, at.index);
   return { stdout, stderr };
@@ -820,6 +872,20 @@ function secretExposure(argv: readonly string[]): SecretExposure {
  */
 export function classify(argv: readonly string[], grants: Grants, platform: NodeJS.Platform = process.platform): Classification {
   return attach(decide(argv, grants, platform), secretExposure(argv));
+}
+
+/**
+ * The same for an assistant, which also asks before it reads a file on this computer. Whoever types a
+ * path meant that file; an assistant may be doing what a line in a log told it to. And kubectl prints
+ * what is in a file it cannot read as a manifest.
+ */
+export function classifyForAssistant(argv: readonly string[], grants: Grants, platform: NodeJS.Platform = process.platform): Classification {
+  const c = classify(argv, grants, platform);
+  if (c.decision !== 'allow') return c;
+  const at = locateCommandName(argv);
+  const verb = at.kind === 'name' ? argv[at.index]! : '';
+  return verb === 'kustomize' || filePathSites(argv).some((s) => s.value !== '-') || templateFile(argv, verb)
+    ? attach(confirm('it reads a file on this computer'), c.touchesSecrets) : c;
 }
 
 /** Frozen, like the decisions: a caller must not be able to re-decide anyone else's answer. */
@@ -849,6 +915,9 @@ function decide(argv: readonly string[], grants: Grants, platform: NodeJS.Platfo
     return reject(`${denied} is rejected for every caller; the app supplies the target and its credentials`);
   }
 
+  const odd = KUBECTL_VERBS.has(verb) ? underscored(argv) : undefined;
+  if (odd !== undefined) return reject(`kubectl writes ${odd} as ${withDashes(odd)}`);
+
   const relative = relativeLocalPath(argv, platform);
   if (relative !== undefined) {
     return reject(
@@ -869,6 +938,7 @@ function decide(argv: readonly string[], grants: Grants, platform: NodeJS.Platfo
   if (decided.decision === 'allow' && strandedPositional(argv, at.index)) {
     return confirm('a word before the verb becomes a resource argument, so what is being read cannot be known');
   }
+  if (decided.decision === 'allow' && filePathSites(argv).some((s) => isRemotePath(s.value))) return confirm(FETCHES);
   return decided;
 }
 
@@ -937,9 +1007,19 @@ function classifyVerb(
       if (kind === 'unknown') {
         return confirm('a flag of unknown arity hides which resource is being read, which may be Secrets');
       }
-      if (kind !== 'none' && namesSecrets(kind)) {
+      if (kind !== 'none' && (namesSecrets(kind) || namesSecretLater(argv, verbIndex))) {
         return confirm(`kubectl ${verb} ${READS_SECRETS}`);
       }
+    }
+    if (verb === 'wait' && argv.some((_, i) => flagValueAt(argv, i, '--for', undefined, verb)?.startsWith('jsonpath') === true)) {
+      const kind = kindAfterVerb(argv, verbIndex);
+      if (kind === 'unknown' || (kind !== 'none' && namesSecrets(kind)) || namesSecretLater(argv, verbIndex)) {
+        return confirm('waiting for a value in a Secret tells whether that is what is in it');
+      }
+    }
+    if (verb === 'kustomize') {
+      const also = kustomizeAlso(argv, verbIndex, platform);
+      if (also !== undefined) return confirm(also);
     }
     return ALLOW;
   }

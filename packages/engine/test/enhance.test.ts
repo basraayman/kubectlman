@@ -30,6 +30,7 @@ const DOC = {
           replicas: { type: 'integer' },
           selector: { allOf: [{ $ref: '#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector' }] },
           strategy: { type: 'object', properties: { type: { type: 'string' } } },
+          pausedFor: { type: 'object', properties: { reason: { type: 'string' } } },
           template: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.PodTemplateSpec' }] },
         },
       },
@@ -47,6 +48,7 @@ const DOC = {
         properties: {
           containers: { type: 'array', items: { allOf: [{ $ref: '#/components/schemas/io.k8s.api.core.v1.Container' }] } },
           nodeName: { type: 'string' },
+          volumes: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, emptyDir: { type: 'object', properties: { medium: { type: 'string' } } } } } },
         },
       },
       'io.k8s.api.core.v1.Container': {
@@ -223,6 +225,14 @@ describe('enhance', () => {
     });
   });
 
+  it('leaves out no document, however many there are', () => {
+    const many = Array.from({ length: 250 }, (_, i) => `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c${String(i)}\n`).join('---\n');
+    for (const apply of [['labels'], ['format'], []] as TransformId[][]) {
+      const { text } = enhance(many, { apply, resolve });
+      expect([apply, text.match(/^  name: c\d+$/gm)?.length, text.match(/^---$/gm)?.length]).toEqual([apply, 250, 249]);
+    }
+  });
+
   describe('strip: what a live cluster adds and a manifest cannot carry', () => {
     it('removes the server-assigned fields and the status block', () => {
       const a = enhance(LIVE_DEPLOYMENT, { apply: ['strip'], resolve });
@@ -379,6 +389,17 @@ describe('enhance', () => {
       const a = enhance(text, { apply: ['empty'], resolve });
       expect(a.text).not.toContain('resources:');
       expect(a.text).not.toContain('limits:');
+    });
+
+    /** `selector: {}` is every pod, and none is none. `emptyDir: {}` says which kind of volume it is. */
+    it('keeps an empty map that says something by being there', () => {
+      const text = [
+        'apiVersion: apps/v1', 'kind: Deployment', 'metadata:', '  name: d', '  labels: {}', 'spec:', '  selector: {}', '  strategy: {}',
+        '  pausedFor: {}', '  template:', '    spec:', '      volumes:', '      - name: v', '        emptyDir: {}',
+        '      - name: w', '        emptyDir:', '          medium: null', '',
+      ].join('\n');
+      const a = enhance(text, { apply: ['empty'], resolve });
+      expect(a.text.match(/^.*\{\}$/gm)).toEqual(['  selector: {}', '  pausedFor: {}', '        emptyDir: {}', '        emptyDir: {}']);
     });
 
     it('does nothing at all with no schema, and says why', () => {

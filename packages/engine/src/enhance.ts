@@ -291,7 +291,7 @@ function walkMaps(
  *
  * `resources: {}`, `strategy: {}` and `creationTimestamp: null` are most of what makes a dumped
  * manifest unreadable, and removing them changes nothing an apply would store — UNLESS the schema
- * requires the field, where an empty value is a statement and its absence is a different document.
+ * requires the field, or it is a map that says something by being there: see `saysSomething`.
  * So this transform needs the schema and does nothing without it, rather than deciding for itself
  * which empties matter.
  */
@@ -313,11 +313,26 @@ function empty(p: Pass): void {
       if (!isScalar(pair.key) || typeof pair.key.value !== 'string') continue;
       const name = pair.key.value;
       if (!isEmptyValue(pair.value)) continue;
-      if (requiredAt(set, schemaName, path, name)) continue;
+      if (requiredAt(set, schemaName, path, name) || (isMap(pair.value) && saysSomething(set, schemaName, path, name))) continue;
       map.delete(name);
       p.record(pathText([...path, name]), 'empty, and the schema does not require it');
     }
   }
+}
+
+/** What a Pod or a Deployment without them gets as well. */
+const SAME_WITHOUT: ReadonlySet<string> = new Set(['resources', 'securityContext', 'strategy', 'updateStrategy', 'status', 'metadata']);
+
+/**
+ * Whether a `{}` there says something by being there. `namespaceSelector: {}` is every namespace and
+ * without it there is one, and `emptyDir: {}` is which kind of volume it is. So only the ones that are
+ * known to say nothing go: these, and a map with no labels, limits or the like in it.
+ */
+function saysSomething(set: SchemaSet, schemaName: string, path: readonly (string | number)[], name: string): boolean {
+  if (SAME_WITHOUT.has(name)) return false;
+  const node = nodeAt(set, schemaName, [...path, name]);
+  const here = node === undefined ? undefined : deref(set, node);
+  return here === undefined || here.properties.size > 0 || here.additionalProperties === undefined;
 }
 
 const isEmptyValue = (v: unknown): boolean => {
@@ -457,12 +472,13 @@ type Collected = { text: string; changes: Map<TransformId, Change[]>; counts: Ma
 
 /** One run of a chosen set of transforms over the whole file. Pure; the caller runs it many times. */
 function run(text: string, ids: readonly TransformId[], resolve: Resolve | undefined, layout: Emission): Collected {
-  const docs = parseAllDocuments(text).slice(0, MAX_DOCUMENTS);
+  const docs = parseAllDocuments(text);
   const changes = new Map<TransformId, Change[]>();
   const counts = new Map<TransformId, number>();
   const notes: string[] = [];
   const emission = ids.includes('format') ? CANONICAL : layout;
-  for (const doc of docs) {
+  if (docs.length > MAX_DOCUMENTS) notes.push(`there are ${String(docs.length)} documents in it, and only the first ${String(MAX_DOCUMENTS)} are changed`);
+  for (const doc of docs.slice(0, MAX_DOCUMENTS)) {
     if (doc.errors.length > 0 || doc.contents === null) continue;
     const answer = resolve === undefined ? undefined : resolve(topScalar(doc, 'apiVersion'), topScalar(doc, 'kind'));
     const known = answer !== undefined && answer.status === 'cluster' ? answer : undefined;
