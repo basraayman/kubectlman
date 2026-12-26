@@ -27,6 +27,26 @@ async function edited(): Promise<void> {
   await w.sees('#editorHost', /#\smine/);
 }
 
+describe.skipIf(!can)('the text over a field', PAGE, () => {
+  it('shows what comes from the cluster as text, also when there is an empty line in it', async () => {
+    w = await launch();
+    await w.page.route('**/v1/manifest', async (route) => {
+      const response = await route.fetch();
+      const loud = 'x\n\n# Loud **words** [here](https://example.test)';
+      await route.fulfill({ response, json: { ...await response.json(), hover: { path: loud, enum: ['Always', loud], start: 0, end: 5, status: 'cluster' } } });
+    });
+    await w.page.click('[data-tab="editor"]');
+    await w.page.click('#editorHost .view-line >> nth=0');
+    // Off the text again: a pointer that rests somewhere else on it closes what the keys open.
+    await w.page.mouse.move(0, 0);
+    await w.page.keyboard.press('Home');
+    await w.page.keyboard.press('ControlOrMeta+k');
+    await w.page.keyboard.press('ControlOrMeta+i');
+    await w.sees('.monaco-hover .rendered-markdown', /one of:.*Always.*# Loud \*\*words\*\* \[here\]/s);
+    expect(await w.page.$$eval('.monaco-hover :is(h1, strong, a)', (all) => all.map((x) => x.outerHTML))).toEqual([]);
+  });
+});
+
 describe.skipIf(!can)('edits that were not saved', PAGE, () => {
   const shut = (): Promise<void> => w.page.click('#tabStrip .reqtab.on .reqclose');
 

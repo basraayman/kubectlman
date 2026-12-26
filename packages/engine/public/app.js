@@ -4692,8 +4692,8 @@
     markdown punctuation is escaped and what the API server wrote renders as what it wrote.
   */
   const md = (s) => String(s).replace(/([\\`*_{}[\]()#+\-.!|~<>])/g, '\\$1');
-  /** The same, for a code span: a backtick inside one would end it. */
-  const code = (s) => '`' + String(s).replace(/`/g, '') + '`';
+  /** The same, for a code span: a backtick inside one would end it, and so would an empty line. */
+  const code = (s) => '`' + String(s).replace(/`/g, '').replace(/\s+/g, ' ') + '`';
 
   function manifestBody(text, offset, hoverOffset) {
     const namespaces = knownNamespaces();
