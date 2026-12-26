@@ -1,7 +1,7 @@
 /** Commands that finish: running one, stopping one, and what a Helm command would change. */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { editAsGet, outputShape, ParseError, type OutputShape } from '../command.js';
+import { canWatch, editAsGet, outputShape, ParseError, type OutputShape } from '../command.js';
 import { approvalToken } from '../gate.js';
 import { helmShape, rehearsalOf } from '../helm.js';
 import { documentsIn } from '../manifest.js';
@@ -18,7 +18,9 @@ export function shaped<T extends { argv: string[]; pipe?: { name: string }[] }>(
   // The words are those of the first kubectl, and of Helm only when there is none.
   const first = names[0] !== 'helm' ? outputShape(receipt.argv) : names.includes('kubectl') ? undefined : helmShape(receipt.argv);
   const shape = receipt.pipe === undefined ? first : pipelineShape({ steps: receipt.pipe }, first);
-  return shape === undefined ? receipt : { ...receipt, shape };
+  if (shape === undefined) return receipt;
+  const watch = shape.format === 'table' && receipt.pipe === undefined && canWatch(receipt.argv);
+  return { ...receipt, shape: { ...shape, ...(watch && { watch }) } };
 }
 
 export function runRoutes({ app, opts, token, runs, discovery, log }: Shared): void {

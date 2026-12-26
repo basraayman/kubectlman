@@ -1,15 +1,15 @@
 /** The result on screen: whose it is, and whichever way its output is best read. */
 
 import { targetName } from './clusters.js';
-import { checkUnstored, literal } from './command-bar.js';
+import { checkUnstored, fromLiteral, literal } from './command-bar.js';
 import { $, banner, clear, copies, el } from './dom.js';
 import { loadMonaco, monacoTheme } from './editor.js';
 import { isLog, startLog } from './loglines.js';
 import { pstate, savePrefs } from './prefs.js';
 import { paintStatus, send } from './send.js';
 import { HIDDEN, state, WITHHELD } from './state.js';
-import { paintTable, tableOf } from './table.js';
-import { renderTabs, showTab } from './tabs.js';
+import { paintTable, tableOf, textIn } from './table.js';
+import { openTab, renderTabs, showTab } from './tabs.js';
 import { paintTerminal, screenOf, shutTerminal } from './terminal.js';
 import { paintTestAnswers } from './tests.js';
 import { getHelm } from './versions.js';
@@ -29,12 +29,14 @@ import { programOf, wentInto, when } from './words.js';
  *   tests, tested    how its tests went, from the engine, and the tests that were sent
  *   term             the terminal it runs in, for a command that asked for one: see `openTerminal`
  *   table, why       its rows, see `tableOf`, and by their names what those that aren't ready wait for
+ *   sorted           by which column each of its tables is in order: `{ name, down }`
+ *   watch            while its table goes on, and after that: see `startWatch`
  *   tab, filter      the tab it belongs to, and what its filter box holds
  */
 export const blank = (command, targetId, tab = state.tab) => ({
   tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, receipt: null, facts: null, note: null,
   shape: null, status: { text: '', ok: null }, running: null, live: null, term: null, table: null, why: null,
-  tests: null, tested: [],
+  sorted: [], watch: null, tests: null, tested: [],
 });
 
 /** Name the command the pane is showing, or about to show. */
@@ -93,7 +95,7 @@ export const onScreen = (res) => res.tab === state.tab && res === state.tab.resu
 /** The tab that has come to the front, whether or not anything has been run in it. */
 export function paintTab() {
   const res = state.tab.result;
-  const running = Boolean(res && res.running);
+  const atEnd = Boolean(res && res.running && !res.watch);
   $('filter').value = res ? res.filter : '';
   if (res) paint(res);
   else {
@@ -106,7 +108,7 @@ export function paintTab() {
     paintTestAnswers();
     checkUnstored();
   }
-  for (const id of ['rows', 'stdout']) $(id).scrollTop = running ? $(id).scrollHeight : 0;
+  for (const id of ['rows', 'stdout']) $(id).scrollTop = atEnd ? $(id).scrollHeight : 0;
 }
 
 function clearReceipt() {
@@ -130,11 +132,11 @@ export function paint(res) {
 
 /** The output itself, as whichever of the four it is best read as. */
 export function paintOutput(res) {
-  const text = textOf(res, 'stdout');
+  const text = res.watch ? '' : textOf(res, 'stdout');
   const err = textOf(res, 'stderr');
   const want = $('filter').value.toLowerCase();
   const matching = (all) => (want === '' ? all : all.split('\n').filter((l) => l.toLowerCase().includes(want)).join('\n'));
-  const table = !res.running && res.shape && res.shape.format === 'table' ? tableOf(res, text) : null;
+  const table = tableOf(res, text);
   const document_ = !res.running && text !== '' && res.shape && ['json', 'yaml'].includes(res.shape.format);
 
   const asLog = isLog(res);
@@ -149,21 +151,22 @@ export function paintOutput(res) {
   paintTerminal(res);
   if (table) paintTable(res, want); else clear($('rows'));
   // Not for one from History: that is about then, and the cluster only knows about now.
-  if (table && res.why === null && res.at === null) askWhy(res);
+  if (table && !res.watch && res.why === null && res.at === null) askWhy(res);
   if (document_) showDocument(res, text); else if (viewer !== null) viewer.getModel().setValue('');
   $('filter').hidden = Boolean(document_) || res.term !== null;
   $('findIn').hidden = true;
+  $('watchIt').hidden = !table || !res.shape.watch;
   if (!table && !asLog) {
     const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
     $('filterCount').textContent = want === '' ? '' : matching(text.replace(/\n$/, '')).split('\n').filter(Boolean).length + ' of ' + lines;
   }
   $('stderrPart').hidden = err === '' && $('stderrNote').hidden;
-  $('stderrPart').classList.toggle('alone', text === '');
+  $('stderrPart').classList.toggle('alone', text === '' && !table);
 
   const nothing = $('nothing');
-  nothing.hidden = res.term !== null || text !== '' || !$('stderrPart').hidden || !$('stdoutNote').hidden;
+  nothing.hidden = res.term !== null || text !== '' || table !== null || !$('stderrPart').hidden || !$('stdoutNote').hidden;
   const streamed = res.receipt && res.receipt.stream;
-  nothing.textContent = res.running ? 'Waiting for output…'
+  nothing.textContent = res.running ? (res.watch ? 'None so far. A new one appears here by itself.' : 'Waiting for output…')
     : streamed ? 'This output was shown as it arrived and not kept: ' + streamed.lines + (streamed.lines === 1 ? ' line.' : ' lines.')
       : res.receipt && res.receipt.wrote ? wentInto(res.receipt.wrote) + '.'
       : res.receipt && res.receipt.nothingArrived ? 'kubectl reported no error, but nothing arrived. Is the file there in the container?'
@@ -198,6 +201,14 @@ $('filter').addEventListener('input', () => {
   paintOutput(res);
 });
 $('findIn').addEventListener('click', () => { viewer.focus(); viewer.getAction('actions.find').run(); });
+/** The same with `-w`, in a tab of its own when there is something else on the line by now. */
+$('watchIt').addEventListener('click', () => {
+  const { command, targetId } = state.tab.result;
+  const text = command + ' -w';
+  if (literal.value === command && state.targetId === targetId) { literal.value = text; fromLiteral(); }
+  else openTab({ text, targetId });
+  send();
+});
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'f' || !(e.metaKey || e.ctrlKey) || $('pane-response').hidden || !state.tab.result) return;
   if (e.target instanceof Element && e.target.closest('.monaco-editor')) return; // it has its own
@@ -212,12 +223,18 @@ $('wrapLogs').addEventListener('change', () => {
   if (pstate.prefs) savePrefs({ ...pstate.prefs, wrapLogs: $('wrapLogs').checked });
 });
 
-copies($('copyOut'), () => (state.tab.result.term ? screenOf(state.tab.result.term)
-  : textOf(state.tab.result, 'stdout') || textOf(state.tab.result, 'stderr')));
+copies($('copyOut'), () => {
+  const { result } = state.tab;
+  return result.term ? screenOf(result.term) : result.watch && result.table ? textIn(result.table)
+    : textOf(result, 'stdout') || textOf(result, 'stderr');
+});
 
 /** Make this its tab's result, and turn that tab to it. */
 export function show(res) {
-  if (res.tab.result !== res) shutTerminal(res.tab.result);
+  const before = res.tab.result;
+  if (before !== res) shutTerminal(before);
+  const same = (command) => command.replace(/ -w$/, '');
+  if (before && same(before.command) === same(res.command)) res.sorted = before.sorted;
   res.tab.result = res;
   // Somebody who sent it from its tests is waiting for what they say.
   if (res.tab.pane !== 'tests') res.tab.pane = 'response';

@@ -1472,10 +1472,14 @@ export function stillNeeds(argv: readonly string[]): string | undefined {
   return undefined;
 }
 
-/** What a command's stdout is, for whoever draws it. `kind` is absent when each row names its own. */
+/**
+ * What a command's stdout is, for whoever draws it. `kind` is absent when each row names its own. With
+ * `changes` every line begins with what happened to that row: see `showsChanges`. With `watch` it could be
+ * kept up to date: see `canWatch`.
+ */
 export type OutputShape =
   | { format: 'json' | 'yaml' | 'log' }
-  | { format: 'table'; kind?: string; namespace?: string; helm?: 'releases' | 'revisions' | 'charts'; release?: string };
+  | { format: 'table'; kind?: string; namespace?: string; changes?: true; watch?: true; helm?: 'releases' | 'revisions' | 'charts'; release?: string };
 
 /**
  * What this argv asked kubectl to print, or undefined for plain text. For drawing it and nothing
@@ -1544,6 +1548,25 @@ export function streamsOutput(argv: readonly string[]): boolean {
     }
   }
   return false;
+}
+
+/**
+ * True for a `get -w` that prints a table. kubectl only prints how a row looks now, and so not that one is
+ * gone, unless it is asked with `--output-watch-events`. Somebody who wrote that wants to read it. And with
+ * `--watch=false` kubectl does not take it.
+ */
+export function showsChanges(argv: readonly string[]): boolean {
+  return streamsOutput(argv) && outputShape(argv)?.format === 'table'
+    && !argv.some((w) => /^(--output-watch-events|(--watch|--watch-only|-\w*w)=)/.test(w));
+}
+
+/** True for a table that `-w` at the end keeps up to date. kubectl does that for one type, and for one object of it or all of them. */
+export function canWatch(argv: readonly string[]): boolean {
+  const shape = outputShape(argv);
+  const at = locateCommandName(argv);
+  if (shape?.format !== 'table' || shape.kind === undefined || at.kind === 'none' || argv[at.index] !== 'get' || streamsOutput(argv)) return false;
+  const { words, flags, separator } = argumentsAfter(argv, at.index);
+  return !separator && words.length <= (words[0]!.includes('/') ? 1 : 2) && !flags.has('--sort-by');
 }
 
 /** True for the ones of those that somebody has to stop. The others end when the cluster is done. */

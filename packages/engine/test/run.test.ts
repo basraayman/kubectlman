@@ -1927,7 +1927,10 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
 
   it('says what the output is, for the page that has to draw it', async () => {
     await serve();
-    expect((await post({ text: 'kubectl get pods -n shop' })).json().shape).toEqual({ format: 'table', kind: 'pods', namespace: 'shop' });
+    expect((await post({ text: 'kubectl get pods -n shop' })).json().shape).toEqual({ format: 'table', kind: 'pods', namespace: 'shop', watch: true });
+    // Neither of these with -w behind it would do the same.
+    expect((await post({ text: 'kubectl get pods,svc' })).json().shape).toEqual({ format: 'table' });
+    if (process.platform !== 'win32') expect((await post({ text: 'kubectl get pods | head -5' })).json().shape).toEqual({ format: 'table', kind: 'pods' });
     expect((await post({ text: 'kubectl get pods -o yaml' })).json().shape).toEqual({ format: 'yaml' });
     expect((await post({ text: 'kubectl logs web' })).json().shape).toEqual({ format: 'log' });
     expect((await post({ text: 'kubectl describe pod web' })).json().shape).toBeUndefined();

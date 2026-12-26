@@ -33,18 +33,19 @@ import { heardOfSignIn } from './signin.js';
 import { state } from './state.js';
 import { connectTerminal, disconnectTerminal, openTerminal, screenOf, shutTerminal } from './terminal.js';
 import { addTests } from './tests.js';
+import { addLines, startWatch } from './watch.js';
 import { ENDED, howItEnded, missingProgram, notUndone, testsSaid, took } from './words.js';
 
 export async function startFollow(approval, manifest) {
   const { tab } = state;
   // Before the request and not after it answers: in between, a second click would start a second
   // stream against the same page.
-  const res = beginRun(state.dispatched === 'port-forward' ? 'forwarding' : state.endless ? 'following' : 'running');
+  const res = beginRun(!state.endless ? 'running' : { 'port-forward': 'forwarding', get: 'watching' }[state.dispatched] || 'following');
   res.running.id = crypto.randomUUID();
   const mayChange = approval !== undefined && !state.endless;
   // As kubectl wrote it: this is the user's own screen, and nothing of a stream is stored. It
   // has to be asked for, because the route answers a caller that says nothing with a redacted one.
-  const body = { text: literal.value, vars: state.tab.vars, output: 'verbatim', runId: res.running.id };
+  const body = { text: literal.value, vars: state.tab.vars, output: 'verbatim', changes: true, runId: res.running.id };
   if (state.targetId !== null) body.targetId = state.targetId;
   if (state.environmentId !== null) body.environment = state.environmentId;
   if (tab.request !== null) body.origin = originOf(tab);
@@ -93,9 +94,10 @@ async function readFrames(answer, res) {
         started = frame;
         res.live.id = frame.id;
         res.command = frame.command;
-        // Only this one: a table that is still growing is text.
-        if (frame.shape && frame.shape.format === 'log') res.shape = frame.shape;
-        if (onScreen(res)) paintHead(res);
+        // Only these: of another table nobody says what happened to its rows, so that is text.
+        if (frame.shape && (frame.shape.format === 'log' || frame.shape.changes)) res.shape = frame.shape;
+        if (frame.shape && frame.shape.changes) startWatch(res);
+        if (onScreen(res)) { paintHead(res); if (res.watch) paintOutput(res); }
         if (res.term) connectTerminal(res);
         if (res.running.stopping) stopRun(res);
       } else if (frame.type === 'out' && res.term) {
@@ -103,7 +105,8 @@ async function readFrames(answer, res) {
         await new Promise((done) => { res.term.xterm.write(frame.text, done); });
       } else if (frame.type === 'out') {
         res[frame.stream] += frame.text;
-        if (onScreen(res)) showFrame(res, frame);
+        if (res.watch && frame.stream === 'stdout') addLines(res, frame.text);
+        else if (onScreen(res)) showFrame(res, frame);
       } else if (frame.type === 'ended') {
         ended = frame;
         endFollow(started, frame, res);
@@ -158,7 +161,7 @@ function endFollow(started, ended, res) {
   const tested = testsSaid(ended);
   setStatus((ended.reason === 'completed' ? 'exit ' + String(ended.exitCode) + ' · ' + after
     : (ENDED[ended.reason] || ended.reason) + ' after ' + after)
-    + (inTerminal ? '' : ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines'))
+    + (inTerminal || res.watch ? '' : ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines'))
     + (ports ? ' · forwarded ' + ports : '') + (tested ? ' · ' + tested : ''), ok, res);
   if (inTerminal && ended.exitCode !== 0) res.note = missingProgram(screenOf(res.term));
   res.facts = () => showStreamReceipt(started, ended);

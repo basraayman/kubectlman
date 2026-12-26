@@ -227,6 +227,35 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     await live.done;
   });
 
+  /** What a table that somebody keeps up to date is started with, and what it says it is. */
+  const watched = async (command: string, more: Partial<StreamRequest> = { changes: true }) => {
+    const s = sink();
+    const live = await startStream(request(await fakeKubectl({ lines: 1 }), { argv: freeze(command), ...more }), s.send);
+    await live.done;
+    return { argv: (await ranWith()).at(-1)!.argv, shape: (s.frames[0] as { shape?: object }).shape };
+  };
+
+  it('has kubectl say what happened to each row, for whoever keeps a table up to date', async () => {
+    const { argv, shape } = await watched('kubectl get pods -n shop -w');
+    expect(argv).toEqual(['get', '--output-watch-events=true', '--request-timeout=0', expect.stringMatching(/^--kuberc=/), 'pods', '-n', 'shop', '-w']);
+    expect(shape).toEqual({ format: 'table', kind: 'pods', namespace: 'shop', changes: true });
+    expect((await watched('kubectl get pods --watch-only -o wide')).shape).toHaveProperty('changes', true);
+  });
+
+  it('leaves what kubectl prints as it is for anybody else, and for what is no table', async () => {
+    const asked: [string, Partial<StreamRequest>?][] = [
+      ['kubectl get pods -w', {}],
+      ...['get pods -w -o yaml', 'get pods -w -o name', 'get pods -w --no-headers', 'events -w', 'logs -f web-1',
+        // They want to read it, and with the last two kubectl does not take it.
+        'get pods -w --output-watch-events', 'get pods --watch=false', 'get pods -w=false'].map((c): [string] => [`kubectl ${c}`]),
+    ];
+    for (const [command, more] of asked) {
+      const { argv, shape } = await watched(command, more);
+      expect(argv, command).not.toContain('--output-watch-events=true');
+      expect(shape ?? {}, command).not.toHaveProperty('changes');
+    }
+  });
+
   /*
    * The gate, unchanged, on the streaming path. `classify` is called by `prepareExec`, which both
    * transports share: these assert that sharing it is what actually happens.

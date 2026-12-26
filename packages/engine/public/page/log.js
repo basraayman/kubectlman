@@ -10,7 +10,7 @@ import { $, clear, copies, el } from './dom.js';
 import { choosePanel, openPanel } from './panel.js';
 import { howItEnded, took } from './words.js';
 
-/** As many as the engine keeps. */
+/** As many as the engine keeps, and the same ones: see `log.ts`. */
 const KEEP = 500;
 /** How long the bar goes on about something that went well. */
 const A_WHILE = 8000;
@@ -57,7 +57,8 @@ export function heardLog({ entries, whole, about }) {
 function add(line) {
   lines.set(line.id, line);
   notice(line);
-  const [oldest] = lines.keys();
+  const all = [...lines.values()];
+  const { id: oldest } = all.find((l) => l.by === 'app' && l.ended && l.ended.exitCode === 0) || all[0];
   if (lines.size > KEEP) lines.delete(oldest);
   if (openPanel() !== 'log') return;
   const box = $('log');

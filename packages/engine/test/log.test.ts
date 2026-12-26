@@ -114,11 +114,22 @@ describe('the log', () => {
   it('keeps the last ones, in the order they were started', async () => {
     const { log, now } = listening({ keep: 3 });
     const first = log.begin('you', request(['logs', '-f', 'web']));
-    for (const name of ['a', 'b', 'c']) await log.run(answering(receipt()), 'app', request(['get', name]));
+    for (const name of ['a', 'b', 'c']) await log.run(answering(receipt()), 'you', request(['get', name]));
     expect(now().map((e) => e.command)).toEqual(['kubectl get a', 'kubectl get b', 'kubectl get c']);
     first.ended(receipt({ stream: { reason: 'stopped', stdoutBytes: 9, stderrBytes: 0, lines: 2 }, exitCode: null }));
     expect(now().map((e) => e.command)).toEqual(['kubectl get b', 'kubectl get c', 'kubectl logs -f web']);
     expect(now().at(-1)!.ended).toMatchObject({ stream: { reason: 'stopped', lines: 2 } });
+  });
+
+  it('lets go of what the app did for itself first, unless that went wrong', async () => {
+    const { log, now } = listening({ keep: 4 });
+    const run = (by: 'you' | 'app', name: string, exitCode = 0): Promise<unknown> => log.run(answering(receipt({ exitCode })), by, request(['get', name]));
+    await run('you', 'mine');
+    await run('app', 'broken', 1);
+    for (const name of ['a', 'b', 'c', 'd']) await run('app', name);
+    expect(now().map((e) => e.command)).toEqual(['kubectl get mine', 'kubectl get broken', 'kubectl get c', 'kubectl get d']);
+    for (const name of ['e', 'f', 'g']) await run('you', name);
+    expect(now().map((e) => e.command)).toEqual(['kubectl get broken', 'kubectl get e', 'kubectl get f', 'kubectl get g']);
   });
 
   it('has no text of a stream, only that there was some', () => {

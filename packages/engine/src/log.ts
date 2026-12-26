@@ -3,6 +3,7 @@
  * it ended, and what went wrong in the engine itself.
  *
  * Only the last few hundred, and only in memory. What somebody wants back is in History, which is on disk.
+ * What the app did for itself and went well is the first to go: it asks a lot, and few people ask after it.
  * Everything in here has been through redaction, because people copy a log to show it to somebody else.
  */
 
@@ -70,7 +71,10 @@ export function createLog({ keep = KEEP, about }: { keep?: number; about?: strin
   const everything = (): LogFrame => ({ type: 'log', ...(about !== undefined && { about }), entries: [...entries.values()], whole: true });
   const put = (entry: LogEntry): void => {
     entries.set(entry.id, entry);
-    if (entries.size > keep) entries.delete(entries.keys().next().value!);
+    if (entries.size > keep) {
+      const all = [...entries.values()];
+      entries.delete((all.find((e) => e.by === 'app' && e.ended?.exitCode === 0) ?? all[0]!).id);
+    }
     tell({ type: 'log', entries: [entry] });
   };
 

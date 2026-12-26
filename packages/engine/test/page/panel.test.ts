@@ -131,7 +131,8 @@ describe.skipIf(!can)('the Log', PAGE, () => {
   });
 
   it('shows less when somebody asks for less', async () => {
-    await open({ rules: [{ match: '^get nodes', stderr: 'no nodes for you\n', exit: 1 }] });
+    // Nothing in it that waits, or the app goes on to ask why.
+    await open({ rules: [{ match: '^get nodes', stderr: 'no nodes for you\n', exit: 1 }, { match: '^get pods$', stdout: 'NAME    AGE\nweb-1   4d\n' }] });
     await run('kubectl get pods');
     await w.sees('#runStatus', /exit 0/);
     await run('kubectl get nodes');
@@ -186,6 +187,8 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     await w.sees('#logCopy', /Copied/);
     expect(await w.page.evaluate(() => (window as any).copied)).toMatch(/^kubectlman .*\n\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}you {2}kubectl get nodes {2}dev {2}exit 1 · \d+ ms\n {4}no nodes\n {4}for you\n$/);
     await w.page.selectOption('#logShow', { label: 'Everything' });
+    // What still runs stays, and the app begins with reading what the cluster offers.
+    await w.sees('#log', /not everything about dev could be read/);
     await w.page.click('#logClear');
     await expect.poll(lines).toEqual([]);
     expect(await shown('#logAbout')).toBe(true);

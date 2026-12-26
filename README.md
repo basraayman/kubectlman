@@ -41,6 +41,9 @@ If something isn't ready, the line under it says whether it's **starting** or **
 image that isn't there, a node that's still being added, a ConfigMap somebody forgot. The app looks that
 up in the object itself and in its events.
 
+Click a heading to sort by it. **Watch**, above the table, keeps it up to date: rows change, appear and
+disappear along with the cluster, until you hit Stop. It's the same command with `-w`.
+
 Is your kubeconfig a separate file, like one you downloaded? Add it under **Preferences > Clusters**.
 Every file you add is used for its own clusters only. When its token runs out the app tells you, and
 you put the new file in place of the old one.

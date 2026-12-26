@@ -1,4 +1,4 @@
-/** Tables: why something in them is not ready. */
+/** Tables: the order of their rows, and why something in them is not ready. */
 
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { canOpenAPage, closeBrowser, launch, listOf, PAGE, podThatWaits as pod, type Rule, type Workbench } from './harness.js';
@@ -140,5 +140,97 @@ describe.skipIf(!canRun)('why something is not ready', () => {
     await w.page.waitForResponse((r) => r.url().endsWith('/why'));
     expect(await lines()).toEqual(['web-2 | 1 | 4d']);
     expect(await buttons()).toEqual([]);
+  });
+});
+
+describe.skipIf(!canRun)('sorting a table', () => {
+  const open = async (stdout: string): Promise<void> => {
+    w = await launch({ rules: [{ match: '^get things( |$)', stdout }] });
+    await w.type('kubectl get things');
+    await w.send();
+    await w.sees('#rows', /NAME/);
+  };
+  /** What stands in a column, from the top. */
+  const column = (name: string): Promise<string[]> => w.page.$$eval('#rows table', ([table], heading) => {
+    const at = [...table!.querySelectorAll('th')].findIndex((th) => th.textContent === heading);
+    return [...table!.querySelectorAll('tbody tr:not(.reason)')].map((tr) => tr.children[at]!.textContent ?? '');
+  }, name);
+  const click = (name: string): Promise<void> => w.page.click(`#rows th button:text-is("${name}")`);
+  const sorted = (): Promise<(string | null)[]> => w.page.$$eval('#rows th', (all) => all.map((th) => th.getAttribute('aria-sort')));
+
+  it('goes by the heading you click: up, down, and back to how kubectl had it', PAGE, async () => {
+    await open('NAME     AGE\nweb-9    1m\nweb-10   3m\napi      2m\n');
+    expect(await sorted()).toEqual([null, null]);
+    await click('NAME');
+    expect(await column('NAME')).toEqual(['api', 'web-9', 'web-10']);
+    expect(await sorted()).toEqual(['ascending', null]);
+    await click('NAME');
+    expect(await column('NAME')).toEqual(['web-10', 'web-9', 'api']);
+    expect(await sorted()).toEqual(['descending', null]);
+    await click('NAME');
+    expect(await column('NAME')).toEqual(['web-9', 'web-10', 'api']);
+    expect(await sorted()).toEqual([null, null]);
+    // Another heading begins again, and the keyboard does it as well.
+    await click('NAME');
+    await w.page.focus('#rows th button:text-is("AGE")');
+    await w.page.keyboard.press('Enter');
+    expect(await column('AGE')).toEqual(['1m', '2m', '3m']);
+    expect(await sorted()).toEqual([null, 'ascending']);
+  });
+
+  it('knows what the values mean, and puts what has none at the end', PAGE, async () => {
+    const values: Record<string, string[]> = {
+      NAME: ['a', 'b', 'c', 'd', 'e', 'f', 'g'],
+      AGE: ['5s', '90s', '3m12s', '90m', '2d3h', '10d', '1y2d'],
+      READY: ['0/3', '1/3', '1/2', '1/1', '3/3', '0/0', '<none>'],
+      RESTARTS: ['0', '2', '10 (3m ago)', '11 (2d ago)', '100', '<none>', '<none>'],
+      'CPU(cores)': ['5m', '250m', '1500m', '2', '10', '<unknown>', '<unknown>'],
+      'MEMORY(bytes)': ['900Ki', '2Mi', '900Mi', '1Gi', '1500Mi', '2Gi', '<unknown>'],
+      'CPU(%)': ['0%', '9%', '10%', '55%', '100%', '<unknown>', '<unknown>'],
+      IP: ['10.0.0.9', '10.0.0.10', '10.0.0.100', '10.0.1.1', '10.10.0.1', '<none>', '<none>'],
+    };
+    const names = Object.keys(values);
+    // Each column in an order of its own that is not the one it should have.
+    const rows = [3, 0, 5, 1, 6, 4, 2].map((n, i) => names.map((c, j) => values[c]![(n + i * j) % 7]!));
+    const lines = [names, ...rows].map((cells) => cells.map((cell) => cell.padEnd(16)).join('').trimEnd());
+    await open(`${lines.join('\n')}\n`);
+    for (const name of names) {
+      const all = rows.map((cells) => cells[names.indexOf(name)]!);
+      const rank = (cell: string): number => values[name]!.indexOf(cell);
+      const up = all.toSorted((a, b) => rank(a) - rank(b));
+      await click(name);
+      expect(await column(name), name).toEqual(up);
+      await click(name);
+      const nothing = up.filter((cell) => cell.startsWith('<'));
+      expect(await column(name), name).toEqual([...up.filter((cell) => !cell.startsWith('<')).reverse(), ...nothing]);
+    }
+  });
+
+  it('takes the line that says why along, keeps the filter, and is still there when the same is sent again', PAGE, async () => {
+    w = await launch({ rules: PODS });
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#rows', /not found/);
+    await click('NAME');
+    await click('NAME');
+    const down = [expect.stringContaining('web-4'), expect.stringContaining('Starting'), expect.stringContaining('web-3'), expect.stringContaining('Starting'), expect.stringContaining('web-2'), expect.stringContaining('Stuck'), expect.stringContaining('web-1')];
+    expect(await lines()).toEqual(down);
+    await w.page.fill('#filter', 'starting');
+    expect(await lines()).toEqual(down.slice(0, 4));
+    await w.send();
+    await w.asked('get pods');
+    await expect.poll(lines).toEqual(down);
+    // Of another command it is not.
+    await w.type('kubectl get pods -n shop');
+    await w.send();
+    await w.sees('#ranLine', /-n shop/);
+    await w.sees('#rows', /web-1/);
+    expect((await lines())[0]).toContain('web-1');
+  });
+
+  it('is for each of its tables when there are more', PAGE, async () => {
+    await open('NAME        AGE\npod/b       1m\npod/a       2m\n\nNAME        AGE\nservice/b   1m\nservice/a   2m\n');
+    await w.page.click('#rows table:nth-of-type(2) th button:text-is("NAME")');
+    expect((await lines()).map((line) => line.split(' ')[0])).toEqual(['pod/b', 'pod/a', 'service/a', 'service/b']);
   });
 });

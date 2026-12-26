@@ -30,7 +30,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { kubercArgs } from './childenv.js';
-import { outputShape, quoteCommand, type OutputShape } from './command.js';
+import { outputShape, quoteCommand, showsChanges, type OutputShape } from './command.js';
 import { endProxyChild, endWithEngine, signInRefused } from './proxy.js';
 import { loadPty, spawnInTerminal, type Child, type Size, type TerminalChild } from './pty.js';
 import { pipelineShape, pipelineText, startPipeline, type Piped } from './pipeline.js';
@@ -196,6 +196,8 @@ export type StreamRequest = RunRequest & {
    * a screen cannot be redacted line by line, and whoever wants it redacted is not a person at one.
    */
   terminal?: Size;
+  /** The caller keeps a table up to date with what comes, and has to know what happened to each row. */
+  changes?: boolean;
 };
 
 /** The marker a receipt carries where the output would be. Says what happened to it. */
@@ -234,9 +236,12 @@ export async function startStream(
       throw new RefusedError('rejected', `this machine cannot open a terminal for it: ${e.message}`, argv);
     });
   }
+  const changes = req.changes === true && pipe === undefined && showsChanges(argv);
   const {
     decision, executed, argvs, env, session, ownSession, literals, documentation,
-  } = await prepareExec(req, [NO_REQUEST_TIMEOUT, ...kubercArgs(req.kubercPath)], size !== undefined);
+  } = await prepareExec(req, [
+    ...(changes ? ['--output-watch-events=true'] : []), NO_REQUEST_TIMEOUT, ...kubercArgs(req.kubercPath),
+  ], size !== undefined);
 
   const id = crypto.randomUUID();
   const ceilingMs = Math.min(req.ceilingMs ?? MAX_STREAM_MS, MAX_STREAM_MS);
@@ -467,7 +472,7 @@ export async function startStream(
     ...(child.pid !== undefined && { pid: child.pid }),
     ceilingMs,
     ...(terminal !== undefined && { terminal: true as const }),
-    ...(shape !== undefined && { shape }),
+    ...(shape !== undefined && { shape: { ...shape, ...(changes && { changes }) } }),
   });
 
   return {

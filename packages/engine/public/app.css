@@ -453,11 +453,22 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #rows table { border-collapse: collapse; font-family: var(--mono); font-size: 12px; width: 100%; }
 #rows th { position: sticky; top: 0; background: var(--bg2); color: var(--dim); font-weight: 600;
            text-align: left; padding: .3rem .7rem; white-space: nowrap; }
+#rows th button { background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+#rows th button:hover, #rows [aria-sort] button { color: var(--text); }
+/* Its place is always there, or the columns would jump. */
+#rows th button::after { content: "▲" / ""; margin-left: .35rem; font-size: 8px; vertical-align: 1px; opacity: 0; }
+#rows th button:hover::after { opacity: .4; }
+#rows [aria-sort] button::after { opacity: 1; }
+#rows [aria-sort="descending"] button::after { content: "▼" / ""; }
 #rows td { vertical-align: top; padding: .16rem .7rem; white-space: nowrap; border-top: 1px solid var(--line); }
 #rows td.long { white-space: normal; overflow-wrap: anywhere; min-width: 20rem; }
 #rows td.bad { color: var(--bad); }
 #rows td.warn { color: var(--warn); }
 #rows tbody tr:hover { background: var(--bg2); }
+/* In a table that goes on: what is new lights up, and what is gone stands there for a moment. */
+#rows .changed { animation: changed 1.5s ease-out; }
+#rows .gone { opacity: .45; text-decoration: line-through; }
+@keyframes changed { from { background: var(--bg3); } }
 /* What a row waits for, on a line that belongs to it. A wide table scrolls; these stay where they can be read. */
 #rows { container-type: inline-size; }
 #rows .reason td { border-top: none; padding-top: 0; white-space: normal; }

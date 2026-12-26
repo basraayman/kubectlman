@@ -2,32 +2,10 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.38.0.js';
 import {
-  copyDirection,
-  editAsGet,
-  expandHome,
-  filePathSites,
-  findVariables,
-  flagArity,
-  freeze,
-  insertFlags,
-  interpolate,
-  InterpolationError,
-  isRelativeFilePath,
-  localPathSites,
-  locateCommandName,
-  locateVerb,
-  namespaceOf,
-  outputShape,
-  parseCommand,
-  ParseError,
-  renderCommand,
-  resolveLocalPaths,
-  shortFlagTakesValue,
-  shorthandLetters,
-  stillNeeds,
-  streamsOutput,
-  type Structured,
-  withKubectl,
+  canWatch, copyDirection, editAsGet, expandHome, filePathSites, findVariables, flagArity, freeze, insertFlags,
+  interpolate, InterpolationError, isRelativeFilePath, localPathSites, locateCommandName, locateVerb, namespaceOf,
+  outputShape, parseCommand, ParseError, renderCommand, resolveLocalPaths, shortFlagTakesValue, shorthandLetters,
+  stillNeeds, streamsOutput, type Structured, withKubectl,
 } from '../src/command.js';
 
 function structured(text: string): Structured {
@@ -1191,6 +1169,21 @@ describe('stillNeeds', () => {
       'kubectl port-forward pods/web 8080:80', 'kubectl scale deployments web --replicas=3', 'kubectl wait pods web --for=delete',
       'kubectl label pods web a=b', 'kubectl label pods web a-', 'kubectl patch pods web -p {}', 'kubectl patch pods web --patch-file=/x', 'kubectl label pods --all a=b',
     ]) expect([text, needs(text)]).toEqual([text, undefined]);
+  });
+});
+
+describe('canWatch', () => {
+  it('is for a table that kubectl keeps up to date with -w behind it', () => {
+    for (const text of ['get pods', 'get pods -n shop -o wide', 'get pods -A -l app=web', 'get pod web', 'get deploy/web', '-n shop get pods --show-labels']) {
+      expect([text, canWatch(freeze(`kubectl ${text}`))]).toEqual([text, true]);
+    }
+  });
+  it('is not for more than one type or a few objects, which kubectl refuses, nor for anything else', () => {
+    for (const text of [
+      'get all', 'get pods,svc', 'get pod a b', 'get pod/a pod/b', 'get pod/a svc/b', 'get -f x.yaml', 'get pods -- x',
+      // It would leave out the order.
+      'get pods --sort-by=.metadata.name', 'get pods -w', 'get pods -o yaml', 'get pods --no-headers', 'get --raw /version', 'top pods', 'logs web',
+    ]) expect([text, canWatch(freeze(`kubectl ${text}`))]).toEqual([text, false]);
   });
 });
 

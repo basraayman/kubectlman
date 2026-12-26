@@ -57,6 +57,11 @@ export type Rule = {
   unsigned?: string;
   /** Never exit. What a watch, a hung cluster or a `wait` that is not satisfied looks like. */
   hang?: boolean;
+  /**
+   * Print what the test says, as it says it: see `Workbench.says`. It says what a `get -w` prints with
+   * `--output-watch-events`, and without that flag there is no first column, as with kubectl itself.
+   */
+  watch?: boolean;
 };
 
 /** `exec` is the program it signs in with, and `program` what that is: a script for `sh`. Without one it lets everybody in. */
@@ -84,6 +89,8 @@ export type Workbench = {
   /** The scratch directory: `data/` is the app's, `bin/` holds the fake kubectl. */
   dir: string;
   dataFile(name: string): string;
+  /** The next lines of the one that watches. With none it ends. */
+  says(...lines: string[]): void;
   /** Type a command and wait for the engine to have read it. */
   type(command: string): Promise<void>;
   send(): Promise<void>;
@@ -175,7 +182,7 @@ if (argv[0] === 'version') {
     r.end('{}');
   });
 } else {
-  const words = argv.filter((w) => !w.startsWith('--kuberc=') && !w.startsWith('--request-timeout='));
+  const words = argv.filter((w) => !/^--(kuberc|request-timeout|output-watch-events)=/.test(w));
   const text = words.join(' ');
   fs.appendFileSync(path.join(here, 'ran.log'), JSON.stringify(text) + '\\n');
   const rules = JSON.parse(fs.readFileSync(path.join(here, 'plan.json'), 'utf8'));
@@ -187,6 +194,17 @@ if (argv[0] === 'version') {
     if (rule.hang) { setInterval(() => {}, 1 << 30); return; }
     process.exitCode = rule.exit || 0;
   };
+  if (rule.watch) {
+    const said = path.join(here, 'said.txt');
+    const from = argv.includes('--output-watch-events=true') ? 0 : 11;
+    let n = 0;
+    setInterval(() => {
+      const all = fs.existsSync(said) ? fs.readFileSync(said, 'utf8').split('\\n').slice(0, -1) : [];
+      for (const line of all.slice(n)) { if (line === '') process.exit(0); process.stdout.write(line.slice(from) + '\\n'); }
+      n = all.length;
+    }, 20);
+    return;
+  }
   if (rule.shell) {
     const size = () => (process.stdout.isTTY ? process.stdout.columns + 'x' + process.stdout.rows : 'no terminal');
     console.log('size ' + size());
@@ -355,6 +373,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
         await new Promise((r) => { setTimeout(r, 25); });
       }
     },
+    says: (...lines) => { fs.appendFileSync(path.join(bin, 'said.txt'), `${lines.join('\n')}\n`); },
     type,
     send: async () => { await page.click('#send'); },
     sees: async (selector, text) => {

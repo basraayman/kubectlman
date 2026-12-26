@@ -110,6 +110,7 @@ export function streamRoutes({ app, opts, streams, runs, discovery, log }: Share
         ...await requestOf(deps, resolved.value),
         signal: held.stop.signal,
         output,
+        changes: isRecord(req.body) && req.body.changes === true,
         ...(size !== null && { terminal: size }),
       }, (frame) => {
         write(frame.type === 'ended' && check !== undefined ? { ...frame, tests: check(frame) } : frame);
