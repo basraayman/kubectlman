@@ -104,7 +104,7 @@ describe.skipIf(!can)('what the bar says', PAGE, () => {
   it('nothing, while the fields and the line agree', async () => {
     await open();
     await w.type('kubectl get pods');
-    await w.sees('#caps', /^\s*Pod\s+get: lists every object of this type\s*$/);
+    await w.sees('#caps', /^\s*Pod\s+get: lists them all, or shows the one you name\s*$/);
     expect((await w.page.textContent('#syncText'))!.trim()).toBe('');
   });
 
@@ -251,6 +251,28 @@ describe.skipIf(!can)('a refresh of the sidebar', PAGE, () => {
     answer();
     await refreshed();
     expect(await look()).toEqual(before);
+  });
+});
+
+describe.skipIf(!can)('Select all over a namespace', PAGE, () => {
+  it('ticks what somebody made, and leaves what the cluster made to be ticked by hand', async () => {
+    await open({
+      rules: [
+        { match: '^get deployments\\S* .*-o name', stdout: 'deployment.apps/web\n' },
+        { match: '^get pods .*-o name', stdout: 'pod/web-1\npod/web-2\n' },
+        { match: '^get configmaps .*-o name', stdout: 'configmap/app\nconfigmap/kube-root-ca.crt\n' },
+        { match: '^get .*-o name', stdout: '' },
+      ],
+    });
+    await w.page.click('[data-rail=cluster]');
+    await w.sees('#clusterTypes', /deployments[^]*configmaps/);
+    await w.page.click('#selectAllBtn');
+    await w.sees('#ingestCount', /^2$/);
+    await w.sees('#ingestLimitHint', /without what the cluster makes itself/);
+    await w.page.click('#clusterTypes .group-head:has-text("pods") .mini');
+    await w.sees('#ingestCount', /^4$/);
+    await w.page.click('#selectAllBtn');
+    await w.sees('#ingestCount', /^0$/);
   });
 });
 

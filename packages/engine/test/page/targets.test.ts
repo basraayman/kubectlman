@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
@@ -54,6 +56,23 @@ describe.skipIf(!can)('which cluster a command goes to', PAGE, () => {
     await w.send();
     await w.sees('#runStatus', /pick a cluster/i);
     expect(w.ran()).toEqual([]);
+  });
+
+  it('are not asked for the objects that were ticked on one that is gone', async () => {
+    await open({
+      contexts: [{ name: 'dev' }, { name: 'prod' }], current: 'prod',
+      rules: [{ match: '^get configmaps .*-o name', stdout: 'configmap/one\nconfigmap/two\n' }],
+    });
+    await w.page.click('[data-rail=cluster]');
+    await w.page.click('#clusterTypes >> text=configmaps');
+    await w.sees('#clusterTypes', /two/);
+    await w.page.click('#selectAllBtn');
+    await w.sees('#ingestCount', /2/);
+    const file = path.join(w.dir, 'kubeconfig');
+    const config = JSON.parse(fs.readFileSync(file, 'utf8')) as { contexts: { name: string }[] };
+    fs.writeFileSync(file, JSON.stringify({ ...config, 'current-context': 'dev', contexts: config.contexts.filter((c) => c.name === 'dev') }));
+    await w.page.click('#refreshTargets');
+    await w.sees('#ingestCount', /0/);
   });
 
   it('uses the only one there is', async () => {

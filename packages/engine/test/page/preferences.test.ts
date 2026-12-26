@@ -208,6 +208,22 @@ describe.skipIf(!can)('kubeconfig files', PAGE, () => {
     expect(fs.existsSync(file)).toBe(true);
   });
 
+  it('can have its own kubectl, and picking one leaves the other preferences as they are', async () => {
+    w = await launch();
+    await w.page.click('#openPrefs');
+    await w.page.click('[data-ptab=kubectl]');
+    await w.page.waitForSelector('#prefTargets select');
+    const saved = (): { appearance?: string; kubectl?: object } => JSON.parse(fs.readFileSync(w.dataFile('prefs.json'), 'utf8')) as object;
+    await w.page.click('[data-ptab=appearance]');
+    await w.page.click('#ppane-appearance label:has-text("Dark")');
+    await expect.poll(() => fs.existsSync(w.dataFile('prefs.json')) && saved().appearance).toBe('dark');
+    await w.page.click('[data-ptab=kubectl]');
+    const other = await w.page.$eval('#prefTargets select option:last-child', (o) => (o as HTMLOptionElement).value);
+    await w.page.selectOption('#prefTargets select', other);
+    await expect.poll(() => Object.keys(saved().kubectl ?? {}).length).toBe(1);
+    expect(saved().appearance).toBe('dark');
+  });
+
   it('says what is wrong with one, and keeps what was typed', async () => {
     await open();
     await add('~/nothing.conf');

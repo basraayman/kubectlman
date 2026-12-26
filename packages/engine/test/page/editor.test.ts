@@ -123,6 +123,35 @@ describe.skipIf(!can)('removing something saved', PAGE, () => {
   });
 });
 
+describe.skipIf(!can)('Enhance', PAGE, () => {
+  it('shows what there is to change first, and says no more than that about the rest', async () => {
+    await edited();
+    await w.page.click('#enhance');
+    await w.page.waitForSelector('#enhancePanel .group-row');
+    const rows = await w.page.$$eval('#enhanceGroups .group-row', (r) => r.map((x) => [x.classList.contains('empty'), x.querySelector('.group-detail') !== null]));
+    expect(rows.length).toBeGreaterThan(2);
+    expect(rows).toEqual([...rows].sort((a, b) => Number(a[0]) - Number(b[0])));
+    expect(rows.map(([empty, detail]) => empty !== detail)).toEqual(rows.map(() => true));
+    expect(await w.page.$eval('#enhanceSummary', (n) => getComputedStyle(n).textTransform)).toBe('none');
+  });
+
+  it('stays with the manifest it was asked about when another tab comes in front', async () => {
+    await edited();
+    let go!: () => void;
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    await w.page.route('**/v1/manifest/enhance', async (r) => { await held; await r.continue(); });
+    await w.page.click('#enhance');
+    await w.page.click('.itemrow:has-text("two") .leaf');
+    await w.sees('#editorHost', /name:.*two/);
+    const answered = w.page.waitForResponse('**/v1/manifest/enhance');
+    go();
+    await answered;
+    await w.page.waitForTimeout(300);
+    expect(await w.page.isVisible('#enhancePanel')).toBe(false);
+    await w.sees('#editorHost', /name:.*two/);
+  });
+});
+
 describe.skipIf(!can)('sending the manifest to the cluster', PAGE, () => {
   // A dry run looks harmless and reaches the cluster all the same, so yes to one is not yes to the next.
   it('asks every time, says what it does, and sends nothing on a no', async () => {
@@ -138,6 +167,29 @@ describe.skipIf(!can)('sending the manifest to the cluster', PAGE, () => {
       if (answer === '#confirmRun') await w.sees('#runStatus', /exit 0/);
     }
     expect(w.ran().filter((c) => c.startsWith('apply'))).toHaveLength(1);
+  });
+});
+
+describe.skipIf(!can)('what follows a manifest', PAGE, () => {
+  it('is asked about the one in the editor, for a command that goes on until it is stopped', async () => {
+    await edited();
+    w.rules([{ match: '^get -f - -w', lines: ['NAME   DATA', 'one    1'] }]);
+    await w.type('kubectl get -f - -w');
+    await w.send();
+    await w.sees('#confirmWhere', /ConfigMap one/);
+    await w.page.click('#confirmRun');
+    await w.sees('#pane-response', /one\s+1/);
+    expect(w.ran().at(-1)).toBe('get -f - -w');
+  });
+
+  it('makes the page look again at what the cluster serves once it is applied', async () => {
+    await edited();
+    w.rules([{ match: '^apply', stdout: 'customresourcedefinition/x created\n' }]);
+    await w.page.click('#applyManifest');
+    const again = w.page.waitForRequest('**/capabilities');
+    await w.page.click('#confirmRun');
+    await w.sees('#stdout', /created/);
+    await again;
   });
 });
 

@@ -58,8 +58,9 @@ sign-in program so far, so reports from real accounts are very welcome.
   a dry run against the cluster, then apply. `kubectl edit`, or **Edit** on a row of a result, opens the
   live object here and saves it back to the cluster.
 - **Browse:** see what's on a cluster and copy objects into a collection, as manifests you can apply
-  again, in folders by namespace and type. Enhance suggests fixes to a manifest and shows you each
-  change before you take it.
+  again, in folders by namespace and type. **Select all** skips what the cluster makes itself, such as
+  the pods of a Deployment. Enhance suggests fixes to a manifest and shows you each change before you
+  take it.
 - **Shells and live output:** `kubectl exec -it web-1 -- sh` opens a terminal in the tab. `logs -f`,
   `get -w` and `port-forward` run until you hit Stop, for an hour at most.
 - **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl
@@ -72,7 +73,8 @@ Copy the line from **Preferences > Assistant**, run it once in a terminal, and l
 assistant works out the rest.
 
 It can read whatever you can, except Secrets, and what it reads goes to the company that runs the
-assistant. If it wants to change a cluster, you get to see the exact command and say yes or no.
+assistant. If it wants to change a cluster or read a file on your computer, you get to see the exact
+command and say yes or no.
 
 ## What it won't do
 

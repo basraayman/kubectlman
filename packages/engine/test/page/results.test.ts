@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
 
@@ -75,6 +77,49 @@ describe.skipIf(!can)('a table of objects', PAGE, () => {
     await w.page.click('.menu >> text=Clean copy');
     await w.sees('#editorHost .view-lines', /image:.nginx/);
     expect(await w.page.textContent('#editorHost .view-lines')).not.toMatch(/resourceVersion|phase/);
+    // The tab is called after the object for as long as it is about it.
+    const tab = (): Promise<string | null> => w.page.textContent('#tabStrip .on .reqname');
+    expect(await tab()).toBe('web-1');
+    await w.type('kubectl diff -f -');
+    expect(await tab()).toBe('web-1');
+    await w.type('kubectl get nodes');
+    expect(await tab()).toBe('get nodes');
+  });
+
+  it('does nothing to a row on another cluster when its own is gone from the list', async () => {
+    await open({ contexts: [{ name: 'dev' }, { name: 'prod' }], current: 'prod', rules: [{ match: '^describe', stdout: 'Name: web-1\n' }] });
+    await run('kubectl get pods');
+    const file = path.join(w.dir, 'kubeconfig');
+    const config = JSON.parse(fs.readFileSync(file, 'utf8')) as { contexts: { name: string }[]; 'current-context': string };
+    fs.writeFileSync(file, JSON.stringify({ ...config, 'current-context': 'dev', contexts: config.contexts.filter((c) => c.name === 'dev') }));
+    await w.page.click('#refreshTargets');
+    await expect.poll(() => w.page.$$eval('#targetPick option', (o) => o.map((x) => x.textContent))).toEqual(['dev · default']);
+    await w.page.click('#rows >> text=web-1');
+    await w.page.click('.menu >> text=Describe');
+    await w.sees('#runStatus', /pick a cluster/);
+    expect(w.ran()).toEqual(['get pods']);
+  });
+
+  it('takes its menu away when something else is sent', async () => {
+    await open({ rules: [{ match: '^version', stdout: 'v1\n' }, { match: '^logs', stdout: 'hello\n' }] });
+    await run('kubectl get pods');
+    await w.page.click('#rows >> text=web-1');
+    expect(await w.page.locator('.menu').count()).toBe(1);
+    await w.page.focus('#literal');
+    expect(await w.page.locator('.menu').count()).toBe(0);
+  });
+
+  it('shows what is wrong in it', async () => {
+    const pods = ['NAME    READY   STATUS             RESTARTS   AGE', 'web-1   1/1     Running            0          4d',
+      'web-2   0/1     ImagePullBackOff   3          4d', 'job-1   0/1     Completed          0          4d', ''].join('\n');
+    const events = ['LAST SEEN   TYPE      REASON   OBJECT      MESSAGE', '4s          Warning   Failed   pod/web-2   ' + 'Failed to pull the image. '.repeat(12), ''].join('\n');
+    await open({ rules: [{ match: '^get pods', stdout: pods }, { match: '^get events', stdout: events }] });
+    await run('kubectl get pods');
+    expect(await w.page.$$eval('#rows td.bad, #rows td.warn', (c) => c.map((x) => x.textContent))).toEqual(['0/1', 'ImagePullBackOff']);
+    await run('kubectl get events');
+    expect(await w.page.$$eval('#rows td.bad, #rows td.warn', (c) => c.map((x) => x.textContent))).toEqual(['Warning']);
+    // A message is a sentence: it goes on on the next line, and not off the side.
+    expect(await w.page.$eval('#rows', (box) => box.scrollWidth <= box.clientWidth)).toBe(true);
   });
 
   it('keeps a row on one line and its columns apart', async () => {
@@ -172,6 +217,13 @@ describe.skipIf(!can)('reading a result', PAGE, () => {
     await w.page.click('#confirmCancel');
     await w.sees('#runStatus', /declined/);
     expect(await w.page.textContent('#nothing')).toMatch(/Nothing has run/);
+  });
+
+  it('does not hide what describe says about an ordinary object', async () => {
+    await open({ rules: [{ match: '^describe', stdout: 'Name:  web\nContainers:\n  app:\n    Image:  busybox:1.36\n' }] });
+    await run('kubectl describe pod web');
+    await w.sees('#stdout', /busybox:1\.36/);
+    expect(await visible('#stdoutNote')).toBe(false);
   });
 
   it('hides what it recognised as a secret, says so, and shows it when asked', async () => {

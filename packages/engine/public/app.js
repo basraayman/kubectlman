@@ -513,7 +513,8 @@
   /** Holds something that is in no file. A command that was never saved is not that: it is in History. Its tests are not. */
   const dirty = (tab) => requestChanged(tab) || manifestChanged(tab);
 
-  const nameOf = (tab) => (tab.runner && 'Run ' + tab.runner.name) || (tab.request && tab.request.name) || (tab.editing && tab.editing.name) || tab.label
+  const nameOf = (tab) => (tab.runner && 'Run ' + tab.runner.name) || (tab.request && tab.request.name) || (tab.editing && tab.editing.name)
+    || (tab.label && (textIn(tab) === tab.opened || / -f -( |$)/.test(textIn(tab))) && tab.label)
     || textIn(tab).trim().replace(/^(\$ )?(kubectl|k)\s+/, '') || 'New command';
 
   const isRunning = (tab) => Boolean((tab.result && tab.result.running) || (tab.runner && tab.runner.busy));
@@ -557,7 +558,10 @@
     state.tab = tab;
     literal.value = tab.text;
     document.querySelector('.work').classList.toggle('collection', tab.runner !== null);
-    if (tab.targetId !== state.targetId && state.targets.some((t) => t.id === tab.targetId)) selectTarget(tab.targetId, false);
+    // One whose cluster is gone from the list has none, and Send asks which. Never another one instead.
+    if (tab.targetId !== null && tab.targetId !== state.targetId) {
+      selectTarget(state.targets.some((t) => t.id === tab.targetId) ? tab.targetId : null, false);
+    }
     checkUnstored();
     readNow();
     renderRequestScope();
@@ -897,16 +901,15 @@
     }
   }
 
-  /** `delete · asks first`. The gate's verdict and RBAC's, in that order of loudness. */
+  /** `delete…`, with the dots of anything that asks before it does something, and what RBAC says when that is not yes. */
   function verbLabel(c) {
     const bits = [];
     if (c.permission === 'denied') bits.push('RBAC denies');
     else if (c.permission === 'unknown') bits.push('permission unknown');
     else if (c.names.length > 0) bits.push('only ' + c.names.join(', '));
-    if (c.effect === 'confirm') bits.push('asks first');
     if (c.effect === 'reject') bits.push('not supported here');
     if (c.existence === 'unconfirmed') bits.push('unconfirmed');
-    return bits.length === 0 ? c.verb : c.verb + ' · ' + bits.join(' · ');
+    return [c.verb + (c.effect === 'confirm' ? '…' : ''), ...bits].join(' · ');
   }
 
   /** Whether picking this verb could produce a command that runs at all. */
@@ -942,7 +945,7 @@
       for (const c of commands) {
         const here = type !== null && c.fields ? caps.find((x) => x.verb === c.verb) : undefined;
         if (type !== null && c.fields && !here && !(c.only || []).includes(type)) continue;
-        const o = new Option(here ? verbLabel(here) : c.verb + (c.asks ? ' · asks first' : ''), c.verb);
+        const o = new Option(here ? verbLabel(here) : c.verb + (c.asks ? '…' : ''), c.verb);
         if (here) { o.disabled = !runnable(here); o.title = here.reason; }
         box.append(o);
       }
@@ -1089,6 +1092,13 @@
     renderTargetPicker();
     for (const w of r.body.warnings || []) notes.append(note('warn', w.context, w.kind + ': ' + w.detail));
     for (const f of r.body.fileErrors || []) notes.append(note('bad', f.file, f.reason));
+  }
+
+  /** The list again, after something may have changed it. The cluster in use may be gone from it. */
+  async function readTargets() {
+    const was = state.targetId;
+    await Promise.all([loadTargets(), loadPlugins()]);
+    if (state.targetId !== was) readClusterAnew();
   }
 
   /**
@@ -1240,7 +1250,7 @@
 
   $('targetPick').addEventListener('change', (e) => selectTarget(e.target.value));
   refreshes($('refreshTargets'), async () => {
-    await Promise.all([loadTargets(), loadPlugins()]);
+    await readTargets();
     renderSignIn();
   });
 
@@ -1344,6 +1354,9 @@
   // the wrong place the moment that rectangle moves.
   document.addEventListener('click', (e) => {
     if (openMenuNode && !openMenuNode.node.contains(e.target)) closeMenu();
+  });
+  document.addEventListener('focusin', (e) => {
+    if (openMenuNode && !openMenuNode.node.contains(e.target) && e.target !== openMenuNode.anchor) closeMenu();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
   window.addEventListener('resize', closeMenu);
@@ -2532,7 +2545,7 @@
   }
 
   function allLoadedPicked() {
-    const rows = loadedRows();
+    const rows = loadedRows().filter((row) => !row.obj.made);
     if (rows.length === 0) return false;
     return rows.every((row) => {
       const group = row.closest('.group');
@@ -2540,51 +2553,41 @@
     });
   }
 
+  /**
+   * Everything somebody made. What the cluster makes itself, such as the pods of a Deployment, comes
+   * back by itself, and applying a copy of it only gets in the way. It can still be ticked by hand.
+   */
   async function selectAllNames() {
     if (!state.inventory) return;
     if (allLoadedPicked()) {
       state.picked.clear();
       renderInventory();
-      updatePicked();
       return;
     }
-    const box = $('clusterTypes');
-    const loading = [];
-    state.inventory.types.forEach((type, i) => {
-      if (!type.ingestable) return;
-      const group = box.children[i];
-      const head = group.querySelector('.group-head .node');
-      if (!group.querySelector('.objects')) loading.push(expandType(type, group, head));
-    });
-    await Promise.all(loading);
-    for (const [i, type] of state.inventory.types.entries()) {
-      if (!type.ingestable) continue;
-      const group = box.children[i];
+    const groups = [...$('clusterTypes').children].filter((group) => group.type.ingestable && !group.type.made);
+    await Promise.all(groups.filter((group) => !group.querySelector('.objects'))
+      .map((group) => expandType(group.type, group, group.querySelector('.group-head .node'))));
+    for (const group of groups) {
       for (const row of group.querySelectorAll('.objects .pick')) {
-        const tick = row.querySelector('input');
-        tick.checked = true;
-        const { key, value } = pickedEntry(type, row.obj);
+        if (row.obj.made) continue;
+        row.querySelector('input').checked = true;
+        const { key, value } = pickedEntry(group.type, row.obj);
         state.picked.set(key, value);
       }
     }
-    updatePicked();
+    updatePicked('without what the cluster makes itself, such as pods');
   }
 
-  function updatePicked() {
+  function updatePicked(about = '') {
     $('ingestCount').textContent = String(state.picked.size);
     $('ingestSelected').disabled = state.picked.size === 0;
     const limit = pstate.prefs && typeof pstate.prefs.ingestLimitEffective === 'number' ? pstate.prefs.ingestLimitEffective : null;
-    const hint = $('ingestLimitHint');
     // Not before anything is ticked: a number with nothing beside it says nothing.
-    if (limit === null || state.picked.size === 0) {
-      hint.hidden = true;
-      hint.textContent = '';
-    } else {
-      hint.textContent = state.picked.size > limit
-        ? `${String(state.picked.size - limit)} will be left out: the ingest limit is ${String(limit)}`
-        : `limit ${String(limit)}`;
-      hint.hidden = false;
-    }
+    const room = limit === null || state.picked.size === 0 ? ''
+      : state.picked.size > limit ? `${String(state.picked.size - limit)} will be left out: the ingest limit is ${String(limit)}` : `limit ${String(limit)}`;
+    const hint = $('ingestLimitHint');
+    hint.textContent = [about, room].filter(Boolean).join(' · ');
+    hint.hidden = hint.textContent === '';
     const all = $('selectAllBtn');
     all.textContent = allLoadedPicked() ? 'Untick all' : 'Select all';
     all.disabled = !state.inventory;
@@ -3093,6 +3096,17 @@
     return blocks.length === 0 ? null : blocks;
   }
 
+  /** How a cell stands out: something that is wrong, something that is not done yet, or a sentence. */
+  function lookOf(column, cell, cells) {
+    if (column === 'STATUS' || column === 'TYPE') {
+      if (/Err|BackOff|Fail|Evicted|OOMKilled|Unknown|NotReady|Invalid|Lost|CannotRun|Deadline/.test(cell)) return 'bad';
+      if (/^(Warning|Pending|Terminating|ContainerCreating|PodInitializing|Init:)|SchedulingDisabled/.test(cell)) return 'warn';
+    }
+    const [ready, all] = column === 'READY' ? cell.split('/').map(Number) : [];
+    if (ready < all && !cells.includes('Completed')) return 'warn';
+    return cell.length > 60 ? 'long' : null;
+  }
+
   function paintTable(res, blocks, want) {
     const box = $('rows');
     clear(box);
@@ -3110,7 +3124,7 @@
       for (const cells of rows) {
         const tr = el('tr');
         cells.forEach((cell, i) => {
-          const td = el('td', null, i === nameAt ? null : cell);
+          const td = el('td', i === nameAt ? null : lookOf(columns[i].name, cell, cells), i === nameAt ? null : cell);
           if (i === nameAt) td.append(rowName(res, cell, spaceAt === -1 ? res.shape.namespace : cells[spaceAt]));
           tr.append(td);
         });
@@ -3317,7 +3331,7 @@
     }
     // Which transport, from the engine's own answer about this text. Decided here, once, so that
     // everything below it is about one route or the other and never about both.
-    if (state.streams || state.terminal) return startFollow(approval);
+    if (state.streams || state.terminal) return startFollow(approval, manifest);
     const res = beginRun('running');
     const mayChange = approval !== undefined && !state.endless;
     const runId = crypto.randomUUID();
@@ -3406,11 +3420,11 @@
   function labelFor(status, error) {
     if (status === 403 && error === 'interpolation') return 'refused: a variable landed in a verb or flag name';
     if (error === 'cancelled') return 'stopped';
-    if (status === 403) return 'refused by the gate';
+    if (status === 403) return 'not allowed here';
     if (error === 'unfilled') return 'a value is missing';
     if (error === 'bad-test') return 'a test is not finished';
     if (status === 400) return 'this could not be run';
-    if (status === 404) return 'no such target';
+    if (status === 404) return 'no such cluster';
     if (status === 503) return 'this service was started without the ability to run commands';
     if (status === 0) return 'the service did not answer';
     return 'the run did not happen';
@@ -3437,7 +3451,7 @@
    * is shown every time, because the approval is per argv and per launch and there is no
    * preference anywhere that remembers the answer.
    */
-  async function askApproval(body, title, tab) {
+  async function askApproval(body, kind, tab) {
     const dialog = $('confirmDialog');
     // A collection that is running can come with a question while another is being answered.
     while (dialog.open) await closed(dialog);
@@ -3458,7 +3472,11 @@
     // A line with a pipe in it reads as a line. Its words have marks in them for the approval.
     if (body.command) box.append(el('span', 'word', body.command));
     else for (const w of ['kubectl', ...argv]) box.append(el('span', 'word' + (box.firstChild ? '' : ' binaryname'), w));
+    const [title, yes] = ASKED[body.act] || ASKED[kind];
     $('confirmTitle').textContent = title;
+    $('confirmRun').textContent = yes;
+    // Red is for what cannot be taken back.
+    $('confirmRun').className = body.act === 'delete' ? 'danger' : 'send';
     renderWhere(body.where);
     dialog.returnValue = '';
     dialog.showModal();
@@ -3468,18 +3486,26 @@
   $('confirmCancel').addEventListener('click', () => $('confirmDialog').close(''));
   $('confirmRun').addEventListener('click', () => $('confirmDialog').close('run'));
 
-  /** What asks for a yes, by the route it goes to: the title, and how it is sent again with one. */
-  const ASKING = {
-    run: ['Run this command?', (approval) => send(approval)],
-    'dry-run': ['Send this for a dry run?', (approval) => dryRun(approval)],
-    apply: ['Apply this to the cluster?', (approval) => applyManifest(approval)],
+  /** What the dialog asks and what its button says: by what the engine says the command does, else by the route it goes to. */
+  const ASKED = {
+    delete: ['Delete this?', 'Delete'],
+    look: ['Show this?', 'Show it'],
+    run: ['Run this command?', 'Run it'],
+    'dry-run': ['Send this for a dry run?', 'Send it'],
+    apply: ['Apply this to the cluster?', 'Apply'],
+    replace: ['Save this to the cluster?', 'Save'],
+  };
+  /** How each is sent again with a yes. */
+  const AGAIN = {
+    run: (approval) => send(approval),
+    'dry-run': (approval) => dryRun(approval),
+    apply: (approval) => applyManifest(approval),
   };
 
   async function openConfirm(body, kind, tab) {
-    const [title, again] = ASKING[kind];
     if (tab === state.tab) setStatus('waiting for confirmation', null);
-    const approval = await askApproval(body, title, tab);
-    if (approval) again(approval);
+    const approval = await askApproval(body, kind, tab);
+    if (approval) AGAIN[kind](approval);
     else setStatus('not run · confirmation declined', false);
   }
 
@@ -3711,7 +3737,7 @@
     };
     let r = await api('POST', '/v1/run', body);
     if (r.status === 409) {
-      const approval = await askApproval(r.body, 'Run this command?', tab);
+      const approval = await askApproval(r.body, 'run', tab);
       if (!approval) return end('failed', 'not run: you said no');
       r = await api('POST', '/v1/run', { ...body, approval });
     }
@@ -3799,7 +3825,7 @@
     deadline: 'ended at the one-hour limit',
   };
 
-  async function startFollow(approval) {
+  async function startFollow(approval, manifest) {
     const { tab } = state;
     // Before the request and not after it answers: in between, a second click would start a second
     // stream against the same page.
@@ -3812,6 +3838,7 @@
     if (state.environmentId !== null) body.environment = state.environmentId;
     if (tab.request !== null) body.origin = originOf(tab);
     addTests(body, res);
+    if (manifest !== null) body.manifest = manifest;
     if (approval) body.approval = approval;
 
     let answer;
@@ -4171,7 +4198,7 @@
     if (r.signal) fact(f, 'signal', String(r.signal), 'bad');
     if (r.timedOut) fact(f, 'timed out', 'the deadline stopped it', 'bad');
     if (r.truncated) fact(f, 'truncated', 'the output outgrew the buffer', 'warn');
-    fact(f, 'target', r.target.context + ' · ' + r.target.namespace);
+    fact(f, 'cluster', r.target.context + ' · ' + r.target.namespace);
     fact(f, 'server', r.target.server);
     fact(f, 'binary', (r.binary ? r.binary.path + ' (' + r.binary.version + ')' : '—'));
     fact(f, 'PATH source', String(r.pathSource) + ' · ' + (r.path || []).length + ' entries');
@@ -4594,12 +4621,15 @@
 
   async function openEnhance() {
     if (!ed.editor) return;
-    enh.base = ed.editor.getModel().getValue();
+    const model = ed.editor.getModel();
+    /** Another tab may have come in front while the engine was asked. This is about the one it was opened on. */
+    const here = () => ed.editor.getModel() === model;
+    enh.base = model.getValue();
     $('enhanceNote').hidden = true;
     // With nothing applied: the groups and their counts, and a text identical to the base. One
     // round trip answers "what could be done", and ticking a box asks what that would produce.
     const first = await askEnhance([]);
-    if (!first) return;
+    if (!first || !here()) return;
     enh.groups = first.groups;
     enh.on = new Set(first.groups.filter((g) => g.defaultOn && g.count > 0).map((g) => g.id));
     $('enhancePanel').hidden = false;
@@ -4608,7 +4638,7 @@
     // The diff of what the DEFAULT set does, not of nothing: the panel opens with boxes already
     // ticked, and a diff showing no change beside them would be a lie about what Apply would do.
     const shown = enh.on.size === 0 ? first : await askEnhance([...enh.on]);
-    await refreshDiff(shown || first);
+    if (here()) await refreshDiff(shown || first);
   }
 
   function closeEnhance() {
@@ -4621,7 +4651,7 @@
   function renderEnhanceGroups() {
     const box = $('enhanceGroups');
     clear(box);
-    for (const g of enh.groups) {
+    for (const g of [...enh.groups.filter((x) => x.count > 0), ...enh.groups.filter((x) => x.count === 0)]) {
       const row = el('label', 'group-row' + (g.count === 0 ? ' empty' : ''));
       const tick = el('input');
       tick.type = 'checkbox';
@@ -4636,7 +4666,7 @@
           already has, with no cluster read.
         */
         const answer = await askEnhance([...enh.on]);
-        if (answer) await refreshDiff(answer);
+        if (answer && !$('enhancePanel').hidden) await refreshDiff(answer);
       });
       row.append(tick);
       const text = el('span', 'group-text');
@@ -4645,7 +4675,7 @@
         ? (g.reason || 'nothing to change')
         : g.count + (g.truncated ? '+' : '') + ' change' + (g.count === 1 ? '' : 's')
           + ' · ' + g.lines + ' line' + (g.lines === 1 ? '' : 's')));
-      text.append(el('span', 'group-detail', g.detail));
+      if (g.count > 0) text.append(el('span', 'group-detail', g.detail));
       // The first few, by path, so a group is not a number somebody has to take on trust.
       if (g.changes.length > 0) {
         const list = el('div', 'group-changes mono');
@@ -4767,6 +4797,9 @@
       if (r.status !== 200) { showFailure(r, res); return; }
       showReceipt(r.body, res);
       renderNamespaceList();
+      // As after any other command: see `send`.
+      state.caps = {};
+      refreshCapabilities();
     } finally {
       btn.disabled = false;
     }
@@ -4805,7 +4838,7 @@
     try {
       let r = await api('POST', url, { text });
       if (r.status === 409) {
-        const approval = await askApproval(r.body, 'Save this to the cluster?', tab);
+        const approval = await askApproval(r.body, 'replace', tab);
         if (!approval) { say('', 'Not saved', 'Your changes are still here.'); return false; }
         r = await api('POST', url, { text, approval });
       }
@@ -5177,11 +5210,12 @@
         const next = v === 'latest' ? { kind: 'latest' }
           : v.startsWith('version:') ? { kind: 'version', version: v.slice(8) }
           : { kind: 'path', path: v.slice(5) };
-        const kubectl = { ...prefs.kubectl, [t.id]: next };
-        if (await savePrefs({ ...prefs, kubectl })) await refreshPrefsPanes();
+        // The preferences as they are now: this list was drawn before whatever was changed since.
+        const now = pstate.prefs;
+        if (await savePrefs({ ...now, kubectl: { ...now.kubectl, [t.id]: next } })) await refreshPrefsPanes();
       });
       row.append(sel);
-      const check = el('button', 'mini', 'Check skew');
+      const check = el('button', 'mini', 'Check versions');
       check.addEventListener('click', () => checkSkew(t.id, check));
       row.append(check);
       targets.append(row);
@@ -5501,9 +5535,7 @@
     const r = await api('POST', '/v1/kubeconfigs' + what, body);
     if (r.status !== 200) { prefsStatus(refusal(r), true); return false; }
     if (r.body.cancelled) return false;
-    const was = state.targetId;
-    await Promise.all([loadTargets(), loadPlugins()]);
-    if (state.targetId !== was) readClusterAnew();
+    await readTargets();
     await refreshPrefsPanes();
     return true;
   }

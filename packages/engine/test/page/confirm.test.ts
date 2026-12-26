@@ -51,4 +51,29 @@ describe.skipIf(!can)('confirming a command that changes something', PAGE, () =>
     await w.sees('#stdout', /deleted/);
     expect(w.ran()).toEqual(['delete pod nginx']);
   });
+
+  it('says in its title what kind of thing is about to happen', async () => {
+    await open({ rules: [] });
+    for (const [command, title, button] of [
+      ['kubectl delete pod web-1', 'Delete this?', 'Delete'],
+      ['kubectl rollout restart deploy/web', 'Run this command?', 'Run it'],
+      ['kubectl get secret db -o yaml', 'Show this?', 'Show it'],
+    ] as const) {
+      const red = command.includes('delete');
+      await w.type(command);
+      await w.send();
+      await w.page.waitForSelector('#confirmDialog[open]');
+      expect([command, await w.page.textContent('#confirmTitle'), await w.page.textContent('#confirmRun')]).toEqual([command, title, button]);
+      expect([command, await w.page.$eval('#confirmRun', (b) => b.classList.contains('danger'))]).toEqual([command, red]);
+      await w.page.click('#confirmCancel');
+    }
+  });
+
+  it('breaks a line between words, and only a very long word inside', async () => {
+    await open({ contexts: [{ name: 'dev', server: 'https://api.a-cluster-with-a-rather-long-name.example.invalid:6443' }] });
+    await w.type('kubectl delete pod web-1');
+    await w.send();
+    await w.page.waitForSelector('#confirmDialog[open]');
+    expect(await w.page.$eval('#confirmWhere .v', (v) => [getComputedStyle(v).wordBreak, getComputedStyle(v).overflowWrap])).toEqual(['normal', 'anywhere']);
+  });
 });

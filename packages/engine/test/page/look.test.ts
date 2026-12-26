@@ -38,12 +38,33 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
     for (const s of [
       '.node.ctx.on', '.ctxrow.on .nsread', '.node.child.on', '.node.child.on .kind', '.node.child:not(.on)', '.server',
       '#capWhat', '#capWhy', '.tab:not(.on)', '.pane h3', '#runStatus', '.ranon',
-      '.reqtab.on .reqname', '.reqtab:not(.on) .reqname', '#rows th', '.rowname',
+      '.reqtab.on .reqname', '.reqtab:not(.on) .reqname', '#rows th', '.rowname', '#send',
     ]) {
       const c = await contrast(s);
       if (c < 4.5) low.push(`${s} ${c.toFixed(2)}`);
     }
     expect(low).toEqual([]);
+    // Nothing that has to be read is smaller than this.
+    const small = await w.page.evaluate(() => {
+      const found = new Set<string>();
+      const all = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      while (all.nextNode()) {
+        const at = all.currentNode.parentElement!;
+        if (all.currentNode.textContent!.trim().length < 2 || at.getClientRects().length === 0) continue;
+        const size = Number.parseFloat(getComputedStyle(at).fontSize);
+        if (size < 11) found.add(`${at.tagName}.${at.className} ${size}`);
+      }
+      return [...found];
+    });
+    expect(small).toEqual([]);
+  });
+
+  it('with the whole name of the command and of the namespace in their fields', async () => {
+    await open({ contexts: [{ name: 'dev', namespace: 'kubernetes-dashboard' }] });
+    await w.type('kubectl delete pod web-1 -n kubernetes-dashboard');
+    await expect.poll(() => w.page.inputValue('#fNamespace')).toBe('kubernetes-dashboard');
+    expect(await w.page.$eval('#fNamespace', (n) => n.scrollWidth <= n.clientWidth)).toBe(true);
+    expect(await w.page.$eval('#fVerb', (n) => (n as HTMLSelectElement).selectedOptions[0]!.textContent)).toBe('delete…');
   });
 
   it.each([180, 264])('with symbols that can be seen and hit, in a sidebar of %i pixels', async (rail) => {

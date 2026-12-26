@@ -394,10 +394,11 @@ if (app.isPackaged && process.argv.includes('mcp')) {
   });
 
   // Closing the last window ends the app everywhere but macOS, where the convention is to stay in
-  // the dock. The service is stopped from `before-quit`, which both paths reach.
+  // the dock. The service is stopped from `will-quit`, which both paths reach, and not from `before-quit`:
+  // the page can still ask to stay open then, and it would be left without a service.
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  app.on('before-quit', () => stopService());
+  app.on('will-quit', () => stopService());
 }

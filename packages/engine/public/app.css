@@ -20,9 +20,8 @@
   --warn: #e3b341;
   --bad: #ef5d5d;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  /* Text on an accent or selected background. A variable, because #fff is right on the orange
-     accent in both themes but wrong on a light theme's selected row. */
-  --sel-text: #fff;
+  /* Text on the accent or on red. The orange and the red here are bright, so dark text is what reads on them. */
+  --sel-text: #16171b;
   /*
     Depth, as four tokens rather than four shadows written out at every button.
 
@@ -83,24 +82,24 @@
   The bar buttons were browser-default buttons until now: no background, no radius, no shadow, the
   platform's own chrome. That is why they looked flat beside everything else.
 */
-.clusterbar button, .ghost, .danger, .dangerline, .send, .mini {
+:is(.clusterbar, .acts) button, .ghost, .danger, .dangerline, .send, .mini {
   transition: transform 90ms ease, box-shadow 90ms ease, background-color 90ms ease,
               border-color 90ms ease, color 90ms ease;
   box-shadow: var(--rest);
 }
-.clusterbar button:hover:not(:disabled), .ghost:hover:not(:disabled),
+:is(.clusterbar, .acts) button:hover:not(:disabled), .ghost:hover:not(:disabled),
 .danger:hover:not(:disabled), .dangerline:hover:not(:disabled),
 .send:hover:not(:disabled), .mini:hover:not(:disabled) {
   transform: translateY(-1px);
   box-shadow: var(--lift);
 }
-.clusterbar button:active:not(:disabled), .ghost:active:not(:disabled),
+:is(.clusterbar, .acts) button:active:not(:disabled), .ghost:active:not(:disabled),
 .danger:active:not(:disabled), .dangerline:active:not(:disabled),
 .send:active:not(:disabled), .mini:active:not(:disabled) {
   transform: translateY(1px);
   box-shadow: var(--press);
 }
-.clusterbar button:disabled, .mini:disabled { box-shadow: none; }
+:is(.clusterbar, .acts) button:disabled, .mini:disabled { box-shadow: none; }
 
 /*
   The bar buttons' own look, which they did not have.
@@ -108,14 +107,14 @@
   `border-top-color: var(--edge)` is the lit top edge. It is one declaration and it is most of why
   these read as objects rather than as rectangles.
 */
-.clusterbar button {
+:is(.clusterbar, .acts) button {
   background: var(--bg2); color: var(--text); border: 1px solid var(--line);
   border-top-color: var(--edge);
   border-radius: 5px; padding: .3rem .5rem; font: inherit; cursor: pointer;
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.clusterbar button:hover:not(:disabled) { background: var(--bg3); }
-.clusterbar button:disabled, .ghost:disabled, .send:disabled { opacity: .5; cursor: default; box-shadow: none; }
+:is(.clusterbar, .acts) button:hover:not(:disabled) { background: var(--bg3); }
+:is(.clusterbar, .acts) button:disabled, .ghost:disabled, .send:disabled { opacity: .5; cursor: default; box-shadow: none; }
 
 /*
   The glyph buttons in dense rows. A press, and no hover lift: a row of six grips rising as the
@@ -141,11 +140,11 @@ button:focus-visible, .split:focus-visible {
   motion.
 */
 @media (prefers-reduced-motion: reduce) {
-  .clusterbar button, .ghost, .danger, .send, .mini, .icon {
+  :is(.clusterbar, .acts) button, .ghost, .danger, .send, .mini, .icon {
     transition-property: box-shadow, background-color, border-color, color;
   }
-  .clusterbar button:hover, .ghost:hover, .danger:hover, .send:hover, .mini:hover,
-  .clusterbar button:active, .ghost:active, .danger:active, .send:active, .mini:active,
+  :is(.clusterbar, .acts) button:hover, .ghost:hover, .danger:hover, .send:hover, .mini:hover,
+  :is(.clusterbar, .acts) button:active, .ghost:active, .danger:active, .send:active, .mini:active,
   .icon:active {
     transform: none;
   }
@@ -181,7 +180,7 @@ body {
 }
 .brand { font-weight: 700; letter-spacing: .02em; color: var(--accent); }
 .brand .sub { color: var(--faint); font-weight: 400; margin-left: .45rem; letter-spacing: .14em;
-               text-transform: uppercase; font-size: 10px; }
+               text-transform: uppercase; font-size: 11px; }
 .sync.quiet { visibility: hidden; }
 .binary { background: none; border: none; cursor: pointer; padding: .2rem .4rem; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden;
           text-overflow: ellipsis; }
@@ -246,7 +245,7 @@ body.resizing * { cursor: inherit !important; }
 .rail-sec.collections { flex: 1 1 auto; min-height: 3.2rem; }
 .rail-sec h2 {
   margin: .1rem 0 .4rem;
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: .12em;
   text-transform: uppercase;
   color: var(--faint);
@@ -308,17 +307,17 @@ h2 > .icon.refresh { min-width: 24px; padding: 0; margin-right: -.35rem; }
 .node.ctx { white-space: normal; }
 .node .ctxname { overflow-wrap: anywhere; min-width: 0; }
 .node .tw { color: var(--faint); width: .8em; flex: none; }
-.node .kind { color: var(--faint); font-size: 10px; margin-left: auto; padding-left: .4rem; }
+.node .kind { color: var(--faint); font-size: 11px; margin-left: auto; padding-left: .4rem; }
 .node.child { padding-left: 1.3rem; color: var(--dim); }
 .node.child.on { color: var(--text); font-weight: 600; }
 .node.leaf { padding-left: 1.3rem; }
-.server { padding: 0 .3rem .25rem 1.3rem; color: var(--faint); font-size: 10px;
+.server { padding: 0 .3rem .25rem 1.3rem; color: var(--faint); font-size: 11px;
           font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .group { margin-bottom: .35rem; }
 .group > .label { color: var(--dim); font-size: 11px; padding: .2rem .3rem; font-weight: 600; }
 
 .notes { flex: none; max-height: 7rem; overflow: auto; margin-top: .35rem; }
-.note { font-size: 10.5px; line-height: 1.45; padding: .25rem .35rem; border-radius: 4px;
+.note { font-size: 11px; line-height: 1.45; padding: .25rem .35rem; border-radius: 4px;
         background: var(--bg2); color: var(--dim); margin-top: .25rem; }
 .note b { color: var(--warn); font-weight: 600; }
 .note.bad b { color: var(--bad); }
@@ -347,10 +346,10 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #fVerb { width: 9rem; text-overflow: ellipsis; }
 #fOutput { min-width: 6rem; }
 .fld { flex: 1 1 0; font-family: var(--mono); font-size: 12px; }
-.fld.ns { flex: 0 1 9rem; }
+.fld.ns { flex: 0 1 auto; field-sizing: content; min-width: 9rem; max-width: 20rem; }
 .affix { color: var(--faint); font-size: 11px; flex: none; }
 .chips { display: flex; gap: .25rem; flex: none; }
-.chip { border: 1px solid var(--line); border-radius: 4px; padding: .1rem .35rem; font-size: 10.5px;
+.chip { border: 1px solid var(--line); border-radius: 4px; padding: .1rem .35rem; font-size: 11px;
         color: var(--dim); font-family: var(--mono); background: var(--bg0); }
 
 /* A command the fields cannot hold: what is left is the choice of command. */
@@ -404,8 +403,9 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .runstatus .bad { color: var(--bad); }
 
 .pane { flex: 1; min-height: 0; overflow: auto; padding: .6rem .7rem 2rem; }
-.pane h3 { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint);
+.pane h3 { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint);
            margin: .9rem 0 .35rem; }
+.pane h3 .sub { margin-left: .4rem; letter-spacing: normal; text-transform: none; font-weight: 400; }
 .pane h3:first-child { margin-top: .2rem; }
 .panehead { display: flex; align-items: center; justify-content: space-between; }
 .panehead h3 { margin: .2rem 0 .35rem; }
@@ -452,15 +452,15 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #rows table { border-collapse: collapse; font-family: var(--mono); font-size: 12px; width: 100%; }
 #rows th { position: sticky; top: 0; background: var(--bg2); color: var(--dim); font-weight: 600;
            text-align: left; padding: .3rem .7rem; white-space: nowrap; }
-#rows td { padding: .16rem .7rem; white-space: nowrap; border-top: 1px solid var(--line); }
+#rows td { vertical-align: top; padding: .16rem .7rem; white-space: nowrap; border-top: 1px solid var(--line); }
+#rows td.long { white-space: normal; overflow-wrap: anywhere; min-width: 20rem; }
+#rows td.bad { color: var(--bad); }
+#rows td.warn { color: var(--warn); }
 #rows tbody tr:hover { background: var(--bg2); }
 .rowname { background: none; border: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
 .rowname:hover, .rowname:focus-visible { text-decoration: underline; }
 
-.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
-.seg button { background: var(--bg1); border: none; color: var(--dim); font: inherit;
-              font-size: 11px; padding: .18rem .55rem; cursor: pointer; }
-.seg button.on { background: var(--bg3); color: var(--text); font-weight: 600; }
+.acts { display: inline-flex; gap: .35rem; }
 
 .out {
   margin: 0; padding: .5rem .6rem; background: var(--bg1); border: 1px solid var(--line);
@@ -497,7 +497,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 
 .facts { display: grid; grid-template-columns: 11rem 1fr; gap: .2rem .7rem; font-size: 12px; }
 .facts dt, .facts .k { color: var(--faint); }
-.facts .v { color: var(--text); font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
+.facts .v { color: var(--text); font-family: var(--mono); font-size: 11.5px; overflow-wrap: anywhere; }
 .facts .v.good { color: var(--ok); }
 .facts .v.warn { color: var(--warn); }
 .facts .v.bad { color: var(--bad); }
@@ -512,7 +512,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 /* An API server's Warning header for the call above it: deprecation, Pod Security, a webhook. */
 .call-warn { display: flex; gap: .5rem; margin: .1rem 0 .35rem 2.4rem; padding: .3rem .5rem;
              border-left: 2px solid var(--warn); background: var(--bg2); border-radius: 0 3px 3px 0; }
-.call-warn .wtag { color: var(--warn); flex: none; text-transform: uppercase; font-size: 10px;
+.call-warn .wtag { color: var(--warn); flex: none; text-transform: uppercase; font-size: 11px;
                    letter-spacing: .08em; padding-top: .1rem; }
 .call-warn .wtext { color: var(--text); white-space: pre-wrap; word-break: break-word; }
 
@@ -545,18 +545,12 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
   The colour rides on the border and the text, which is what still separates it from its
   neighbours at a glance, and the fill arrives on hover, once the pointer has singled it out.
 */
-/*
-  Both selectors, because this button lives inside a `.seg` and `.seg button` is a class plus an
-  element where a bare `.dangerline` is only a class. Specificity settles that before source order
-  ever gets a say, so the first version of this rule lost every colour it set and the button
-  rendered exactly like its grey neighbours until the pointer touched it. Which is the one state
-  where telling it apart does not matter.
-*/
+/* Both selectors: `.acts button` weighs more than `.dangerline` alone, wherever it stands in this file. */
 .dangerline,
-.seg button.dangerline { background: none; border: 1px solid var(--bad); color: var(--bad);
+.acts button.dangerline { background: none; border: 1px solid var(--bad); color: var(--bad);
               border-radius: 5px; padding: .35rem .9rem; font: inherit; cursor: pointer; }
 .dangerline:hover:not(:disabled),
-.seg button.dangerline:hover:not(:disabled) { background: var(--bad); color: var(--sel-text); }
+.acts button.dangerline:hover:not(:disabled) { background: var(--bad); color: var(--sel-text); }
 
 /* ------------------------------------------------------------------ rail tabs and history */
 /*
@@ -576,7 +570,7 @@ dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .hist-cmd { overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 12px; }
 .node.hist { flex-wrap: wrap; row-gap: 0; padding-left: .3rem; }
 .node.hist .hist-cmd { flex: 1 1 0; }
-.node.hist .hist-meta { flex: 1 0 100%; padding-left: 1rem; color: var(--faint); font-size: 10.5px;
+.node.hist .hist-meta { flex: 1 0 100%; padding-left: 1rem; color: var(--faint); font-size: 11px;
                         overflow: hidden; text-overflow: ellipsis; }
 .unstored { margin: .3rem 0 0 .2rem; padding: .35rem .5rem; border-left: 3px solid var(--bad);
            background: var(--bg2); color: var(--bad); font-size: 12px; }
@@ -639,7 +633,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
               overflow: hidden; }
 #pane-editor h3 { flex: none; }
 #pane-editor .problems { flex: none; max-height: 11rem; overflow: auto; }
-#pane-editor .panehead .seg button { padding: .25rem .6rem; }
+#pane-editor .panehead .acts button { padding: .25rem .6rem; }
 
 .problem { display: flex; gap: .6rem; padding: .25rem .4rem; border-left: 2px solid var(--line);
            cursor: pointer; align-items: baseline; }
@@ -677,6 +671,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .group-row.empty { opacity: .55; }
 .group-row input { margin-top: .2rem; flex: none; }
 .group-text { display: flex; flex-direction: column; gap: .1rem; }
+.empty .group-text { flex-direction: row; }
 .group-text b { margin-right: .4rem; }
 .group-detail { color: var(--dim); }
 .group-changes { color: var(--dim); margin-top: .2rem; padding-left: .5rem;
@@ -734,7 +729,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
                border-radius: 5px; padding: .05rem .45rem; font: inherit; cursor: pointer; }
 .pager .mini:hover:not(:disabled) { background: var(--bg3); }
 .pager .mini:disabled { opacity: .4; cursor: default; }
-.pagecount { color: var(--faint); font-size: 10.5px; }
+.pagecount { color: var(--faint); font-size: 11px; }
 
 /*
  * The overflow menu.
@@ -795,7 +790,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
 #fBrowseNamespace { flex: 1 1 100%; }
 /* The limit readout is a sentence, not a button label: let it have the bar's second line. */
 #cluster .clusterbar { flex-wrap: wrap; }
-#ingestLimitHint { flex: 1 0 100%; color: var(--faint); font-size: 10.5px; line-height: 1.3; }
+#ingestLimitHint { flex: 1 0 100%; color: var(--faint); font-size: 11px; line-height: 1.3; }
 #cluster .group-head { display: flex; align-items: center; gap: .35rem; }
 #cluster .group-head .node { flex: 1; min-width: 0; }
 #cluster .group-head .mini { flex: none; background: var(--bg2); color: var(--text);
@@ -829,7 +824,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .reqclose { flex: none; width: 1.5rem; }
 /* The dot stands where the × is until the pointer is there, as every editor with tabs does it. */
 .reqtab.dirty:not(:hover) .reqclose:not(:focus-visible) { font-size: 0; }
-.reqtab.dirty:not(:hover) .reqclose:not(:focus-visible)::before { content: "●"; font-size: 10px; color: var(--accent); }
+.reqtab.dirty:not(:hover) .reqclose:not(:focus-visible)::before { content: "●"; font-size: 11px; color: var(--accent); }
 .reqtab.running .reqname::before { content: "● "; color: var(--ok); }
 #newTab { flex: none; padding: 0 .7rem; font-size: 15px; }
 
