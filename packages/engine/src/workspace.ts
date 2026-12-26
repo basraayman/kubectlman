@@ -44,6 +44,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { isRecord } from './json.js';
 import { parseTests, type Test } from './tests.js';
 
 /* ------------------------------------------------------------------ the model */
@@ -243,9 +244,6 @@ export function slugFor(name: string): string {
 export function newItemId(): string {
   return `item-${randomBytes(6).toString('hex')}`;
 }
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const isText = (v: unknown, max: number): v is string =>
   typeof v === 'string' && v.length > 0 && v.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v);

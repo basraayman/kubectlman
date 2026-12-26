@@ -24,7 +24,7 @@
 
 import crypto from 'node:crypto';
 import {
-  clusterArity, copyDirection, filePathSites, flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, isRelativeFilePath, isRemotePath,
+  clusterArity, copyDirection, filePathSites, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, isRelativeFilePath, isRemotePath,
   KUBECTL_VERBS, localPathSites, locateCommandName, locateVerb, longFlagName, shortFlagTakesValue,
   shorthandLetters, unknownFlag,
 } from './command.js';

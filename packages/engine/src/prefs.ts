@@ -22,6 +22,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isRecord } from './json.js';
 import { namesOneFile, replaceFile } from './paths.js';
 import { isWorkspaceId, MAX_ITEMS } from './workspace.js';
 import { MAX_KEEP } from './store.js';
@@ -131,8 +132,6 @@ export function defaultPrefs(): Prefs {
 }
 
 const APPEARANCES: ReadonlySet<string> = new Set<Appearance>(['light', 'dark', 'system']);
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /**
  * Whether a string may stand as a `Target.id` in this file. Ids are kubeconfig context names, and

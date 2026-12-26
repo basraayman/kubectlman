@@ -29,15 +29,13 @@ import {
 } from './grants.js';
 import type { Target } from './kubeconfig.js';
 import { createKubeconfigs } from './kubeconfigs.js';
-import { defaultPrefs, readPrefs, writePrefs, type BinaryChoice } from './prefs.js';
+import type { BinariesReport, BinaryDeps, HelmDeps, PrefsDeps, ViewDeps } from './options.js';
+import { readPrefs, writePrefs, type BinaryChoice } from './prefs.js';
 import { resolveBinary, type BinarySelection } from './skew.js';
 import {
   collectionsDir, dataDir, defaultPortPath, defaultTokenPath, environmentsDir, historyDir, namesOneFile,
 } from './paths.js';
-import {
-  start, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
-  type HelmDeps,
-} from './service.js';
+import { start } from './service.js';
 import { createUpdater, installerFor, openLinkWith, openWith, ownVersion } from './updates.js';
 import { Sha256Verifier } from './verify.js';
 

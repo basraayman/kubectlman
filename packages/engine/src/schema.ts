@@ -17,7 +17,7 @@
  * ## Pure, like capabilities.ts, and for the same reason
  *
  * Every function here is a pure function over text someone else fetched. The fetching lives in
- * `service.ts`, which runs `kubectl get --raw` through the ordinary pipeline (gate, proxy,
+ * `discovery.ts`, which runs `kubectl get --raw` through the ordinary pipeline (gate, proxy,
  * redaction) — the SAME path capability discovery uses, on the same documents, through the same
  * `openApiPathFor`. A second openapi fetcher would be a second answer to "what does this cluster
  * serve", and the quiet one would be wrong.
@@ -30,7 +30,7 @@
  * copy loses `data` from ConfigMap, `data` and `stringData` from Secret, the group and version
  * from three `x-kubernetes-group-version-kind` entries — so Secret cannot be found by apiVersion
  * at all — and replaces five descriptions with `[redacted]`. It still parses. It is a shorter,
- * confident, wrong answer. `service.ts` parses `display.stdout`; `schema.test.ts` and
+ * confident, wrong answer. `discovery.ts` parses `display.stdout`; `schema.test.ts` and
  * `openapi.test.ts` fail if that is ever swapped.
  *
  * **2. An apiVersion in an editor is typed by a human.** The capability work only ever saw a
@@ -38,7 +38,7 @@
  * and turns it into a `--raw` path, and the gate allows the whole `/openapi/v3/` subtree. A group
  * of `foo/../..` would be allowed by the gate and resolved by the server somewhere else entirely.
  * `groupVersionOf` is the refusal, `openApiPathFor` is the one place a path is built, and the
- * index membership check in `service.ts` is the third fence.
+ * index membership check in `discovery.ts` is the third fence.
  */
 
 import { openApiPathFor } from './capabilities.js';

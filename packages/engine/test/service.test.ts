@@ -14,12 +14,11 @@ import { pluginReport } from '../src/grants.js';
 import { readTargets } from '../src/kubeconfig.js';
 import { resolvePublicDir } from '../src/paths.js';
 import { defaultPrefs, MAX_INGEST_CEILING, type Prefs } from '../src/prefs.js';
+import { isUsableCwd } from '../src/resolve.js';
 import { MAX_KEEP } from '../src/store.js';
 import { provenanceOf } from '../src/run.js';
-import {
-  createService, isUsableCwd,
-  type AppDeps, type BinariesReport, type BinaryDeps, type PrefsDeps, type ServiceOptions, type ViewDeps,
-} from '../src/service.js';
+import type { AppDeps, BinariesReport, BinaryDeps, ServiceOptions, ViewDeps } from '../src/options.js';
+import { createService } from '../src/service.js';
 
 const fixture = (name: string) =>
   path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', name);
@@ -1701,9 +1700,6 @@ describe('the collection rail, against the real page source', () => {
  * a Stop button that leaves history saying the page vanished.
  */
 describe('following a log, against the real page source', () => {
-  const pageDir = fileURLToPath(new URL('../public/', import.meta.url));
-  const read = (name: string) => fs.readFile(path.join(pageDir, name), 'utf8');
-
   /**
    * The line a stream ends on carries the port kubectl forwarded, from the ended frame -- the
    * frame is the page's window into the receipt's end facts. No line, no field, and no claim:

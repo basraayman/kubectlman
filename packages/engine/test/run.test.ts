@@ -11,6 +11,7 @@ import type { FastifyInstance } from 'fastify';
 import { issueToken } from '../src/auth.js';
 import type { Binary, ResolvedPath } from '../src/binaries.js';
 import { freeze } from '../src/command.js';
+import { CWD_REFUSAL } from '../src/resolve.js';
 import { redactArgv, redactText } from '../src/trace.js';
 import { approvalToken } from '../src/gate.js';
 import { parseCatalogue } from '../src/capabilities.js';
@@ -20,7 +21,8 @@ import { sha256Hex } from '../src/verify.js';
 import { defaultPrefs, type Prefs } from '../src/prefs.js';
 import type { Child } from '../src/pty.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
-import { createService, CWD_REFUSAL, type PrefsDeps, type RunDeps } from '../src/service.js';
+import type { PrefsDeps, RunDeps } from '../src/options.js';
+import { createService } from '../src/service.js';
 
 /**
  * Every `execFile` and `spawn` this module makes, so the tests can assert that a shell is never
@@ -1329,7 +1331,10 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       for (const [text, status, why] of [
         ['helm list --kube-token=x', 403, /--kube-token/], ['helm list --kube-context other', 403, /--kube-context/], ['helm secrets view x', 400, /no command/], ['helm install web ./chart', 400, /folder/],
         ['helm {{p}} web', 403, /variable/],
-      ] as const) expect([text, await post({ text, vars: { p: 'list' } })]).toMatchObject([text, { statusCode: status }]);
+      ] as const) {
+        const got = await post({ text, vars: { p: 'list' } });
+        expect([text, got.statusCode, got.json().reason]).toEqual([text, status, expect.stringMatching(why)]);
+      }
       expect(await ranWith()).toEqual([]);
     });
 

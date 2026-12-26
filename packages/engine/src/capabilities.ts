@@ -9,7 +9,7 @@
  * ## Pure, like skew.ts, and for the same reason
  *
  * Every function here is a pure function over text someone else fetched. The fetching lives in
- * `service.ts`, which runs the commands through the ordinary pipeline (gate, proxy, redaction).
+ * `discovery.ts`, which runs the commands through the ordinary pipeline (gate, proxy, redaction).
  * The split is deliberate: the answer a user acts on has to be testable without a cluster, and
  * the parsers take **untrusted server output**, so they have to be testable against hostile input
  * without a cluster being involved in producing it.

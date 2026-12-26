@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { issueToken } from '../src/auth.js';
 import { historyDir } from '../src/paths.js';
 import type { Receipt } from '../src/run.js';
-import { createService, type RunDeps } from '../src/service.js';
+import type { RunDeps } from '../src/options.js';
+import { createService } from '../src/service.js';
 import { appendRun, clearRuns, listRuns, MAX_KEEP, MAX_LIST, readRun } from '../src/store.js';
 
 const DIRTY = 'hunter2-the-childs-own-bytes';

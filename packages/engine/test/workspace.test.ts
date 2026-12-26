@@ -8,7 +8,8 @@ import { freeze, interpolate, InterpolationError } from '../src/command.js';
 import { collectionsDir, environmentsDir, historyDir } from '../src/paths.js';
 import { defaultPrefs, MAX_INGEST_CEILING, parsePrefs, readPrefs, writePrefs } from '../src/prefs.js';
 import type { Receipt } from '../src/run.js';
-import { createService, type RunDeps } from '../src/service.js';
+import type { RunDeps } from '../src/options.js';
+import { createService } from '../src/service.js';
 import { appendRun, listRuns } from '../src/store.js';
 import {
   COLLECTION_FILE_SUFFIX, createCollection, createEnvironment, DEFAULT_PAGE, deleteCollection,

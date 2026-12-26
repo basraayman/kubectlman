@@ -12,7 +12,8 @@ import { freeze } from '../src/command.js';
 import { approvalToken } from '../src/gate.js';
 import type { Target } from '../src/kubeconfig.js';
 import { RefusedError, storable } from '../src/run.js';
-import { createService, type RunDeps } from '../src/service.js';
+import type { RunDeps } from '../src/options.js';
+import { createService } from '../src/service.js';
 import { listRuns, readRun } from '../src/store.js';
 import {
   createStreamRegistry, MAX_STREAM_MS, startStream, type StreamFrame, type StreamRequest,

@@ -47,7 +47,9 @@ don't run on Windows, because their scripted `kubectl` can't start there.
 installers. From source, **Preferences > Assistant** names the CLI in `packages/cli/dist`, so run
 `npm run build` before you connect an assistant to it.
 
-A command goes through `resolveRun` in `service.ts`, which fills in the variables, freezes the words
+`service.ts` decides who gets in, and `src/routes` has what it answers, a file per subject.
+
+A command goes through `resolveRun` in `resolve.ts`, which fills in the variables, freezes the words
 and picks the target and the kubectl. `prepareExec` in `run.ts` then classifies it, checks the
 approval and opens the proxy that records the API calls. `POST /v1/run` waits for a command to finish.
 `POST /v1/stream` passes the output on as it arrives, for commands like `logs -f` and `port-forward`, and
@@ -57,7 +59,7 @@ those same two functions. Keep it that way, or a check will end up in only one o
 
 When the kubeconfig names a program to sign in with, that goes first (`signin.ts`): over the same proxy,
 but outside the time limit of the command, because somebody may have to type a code. Anything that
-talks to a cluster gets what it needs for that from `sessionRequest` in `service.ts`. What the program
+talks to a cluster gets what it needs for that from `sessionRequest` in `discovery.ts`. What the program
 says goes to the page over `GET /v1/events`.
 
 A line with a pipe or a redirect becomes a `Pipeline` (`pipeline.ts`): programs with their own words, and
