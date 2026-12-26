@@ -130,7 +130,7 @@ alias kubectlman=/Applications/kubectlman.app/Contents/Resources/bin/kubectlman
 `kubectlman run -- kubectl get pods -A` runs a command, and `kubectlman test "Cluster checks"` runs a
 collection and exits with 1 if something fails.
 
-To run the source you need Node 22 or newer. On Linux, shells also need `python3`, `make` and a C++
+To run the source you need Node 22.12 or newer. On Linux, shells also need `python3`, `make` and a C++
 compiler when you install.
 
 ```sh

@@ -5,7 +5,7 @@ all you need.
 
 ## Getting it running
 
-You need Node 22 or newer, a `kubectl` and a kubeconfig.
+You need Node 22.12 or newer, a `kubectl` and a kubeconfig.
 
 ```sh
 npm install
