@@ -23,6 +23,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
+import { rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -293,6 +294,8 @@ export function guardLateErrors(child: ChildProcess): void {
 }
 
 const children = new Set<Child>();
+/** Each session's own, with its socket and a kubeconfig that only leads to its proxy. */
+const folders = new Set<string>();
 let watching = false;
 
 /**
@@ -307,10 +310,20 @@ let watching = false;
 export function endWithEngine(child: Child): void {
   if (!watching) {
     watching = true;
-    process.on('exit', () => { for (const c of children) c.kill('SIGKILL'); });
+    process.on('exit', () => {
+      for (const c of children) c.kill('SIGKILL');
+      for (const dir of folders) {
+        try { rmSync(dir, { recursive: true, force: true }); } catch { /* in use, which Windows does not allow */ }
+      }
+    });
   }
   children.add(child);
   child.once('exit', () => children.delete(child));
+}
+
+async function removeFolder(dir: string): Promise<void> {
+  await fs.rm(dir, { recursive: true, force: true });
+  folders.delete(dir);
 }
 
 /**
@@ -431,6 +444,7 @@ export async function startProxySession(
    */
   // `mkdtemp` makes it 0700. The path stays far under the 104 bytes a socket's may be on a Mac.
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-capture-'));
+  folders.add(dir);
   const socketPath = process.platform === 'win32' ? undefined : path.join(dir, 'proxy');
   const args = [
     'proxy', `--context=${target.context}`,
@@ -450,7 +464,7 @@ export async function startProxySession(
   let said = '';
   child.stderr!.setEncoding('utf8').on('data', (text: string) => { said = (said + text).slice(-MAX_SAID); });
   const layerA = await readUpstream(child, literals, socketPath).catch(async (e: Error) => {
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeFolder(dir);
     throw e;
   });
   child.stdout!.resume();
@@ -650,7 +664,7 @@ export async function startProxySession(
       await endProxyChild(child);
       for (const s of sockets) s.destroy();
       await new Promise<void>((r) => server.close(() => r()));
-      await fs.rm(dir, { recursive: true, force: true });
+      await removeFolder(dir);
     },
   };
 }

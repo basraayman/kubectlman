@@ -228,7 +228,8 @@ export async function closeBrowser(): Promise<void> {
 const DISCOVERY_COMMANDS = /^(api-resources|get --raw|auth can-i)/;
 
 export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kubectlman-page-'));
+  // Short, because the engine puts its sockets in here and a Mac takes a path of 103 characters.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kpage-'));
   const bin = path.join(dir, 'bin');
   const data = path.join(dir, 'data');
   fs.mkdirSync(bin);
@@ -280,7 +281,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
   ], {
     cwd: engineDir,
     env: {
-      HOME: dir, TMPDIR: os.tmpdir(), KUBECONFIG: kubeconfig, KUBECTLMAN_DATA: data,
+      HOME: dir, TMPDIR: dir, KUBECONFIG: kubeconfig, KUBECTLMAN_DATA: data,
       PATH: [bin, '/usr/bin', '/bin'].join(path.delimiter),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -367,8 +368,10 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
       // is an open port with somebody's cluster credentials behind it.
       const left = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' }).split('\n').filter((l) => l.includes(bin));
       for (const l of left) process.kill(Number.parseInt(l, 10), 'SIGKILL');
-      if (left.length > 0) throw new Error(`the engine left ${left.length} running:\n${left.join('\n')}`);
+      const folders = fs.readdirSync(dir).filter((f) => f.startsWith('kubectlman-'));
       fs.rmSync(dir, { recursive: true, force: true });
+      if (left.length > 0) throw new Error(`the engine left ${left.length} running:\n${left.join('\n')}`);
+      if (folders.length > 0) throw new Error(`the engine left ${folders.length} temporary folders`);
     },
   };
 }
