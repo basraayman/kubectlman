@@ -34,17 +34,23 @@ is everything the app adds:
 - **A harmless-looking command can't run something else.** `kubectl kustomize` asks as soon as a flag
   lets it start a program or write a file. A command that fetches a file from a web address asks too,
   because the address alone can carry information out.
+- **Helm gets no way around this.** Its own flags for another cluster, user, login or settings folder are
+  refused, and so are plugins and post-renderers. It asks before it changes a release, writes a file,
+  goes to an address you typed, or prints a release's values or manifests, because those can have
+  passwords in them. **Show what changes** leaves out what's in a Secret.
 - **Files from other people can't change what a command does.** A variable's value stays one single
   value. It's refused if it would become a verb or a flag, or split into two words.
 - **Sign-in programs only run if you allowed them.** Each run may use only the one its cluster needs.
 - **History is cleaned before it's written.** Secret contents, registry logins and authorization
-  headers are left out. So are the values you type after `set env` or `--env`, and a `patch -p` that
-  looks like it holds a password. Live output, such as `logs -f`, isn't kept at all, and neither is
-  anything you type or see in a shell.
+  headers are left out. So are the values you type after `set env`, `--env` or Helm's `--set`, and a
+  `patch -p` that looks like it holds a password. If such a value looks like a password, it's also taken
+  out of the output and the API calls of that run. Live output, such as `logs -f`, isn't kept at all, and
+  neither is anything you type or see in a shell.
 - **An assistant can't change a cluster on its own.** You see the command first, with the cluster it's
   for, and your approval is good for that one command. If the assistant's program can't ask you, the
   command is refused. After three times no, it can't ask again for ten minutes. It has to ask before it
-  reads a file on your computer as well. It can't read Secrets, use pipes or open a shell.
+  reads a file on your computer as well. It can't read Secrets or the values of a Helm release, use pipes
+  or open a shell.
 - **The desktop window has no special powers.** Its page can't reach Node or your files, can't leave the
   app's own address and can't open other windows.
 
@@ -53,8 +59,8 @@ If you find a way around any of these, we want to know.
 ## What we already know
 
 - The builds aren't signed.
-- A kubectl that the app downloads is checked against a checksum from the same server. That catches a
-  broken download, but not a hacked server. The same goes for a newer version of the app itself, from
+- A kubectl or Helm that the app downloads is checked against a checksum from the same server. That catches
+  a broken download, but not a hacked server. The same goes for a newer version of the app itself, from
   GitHub. That file also doesn't carry the mark a browser puts on a download, which is what macOS and
   Windows go by when they warn you.
 - A program you say yes to in a pipe, like `xargs` or `sh`, runs as you and can do anything you can.
@@ -62,6 +68,11 @@ If you find a way around any of these, we want to know.
 - Cleaning the history, and what an assistant gets, works on what looks like a credential. A short
   password in the middle of a log line can slip through. If a program in a pipe reads a file of its own,
   none of the output is kept.
+- Only Secrets count as secret. A password in another object, such as the `env` of a Deployment, stays in
+  the history when you get that object, and an assistant can read it. The same goes for one that a Helm
+  chart puts there.
+- A Helm chart can make anything in your cluster that you can. When you press **Show what changes**, Helm
+  already fetches the chart, also from an address you typed.
 - A kubeconfig decides which server your commands go to, and it can name a file on your disk to send
   there as a token. Only add one from somebody you trust.
 - Environment files are plain text. A token you put in one is a token on your disk.

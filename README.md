@@ -1,7 +1,7 @@
 # kubectlman
 
-A Postman-style workbench for `kubectl`. Pick a cluster, build a command, hit Send, and work with
-what comes back. It runs on your own machine.
+A Postman-style workbench for `kubectl`, and for Helm. Pick a cluster, build a command, hit Send, and
+work with what comes back. It runs on your own machine.
 
 ![A table of pods, with the menu for one of them open](docs/images/workbench.png)
 
@@ -61,6 +61,10 @@ sign-in program so far, so reports from real accounts are very welcome.
   again, in folders by namespace and type. **Select all** skips what the cluster makes itself, such as
   the pods of a Deployment. Enhance suggests fixes to a manifest and shows you each change before you
   take it.
+- **Helm:** type `helm list -A`, or click **Helm releases** under Browse. Click a release for its values
+  and history, or to upgrade it, roll it back or uninstall it. Before you say yes, **Show what changes**
+  lists the objects it would touch. The first time, the app offers to download Helm 4 for you. It
+  doesn't use a Helm you already have, but it does know the chart repositories you added there.
 - **Shells and live output:** `kubectl exec -it web-1 -- sh` opens a terminal in the tab. `logs -f`,
   `get -w` and `port-forward` run until you hit Stop, for an hour at most.
 - **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl
@@ -87,6 +91,10 @@ The command line knows pipes and files: `get pods -A | grep web`, `get cm app -o
 first, and so does writing a file. There's no shell behind it, so `&&`, `$(...)` and `*.yaml` don't
 work. The programs are the ones on your computer, and Windows doesn't come with `grep` or `jq`.
 
+Helm plugins don't run, so no `s3://` charts and no `helm secrets`. Helm also doesn't get your proxy
+settings yet, so charts from outside may not load on a company network. Helm hasn't been tried on Windows
+or Linux.
+
 `kubectl edit` takes one object at a time. `kubectl cp` doesn't work on Windows: kubectl reads the `C:`
 of a path as the name of a pod.
 
@@ -106,8 +114,9 @@ from the app. `environments/` is plain text, so don't put passwords or tokens in
 history, without Secrets or anything that looked like a credential.
 
 The app doesn't phone home. Besides your clusters, it contacts `dl.k8s.io` for the list of kubectl
-versions when you open Preferences, and GitHub when you check for a new version. It only does that by
-itself if you turned on the check at the start.
+versions when you open Preferences, `get.helm.sh` when you download Helm, and GitHub when you check for a
+new version. It only does that last one by itself if you turned on the check at the start. Helm fetches
+charts from wherever they are.
 
 ## The command line, and running from source
 

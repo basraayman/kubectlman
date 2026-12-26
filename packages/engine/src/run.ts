@@ -50,16 +50,17 @@ import type { Readable } from 'node:stream';
 import type { Binary, ResolvedPath } from './binaries.js';
 import { childEnv, kubercArgs } from './childenv.js';
 import { copyTarget, freeze, insertFlags, locateCommandName, quoteCommand } from './command.js';
+import { helmShape, redactHelm } from './helm.js';
 import { assertStillVerified } from './download.js';
 import {
   asksForTerminal, checkApproval, classify, classifyForAssistant, documentationOutput, NEEDS_TERMINAL, type Classification, type Grants,
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
 import { endWithEngine, helperLiterals, signInRefused, startProxySession, type ProxySession, type WireCall } from './proxy.js';
-import { approvalWords, isKubectl, pipelineText, readsOtherFiles, startPipeline, storableLine, weigh, type Pipeline, type Ran } from './pipeline.js';
+import { approvalWords, isHelm, isKubectl, isOurs, pipelineText, typedIn, readsOtherFiles, startPipeline, storableLine, weigh, type Pipeline, type Ran } from './pipeline.js';
 import type { BinarySelection } from './skew.js';
 import type { StreamRecord } from './stream.js';
-import { redactArgv, redactText, type WithheldReason } from './trace.js';
+import { redactArgv, redactText, typedValues, type WithheldReason } from './trace.js';
 
 /** What a stream lost on its way into the receipt, and why nothing of it was kept. */
 export type StreamRedaction = {
@@ -251,6 +252,8 @@ export type RunRequest = {
   pipe?: Pipeline;
   target: Target;
   binary: Binary;
+  /** The Helm for the lines that have one in them. */
+  helm?: Binary;
   /** Why this binary, for the receipt. The service passes `resolveBinary`'s answer through. */
   selection?: BinarySelection;
   resolved: ResolvedPath;
@@ -491,11 +494,20 @@ function spawnChild(
 
 type PipeResult = { ran: Ran[]; source: string | undefined; wrote: number | undefined };
 
+/** Helm writes down that it was stopped, so that the release is not left as one that is still being changed. */
+const HELM_GRACE_MS = 10_000;
+
+/**
+ * Where a line runs that does not say so. For Helm it is a folder with no charts in it: `charts/web`
+ * is one of a repository, and Helm would take a folder with that name first.
+ */
+const folderOf = (req: RunRequest): string => req.cwd ?? (req.helm === undefined ? os.homedir() : path.dirname(req.helm.path));
+
 /** What starting a line of programs takes, from what `prepareExec` made ready. */
 export const pipeStart = (req: RunRequest, argvs: string[][], env: NodeJS.ProcessEnv): Parameters<typeof startPipeline>[1] => {
   const parent = req.env ?? process.env;
   return {
-    kubectl: req.binary.path, argvs, cwd: req.cwd ?? os.homedir(),
+    kubectl: req.binary.path, ...(req.helm !== undefined && { helm: req.helm.path }), argvs, cwd: folderOf(req),
     // In which letters are letters, and in what order. A desktop app is started without one.
     env: { ...env, LC_ALL: parent.LC_ALL || parent.LANG || 'C.UTF-8' },
     ...(req.stdin !== undefined && { text: req.stdin }),
@@ -508,9 +520,11 @@ async function runPipeline(
 ): Promise<ChildResult & PipeResult> {
   const child = await startPipeline(pipe, start);
   let ended: 'timedOut' | 'cancelled' | 'truncated' | undefined;
+  let last: NodeJS.Timeout | undefined;
   const end = (why: typeof ended): void => {
     ended ??= why;
-    child.kill('SIGKILL');
+    child.kill(pipe.steps.some(isHelm) ? 'SIGTERM' : 'SIGKILL');
+    last ??= setTimeout(() => child.kill('SIGKILL'), HELM_GRACE_MS);
   };
   const cancel = (): void => end('cancelled');
   const deadline = setTimeout(() => end('timedOut'), timeoutMs);
@@ -529,6 +543,7 @@ async function runPipeline(
   const [stdout, stderr] = [read(child.stdout!), read(child.stderr!)];
   await new Promise<void>((resolve) => { child.once('close', () => resolve()); });
   clearTimeout(deadline);
+  clearTimeout(last);
   signal?.removeEventListener('abort', cancel);
   return {
     stdout: stdout(), stderr: stderr(), exitCode: child.exitCode, signal: child.signalCode,
@@ -644,7 +659,7 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   const argv = [...req.argv];
   const grants = req.grants ?? { plugins: [] };
   const { pipe } = req;
-  const decision: Classification = pipe !== undefined ? weigh(pipe, grants)
+  const decision: Classification = pipe !== undefined ? weigh(pipe, grants, process.platform, req.assistant === true)
     : (req.assistant === true ? classifyForAssistant : classify)(argv, grants);
   /** What a yes is about. */
   const words = pipe === undefined ? argv : approvalWords(pipe);
@@ -662,6 +677,7 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   // Immediately before exec, so a binary swapped after it was verified does not run.
   try {
     await assertStillVerified(req.binary);
+    if (req.helm !== undefined && pipe?.steps.some(isHelm)) await assertStillVerified(req.helm);
   } catch (e) {
     throw new RefusedError('unverified', (e as Error).message, argv);
   }
@@ -697,7 +713,7 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
     return {
       decision,
       // Before the first `--`, or kubectl never sees them: see insertFlags.
-      executed: insertFlags(argv, appFlags),
+      executed: commands.length === 0 ? argv : insertFlags(argv, appFlags),
       argvs: (pipe?.steps ?? []).map((s) => (isKubectl(s) ? insertFlags(s.argv, appFlags) : s.argv)),
       env: childEnv(req.resolved, req.kubercPath, session.kubeconfigPath, parentEnv),
       session,
@@ -716,7 +732,8 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
       // table. The `allow` guard stays as well: a confirmed explain has something in it the gate
       // wanted a human to look at, which is not a stream to pass through unreduced.
       documentation: pipe === undefined && decision.decision === 'allow' && documentationOutput(argv),
-      description: commands.every((words) => verbOf(words) === 'describe'),
+      // What Helm says in words is read the same way: it ends with the notes of a chart, and those can have a password in them.
+      description: commands.length > 0 ? commands.every((words) => verbOf(words) === 'describe') : helmShape(argv) === undefined,
     };
   } catch (e) {
     // Nothing above throws today, and a session left running until the service exits is exactly
@@ -750,9 +767,11 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       throw new RefusedError('cancelled', 'stopped before it started, so nothing was run', argv);
     }
     const { pipe } = req;
+    /** The program the receipt is about: kubectl, unless there is none in the line. */
+    const helm = pipe === undefined || pipe.steps.some(isKubectl) ? undefined : req.helm;
     const copyTo = pipe === undefined ? copyTarget(argv) : undefined;
     const before = copyTo === undefined ? undefined : await writtenAt(copyTo);
-    const otherFiles = pipe !== undefined && await readsOtherFiles(pipe, req.cwd ?? os.homedir());
+    const otherFiles = pipe !== undefined && await readsOtherFiles(pipe, folderOf(req));
     const started = performance.now();
     const child: ChildResult & Partial<PipeResult> = pipe === undefined
       ? await spawnChild(req.binary.path, executed, env, req.timeoutMs + KILL_GRACE_MS, req.stdin, req.signal)
@@ -766,21 +785,27 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
     const after = copyTo === undefined ? undefined : await writtenAt(copyTo);
     const nothingArrived = copyTo !== undefined && child.exitCode === 0 && after !== 'folder' && after === before;
 
-    const out = pipe === undefined || isKubectl(pipe.steps.at(-1)!)
+    const out = pipe === undefined || isOurs(pipe.steps.at(-1)!)
       ? redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation, description })
       : redactFiltered(child.stdout, child.source, { literals, secretContext: decision.touchesSecrets.stdout || otherFiles, description });
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
+    const typed = pipe === undefined ? typedValues(argv, redactArgv(argv)) : typedIn(pipe);
+    const untyped = (text: string): string => typed.reduce((t, value) => t.replaceAll(value, '[redacted]'), text);
+    for (const part of [out, err]) {
+      const text = untyped(part.text);
+      if (text !== part.text) Object.assign(part, { text, redacted: [...part.redacted, 'typed'] });
+    }
 
     return {
       // Rendered from the redacted argv rather than redacted as text: a canonical rendering cannot
       // disagree with the argv beside it, and replacing a short value inside free text either
       // misses it or shreds the line. The user's own text is under `display`.
       command: pipe === undefined ? quoteCommand(redactArgv(argv)) : pipelineText(pipe, true),
-      argv: redactArgv(executed),
+      argv: helm === undefined ? redactArgv(executed) : redactHelm(executed),
       ...pipeFacts(pipe, child),
-      binary: req.binary,
-      provenance: provenanceOf(req.binary),
-      ...(req.selection !== undefined && { selection: req.selection }),
+      binary: helm ?? req.binary,
+      provenance: provenanceOf(helm ?? req.binary),
+      ...(req.selection !== undefined && helm === undefined && { selection: req.selection }),
       target: req.target,
       path: [...req.resolved.path],
       pathSource: req.resolved.source,
@@ -806,7 +831,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
         stdout: child.stdout,
         stderr: child.stderr,
       },
-      calls: session.calls(),
+      calls: typed.length === 0 ? session.calls() : JSON.parse(untyped(JSON.stringify(session.calls()))) as WireCall[],
       ...(signInRefused(session.calls()) && { signInRefused: true as const }),
     };
   } finally {

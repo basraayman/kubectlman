@@ -5,9 +5,11 @@
  * process starts them itself and hands the output of one to the next. No shell reads any of it, so
  * nothing in a value or a file can become a command.
  *
- * Every kubectl in the line goes through the gate, wherever it stands. Another program runs without a
+ * Every kubectl and helm in the line goes through the gate, wherever it stands. Another program runs without a
  * question only when `onlyReads` knows that all it can do is print. Everything else asks, and so does
  * writing a file. It is one question about the whole line, and the answer is good for that line only.
+ *
+ * A single Helm command is a line as well, of one program.
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -17,16 +19,17 @@ import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { PassThrough, type Readable } from 'node:stream';
 import {
-  expandHome, freeze, interpolate, isNowhere, locateCommandName, ParseError, quoteCommand, quoteWords, resolveLocalPaths,
+  expandHome, freeze, interpolate, InterpolationError, isNowhere, locateCommandName, ParseError, quoteCommand, quoteWords, readsManifest, resolveLocalPaths,
   runsUntilStopped, splitLine, wordsIn, type Line, type OutputShape,
 } from './command.js';
-import { asksForTerminal, classify, NEEDS_TERMINAL, takesInput, type Classification, type Grants } from './gate.js';
+import { asksForTerminal, classify, classifyForAssistant, NEEDS_TERMINAL, takesInput, type Classification, type Grants } from './gate.js';
+import { classifyHelm, PRINTS_PASSWORDS, readHelm, redactHelm, resolveHelmPaths } from './helm.js';
 import { namesOneFile } from './paths.js';
 import { endWithEngine } from './proxy.js';
 import type { Child } from './pty.js';
-import { MAX_TEXT_BYTES, redactArgv, redactText } from './trace.js';
+import { MAX_TEXT_BYTES, redactArgv, redactText, typedValues } from './trace.js';
 
-/** One program. kubectl has no `file`: which one runs is the cluster's choice, and not the PATH's. */
+/** One program. kubectl and helm have no `file`: which one runs is the app's choice, and not the PATH's. */
 export type Step = { name: string; file?: string; argv: string[]; errors?: 'joined' | 'dropped' };
 
 export type Pipeline = {
@@ -36,7 +39,10 @@ export type Pipeline = {
   output?: { path: string; append: boolean; exists: boolean } | 'nowhere';
 };
 
-export const isKubectl = (step: Step): boolean => step.file === undefined;
+export const isKubectl = (step: Step): boolean => step.file === undefined && step.name === 'kubectl';
+export const isHelm = (step: Step): boolean => step.file === undefined && step.name === 'helm';
+/** The two that talk to the cluster, and that the app has a say about. All others are programs of this computer. */
+export const isOurs = (step: Step): boolean => isKubectl(step) || isHelm(step);
 
 /* ------------------------------------------------------------------------ from the text */
 
@@ -62,12 +68,19 @@ export async function pipelineOf(line: Line, o: Reading): Promise<Pipeline> {
       continue;
     }
     const [name, ...argv] = wordsIn(interpolate(text, o.vars, false), o.home) as [string, ...string[]];
-    if (/(?:^|[\\/])kubectl(?:\.exe)?$/i.test(name)) throw new ParseError('write just "kubectl": the app picks the one that fits the cluster');
+    if (name === 'helm') {
+      const variable = (words: number): boolean => wordsIn(text).slice(1, 1 + words).some((w) => w.includes('{{'));
+      if (variable(1) || variable(readHelm(argv).name.split(' ').length)) throw new InterpolationError('a variable is in the command of helm');
+      steps.push({ name, argv: resolveHelmPaths(argv, o.cwd), ...with_ });
+      continue;
+    }
+    const ours = /(?:^|[\\/])(kubectl|helm)(?:\.exe)?$/i.exec(name)?.[1];
+    if (ours !== undefined) throw new ParseError(`write just "${ours.toLowerCase()}": the app picks the one that runs`);
     const file = await findProgram(name, o.path, platform);
     if (file === undefined) throw new ParseError(`there is no program called ${name} on this computer`);
     steps.push({ name, file, argv, ...with_ });
   }
-  if (!steps.some(isKubectl)) throw new ParseError('there is no kubectl in this line');
+  if (!steps.some(isOurs)) throw new ParseError('there is no kubectl or helm in this line');
   const input = line.input === undefined ? undefined : await place(line.input, o, platform);
   if (input?.exists === false) throw new ParseError(`there is no file ${input.path}`);
   const output = line.output === undefined ? undefined
@@ -182,7 +195,7 @@ export function onlyReads(name: string, args: readonly string[], platform: NodeJ
 export async function readsOtherFiles(p: Pipeline, cwd: string): Promise<boolean> {
   const isFile = async (word: string): Promise<boolean> =>
     word !== '' && !word.includes('\0') && (await fs.stat(path.resolve(cwd, word)).catch(() => undefined))?.isDirectory() === false;
-  for (const { name, argv } of p.steps.slice(p.steps.findLastIndex(isKubectl) + 1)) {
+  for (const { name, argv } of p.steps.slice(p.steps.findLastIndex(isOurs) + 1)) {
     // These go through a folder, or make up the name of the file in their own language.
     if (/^[ef]?grep$/.test(name) && argv.some((a) => /^-(?:[a-zA-Z]*[rRd]|-(?:dereference-)?recursive|-directories)/.test(a))) return true;
     if (name === 'diff' || (name === 'findstr' && argv.some((a) => /^[-/]/.test(a) && /[sfgd]/i.test(a)))) return true;
@@ -195,17 +208,29 @@ export async function readsOtherFiles(p: Pipeline, cwd: string): Promise<boolean
   return false;
 }
 
+/**
+ * `helm get manifest web | kubectl diff -f -` asks nothing: what is in the release goes into the
+ * comparison only, and `kubectl diff` does not print what is in a Secret.
+ */
+function comparesRelease(steps: readonly Step[], at: number, reason: string): boolean {
+  const [step, next] = [steps[at]!, steps[at + 1]];
+  if (reason !== PRINTS_PASSWORDS || !isHelm(step) || readHelm(step.argv).name !== 'get manifest') return false;
+  if (next === undefined || !isKubectl(next) || !readsManifest(next.argv)) return false;
+  const name = locateCommandName(next.argv);
+  return name.kind === 'name' && next.argv[name.index] === 'diff';
+}
+
 /** What the whole line needs: the gate's answer for every kubectl in it, the other programs and the file. */
-export function weigh(p: Pipeline, grants: Grants, platform: NodeJS.Platform = process.platform): Classification {
+export function weigh(p: Pipeline, grants: Grants, platform: NodeJS.Platform = process.platform, assistant = false): Classification {
   const asks: string[] = [];
   let touchesSecrets = { stdout: false, stderr: false };
   for (const [i, step] of p.steps.entries()) {
-    if (isKubectl(step)) {
-      const c = classify(step.argv, grants, platform);
+    if (isOurs(step)) {
+      const c = isHelm(step) ? classifyHelm(step.argv, assistant) : (assistant ? classifyForAssistant : classify)(step.argv, grants, platform);
       if (c.decision === 'reject') return c;
       const fed = i > 0 || p.input !== undefined;
-      if (asksForTerminal(step.argv) && !(fed && takesInput(step.argv))) return { decision: 'reject', reason: NEEDS_TERMINAL, touchesSecrets: c.touchesSecrets };
-      if (c.decision === 'confirm') asks.push(c.reason);
+      if (isKubectl(step) && asksForTerminal(step.argv) && !(fed && takesInput(step.argv))) return { decision: 'reject', reason: NEEDS_TERMINAL, touchesSecrets: c.touchesSecrets };
+      if (c.decision === 'confirm' && !comparesRelease(p.steps, i, c.reason)) asks.push(c.reason);
       // What an earlier one printed went into this one, and this one's own output is what is left.
       touchesSecrets = { stdout: c.touchesSecrets.stdout, stderr: touchesSecrets.stderr || c.touchesSecrets.stderr };
     } else if (!onlyReads(step.name, step.argv, platform)) {
@@ -228,7 +253,7 @@ export function approvalWords(p: Pipeline): string[] {
   const words: string[] = [];
   for (const [i, step] of p.steps.entries()) {
     if (i > 0) words.push('\0|');
-    words.push(step.file ?? 'kubectl', ...step.argv);
+    words.push(step.file ?? step.name, ...step.argv);
     if (step.errors !== undefined) words.push(`\0${step.errors}`);
   }
   if (p.input !== undefined) words.push('\0<', p.input);
@@ -240,8 +265,9 @@ export function approvalWords(p: Pipeline): string[] {
 /* ------------------------------------------------------------------------- as text again */
 
 /** As it may be remembered: without the credentials in it. */
+export const typedIn = (p: Pipeline): string[] => p.steps.flatMap((s) => typedValues(s.argv, wordsToStore(s)));
 const wordsToStore = (step: Step): string[] =>
-  (isKubectl(step) ? redactArgv(step.argv) : redactArgv(step.argv).map((a) =>
+  (isKubectl(step) ? redactArgv(step.argv) : isHelm(step) ? redactHelm(step.argv) : redactArgv(step.argv).map((a) =>
     redactText(a.replace(/\b(bearer|basic)\s+\S+/gi, '$1 [redacted]'), { secretContext: false, headerValue: true }).text));
 
 /** The line, so that reading it again gives the same one. With `store`, without the credentials in it. */
@@ -264,7 +290,7 @@ export function storableLine(text: string): string | undefined {
   return pipelineText({
     steps: line.parts.map(({ text: t, errors }) => {
       const [name, ...argv] = wordsIn(t) as [string, ...string[]];
-      return { name, argv, ...(name !== 'kubectl' && { file: name }), ...(errors && { errors }) };
+      return { name, argv, ...(!['kubectl', 'helm'].includes(name) && { file: name }), ...(errors && { errors }) };
     }),
     ...(line.input !== undefined && { input: word(line.input) }),
     ...(line.output !== undefined && { output: isNowhere(line.output.to) ? 'nowhere' : { path: word(line.output.to), append: line.output.append, exists: false } }),
@@ -274,7 +300,7 @@ export function storableLine(text: string): string | undefined {
 /** What the output is, for whoever draws it. Lines of a log are still that when some were left out. */
 export function pipelineShape(p: { steps: readonly { name: string }[] }, first: OutputShape | undefined): OutputShape | undefined {
   const rest = p.steps.slice(1).map((s) => s.name);
-  if (p.steps[0]?.name !== 'kubectl') return undefined;
+  if (!['kubectl', 'helm'].includes(p.steps[0]?.name ?? '')) return undefined;
   if (rest.length === 0) return first;
   if (first?.format === 'log' && rest.every((n) => ['grep', 'egrep', 'fgrep', 'findstr', 'head', 'tail'].includes(n))) return first;
   return first?.format === 'table' && rest.every((n) => n === 'head') ? first : undefined;
@@ -283,6 +309,9 @@ export function pipelineShape(p: { steps: readonly { name: string }[] }, first: 
 /* --------------------------------------------------------------------------- running it */
 
 export type Ran = { name: string; exitCode: number | null; signal: NodeJS.Signals | null };
+
+/** Nobody else's program runs inside it, and it prints for a page and not for a terminal. */
+const HELM_ENV = { HELM_NO_PLUGINS: '1', NO_COLOR: '1' } as const;
 
 /** The programs of a line, as the one child `run.ts` and `stream.ts` know how to read and to stop. */
 export type Piped = Child & {
@@ -295,8 +324,9 @@ export type Piped = Child & {
 };
 
 type Start = {
-  /** The kubectl to run, and the words for each step with the app's own flags in them. */
+  /** The kubectl and the helm to run, and the words for each step with the app's own flags in them. */
   kubectl: string;
+  helm?: string;
   argvs: readonly (readonly string[])[];
   env: NodeJS.ProcessEnv;
   /** Where the other programs run. */
@@ -320,11 +350,12 @@ export async function startPipeline(p: Pipeline, o: Start): Promise<Piped> {
   // The last one first: when one does not start, the kubectl before it has not done anything yet.
   for (let i = last; i >= 0; i--) {
     const step = p.steps[i]!;
-    const file = step.file ?? o.kubectl;
+    const file = step.file ?? (isHelm(step) ? o.helm : o.kubectl);
+    if (file === undefined) throw new Error('there is no helm to run');
     const fed = i > 0 || p.input !== undefined || o.text !== undefined;
     const extra = o.live === true && !isKubectl(step) ? AT_ONCE[step.name] : undefined;
     const child = spawn(file, [...(extra === undefined ? [] : [extra]), ...o.argvs[i]!], {
-      env: o.env, stdio: [fed ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true, ...(!isKubectl(step) && { cwd: o.cwd }),
+      env: isHelm(step) ? { ...o.env, ...HELM_ENV } : o.env, stdio: [fed ? 'pipe' : 'ignore', 'pipe', 'pipe'], windowsHide: true, ...(!isKubectl(step) && { cwd: o.cwd }),
     });
     endWithEngine(child);
     exits.unshift(new Promise((resolve) => { child.once('exit', () => resolve()); }));
@@ -370,7 +401,7 @@ export async function startPipeline(p: Pipeline, o: Start): Promise<Piped> {
   if (p.input !== undefined) createReadStream(p.input).on('error', () => stdin?.end()).pipe(stdin!);
   else if (o.text !== undefined) stdin!.end(o.text);
 
-  const speaker = p.steps.findLastIndex(isKubectl);
+  const speaker = p.steps.findLastIndex(isOurs);
   let heard: Buffer[] | undefined = speaker < last ? [] : undefined;
   let size = 0;
   if (heard !== undefined) {
@@ -407,13 +438,13 @@ export async function startPipeline(p: Pipeline, o: Start): Promise<Piped> {
   /** `diff` says with a 1 that there is a difference. */
   const failed = (i: number): ChildProcess | undefined => {
     const c = children[i]!;
-    if (!isKubectl(p.steps[i]!) || cutOff.has(i) || c.exitCode === 0) return undefined;
-    const at = locateCommandName(p.steps[i]!.argv);
+    if (!isOurs(p.steps[i]!) || cutOff.has(i) || c.exitCode === 0) return undefined;
+    const at = isKubectl(p.steps[i]!) ? locateCommandName(p.steps[i]!.argv) : { kind: 'none' as const };
     return c.exitCode === 1 && at.kind === 'name' && p.steps[i]!.argv[at.index] === 'diff' ? undefined : c;
   };
 
   joined(errors).pipe(said, { end: false });
-  const pid = children[p.steps.findIndex(isKubectl)]!.pid;
+  const pid = children[p.steps.findIndex(isOurs)]!.pid;
   Object.assign(whole, {
     ...(pid !== undefined && { pid }),
     exitCode: null, signalCode: null, stdout, stderr: said,

@@ -8,12 +8,16 @@ import { hasPlugin, type Binary, type ResolvedPath } from './binaries.js';
 import {
   commandMeant, editAsGet, expandHome, findVariables, freeze, InterpolationError, interpolate, KUBECTL_VERBS, locateCommandName, locateVerb,
   namespaceOf, outputShape, type OutputShape, parseCommand, ParseError, readsManifest, renderCommand, resolveLocalPaths, runsUntilStopped, splitLine, stillNeeds, streamsOutput,
-  type Flag, type Line, type Parsed, type Structured, withKubectl,
+  type Flag, type Line, type NamespaceScope, type Parsed, type Structured, withKubectl, wordsIn,
 } from './command.js';
 import { commandList } from './commands.js';
-import { isKubectl, pipelineOf, pipelineShape, pipelineText, weigh, type Pipeline } from './pipeline.js';
+import {
+  classifyHelm, HELM_COMMANDS, helmNamespace, helmNeeds, helmShape, readHelm, readsValues, rehearsalOf,
+} from './helm.js';
+import { compareManifests, hooksFor } from './releasediff.js';
+import { approvalWords, isHelm, isKubectl, isOurs, pipelineOf, pipelineShape, pipelineText, weigh, type Pipeline } from './pipeline.js';
 import type { ReleaseList } from './download.js';
-import { asksForTerminal, classify, type Grants } from './gate.js';
+import { approvalToken, asksForTerminal, classify, type Grants } from './gate.js';
 import {
   grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
 } from './grants.js';
@@ -24,7 +28,7 @@ import { namesOneFile, resolvePublicDir } from './paths.js';
 import { defaultPrefs, effectiveIngestLimit, parsePrefs, type Prefs } from './prefs.js';
 import { signInRefused, type ProxySession } from './proxy.js';
 import {
-  openSession, provenanceOf, RefusedError, runCommand, type Receipt, type SessionRequest,
+  openSession, provenanceOf, RefusedError, runCommand, type Receipt, type RunRequest, type SessionRequest,
 } from './run.js';
 import {
   createStreamRegistry, startStream, type LiveStream, type StreamFrame,
@@ -79,6 +83,8 @@ export interface RunDeps {
    * broken at precisely the moment it had just worked.
    */
   binaryFor(target: Target): Promise<BinarySelection> | BinarySelection;
+  /** The Helm for every target, when there is one. It can come later, by `POST /v1/helm`. */
+  helm?(): Promise<Binary | undefined> | Binary | undefined;
   resolvedPath(): Promise<ResolvedPath> | ResolvedPath;
   /**
    * The managed kuberc for THIS run, which is why it takes the target. The credential-plugin
@@ -540,6 +546,14 @@ export interface BinaryDeps {
   remove(version: string): Promise<boolean>;
 }
 
+/** The one Helm for all clusters. `RunDeps.helm` has to answer with the same one. */
+export interface HelmDeps {
+  installed(): Promise<Binary | undefined>;
+  /** Download, verify and install the newest one. Throws with a reason; installs nothing on failure. */
+  install(): Promise<Binary>;
+  remove(): Promise<void>;
+}
+
 /** This app itself: which version it is, whether there is a newer one, and its installer. */
 export type AppDeps = Updater;
 
@@ -565,6 +579,7 @@ export interface ServiceOptions {
    * cannot reach the network at all, which is what every release up to 0.1.0 shipped.
    */
   binaries?: BinaryDeps;
+  helm?: HelmDeps;
   /** Omit and the two preferences routes answer 503: nothing is stored and nothing is read. */
   prefs?: PrefsDeps;
   /**
@@ -634,9 +649,8 @@ type Where = {
   objects?: { kind: string; name: string; namespace: string }[];
 };
 
-function whereOf(target: Target, argv: readonly string[], manifest?: string): Where {
+function whereOf(target: Target, scope: NamespaceScope, manifest?: string): Where {
   const at = { targetId: target.id, context: target.context, server: target.server };
-  const scope = namespaceOf(argv);
   if (manifest !== undefined) {
     const otherwise = scope.kind === 'named' ? scope.name : target.namespace;
     const objects = objectsToSend(manifest).map((o) => ({ ...o, namespace: o.namespace || otherwise }));
@@ -651,14 +665,22 @@ function whereOf(target: Target, argv: readonly string[], manifest?: string): Wh
  * What a question says about where it is for. For a line with more than one kubectl that is the first
  * one that asks, and the line itself comes along as text: `argv` has marks in it that nobody can read.
  */
-function asked(target: Target, argv: readonly string[], pipe: Pipeline | undefined, manifest?: string): { where: Where; act?: 'delete' | 'look'; command?: string } {
-  const asks = pipe?.steps.filter(isKubectl).find((s) => classify(s.argv, { plugins: [] }).decision !== 'allow');
-  const words = asks?.argv ?? argv;
+function asked(target: Target, argv: readonly string[], pipe: Pipeline | undefined, manifest?: string): { where: Where; act?: string; command?: string } {
+  const asks = pipe?.steps.filter(isOurs).find((s) => weigh({ steps: [s] }, { plugins: [] }).decision !== 'allow');
+  const step = asks ?? pipe?.steps.find(isOurs);
+  const words = step?.argv ?? argv;
+  const command = pipe && { command: pipelineText(pipe) };
+  if (step !== undefined && isHelm(step)) {
+    const { name } = readHelm(words);
+    const alone = pipe!.steps.length === 1 && pipe!.output === undefined;
+    const act = ['install', 'upgrade', 'rollback', 'uninstall'].includes(name) ? name : /^(?:get|status)/.test(name) ? 'look' : undefined;
+    return { where: whereOf(target, helmNamespace(words)), ...(alone && act !== undefined && { act }), ...command };
+  }
   const at = locateCommandName(words);
   const verb = at.kind === 'name' ? words[at.index] : undefined;
   // A line with a pipe can ask for more than what its kubectl does, so it gets the general question.
   const act = pipe !== undefined ? undefined : verb === 'delete' ? 'delete' : verb === 'get' || verb === 'describe' ? 'look' : undefined;
-  return { where: whereOf(target, words, manifest), ...(act && { act }), ...(pipe && { command: pipelineText(pipe) }) };
+  return { where: whereOf(target, namespaceOf(words), manifest), ...(act && { act }), ...command };
 }
 
 /** `replace` without a version overwrites whatever is there by now, so an edit is not sent without one. */
@@ -869,7 +891,9 @@ type CommandView = {
 
 /** A receipt with what its stdout is, worked out from the argv rather than stored beside it. */
 function shaped<T extends { argv: string[]; pipe?: { name: string }[] }>(receipt: T): T & { shape?: OutputShape } {
-  const first = outputShape(receipt.argv);
+  const names = receipt.pipe?.map((p) => p.name) ?? ['kubectl'];
+  // The words are those of the first kubectl, and of Helm only when there is none.
+  const first = names[0] !== 'helm' ? outputShape(receipt.argv) : names.includes('kubectl') ? undefined : helmShape(receipt.argv);
   const shape = receipt.pipe === undefined ? first : pipelineShape({ steps: receipt.pipe }, first);
   return shape === undefined ? receipt : { ...receipt, shape };
 }
@@ -881,6 +905,8 @@ function viewOf(as: string): CommandView {
   let rest = '';
   let others: string[][] = [];
   let fed = false;
+  /** The command, when that is one of Helm: `get values`. */
+  let helm: string | undefined;
   let argv: string[] | null = null;
   let variables: string[] = [];
   let freezeError: string | undefined;
@@ -888,12 +914,18 @@ function viewOf(as: string): CommandView {
     const line = splitLine(text);
     if (line === undefined) argv = freeze(text);
     else {
-      // The fields are about the first kubectl. What comes after it stays on the line as it is.
-      const kubectls = line.parts.map((p) => p.text).filter((t) => /^kubectl(?:\s|$)/.test(t));
-      if (kubectls.length === 0) throw new ParseError('there is no kubectl in this line');
-      [argv, ...others] = kubectls.map(freeze) as [string[], ...string[][]];
-      const leads = kubectls[0] === line.parts[0]!.text;
-      parsed = leads ? parseCommand(kubectls[0]!) : { kind: 'unstructured', reason: 'it does not start with kubectl' };
+      // The fields are about the first kubectl or helm. What comes after it stays on the line as it is.
+      const ours = line.parts.map((p) => p.text).filter((t) => /^(?:kubectl|helm)(?:\s|$)/.test(t));
+      if (ours.length === 0) throw new ParseError('there is no kubectl or helm in this line');
+      const isHelmText = (t: string): boolean => t.startsWith('helm');
+      if (isHelmText(ours[0]!)) {
+        const typed = wordsIn(ours[0]!).slice(1);
+        helm = readHelm(typed).name;
+        argv = typed;
+      } else argv = freeze(ours[0]!);
+      others = ours.slice(1).filter((t) => !isHelmText(t)).map(freeze);
+      const leads = ours[0] === line.parts[0]!.text;
+      parsed = leads ? parseCommand(ours[0]!) : { kind: 'unstructured', reason: 'it does not start with kubectl' };
       if (leads) rest = line.rest;
       fed = !leads || line.input !== undefined;
     }
@@ -906,6 +938,15 @@ function viewOf(as: string): CommandView {
     freezeError = e.message;
   }
   const words = argv ?? [];
+  if (helm !== undefined) {
+    const needs = helmNeeds(words);
+    const word = `helm ${helm}`;
+    return {
+      text: as, parsed, variables, argv: words, verb: { kind: 'verb', index: 0, word }, dispatched: { kind: 'name', index: 0, word },
+      streams: others.some(streamsOutput), manifest: !fed && readsValues(words), endless: others.some(runsUntilStopped), terminal: false,
+      ...(rest !== '' && { rest }), ...(needs !== undefined && { needs }),
+    };
+  }
   // The command NAME is resolved first and the verb position is then read with that command's own
   // flag arity, which is the arity kubectl parses these words with. This is the pattern the gate
   // uses (see `strandedPositional`), so the page agrees with the classifier rather than with a
@@ -1325,6 +1366,23 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       return reply.code(409).send({ error: 'remove-failed', version, reason: (e as Error).message });
     }
   });
+
+  /* ------------------------------------------------------------------ helm */
+
+  const helmAnswer = (b: Binary | undefined) => ({ installed: b === undefined ? null : { version: b.version, path: b.path, signature: b.signature } });
+  const helmRoute = (act: (helm: HelmDeps) => Promise<Binary | undefined>) => async (_req: FastifyRequest, reply: FastifyReply) => {
+    if (opts.helm === undefined) return reply.code(503).send({ error: 'downloads-not-configured' });
+    try {
+      return await reply.code(200).send(helmAnswer(await act(opts.helm)));
+    } catch (e) {
+      return reply.code(502).send({ error: 'install-failed', reason: (e as Error).message });
+    }
+  };
+  /** Which Helm is here. It says nothing about a newer one, because it goes nowhere to look. */
+  app.get('/v1/helm', helmRoute((helm) => helm.installed()));
+  /** Download the newest, whether or not there is one already. */
+  app.post('/v1/helm/install', helmRoute((helm) => helm.install()));
+  app.post('/v1/helm/remove', helmRoute(async (helm) => { await helm.remove(); return undefined; }));
 
   /* ------------------------------------------------------------------ preferences */
 
@@ -2579,7 +2637,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           // The warning goes WITH the 409, which is the moment a person is asked. It is not a
           // field anybody can turn off, and there is no second route that skips it.
           ? reply.code(409).send({
-            error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, e.argv, text), warning: action.warning,
+            error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, namespaceOf(e.argv), text), warning: action.warning,
           })
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }
@@ -2608,7 +2666,9 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    * the engine. A second parser in JavaScript would be a second answer to "what is the verb".
    */
   /** What the bar offers before anything is known about a cluster. The same for everybody. */
-  const offered = commandList();
+  const offered = [...commandList(), ...HELM_COMMANDS.map((c) => ({
+    ...c, fields: c.takes !== undefined, manifest: false, asks: classifyHelm(wordsIn(c.example).slice(1)).decision === 'confirm',
+  }))];
   app.get('/v1/commands', async (_req, reply) => reply.code(200).send({ commands: offered }));
 
   app.post('/v1/command', async (req, reply) => {
@@ -2676,6 +2736,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     target: Target;
     selection: BinarySelection;
     binary: Binary;
+    helm?: Binary;
     timeoutMs: number;
     grants: Grants;
     approval?: string;
@@ -2737,7 +2798,9 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     try {
       line = splitLine(text);
       if (line !== undefined && instead !== undefined) throw new ParseError('kubectl edit opens in the editor here, so there is nothing to pipe');
-      if (line !== undefined && origin?.assistant === true) throw new ParseError('an assistant gets one kubectl command at a time, without pipes or files. Use -l, -o jsonpath or --tail to get less');
+      if (line !== undefined && origin?.assistant === true && (line.parts.length > 1 || line.rest !== '')) {
+        throw new ParseError('an assistant gets one command at a time, without pipes or files. Use -l, -o jsonpath or --tail to get less');
+      }
       resolvedText = line === undefined ? interpolate(text, resolvedVars) : text;
       unfilled = findVariables(text).filter((name) => !Object.hasOwn(resolvedVars, name));
     } catch (e) {
@@ -2764,7 +2827,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           vars: resolvedVars, home: os.homedir(), path: (await deps.resolvedPath()).path, ...(cwd !== undefined && { cwd }),
         });
         resolvedText = pipelineText(pipe);
-        argv = pipe.steps.find(isKubectl)!.argv;
+        argv = (pipe.steps.find(isKubectl) ?? pipe.steps.find(isOurs)!).argv;
       }
     } catch (e) {
       if (e instanceof InterpolationError) return { refused: reply.code(403).send({ error: 'interpolation', reason: e.message }) };
@@ -2801,7 +2864,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       }) };
     }
     const { manifest } = parsed.body;
-    const wants = pipe === undefined ? readsManifest(argv) : pipe.input === undefined && isKubectl(pipe.steps[0]!) && readsManifest(argv);
+    const [first] = pipe?.steps ?? [{ name: 'kubectl', argv }];
+    const wants = pipe?.input === undefined && (isHelm(first!) ? readsValues(first!.argv) : isKubectl(first!) && readsManifest(first!.argv));
     if (wants !== (manifest !== undefined && manifest.trim() !== '')) {
       return { refused: reply.code(400).send({
         error: 'bad-manifest',
@@ -2844,10 +2908,15 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         reason: selection.reason,
       }) };
     }
+    const helm = pipe?.steps.some(isHelm) ? await deps.helm?.() : undefined;
+    if (helm === undefined && pipe?.steps.some(isHelm)) {
+      return { refused: reply.code(503).send({ error: 'no-helm', reason: 'the app has no Helm yet. It can download one: Preferences, kubectl & Helm' }) };
+    }
     return {
       value: {
         argv,
         changes,
+        ...(helm !== undefined && { helm }),
         ...(pipe !== undefined && { pipe }),
         ...(cwd !== undefined && { cwd }),
         resolvedText,
@@ -2872,13 +2941,37 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    */
   const running = new Map<string, { stop: AbortController; done: Promise<void> }>();
 
+  /** What a run needs, from what `resolveRun` found. */
+  const requestOf = async (deps: RunDeps, r: ResolvedRun): Promise<RunRequest> => ({
+    argv: r.argv,
+    target: r.target,
+    binary: r.binary,
+    ...(r.helm !== undefined && { helm: r.helm }),
+    selection: r.selection,
+    resolved: await deps.resolvedPath(),
+    kubercPath: await deps.kubercPath(r.target),
+    kubeconfigPaths: await deps.kubeconfigPaths(r.target),
+    // The approval is an HMAC keyed by the launch token, which is also the bearer: the holder of
+    // the token file computes it, so no endpoint hands one out.
+    secret: token,
+    ...(r.approval !== undefined && { approval: r.approval }),
+    grants: r.grants,
+    ...(r.origin?.assistant === true && { assistant: true }),
+    timeoutMs: r.timeoutMs,
+    command: r.resolvedText,
+    ...(r.manifest !== undefined && { stdin: r.manifest }),
+    ...(r.pipe !== undefined && { pipe: r.pipe }),
+    ...(r.cwd !== undefined && { cwd: r.cwd }),
+    ...(deps.env !== undefined && { env: deps.env() }),
+  });
+
   /** @param instead what runs in place of what was typed: see `editAsGet`. */
   const runRoute = (instead?: typeof editAsGet) => async (req: FastifyRequest, reply: FastifyReply) => {
     const deps = opts.run;
     if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const resolved = await resolveRun(req.body, deps, reply, instead);
     if ('refused' in resolved) return resolved.refused;
-    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin, manifest, changes, pipe, cwd } = resolved.value;
+    const { argv, target, origin, manifest, changes, pipe } = resolved.value;
 
     const runId = resolved.value.runId ?? crypto.randomUUID();
     if (running.has(runId)) {
@@ -2892,28 +2985,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       const run = deps.run ?? runCommand;
       let receipt: Receipt;
       try {
-        receipt = await run({
-          signal: stop.signal,
-          argv,
-          target,
-          binary,
-          selection,
-          resolved: await deps.resolvedPath(),
-          kubercPath: await deps.kubercPath(target),
-          kubeconfigPaths: await deps.kubeconfigPaths(target),
-          // The approval is an HMAC keyed by the launch token, which is also the bearer: the
-          // holder of the token file computes it, so no endpoint hands one out.
-          secret: token,
-          ...(approval !== undefined && { approval }),
-          grants,
-          ...(origin?.assistant === true && { assistant: true }),
-          timeoutMs,
-          command: resolvedText,
-          ...(manifest !== undefined && { stdin: manifest }),
-          ...(pipe !== undefined && { pipe }),
-          ...(cwd !== undefined && { cwd }),
-          ...(deps.env !== undefined && { env: deps.env() }),
-        });
+        receipt = await run({ ...await requestOf(deps, resolved.value), signal: stop.signal });
       } catch (e) {
         if (e instanceof RefusedError) {
           const warning = manifest === undefined ? undefined : manifestWarning(argv);
@@ -2954,6 +3026,57 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   app.post('/v1/run', runRoute());
   /** `kubectl edit`, up to the editor. The page has one, and sends the text to `manifest/replace`. */
   app.post('/v1/edit', runRoute(editAsGet));
+
+  /**
+   * What a Helm command would change: the manifest of the release now, and the one it would have.
+   * Nothing is changed and no Secret is shown, so there is no question before it.
+   */
+  app.post('/v1/helm/preview', async (req, reply) => {
+    const deps = opts.run;
+    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
+    const resolved = await resolveRun(req.body, deps, reply);
+    if ('refused' in resolved) return resolved.refused;
+    const { pipe } = resolved.value;
+    const [step] = pipe?.steps ?? [];
+    const bad = (reason: string) => reply.code(400).send({ error: 'bad-command', reason });
+    if (step === undefined || !isHelm(step) || pipe!.steps.length > 1 || pipe!.output !== undefined) return bad('only for a Helm command by itself');
+    const verdict = weigh(pipe!, { plugins: [] });
+    if (verdict.decision === 'reject') return reply.code(403).send({ error: 'rejected', reason: verdict.reason });
+    let plan: ReturnType<typeof rehearsalOf>;
+    try {
+      plan = rehearsalOf(step.argv);
+    } catch (e) {
+      if (!(e instanceof ParseError)) throw e;
+      return bad(e.message);
+    }
+    const base = await requestOf(deps, resolved.value);
+    const run = async (argv: string[] | undefined, fed: boolean): Promise<Receipt | undefined> => {
+      if (argv === undefined) return undefined;
+      const line: Pipeline = { ...(fed && pipe!.input !== undefined && { input: pipe!.input }), steps: [{ name: 'helm', argv }] };
+      const { stdin, ...rest } = base;
+      return (deps.run ?? runCommand)({
+        ...rest, ...(fed && stdin !== undefined && { stdin }), argv, pipe: line, command: pipelineText(line), approval: approvalToken(approvalWords(line), token),
+      });
+    };
+    const [now, next, rehearsed, hooks] = await Promise.all([run(plan.now, false), run(plan.next, false), run(plan.rehearsed, true), run(plan.hooks, false)]);
+    // A release that is not there has nothing now, which `helm upgrade --install` is for.
+    const isNew = now !== undefined && rehearsed !== undefined && /not found/.test(now.display.stderr);
+    const failed = [rehearsed, next, now, hooks].find((r) => r !== undefined && r.exitCode !== 0 && !(r === now && isNew));
+    if (failed !== undefined) {
+      const said = failed.display.stderr.trim().replace(/^Error: /m, '');
+      return reply.code(400).send({ error: 'preview-failed', reason: said === '' ? 'Helm gave no reason' : said });
+    }
+    let made: { manifest?: string; hooks?: { manifest?: string }[] | null } | undefined;
+    try {
+      made = rehearsed && JSON.parse(rehearsed.display.stdout) as typeof made;
+    } catch {
+      return reply.code(400).send({ error: 'preview-failed', reason: 'there is too much of it to show' });
+    }
+    const after = made?.manifest ?? next?.display.stdout ?? '';
+    const starts = made ? (step.argv.includes('--no-hooks') ? [] : made.hooks ?? []).map((h) => h.manifest ?? '').join('\n---\n') : hooks?.display.stdout ?? '';
+    const { before, after: then, objects } = compareManifests(isNew ? '' : now?.display.stdout ?? '', after);
+    return reply.code(200).send({ before, after: then, objects: [...objects, ...hooksFor(plan.name, starts)] });
+  });
 
   /**
    * Stop one run. The run's own request answers with the receipt, `cancelled` and all; this only
@@ -3020,7 +3143,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const resolved = await resolveRun(req.body, deps, reply);
     if ('refused' in resolved) return resolved.refused;
-    const { argv, resolvedText, target, selection, binary, timeoutMs, grants, approval, origin, manifest, changes, pipe, cwd } = resolved.value;
+    const { argv, target, origin, manifest, changes, pipe } = resolved.value;
 
     /*
       Which channel the frames carry. The page sends the state of its own retained/verbatim
@@ -3075,26 +3198,9 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     });
     try {
       live = await startStream({
-        argv,
-        target,
-        binary,
-        selection,
-        resolved: await deps.resolvedPath(),
-        kubercPath: await deps.kubercPath(target),
-        kubeconfigPaths: await deps.kubeconfigPaths(target),
-        // The approval is an HMAC keyed by the launch token, which is also the bearer: the
-        // holder of the token file computes it, so no endpoint hands one out.
-        secret: token,
-        ...(approval !== undefined && { approval }),
-        grants,
-        timeoutMs,
-        command: resolvedText,
-        ...(manifest !== undefined && { stdin: manifest }),
-        ...(pipe !== undefined && { pipe }),
-        ...(cwd !== undefined && { cwd }),
+        ...await requestOf(deps, resolved.value),
         output,
         ...(size !== null && { terminal: size }),
-        ...(deps.env !== undefined && { env: deps.env() }),
       }, (frame) => {
         write(frame.type === 'ended' && check !== undefined ? { ...frame, tests: check(frame) } : frame);
       }, async (receipt) => {

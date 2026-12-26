@@ -1,6 +1,7 @@
 import { constants as fsc } from 'node:fs';
 import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { installRecordPath, type Binary, type InstallRecord } from './binaries.js';
 import { parseSha256, sha256Hex, type VerifyResult, type Verifier } from './verify.js';
 
@@ -16,7 +17,7 @@ export type FetchLike = (url: string, opts?: { signal?: AbortSignal }) => Promis
   cancel?(): Promise<void>;
 }>;
 
-/** Real kubectl is ~60 MB; this leaves ~2x headroom while bounding memory and disk. */
+/** Real kubectl is ~60 MB, and so is helm; this leaves ~2x headroom while bounding memory and disk. */
 export const MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024;
 const MAX_SMALL_BYTES = 4096;
 export const SMALL_TIMEOUT_MS = 30_000;
@@ -26,6 +27,8 @@ const RELEASE_BASE = 'https://dl.k8s.io/release';
 
 /** dl.k8s.io redirects to its CDN (cdn.dl.k8s.io); nothing else is trusted. */
 const fromKubernetes = (host: string): boolean => host === 'dl.k8s.io' || host.endsWith('.dl.k8s.io');
+const HELM_BASE = 'https://get.helm.sh';
+const fromHelm = (host: string): boolean => host === 'get.helm.sh';
 
 function assertTrustedUrl(url: string, trusted: (host: string) => boolean): void {
   let u: URL;
@@ -77,9 +80,11 @@ const ARCH_NAMES: Partial<Record<NodeJS.Architecture, string>> = { x64: 'amd64',
 
 type Limits = { maxBytes?: number; timeoutMs?: number };
 
-async function get(fetchLike: FetchLike, url: string, { maxBytes = MAX_SMALL_BYTES, timeoutMs = SMALL_TIMEOUT_MS }: Limits = {}): Promise<Buffer> {
+async function get(
+  fetchLike: FetchLike, url: string, { maxBytes = MAX_SMALL_BYTES, timeoutMs = SMALL_TIMEOUT_MS }: Limits = {}, trusted = fromKubernetes,
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
-  await fetchInto(fetchLike, url, (chunk) => { chunks.push(chunk); }, { maxBytes, timeoutMs, trusted: fromKubernetes });
+  await fetchInto(fetchLike, url, (chunk) => { chunks.push(chunk); }, { maxBytes, timeoutMs, trusted });
   return Buffer.concat(chunks);
 }
 
@@ -333,7 +338,12 @@ export async function installRelease(
   const sha256 = parseSha256((await get(fetchLike, `${url}.sha256`, limits.timeoutMs === undefined ? {} : { timeoutMs: limits.timeoutMs })).toString('utf8'));
   // Held in memory (bounded by maxBytes) so nothing touches disk before it is verified.
   const blob = await get(fetchLike, url, { maxBytes: MAX_DOWNLOAD_BYTES, timeoutMs: BLOB_TIMEOUT_MS, ...limits });
-  const result = await v.verify(blob, { sha256 });
+  const signature = accepted(await v.verify(blob, { sha256 }), `kubectl ${version}`);
+  return place(blob, exe, { version, sha256, signature }, cacheDir);
+}
+
+/** The signature state of a download that may be installed. Throws for one that may not. */
+function accepted(result: VerifyResult, what: string): VerifyResult['signature'] {
   // Policy, stated explicitly. 'unavailable' is accepted for now because no
   // signature verifier exists yet; the state is recorded on the Binary so it is
   // never mistaken for success. A new verifier must revisit this table.
@@ -345,9 +355,15 @@ export async function installRelease(
   // `=== 'refuse'` would then have been false and installed it. At the supply-chain boundary the
   // default must be the refusal.
   if (policy[result.signature] !== 'install') {
-    throw new Error(`signature verification failed for kubectl ${version}; not installing`);
+    throw new Error(`signature verification failed for ${what}; not installing`);
   }
+  return result.signature;
+}
 
+/** Move a verified program to `<cacheDir>/<version>/<exe>`, with the record of what it is beside it. */
+async function place(
+  blob: Buffer, exe: string, { version, sha256, signature }: Pick<InstallRecord, 'version' | 'sha256' | 'signature'>, cacheDir: string,
+): Promise<Binary> {
   await fs.mkdir(cacheDir, { recursive: true, mode: 0o700 });
   const versionDir = path.join(cacheDir, version);
   await fs.mkdir(versionDir, { recursive: true, mode: 0o700 });
@@ -363,7 +379,7 @@ export async function installRelease(
     // without it a cached binary is discovered with no digest at all, and the re-verification
     // before exec — which must fail closed — then refuses every run.
     const record: InstallRecord = {
-      schema: 1, version, sha256, signature: result.signature, installedAt: new Date().toISOString(),
+      schema: 1, version, sha256, signature, installedAt: new Date().toISOString(),
     };
     const stagedRecord = path.join(tmp, `${exe}.install.json`);
     await fs.writeFile(stagedRecord, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
@@ -380,7 +396,43 @@ export async function installRelease(
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
-  return { path: dest, version, managed: true, sha256, signature: result.signature };
+  return { path: dest, version, managed: true, sha256, signature };
+}
+
+/** The bytes of one ordinary file in a tar, or undefined. */
+function fileInTar(tar: Buffer, wanted: string): Buffer | undefined {
+  const text = (from: number, length: number): string => tar.toString('latin1', from, from + length).split('\0')[0]!;
+  for (let at = 0; at + 512 <= tar.length;) {
+    const size = Number.parseInt(text(at + 124, 12), 8) || 0;
+    if (text(at, 100) === wanted && ['0', ''].includes(text(at + 156, 1))) return tar.subarray(at + 512, at + 512 + size);
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return undefined;
+}
+
+/**
+ * The newest Helm 4, for all clusters. It comes as an archive with a digest of its own, which is what
+ * is verified. The digest that is kept is the one of the program in it, to check that before it runs.
+ */
+export async function installHelm(os: string, arch: string, dir: string, v: Verifier, fetchLike: FetchLike = defaultFetch): Promise<Binary> {
+  const version = (await get(fetchLike, `${HELM_BASE}/helm4-latest-version`, {}, fromHelm)).toString('utf8').trim();
+  if (!/^v4\.\d+\.\d+$/.test(version)) throw new Error(`unexpected version from get.helm.sh: ${version.slice(0, 40)}`);
+  const url = `${HELM_BASE}/helm-${version}-${os}-${arch}.tar.gz`;
+  const digest = parseSha256((await get(fetchLike, `${url}.sha256sum`, {}, fromHelm)).toString('utf8'));
+  const archive = await get(fetchLike, url, { maxBytes: MAX_DOWNLOAD_BYTES, timeoutMs: BLOB_TIMEOUT_MS }, fromHelm);
+  const signature = accepted(await v.verify(archive, { sha256: digest }), `helm ${version}`);
+  let tar: Buffer;
+  try {
+    tar = gunzipSync(archive, { maxOutputLength: 4 * MAX_DOWNLOAD_BYTES });
+  } catch (e) {
+    throw new Error(`helm ${version} could not be unpacked: ${(e as Error).message}`);
+  }
+  const exe = os === 'windows' ? 'helm.exe' : 'helm';
+  const program = fileInTar(tar, `${os}-${arch}/${exe}`);
+  if (program === undefined) throw new Error(`the download of helm ${version} has no helm in it`);
+  const installed = await place(program, exe, { version, sha256: sha256Hex(program), signature }, dir);
+  for (const old of await fs.readdir(dir)) if (/^v4\./.test(old) && old !== version) await fs.rm(path.join(dir, old), { recursive: true, force: true });
+  return installed;
 }
 
 /**

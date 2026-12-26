@@ -74,7 +74,7 @@ let token: string;
 const host = () => `127.0.0.1:${(app.server.address() as { port: number }).port}`;
 const origin = () => `http://${host()}`;
 
-const serve = async (opts: Partial<Pick<ServiceOptions, 'view' | 'binaries' | 'prefs' | 'app' | 'assistant'>> = { view }) => {
+const serve = async (opts: Partial<Pick<ServiceOptions, 'view' | 'binaries' | 'helm' | 'prefs' | 'app' | 'assistant'>> = { view }) => {
   const tokenPath = path.join(tmp, 'token');
   token = await issueToken(tokenPath);
   app = createService({ tokenPath, bindHost: '127.0.0.1', ...opts });
@@ -1780,6 +1780,56 @@ describe('following a log, against the real page source', () => {
     }
     // And for the receipt's own withheld reason, which is a fourth one.
     expect(js).toContain("'streamed':");
+  });
+});
+
+describe('Helm in the service', () => {
+  it('is read into the fields, with what is missing', async () => {
+    await serve();
+    const view = async (body: object) => (await post('/v1/command', body)).json();
+    expect(await view({ text: 'helm upgrade web x/y -n shop' })).toMatchObject({
+      parsed: { kind: 'structured', value: { verb: 'helm upgrade', name: 'web', kind: 'x/y', namespace: 'shop' } }, dispatched: { word: 'helm upgrade' }, streams: false, manifest: false, terminal: false,
+    });
+    expect(await view({ structured: { verb: 'helm history', name: 'web', namespace: 'shop', flags: [] } })).toMatchObject({ text: 'helm history web -n shop' });
+    expect((await view({ text: 'helm upgrade web' })).needs).toMatch(/chart/);
+    expect(await view({ text: 'helm upgrade web x/y -f -' })).toMatchObject({ manifest: true });
+    expect(await view({ text: 'helm get manifest web | kubectl diff -f -' })).toMatchObject({ parsed: { value: { verb: 'helm get manifest' } }, rest: '| kubectl diff -f -', manifest: false });
+    expect(await view({ text: 'kubectl get cm x -o yaml | helm template web x/y -f -' })).toMatchObject({ dispatched: { word: 'get' } });
+    for (const text of ['helm', 'helm get', 'helm nonsense']) expect([text, await view({ text })]).toMatchObject([text, { argv: null, freezeError: expect.stringMatching(/helm/) }]);
+  });
+
+  it('is in the list of commands, with what its fields are for and whether it asks', async () => {
+    await serve();
+    const { commands } = (await get('/v1/commands')).json();
+    const named = (verb: string) => commands.find((c: { verb: string }) => c.verb === verb);
+    expect(named('helm upgrade')).toMatchObject({ takes: ['release', 'chart'], fields: true, asks: true, manifest: false });
+    expect(named('helm list')).toMatchObject({ takes: [], fields: true, asks: false, output: true });
+    expect(named('helm uninstall').output).toBe(false);
+    expect(named('helm repo add')).toMatchObject({ fields: false, asks: true });
+    expect(named('get')).not.toHaveProperty('takes');
+  });
+
+  it('is downloaded when somebody asks for it, and only then', async () => {
+    const calls: string[] = [];
+    const helm = { path: '/c/helm/v4.3.3/helm', version: 'v4.3.3', managed: true, sha256: 'a'.repeat(64), signature: 'unavailable' as const };
+    let here = false;
+    await serve({ helm: {
+      installed: async () => (here ? helm : undefined),
+      install: async () => { calls.push('install'); here = true; return helm; },
+      remove: async () => { calls.push('remove'); here = false; },
+    } });
+    expect((await get('/v1/helm')).json()).toEqual({ installed: null });
+    expect(calls).toEqual([]);
+    expect((await post('/v1/helm/install', {})).json()).toEqual({ installed: { version: 'v4.3.3', path: helm.path, signature: 'unavailable' } });
+    expect((await get('/v1/helm')).json().installed.version).toBe('v4.3.3');
+    expect((await post('/v1/helm/remove', {})).json()).toEqual({ installed: null });
+    await app.close();
+    await serve({ helm: { installed: async () => undefined, install: async () => { throw new Error('could not reach get.helm.sh: ENOTFOUND'); }, remove: async () => {} } });
+    const no = await post('/v1/helm/install', {});
+    expect([no.statusCode, no.json()]).toEqual([502, { error: 'install-failed', reason: 'could not reach get.helm.sh: ENOTFOUND' }]);
+    await app.close();
+    await serve();
+    expect((await get('/v1/helm')).statusCode).toBe(503);
   });
 });
 

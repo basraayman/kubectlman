@@ -18,9 +18,11 @@ import { issueToken } from './auth.js';
 import type { Launcher } from './connection.js';
 import {
   discoverBinaries, managedKuberc, pickBinary, resolvePath, type Binary, type ResolvedPath,
+  installedHelm,
 } from './binaries.js';
 import {
   defaultFetch, installRelease, listChannels, removeRelease, singleFlight,
+  hostPlatform, installHelm,
 } from './download.js';
 import {
   allowedCommandsFor, grantPlugin, pluginReport, readPluginGrants, revokePlugin,
@@ -34,6 +36,7 @@ import {
 } from './paths.js';
 import {
   start, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
+  type HelmDeps,
 } from './service.js';
 import { createUpdater, installerFor, openWith, ownVersion } from './updates.js';
 import { Sha256Verifier } from './verify.js';
@@ -205,6 +208,22 @@ async function main(): Promise<void> {
     },
   };
 
+  const helmDir = path.join(cacheDir, 'helm');
+  let helm = installedHelm(helmDir);
+  const helmDeps: HelmDeps = {
+    installed: () => helm,
+    install: () => installing('helm', async () => {
+      const { hostOs, hostArch } = hostPlatform();
+      const b = await installHelm(hostOs, hostArch, helmDir, new Sha256Verifier());
+      helm = Promise.resolve(b);
+      return b;
+    }),
+    remove: async () => {
+      await fs.rm(helmDir, { recursive: true, force: true });
+      helm = Promise.resolve(undefined);
+    },
+  };
+
   const version = await ownVersion();
   const svc = await start({
     tokenPath,
@@ -214,6 +233,7 @@ async function main(): Promise<void> {
     plugins,
     kubeconfigs,
     binaries: binaryDeps,
+    helm: helmDeps,
     app: createUpdater({
       version,
       fetch: defaultFetch,
@@ -244,6 +264,7 @@ async function main(): Promise<void> {
       // The same call the page lists, so the target a user picks is the target a run resolves.
       targets: async () => (await view.targets()).targets,
       binaryFor,
+      helm: () => helm,
       resolvedPath: () => resolved,
       kubercPath: kubercFor,
       kubeconfigPaths: (target) => kubeconfigs.pathsFor(target),

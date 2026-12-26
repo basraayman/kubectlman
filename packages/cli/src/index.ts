@@ -139,7 +139,7 @@ type Deps = {
 const USAGE = `usage: kubectlman <command>
 
   targets                         list the contexts the service offers
-  run [options] -- <command>      run one kubectl command and print its receipt
+  run [options] -- <command>      run one kubectl or helm command and print its receipt
   runs [--limit N]                recent runs, newest first
   show <id>                       one stored run
   test [options] [collection]     run a collection's commands and check their results;

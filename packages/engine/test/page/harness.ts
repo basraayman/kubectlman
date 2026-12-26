@@ -16,6 +16,7 @@
  */
 
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -65,6 +66,8 @@ export type LaunchOptions = {
   /** Files to put in the data directory before the engine starts, by relative path. */
   data?: Record<string, string>;
   viewport?: { width: number; height: number };
+  /** With a Helm that was downloaded before. Its commands are matched and logged as `helm …`. */
+  helm?: boolean;
 };
 
 export type Workbench = {
@@ -231,6 +234,16 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
   };
   rules(opts.rules ?? []);
   fs.writeFileSync(path.join(bin, 'kubectl'), FAKE, { mode: 0o755 });
+
+  if (opts.helm === true) {
+    const helm = path.join(data, 'binaries', 'helm', 'v4.3.3', 'helm');
+    const program = FAKE.replace('const here = __dirname;', `const here = ${JSON.stringify(bin)};`).replace("words.join(' ')", "['helm', ...words].join(' ')");
+    fs.mkdirSync(path.dirname(helm), { recursive: true });
+    fs.writeFileSync(helm, program, { mode: 0o755 });
+    fs.writeFileSync(`${helm}.install.json`, JSON.stringify({
+      schema: 1, version: 'v4.3.3', sha256: createHash('sha256').update(program).digest('hex'), signature: 'unavailable', installedAt: new Date().toISOString(),
+    }));
+  }
 
   const contexts = opts.contexts ?? [{ name: 'dev' }];
   const kubeconfig = path.join(dir, 'kubeconfig');

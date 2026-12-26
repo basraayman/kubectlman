@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { installRecordPath, readInstallRecord } from '../src/binaries.js';
+import { gzipSync } from 'node:zlib';
+import { installedHelm, installRecordPath, readInstallRecord } from '../src/binaries.js';
 import {
-  assertStillVerified, describeFetchFailure, HISTORY_MINORS, hostPlatform, installRelease, listChannels, listReleases,
+  assertStillVerified, describeFetchFailure, HISTORY_MINORS, hostPlatform, installHelm, installRelease, listChannels, listReleases,
   removeRelease, singleFlight, type FetchLike,
 } from '../src/download.js';
 import { sha256Hex, Sha256Verifier, type Verifier } from '../src/verify.js';
@@ -25,6 +26,51 @@ const releaseFetch = (blob: Buffer = BLOB, digest = sha256Hex(BLOB)) =>
 let dir: string;
 beforeEach(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kcm-dl-')); });
 afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+describe('installHelm', () => {
+  /** One file of a tar: a block that says what it is, and its bytes in whole blocks. */
+  const entry = (name: string, body: Buffer, type = '0'): Buffer => {
+    const head = Buffer.alloc(512);
+    head.write(name, 0);
+    head.write(body.length.toString(8).padStart(11, '0'), 124);
+    head.write(type, 156);
+    return Buffer.concat([head, body, Buffer.alloc((512 - (body.length % 512)) % 512)]);
+  };
+  const HELM = Buffer.from('#!/bin/sh\necho fake helm\n'.repeat(40));
+  const archive = (...entries: Buffer[]): Buffer => gzipSync(Buffer.concat([...entries, Buffer.alloc(1024)]));
+  const GOOD = archive(entry('linux-amd64/', Buffer.alloc(0), '5'), entry('linux-amd64/LICENSE', Buffer.from('words')), entry('linux-amd64/helm', HELM), entry('linux-amd64/README.md', Buffer.from('more')));
+  const site = (blob: Buffer = GOOD, over: Record<string, string | Buffer> = {}): FetchLike => stubFetch({
+    '/helm4-latest-version': 'v4.3.3\n', '.tar.gz.sha256sum': `${sha256Hex(GOOD)}  helm-v4.3.3-linux-amd64.tar.gz\n`, '/helm-v4.3.3-linux-amd64.tar.gz': blob, ...over,
+  });
+  const install = (f: FetchLike) => installHelm('linux', 'amd64', dir, new Sha256Verifier(), f);
+
+  it('gets the newest Helm 4, checks it, and takes only the program out of it', async () => {
+    const b = await install(site());
+    expect(b).toEqual({ path: path.join(dir, 'v4.3.3', 'helm'), version: 'v4.3.3', managed: true, sha256: sha256Hex(HELM), signature: 'unavailable' });
+    expect(await fs.readFile(b.path)).toEqual(HELM);
+    expect((await fs.readdir(path.join(dir, 'v4.3.3'))).sort()).toEqual(['helm', 'helm.install.json']);
+    await assertStillVerified(b);
+    expect(await installedHelm(dir, 'linux')).toEqual(b);
+  });
+
+  it('installs nothing that was changed on the way, or that is no Helm', async () => {
+    await expect(install(site(archive(entry('linux-amd64/helm', Buffer.from('evil')))))).rejects.toThrow(/digest/i);
+    for (const [blob, why] of [[archive(entry('linux-amd64/README.md', HELM)), /no helm in it/], [archive(entry('linux-amd64/helm', HELM, '2')), /no helm in it/], [Buffer.from('not a zip'), /could not be unpacked/]] as const) {
+      await expect(install(site(blob, { '.tar.gz.sha256sum': sha256Hex(blob) }))).rejects.toThrow(why);
+    }
+    for (const version of ['v3.19.0', 'v4.3.3-rc.1', '../v4.0.0', '<html>']) await expect(install(site(GOOD, { '/helm4-latest-version': version }))).rejects.toThrow(/unexpected version/);
+    expect(await installedHelm(dir, 'linux')).toBeUndefined();
+  });
+
+  it('keeps one, the newest, and none that is not the one it wrote', async () => {
+    await install(site());
+    const newer = await install(site(GOOD, { '/helm4-latest-version': 'v4.10.0', '/helm-v4.10.0-linux-amd64.tar.gz': GOOD }));
+    expect(newer.version).toBe('v4.10.0');
+    expect(await fs.readdir(dir)).toEqual(['v4.10.0']);
+    await fs.appendFile(newer.path, 'x');
+    expect(await installedHelm(dir, 'linux')).toBeUndefined();
+  });
+});
 
 describe('listReleases', () => {
   it('resolves the stable channel and the host os/arch', async () => {

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { InterpolationError, ParseError, splitLine } from '../src/command.js';
-import { approvalWords, onlyReads, pipelineOf, pipelineText, readsOtherFiles, startPipeline, weigh, type Pipeline } from '../src/pipeline.js';
+import { approvalWords, onlyReads, pipelineOf, pipelineText, readsOtherFiles, startPipeline, storableLine, weigh, type Pipeline } from '../src/pipeline.js';
 
 const parts = (text: string) => splitLine(text)?.parts.map((p) => p.text);
 const NODE = process.execPath;
@@ -35,6 +35,12 @@ describe('splitLine', () => {
       "kubectl get pods -o jsonpath='{.items[?(@.x>1)].name}'", 'kubectl get pods -o jsonpath={.items[?(@.x>1||@.y)].name}',
       'kubectl annotate pod web note=a\\|b', 'kubectl get pods', 'kubectl get --raw /api/v1/pods?limit=1&continue=x',
     ]) expect([text, splitLine(text)]).toEqual([text, undefined]);
+  });
+
+  it('has a line of its own for one Helm command, which is no kubectl', () => {
+    expect(splitLine('helm list -A')).toEqual({ parts: [{ text: 'helm list -A' }], rest: '' });
+    expect(splitLine("helm upgrade web x/y --set 'a=b c'")!.parts).toEqual([{ text: "helm upgrade web x/y --set 'a=b c'" }]);
+    expect(splitLine('helmfile sync')).toBeUndefined();
   });
 
   it('says what does not work here, and what is missing', () => {
@@ -121,7 +127,7 @@ describe('a line with more than one program', () => {
 
   it('is refused without a kubectl, with one by its path, and with a program that is not there', async () => {
     for (const [text, why] of [
-      ['cat /x | grep y', /no kubectl/], [`kubectl get pods | ${path.join(bin, exe('kubectl')).replaceAll('\\', '\\\\')} delete -f -`, /just "kubectl"/],
+      ['cat /x | grep y', /no kubectl or helm/], [`kubectl get pods | ${path.join(bin, exe('kubectl')).replaceAll('\\', '\\\\')} delete -f -`, /just "kubectl"/],
       ['kubectl get pods | nosuchthing', /no program called nosuchthing/], ['kubectl get pods | ./grep x', /no program called/],
     ] as const) await expect(read(text), text).rejects.toThrow(why);
   });
@@ -170,6 +176,48 @@ describe('a line with more than one program', () => {
     if (process.platform !== 'win32') expect(pipelineText(await read(text))).toBe(text);
     expect(pipelineText(await read('kubectl create secret generic db --from-literal=p=hunter2 | grep x'), true)).not.toContain('hunter2');
     expect(pipelineText(await read('kubectl get pods | xargs curl -H "Authorization: Bearer abcdefghijklmnop"'), true)).not.toContain('abcdefghijklmnop');
+  });
+
+  describe('with Helm in it', () => {
+    it('is read like Helm does, with its files named in full', async () => {
+      expect(await read('helm upgrade web ~/chart -n {{ns}} --set "a=b c"', { ns: 'shop' })).toEqual({
+        steps: [{ name: 'helm', argv: ['upgrade', 'web', `${dir}/chart`, '-n', 'shop', '--set', 'a=b c'] }],
+      });
+      if (process.platform !== 'win32') expect((await read('helm lint chart', {}, '/work')).steps[0]!.argv).toEqual(['lint', '/work/chart']);
+      expect((await read('helm template web x/y | kubectl diff -f - | grep web')).steps.map((s) => [s.name, s.file !== undefined])).toEqual([['helm', false], ['kubectl', false], ['grep', true]]);
+    });
+
+    it('is refused when a value would choose the command, and when it is no command of Helm', async () => {
+      for (const text of ['helm {{p}} web', 'helm {{ p }} web', 'helm get {{p}} web', 'helm status {{p}}']) await expect(read(text, { p: text.includes('status') ? '--help' : 'values' }), text).rejects.toThrow(InterpolationError);
+      expect((await read('helm status {{p}}', { p: 'web' })).steps[0]!.argv).toEqual(['status', 'web']);
+      for (const [text, why] of [['helm secrets x', /no command "secrets"/], ['helm list --bogus', /no flag/], ['helm lint chart', /folder/], ['grep x | grep y', /kubectl or helm/],
+        [`kubectl get pods | ${path.join(bin, 'helm').replaceAll('\\', '\\\\')} list`, /just "helm"/]] as const) await expect((async () => read(text))(), text).rejects.toThrow(why);
+    });
+
+    it('asks what Helm asks', async () => {
+      const said = async (text: string, assistant?: boolean) => weigh(await read(text), { plugins: [] }, 'linux', assistant);
+      expect((await said('helm list -A')).decision).toBe('allow');
+      expect(await said('helm uninstall web')).toMatchObject({ decision: 'confirm', reason: expect.stringMatching(/helm uninstall/) });
+      expect((await said('helm list --kube-token=x')).decision).toBe('reject');
+      expect(await said('helm get values web | grep pass')).toMatchObject({ decision: 'confirm', touchesSecrets: { stdout: true } });
+      expect((await said('helm template web x/y | kubectl diff -f -')).decision).toBe('allow');
+      // What is in the release goes into the comparison, which hides Secrets itself, and nowhere else.
+      expect(await said('helm get manifest web -n shop | kubectl diff -n shop -f -')).toMatchObject({ decision: 'allow', touchesSecrets: { stdout: false } });
+      for (const text of ['helm get manifest web', 'helm get manifest web | grep x | kubectl diff -f -', 'helm get values web | kubectl diff -f -', 'helm get manifest web | kubectl diff -f ~/x.yaml',
+        'helm get manifest web | kubectl apply -f -', 'helm get manifest web | kubectl get -o yaml -f -']) expect([text, (await said(text)).decision]).toEqual([text, 'confirm']);
+      expect((await said('helm template web ~/chart')).decision).toBe('allow');
+      expect((await said('helm template web ~/chart', true)).decision).toBe('confirm');
+    });
+
+    it('is approved as Helm, and stored without what was typed', async () => {
+      expect(approvalWords(await read('helm list -A'))).toEqual(['helm', 'list', '-A']);
+      expect(pipelineText(await read('helm upgrade web x/y --set p=hunter2 | grep x'), true)).toBe("helm upgrade web x/y --set 'p=[redacted]' | grep x");
+      expect(pipelineText(await read('helm upgrade web x/y --set p=hunter2'))).toBe('helm upgrade web x/y --set p=hunter2');
+      expect(storableLine('helm install web x/y --set p=hunter2 -n shop')).toBe("helm install web x/y --set 'p=[redacted]' -n shop");
+      // A chart is found again by its path, however long that is.
+      const long = '/private/tmp/work-501/3b675dfe-f56d-498a-9cc8-36be793e200e/charts/shop';
+      for (const chart of [long, `${os.homedir().replaceAll('\\', '/')}/charts/shop`]) expect(storableLine(`helm install web ${chart} -f ${chart}/a.yaml`)).toBe(`helm install web ${chart} -f ${chart}/a.yaml`);
+    });
   });
 
   describe('running', () => {
@@ -228,6 +276,17 @@ describe('a line with more than one program', () => {
       expect(await to("console.log('three')", false, false)).toMatchObject({ exit: 1, stderr: expect.stringMatching(/out\.txt/) });
       expect(await fs.readFile(file, 'utf8')).toBe('');
       expect(await run({ steps: [kube("console.log('x')")], output: 'nowhere' })).toMatchObject({ stdout: '', exit: 0 });
+    });
+
+    it('starts the Helm it was given, with nothing of the settings around it', async () => {
+      const code = "console.log(JSON.stringify([process.env.HELM_NO_PLUGINS, process.env.HELM_KUBETOKEN ?? null, process.cwd()])); process.exitCode = 4";
+      const child = await startPipeline({ steps: [{ name: 'helm', argv: ['-e', code] }, UPPER] }, {
+        kubectl: path.join(dir, 'not-this-one'), helm: NODE, argvs: [['-e', code], UPPER.argv], env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, cwd: dir,
+      });
+      child.stdout!.resume();
+      child.stderr!.resume();
+      await new Promise((resolve) => { child.once('close', resolve); });
+      expect([child.exitCode, JSON.parse(child.source()!)]).toEqual([4, ['1', null, dir]]);
     });
 
     it('starts kubectl last, so that nothing has happened when another program does not start', async () => {

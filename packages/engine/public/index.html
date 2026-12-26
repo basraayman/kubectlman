@@ -254,7 +254,7 @@
     -->
     <div class="pane" id="pane-editor" hidden>
       <div class="panehead">
-        <h3>Manifest</h3>
+        <h3 id="editorTitle">Manifest</h3>
         <div class="acts">
           <button id="enhance" title="Strip what the cluster added, drop empty fields, add the recommended label, reformat">Enhance…</button>
           <button id="saveItem" title="Save this manifest in a collection (⌘S or Ctrl+S)">Save</button>
@@ -327,7 +327,13 @@
   <ul class="warning" id="confirmWarning" hidden></ul>
   <div class="argv mono" id="confirmArgv"></div>
   <p class="hint">Exactly these words run, once. The next one asks again.</p>
+  <!-- For Helm: the release's manifest now and after, from a rehearsal on the cluster. -->
+  <div id="previewPart" hidden>
+    <div class="facts" id="previewList" role="status"></div>
+    <div class="diffhost" id="previewHost" hidden></div>
+  </div>
   <div class="dialog-actions">
+    <button id="confirmPreview" class="ghost" hidden>Show what changes</button>
     <button id="confirmCancel" class="ghost">Cancel</button>
     <button id="confirmRun" class="danger">Run it</button>
   </div>
@@ -382,7 +388,7 @@
   </div>
 
   <nav class="prefs-tabs">
-    <button class="ptab on" data-ptab="kubectl">kubectl</button>
+    <button class="ptab on" data-ptab="kubectl">kubectl &amp; Helm</button>
     <button class="ptab" data-ptab="clusters">Clusters</button>
     <button class="ptab" data-ptab="signin">Sign-in</button>
     <button class="ptab" data-ptab="assistant">Assistant</button>
@@ -398,10 +404,15 @@
        pinned: if it is missing, the run is refused rather than quietly using another.</p>
     <div id="prefTargets"></div>
 
-    <h3>Installed by this app</h3>
+    <h3>kubectl installed by this app</h3>
     <div id="prefInstalled"></div>
 
-    <h3>Available to install</h3>
+    <h3>Helm</h3>
+    <p class="hint">One Helm for all clusters. The app gets the newest Helm 4 from get.helm.sh, checks
+       its digest, and uses that one and not a Helm of your own.</p>
+    <div id="prefHelm"></div>
+
+    <h3>kubectl available to install</h3>
     <p class="prefs-note" id="prefVerification"></p>
     <div id="prefReleases"></div>
   </section>

@@ -112,7 +112,7 @@ if (argv[0] === 'proxy') {
   return;
 }
 const kubeconfig = fs.readFileSync(process.env.KUBECONFIG, 'utf8');
-fs.appendFileSync(${JSON.stringify(argvLogPath())}, JSON.stringify({ argv, env: process.env, kubeconfig, pid: process.pid }) + '\\n');
+fs.appendFileSync(${JSON.stringify(argvLogPath())}, JSON.stringify({ argv, env: process.env, kubeconfig, pid: process.pid, cwd: process.cwd() }) + '\\n');
 const server = /server:\\s*(\\S+)/.exec(kubeconfig)[1];
 const get = (p) => new Promise((resolve) => {
   http.get(server + p, (res) => { res.resume(); res.on('end', resolve); }).on('error', resolve);
@@ -142,7 +142,7 @@ const get = (p) => new Promise((resolve) => {
   return { path: bin, version: 'v1.36.1', managed: false };
 }
 
-type Ran = { argv: string[]; env: Record<string, string>; kubeconfig: string; pid: number };
+type Ran = { argv: string[]; env: Record<string, string>; kubeconfig: string; pid: number; cwd: string };
 
 /** What the fake kubectl was run with, one entry per run (the proxy child does not log). */
 async function ranWith(): Promise<Ran[]> {
@@ -211,7 +211,9 @@ beforeEach(async () => {
     upstreamSeen.push(req.url ?? '');
     if (/refused/.test(req.url ?? '')) res.statusCode = 401;
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ kind: 'PodList', apiVersion: 'v1', items: [] }));
+    // `/typed` has a value in it that a command line had as well.
+    const items = /typed/.test(req.url ?? '') ? [{ metadata: { name: 'web-1', annotations: { pw: 'hunter2hunter2' } } }] : [];
+    res.end(JSON.stringify({ kind: 'PodList', apiVersion: 'v1', items }));
   });
   await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
   upstreamPort = (upstream.address() as net.AddressInfo).port;
@@ -1186,6 +1188,169 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       await serve(PATHS);
       await fakeKubectl({ stdout: 'apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - image: x\n    name: one\n  - image: y\n    name: two\n' });
       expect((await post({ text: 'kubectl get pods -o yaml | grep image' })).json().stdout).toBe('  - image: x\n  - image: y\n');
+    });
+  });
+
+  describe('a Helm command', () => {
+    const PATHS = { resolvedPath: () => ({ path: ['/usr/bin', '/bin'], source: 'process' as const }) };
+    /** The stand-in for kubectl does for helm as well: it says what it was started with. */
+    const serveHelm = async (plan: Plan = {}, over: Partial<RunDeps> = {}): Promise<void> => {
+      await serve({ ...PATHS, helm: async () => ({ path: path.join(dir, 'kubectl'), version: 'v4.3.3', managed: false }), ...over });
+      await fakeKubectl({ stdout: 'NAME\tNAMESPACE\nweb \tshop     \n', ...plan });
+    };
+    const LIST = { text: 'helm list -A' };
+
+    it('runs as Helm, through the same way to the cluster, and says so', async () => {
+      await serveHelm();
+      const r = (await post(LIST)).json();
+      expect(r).toMatchObject({ exitCode: 0, command: 'helm list -A', argv: ['list', '-A'], binary: { version: 'v4.3.3' }, shape: { format: 'table', helm: 'releases' }, target: { id: target.id } });
+      expect(r.display.stdout).toContain('web');
+      const [ran] = await ranWith();
+      expect(ran!.argv).toEqual(['list', '-A']);
+      expect(ran!.env).toMatchObject({ HELM_NO_PLUGINS: '1', KUBECONFIG: expect.any(String) });
+      expect(ran!.kubeconfig).toMatch(/server: http:\/\/127\.0\.0\.1/);
+    });
+
+    it('says what to do when there is no Helm yet', async () => {
+      await serve(PATHS);
+      expect(await post(LIST)).toMatchObject({ statusCode: 503 });
+      expect((await post(LIST)).json()).toMatchObject({ error: 'no-helm', reason: expect.stringMatching(/Preferences/) });
+      expect((await post({ text: 'kubectl get pods' })).statusCode).toBe(200);
+    });
+
+    it('asks, about the release and the namespace it is in', async () => {
+      await serveHelm();
+      const asked = await post({ text: 'helm uninstall web -n shop' });
+      expect([asked.statusCode, asked.json()]).toMatchObject([409, {
+        act: 'uninstall', command: 'helm uninstall web -n shop', reason: expect.stringMatching(/helm uninstall/), where: { namespaces: ['shop'], from: 'command' },
+      }]);
+      expect(await ranWith()).toEqual([]);
+      const r = await post({ text: 'helm uninstall web -n shop', approval: approvalToken(asked.json().argv, token) });
+      expect(r.json()).toMatchObject({ exitCode: 0, argv: ['uninstall', 'web', '-n', 'shop'] });
+      expect((await post({ text: 'helm get values web' })).json()).toMatchObject({ act: 'look', where: { namespaces: ['default'], from: 'context' } });
+      expect((await post({ text: 'helm uninstall web > /dev/null' })).json().act).toBeUndefined();
+    });
+
+    it('refuses its own way to a cluster, and what no Helm would take', async () => {
+      await serveHelm();
+      for (const [text, status, why] of [
+        ['helm list --kube-token=x', 403, /--kube-token/], ['helm list --kube-context other', 403, /--kube-context/], ['helm secrets view x', 400, /no command/], ['helm install web ./chart', 400, /folder/],
+        ['helm {{p}} web', 403, /variable/],
+      ] as const) expect([text, await post({ text, vars: { p: 'list' } })]).toMatchObject([text, { statusCode: status }]);
+      expect(await ranWith()).toEqual([]);
+    });
+
+    it('gets its values from the Editor when it asks for them there', async () => {
+      await serveHelm({ readStdin: true });
+      const text = 'helm template web x/y -f -';
+      expect((await post({ text })).json()).toMatchObject({ error: 'bad-manifest' });
+      expect((await post({ text, manifest: 'replicaCount: 7\n' })).json()).toMatchObject({ exitCode: 0, stdinBytes: 16 });
+      expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe('replicaCount: 7\n');
+      // Its question is not about objects: values are none.
+      expect((await post({ text: 'helm upgrade web x/y -f -', manifest: 'kind: Secret\nmetadata: {name: x}\n' })).json().where.objects).toBeUndefined();
+    });
+
+    it('keeps no value in the history that was typed or printed', async () => {
+      await serveHelm({ stdout: 'USER-SUPPLIED VALUES:\nauth:\n  pw: hunter2hunter2\n', calls: ['/api/v1/typed'] });
+      const yes = async (text: string) => post({ text, approval: approvalToken((await post({ text })).json().argv, token) });
+      const values = (await yes('helm get values web')).json();
+      expect([values.display.stdout.includes('hunter2'), values.stdout.includes('hunter2')]).toEqual([true, false]);
+      const { display, ...kept } = (await yes('helm upgrade web x/y --set auth.pw=hunter2hunter2')).json();
+      expect(display.command).toContain('hunter2');
+      // Nor by what came of it: the chart can put it in an object that is no Secret.
+      expect(kept.calls[0].responseBody.items[0].metadata).toEqual({ name: 'web-1', annotations: { pw: '[redacted]' } });
+      expect(JSON.stringify(kept)).not.toContain('hunter2');
+      expect(kept.command).toBe("helm upgrade web x/y --set 'auth.pw=[redacted]'");
+    });
+
+    it('keeps a password in its notes to the screen', async () => {
+      await serveHelm({ stdout: 'STATUS: deployed\nNOTES:\nSign in at http://web\nPassword: hunter2hunter2\n  replicas: 2\n  export P=$(kubectl get secret db -o jsonpath="{.data.pw}")\n' });
+      const r = (await post({ text: 'helm status web' })).json();
+      expect(r.display.stdout).toContain('hunter2');
+      expect(r.stdout).not.toContain('hunter2');
+      expect(r.stdout).toMatch(/Sign in at http:\/\/web\n.*\n {2}replicas: 2\n.*\{\.data\.pw\}/);
+    });
+
+    it('does not find a chart in a folder nobody named', async () => {
+      await serveHelm();
+      await post({ text: 'helm template web charts/web' });
+      expect((await ranWith()).at(-1)!.cwd).toBe(await fs.realpath(dir)); // where Helm itself is
+      if (process.platform === 'win32') return;
+      await fs.mkdir(path.join(dir, 'work'));
+      await post({ text: 'helm template web charts/web', cwd: path.join(dir, 'work') });
+      expect((await ranWith()).at(-1)!.cwd).toBe(await fs.realpath(path.join(dir, 'work')));
+    });
+
+    it('runs for an assistant too, one at a time', async () => {
+      await serveHelm();
+      const origin = { assistant: true };
+      expect((await post({ ...LIST, origin })).statusCode).toBe(200);
+      expect((await post({ text: 'helm list | wc -l', origin })).json().reason).toMatch(/one/);
+      expect((await post({ text: `helm template web ${dir}`, origin })).json().reason).toMatch(/file on this computer/);
+      expect((await post({ text: `helm template web ${dir}` })).statusCode).toBe(200);
+    });
+
+    it('gets the time to write down that it was stopped', async () => {
+      await serveHelm();
+      await fs.writeFile(path.join(dir, 'helm'), `#!${process.execPath}\nprocess.on('SIGTERM', () => { console.log('cancelled'); process.exit(1); });\nconsole.log('busy');\nsetInterval(() => {}, 1000);\n`, { mode: 0o755 });
+      deps.helm = async () => ({ path: path.join(dir, 'helm'), version: 'v4.3.3', managed: false });
+      const runId = crypto.randomUUID();
+      const run = post({ ...LIST, runId });
+      await vi.waitFor(async () => { if (!spawnCalls.some((c) => c.file.endsWith('/helm'))) throw new Error('not started'); });
+      await new Promise((resolve) => { setTimeout(resolve, 150); });
+      const stopped = await app.inject({ method: 'POST', url: `/v1/run/${runId}/cancel`, headers: { host: host(), authorization: `Bearer ${token}` } });
+      expect(stopped.statusCode).toBe(200);
+      expect((await run).json()).toMatchObject({ cancelled: true, display: { stdout: 'busy\ncancelled\n' } });
+    });
+
+    describe('POST /v1/helm/preview', () => {
+      const preview = async (body: object) => app.inject({ method: 'POST', url: '/v1/helm/preview', headers: { host: host(), authorization: `Bearer ${token}` }, payload: body });
+      const doc = (kind: string, name: string, rest: string) => `---\n# Source: x\napiVersion: v1\nkind: ${kind}\nmetadata:\n  name: ${name}\n${rest}`;
+      const OLD = doc('ConfigMap', 'app', 'data:\n  a: "1"\n') + doc('Secret', 'db', 'data:\n  pw: aHVudGVyMg==\n  same: c2FtZXNhbWU=\n') + doc('Service', 'gone', 'spec: {}\n');
+      const NEW = doc('ConfigMap', 'app', 'data:\n  a: "2"\n') + doc('Secret', 'db', 'data:\n  pw: Y2hhbmdlZHB3\n  same: c2FtZXNhbWU=\n') + doc('Deployment', 'web', 'spec: {}\n');
+      const hook = (name: string, when: string) => doc('Job', name, `  annotations:\n    "helm.sh/hook": ${when}\nspec: {}\n`);
+      const HOOKS = hook('migrate', 'pre-upgrade,pre-rollback') + hook('bye', 'post-delete') + hook('try-it', 'test');
+      const plan = { answers: [['get manifest', OLD], ['get hooks', HOOKS], ['upgrade', JSON.stringify({ manifest: NEW, hooks: HOOKS.split('---\n').slice(1).map((manifest) => ({ manifest })) })]] as [string, string][] };
+
+      it('says what an upgrade would change, without a question and without what is in a Secret', async () => {
+        await serveHelm(plan);
+        const r = await preview({ text: 'helm upgrade web x/y -n shop --set a=2' });
+        expect(r.statusCode).toBe(200);
+        const { before, after, objects } = r.json();
+        expect(objects).toEqual([
+          { kind: 'ConfigMap', name: 'app', what: 'changed' }, { kind: 'Secret', name: 'db', what: 'changed' }, { kind: 'Deployment', name: 'web', what: 'added' }, { kind: 'Service', name: 'gone', what: 'removed' },
+          { kind: 'Job', name: 'migrate', what: 'runs' },
+        ]);
+        expect(before).toContain('a: "1"');
+        expect(after).toContain('a: "2"');
+        for (const value of ['aHVudGVyMg', 'Y2hhbmdlZHB3', 'c2FtZXNhbWU']) expect([value, (before + after).includes(value)]).toEqual([value, false]);
+        expect(after).toMatch(/pw: .*changed/);
+        const ran = (await ranWith()).map((c) => c.argv.join(' ')).sort();
+        expect(ran).toEqual(['get manifest --namespace=shop -- web', 'upgrade --namespace=shop --set=a=2 --dry-run=server --output=json -- web x/y']);
+      });
+
+      it('says what a rollback and an uninstall would', async () => {
+        await serveHelm(plan);
+        expect((await preview({ text: 'helm rollback web 1' })).json()).toMatchObject({ objects: [{ kind: 'Job', name: 'migrate', what: 'runs' }] });
+        expect((await ranWith()).map((c) => c.argv.join(' '))).toContain('get hooks --revision=1 -- web');
+        expect((await preview({ text: 'helm rollback web 1 --no-hooks' })).json()).toMatchObject({ objects: [] });
+        expect((await preview({ text: 'helm uninstall web' })).json().objects).toEqual([
+          { kind: 'ConfigMap', name: 'app', what: 'removed' }, { kind: 'Secret', name: 'db', what: 'removed' }, { kind: 'Service', name: 'gone', what: 'removed' }, { kind: 'Job', name: 'bye', what: 'runs' }]);
+        expect((await preview({ text: 'helm rollback web' })).json()).toMatchObject({ error: 'bad-command', reason: expect.stringMatching(/revision/) });
+      });
+
+      it('takes a new release for one that has nothing yet, and says why anything else went wrong', async () => {
+        await serveHelm({ stderr: 'Error: release: not found', exit: 1, answers: [['--dry-run=server', JSON.stringify({ manifest: NEW })]] });
+        for (const text of ['helm install web x/y', 'helm upgrade web x/y --install'])
+          expect([text, (await preview({ text })).json().objects.map((o: { what: string }) => o.what)]).toEqual([text, ['added', 'added', 'added']]);
+        await fakeKubectl({ stderr: 'Error: chart "x/y" not found', exit: 1 });
+        expect((await preview({ text: 'helm upgrade web x/y' })).json()).toMatchObject({ error: 'preview-failed', reason: expect.stringMatching(/not found/) });
+        await fakeKubectl({ stdout: '{"manifest": "cut o' });
+        expect((await preview({ text: 'helm install web x/y' })).json()).toMatchObject({ error: 'preview-failed', reason: expect.stringMatching(/too much/) });
+        expect((await preview({ text: 'helm list' })).json()).toMatchObject({ error: 'bad-command' });
+        expect((await preview({ text: 'kubectl get pods' })).json()).toMatchObject({ error: 'bad-command' });
+        expect((await preview({ text: 'helm upgrade web x/y --kube-token=x' })).statusCode).toBe(403);
+      });
     });
   });
 

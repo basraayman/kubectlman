@@ -27,8 +27,10 @@ import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/s
 import * as z from 'zod';
 import { freeze, quoteCommand } from './command.js';
 import { approvalToken, READS_SECRETS } from './gate.js';
+import { PRINTS_PASSWORDS } from './helm.js';
 import { documentsIn } from './manifest.js';
 import { dataDir } from './paths.js';
+import { storableLine } from './pipeline.js';
 import { storableCommand } from './run.js';
 import { TEST_KINDS } from './tests.js';
 import { redactArgv, redactText } from './trace.js';
@@ -120,7 +122,7 @@ function told(r: any, more: string[] = []): CallToolResult {
 
 const clusterArg = z.string().optional().describe('Which cluster, as `overview` names it. Can be left out when there is only one.');
 const environmentArg = z.string().optional().describe('Name of the saved environment that fills in {{variables}}.');
-const commandArg = z.string().min(1).describe('The command, such as `get pods -n shop -o json`. `kubectl` in front is optional. There is no shell: pipes, redirects and $(…) do not work.');
+const commandArg = z.string().min(1).describe('The command, such as `get pods -n shop -o json`. `kubectl` in front is optional. A Helm command starts with `helm`, such as `helm list -A`. There is no shell: pipes, redirects and $(…) do not work.');
 const testsArg = z.array(z.strictObject({
   of: z.enum(Object.keys(TEST_KINDS) as [string, ...string[]]).describe('What it is about. `json` looks up `path` in the output of -o json or -o yaml.'),
   path: z.string().optional().describe("Only for `json`, such as `.status.readyReplicas` or `.status.conditions[?(@.type=='Ready')].status`."),
@@ -203,7 +205,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
 
   /** All of such an output is withheld, so a yes would get the assistant nothing. */
   const notSecrets = (r: Reply): void => {
-    if (r.status !== 409 || !String(r.body.reason).endsWith(READS_SECRETS)) return;
+    if (r.status !== 409 || ![READS_SECRETS, PRINTS_PASSWORDS].some((why) => String(r.body.reason).endsWith(why))) return;
     throw new Problem('What a command reads from Secrets is never given to an assistant. Nothing was run. The user can run it in kubectlman.');
   };
 
@@ -220,7 +222,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
     const r = await send();
     if (r.status !== 409) return r;
     notSecrets(r);
-    const command = quoteCommand(redactArgv(r.body.argv));
+    const command = r.body.command === undefined ? quoteCommand(redactArgv(r.body.argv)) : storableCommand(r.body.command, r.body.argv);
     const key = JSON.stringify([about, r.body.argv, r.body.where.context, r.body.where.server]);
 
     const id = ctx.mcpReq.requestState<string>();
@@ -337,7 +339,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
     tool('kubectl_read', {
       title: 'Read with kubectl',
       description: 'Run a kubectl command that only reads: get, describe, logs, events, top, explain, api-resources, diff, auth can-i. Returns its'
-        + ' output. Secrets cannot be read. A command that changes something is not run here; that is `kubectl_with_approval`.',
+        + ' output. Helm works too: list, status, history, show, search, template. Secrets and the values of a release cannot be read. A command that changes something is not run here; that is `kubectl_with_approval`.',
       annotations: READS,
       input: z.strictObject({ command: commandArg, cluster: clusterArg, environment: environmentArg }),
     }, async (args, ctx) => {
@@ -351,7 +353,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
 
     tool('kubectl_with_approval', {
       title: 'Change something with kubectl',
-      description: 'Run a kubectl command that changes a cluster. The user is shown the exact command and the cluster, and it runs'
+      description: 'Run a kubectl or helm command that changes a cluster. The user is shown the exact command and the cluster, and it runs'
         + ' only if they approve. To apply a manifest, use `apply_manifest`.',
       annotations: CHANGES,
       input: z.strictObject({ command: commandArg, cluster: clusterArg, environment: environmentArg }),
@@ -518,6 +520,8 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
 /** A saved command without a password somebody typed into it. */
 function withoutCredentials(command: string): string {
   try {
+    const line = storableLine(command);
+    if (line !== undefined) return line;
     const argv = freeze(command.startsWith('kubectl') ? command : `kubectl ${command}`);
     return redactArgv(argv).every((word, i) => word === argv[i]) ? command : storableCommand(command, argv);
   } catch {

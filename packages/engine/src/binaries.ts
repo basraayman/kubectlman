@@ -432,6 +432,17 @@ async function clientVersion(binary: string, platform: NodeJS.Platform): Promise
   }
 }
 
+/** The newest Helm this app downloaded, when it is still the one it wrote. */
+export async function installedHelm(dir: string, platform: NodeJS.Platform = process.platform): Promise<Binary | undefined> {
+  const versions = (await fs.readdir(dir).catch(() => [])).filter((v) => /^v4\.\d+\.\d+$/.test(v)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+  for (const version of versions) {
+    const file = path.join(dir, version, platform === 'win32' ? 'helm.exe' : 'helm');
+    const read = await readInstallRecord(file, version);
+    if ('record' in read) return { path: file, version, managed: true, sha256: read.record.sha256, signature: read.record.signature };
+  }
+  return undefined;
+}
+
 /**
  * Find kubectl binaries: every absolute PATH entry (walked here, never left to
  * the OS to search, which on Windows includes the current directory) plus

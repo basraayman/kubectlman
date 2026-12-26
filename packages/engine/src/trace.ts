@@ -413,6 +413,8 @@ function redactYaml(text: string, removed: Set<string>): string | undefined {
 }
 
 const STRUCTURE_AT = /\{|\[\s*["{]/;
+/** `{.items[0].metadata.name}`: a piece of a template. With no colon in it there is no value in it either. */
+const TEMPLATE = /\{(?:(?:\.|range )[^{}:\n]*|end)\}/g;
 const KEY_LINE = /^[+-]?\s*(?:-\s+)?(?:"[^"]*"|'[^']*'|[\w.\-/]+)\s*:(?:\s|$)/;
 
 const WRITTEN_OUT_SECRET = /^\s*["']?kind["']?\s*:\s*["']?\w*secret/im;
@@ -442,7 +444,7 @@ function scrubFreeText(text: string, removed: Set<string>, description = false):
     }
   };
   for (let line of text.split('\n')) {
-    const at = line.search(STRUCTURE_AT);
+    const at = line.replace(TEMPLATE, (m) => '.'.repeat(m.length)).search(STRUCTURE_AT);
     if (at >= 0) {
       const tail = line.slice(at).trimEnd();
       let replacement: string;
@@ -799,6 +801,20 @@ function redactFlagValue(flag: string, value: string): string {
 
 /** A piece of an object typed on the command line, unless it is plainly about something else, such as `replicas`. */
 const redactPiece = (json: string): string => (/\b(?:stringData|data|env)\b|pass|secret|token|cred/i.test(json) ? WITHHELD : json);
+
+/**
+ * What `kept` leaves out of `words`, to take it out of what came back as well: a value that was typed
+ * can end up in an object that is no Secret. Only what a password could be. A plain word or a number
+ * is all over a cluster, and the record would be about nothing without it.
+ */
+export function typedValues(words: readonly string[], kept: readonly string[]): string[] {
+  const found = words.flatMap((word, i) => {
+    if (word === kept[i]) return [];
+    const from = Math.max(0, kept[i]?.indexOf(WITHHELD) ?? 0);
+    return word.slice(from).replace(/"[^"]*"\s*:/g, ' ').match(/[^\s"'{}[\],=:\\]{6,}/g) ?? [];
+  });
+  return [...new Set(found)].filter((v) => /[^a-z]/i.test(v) && !/^[\d.]+$/.test(v)).sort((a, b) => b.length - a.length);
+}
 
 /**
  * The argv as it may be remembered: the value of every credential-bearing flag replaced, the key

@@ -60,6 +60,14 @@ the files at the ends. Both routes take it along next to the first kubectl's wor
 about every kubectl in it, and `FILTERS` has the programs that run without a question. `startPipeline`
 starts them and looks like one child to the rest of the code.
 
+A Helm command is such a line with one program in it, so it's approved, kept and stopped like the others.
+`helm.ts` decides what each command may do. Its commands and flags are in `src/generated`, read from
+Helm's own help. For a newer Helm, make that table again and point `helm.ts` at it:
+
+```sh
+HELM=/path/to/helm npm run flags:generate --workspace @kubectlman/engine
+```
+
 The page is `packages/engine/public/app.js`, plain JavaScript with no build step.
 
 ## Rules for a change
@@ -127,6 +135,12 @@ themselves. Read `rawHeaders`.
 
 **`pipe` doesn't end the destination when the source dies.** If you pipe a response somewhere, handle
 the abort yourself, or a follow hangs until its hour is up.
+
+**Give Helm time to stop.** Kill it halfway through an upgrade and the release stays in `pending-upgrade`,
+which blocks the next one. After a SIGTERM it marks the release as failed first, so it gets ten seconds.
+
+**Helm takes a folder called `charts/web` before the repository `charts`.** Without a folder of its own,
+a command runs next to the Helm program, where there are none.
 
 **`fastify.close()` waits forever for a request that a browser abandoned.** That's why
 `forceCloseConnections` is on, and why long responses are ended in `preClose`. `onClose` is too late.

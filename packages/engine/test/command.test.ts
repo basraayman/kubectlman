@@ -111,7 +111,7 @@ describe('parseCommand', () => {
     ['kubectl get "my pods"', /quoted/],
     ['kubectl', /no verb/],
     ['', /empty/],
-    ['helm get pods', /kubectl/],
+    ['kustomize build x', /kubectl/],
     ['kubectl get pods "unterminated', /unbalanced/],
   ])('explains why %j is unstructured', (text, reason) => {
     expect(reasonOf(text)).toMatch(reason);

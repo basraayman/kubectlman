@@ -354,6 +354,8 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 
 /* A command the fields cannot hold: what is left is the choice of command. */
 .fields.off > :not(#fVerb) { display: none; }
+/* Values for a chart are no manifest: there is nothing to check them against and nowhere to apply them. */
+#pane-editor.values :is(#enhance, #saveItem, #dryRun, #applyManifest, #schemaNote, #completionNote, #problems, h3:not(#editorTitle)) { display: none; }
 
 .sync { display: flex; align-items: center; gap: .4rem;
         font-size: 11px; color: var(--ok); min-height: 1.1rem; }
@@ -528,6 +530,11 @@ dialog h2 { margin: 0 0 .4rem; font-size: 14px; color: var(--warn); }
 .where { margin: 0 0 .7rem; grid-template-columns: 6.5rem 1fr; }
 dialog .reason { margin: 0 0 .5rem; color: var(--text); font-size: 12.5px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .9rem; }
+#confirmPreview { margin-right: auto; }
+#confirmDialog.wide { width: 62rem; max-width: calc(100vw - 4rem); }
+#previewPart { margin-top: .7rem; }
+#previewList { grid-template-columns: 6.5rem 1fr; }
+#previewHost { height: min(22rem, 40vh); margin-top: .6rem; }
 .ghost { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 5px;
          padding: .35rem .9rem; font: inherit; cursor: pointer; }
 .ghost:hover { color: var(--text); }

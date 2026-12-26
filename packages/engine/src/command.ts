@@ -17,6 +17,8 @@
 import path from 'node:path';
 import { KUBECTL_FLAG_TABLE } from './generated/kubectl-v1.36.1.js';
 import { rootCommandsOf, type CommandFlags } from './kubectlhelp.js';
+import { helmFields, helmOrder } from './helm.js';
+import { ParseError } from './parse-error.js';
 import { namesOneFile } from './paths.js';
 
 export type Flag = { name: string; value?: string; enabled: boolean };
@@ -33,8 +35,7 @@ export type Parsed =
 
 /** A variable in a verb or flag-name position, or a value that would become a flag. */
 export class InterpolationError extends Error {}
-/** Unbalanced quoting, or text that is not a kubectl command line. */
-export class ParseError extends Error {}
+export { ParseError };
 
 /**
  * kubectl's command list and flag arities, GENERATED from the binary's own `--help`. See
@@ -348,10 +349,10 @@ function bitsOf(text: string): Bit[] {
   return bits;
 }
 
-/** The programs of a line and where its input and output go, or undefined for a single command. */
+/** The programs of a line and where its input and output go, or undefined for a single kubectl. */
 export function splitLine(text: string): Line | undefined {
   const bits = bitsOf(text);
-  if (!bits.some((b) => 'op' in b)) return undefined;
+  if (!bits.some((b) => 'op' in b) && !(bits[0] !== undefined && 'word' in bits[0] && bits[0].word === 'helm')) return undefined;
   const line: Line = { parts: [], rest: '' };
   const others: string[] = [];
   let words: string[] = [];
@@ -412,7 +413,7 @@ export function wordsIn(text: string, home?: string): string[] {
 export function freeze(text: string): string[] {
   const words = scan(text, false).map(wordOf);
   if (words.length === 0) throw new ParseError('empty command');
-  if (words[0] !== 'kubectl') throw new ParseError('a command must start with kubectl');
+  if (words[0] !== 'kubectl') throw new ParseError('a command must start with kubectl or helm');
   if (words.length === 1) throw new ParseError('no verb after kubectl');
   return words.slice(1);
 }
@@ -857,14 +858,16 @@ export function parseCommand(text: string): Parsed {
   );
 
   if (words.length === 0) return unstructured('the command is empty');
-  if (words[0] !== 'kubectl') return unstructured('the command does not start with kubectl');
-  if (words.length === 1) return unstructured('there is no verb after kubectl');
+  const helm = words[0] === 'helm';
+  if (!helm && words[0] !== 'kubectl') return unstructured('the command does not start with kubectl');
+  if (!helm && words.length === 1) return unstructured('there is no verb after kubectl');
   if (words.includes('--')) {
     return unstructured('it has a -- in it');
   }
   if (tokens.some(hasQuote)) {
     return unstructured('it has a quoted value');
   }
+  if (helm) return helmFields(words.slice(1));
 
   const rollout = isRollout(`${words[1]!} ${words[2] ?? ''}`);
   const verb = rollout ? `rollout ${words[2]!}` : words[1]!;
@@ -964,10 +967,14 @@ export function renderCommand(s: Structured): string {
     if (v === '' || v.startsWith('-')) bad(`${what} must not be empty or start with "-"`);
     return renderWord(v);
   };
-  if (s.name !== undefined && s.kind === undefined) bad('a name needs a kind');
+  const helm = s.verb.startsWith('helm ');
+  if (!helm && s.name !== undefined && s.kind === undefined) bad('a name needs a kind');
 
-  const parts = ['kubectl', isRollout(s.verb) ? s.verb : word('verb', s.verb)];
-  if (isRollout(s.verb) && s.name !== undefined) {
+  const parts = helm ? [s.verb] : ['kubectl', isRollout(s.verb) ? s.verb : word('verb', s.verb)];
+  if (helm) {
+    if (!/^helm [a-z]+( [a-z]+)?$/.test(s.verb)) bad('verb must be a command of helm');
+    parts.push(...helmOrder(s).map((v) => word('field', v)));
+  } else if (isRollout(s.verb) && s.name !== undefined) {
     parts.push(`${word('kind', s.kind!)}/${word('name', s.name)}`);
   } else if (SLASH_VERBS.has(s.verb)) {
     // A kind with no name yet is left out: `kubectl logs pods` reads the logs of a pod called pods.
@@ -1434,7 +1441,7 @@ export function stillNeeds(argv: readonly string[]): string | undefined {
 /** What a command's stdout is, for whoever draws it. `kind` is absent when each row names its own. */
 export type OutputShape =
   | { format: 'json' | 'yaml' | 'log' }
-  | { format: 'table'; kind?: string; namespace?: string };
+  | { format: 'table'; kind?: string; namespace?: string; helm?: 'releases' | 'revisions' | 'charts'; release?: string };
 
 /**
  * What this argv asked kubectl to print, or undefined for plain text. For drawing it and nothing

@@ -15,6 +15,7 @@ import { issueToken } from '../src/auth.js';
 import { checkApproval, classify, classifyForAssistant } from '../src/gate.js';
 import { connection } from '../src/connection.js';
 import { assistant, serveAssistant } from '../src/mcp.js';
+import { approvalWords, weigh } from '../src/pipeline.js';
 import { RefusedError, type Receipt } from '../src/run.js';
 import { createService } from '../src/service.js';
 
@@ -48,10 +49,11 @@ afterEach(async () => {
 
 /** kubectl, after the gate that `runCommand` puts in front of it. */
 async function kubectl(req: any): Promise<Receipt> {
-  const gate = (req.assistant ? classifyForAssistant : classify)(req.argv, req.grants);
-  if (gate.decision === 'reject') throw new RefusedError('rejected', gate.reason, req.argv);
-  if (gate.decision === 'confirm' && !checkApproval(req.argv, req.approval ?? '', req.secret)) {
-    throw new RefusedError('confirmation-required', gate.reason, req.argv);
+  const gate = req.pipe ? weigh(req.pipe, req.grants, process.platform, req.assistant) : (req.assistant ? classifyForAssistant : classify)(req.argv, req.grants);
+  const words = req.pipe ? approvalWords(req.pipe) : req.argv;
+  if (gate.decision === 'reject') throw new RefusedError('rejected', gate.reason, words);
+  if (gate.decision === 'confirm' && !checkApproval(words, req.approval ?? '', req.secret)) {
+    throw new RefusedError('confirmation-required', gate.reason, words);
   }
   ran.push({ argv: req.argv, target: req.target.id, ...(req.stdin !== undefined && { stdin: req.stdin }) });
   const a = answers(req.argv);
@@ -81,7 +83,7 @@ async function openApp(targets = [TARGETS[0]!], more = {}): Promise<void> {
     run: {
       targets: () => targets, resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
       binaryFor: () => ({ choice: { kind: 'latest' as const }, reason: 'test', binary: { path: '/k', version: 'v1.36.1', managed: false } }) as any,
-      kubercPath: () => '/k', kubeconfigPaths: () => [], timeoutMs: 60_000, run: kubectl as any,
+      kubercPath: () => '/k', kubeconfigPaths: () => [], timeoutMs: 60_000, run: kubectl as any, helm: async () => ({ path: '/h', version: 'v4.3.3', managed: false }),
     },
   });
   await app.listen({ host: '127.0.0.1', port: 0 });
@@ -229,6 +231,22 @@ describe('reading', () => {
       }
     }
     expect([ran, asked]).toEqual([[], []]);
+  });
+
+  it('takes a Helm command too, with the same rules', async () => {
+    answers = () => ({ stdout: 'NAME\tNAMESPACE\nweb \tshop\n' });
+    await openApp();
+    const { call } = await connect(() => YES);
+    const r = await call('kubectl_read', { command: 'helm list -A' });
+    expect(r.text).toMatch(/^helm list -A\n.*exit code 0/);
+    for (const tool of ['kubectl_read', 'kubectl_with_approval']) for (const command of ['helm get values web', 'helm get manifest web', 'helm template web x/y --dry-run=server']) {
+      expect(await call(tool, { command }), command).toEqual({ failed: true, text: expect.stringMatching(/never given to an assistant.*Nothing was run/s) });
+    }
+    expect(await call('kubectl_read', { command: 'helm uninstall web' })).toEqual({ failed: true, text: expect.stringContaining('kubectl_with_approval') });
+    expect([ran.length, asked]).toEqual([1, []]);
+    await call('kubectl_with_approval', { command: 'helm upgrade web x/y -n shop --set auth.pw=hunter2' });
+    expect(asked).toEqual([expect.stringMatching(/\n\nhelm upgrade web x\/y -n shop --set 'auth\.pw=\[redacted\]'\n\nhelm upgrade changes/)]);
+    expect(ran[1]!.argv).toEqual(['upgrade', 'web', 'x/y', '-n', 'shop', '--set', 'auth.pw=hunter2']);
   });
 
   it('runs nothing that changes a cluster, and asks nobody', async () => {

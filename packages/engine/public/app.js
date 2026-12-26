@@ -238,6 +238,17 @@
   const OUTPUTS = [['', 'output: default'], ['wide', '-o wide'], ['json', '-o json'],
                    ['yaml', '-o yaml'], ['name', '-o name']];
 
+  /** What was taken out of an output, for what is no path in a document: `redacted` in trace.ts. */
+  const HIDDEN = {
+    line: 'a line that could have a password in it',
+    token: 'something that looks like a token',
+    typed: 'a value that is on the command line',
+    pem: 'a certificate or a key',
+    diff: 'a difference that could be in a Secret',
+    'home-path': 'the path of your home folder',
+    'credential-helper': 'the program that signs you in',
+  };
+
   /** What a fresh install shows, until there is a collection. In no file. */
   const EXAMPLES = [
     { label: 'pods in kube-system', text: 'kubectl get pods -n kube-system' },
@@ -307,9 +318,38 @@
     syncText.textContent = text;
   }
 
+  const isHelm = (word) => word.startsWith('helm ');
+
+  /** The fields for what the command takes: a resource and a name, or for Helm a release and a chart. */
+  function dressFields(word) {
+    const helm = isHelm(word);
+    if (helm !== state.helm) fVerb.after(helm ? fName : fKind);
+    state.helm = helm;
+    const { takes, output } = (helm && commandNamed(word)) || { takes: ['release', 'chart'], output: true };
+    const other = takes.find((t) => t !== 'release');
+    fName.hidden = helm && !takes.includes('release');
+    fKind.hidden = helm && other === undefined;
+    fOutput.hidden = helm && !output;
+    fName.placeholder = fName.title = helm ? 'release' : 'name';
+    fKind.placeholder = fKind.title = helm ? other || '' : 'resource';
+    fName.setAttribute('list', helm ? '' : 'names');
+    fKind.setAttribute('list', helm ? '' : 'kinds');
+    for (const o of fOutput.options) o.hidden = helm && ['wide', 'name'].includes(o.value);
+  }
+
+  /** Another command takes other things, so what is in the fields goes, but for what both are about. */
+  function emptyFields(verb) {
+    const both = state.helm && isHelm(verb) && !fName.hidden;
+    if (!both) fName.value = '';
+    fKind.value = '';
+    fOutput.value = '';
+    state.flags = [];
+  }
+
   /** Apply one `/v1/command` answer to the page. `fields` false when the fields caused it. */
   function applyView(view, fields) {
     const before = state.structured + ' ' + fKind.value + ' ' + fNamespace.value;
+    dressFields(view.dispatched.kind === 'name' ? view.dispatched.word : '');
     state.structured = view.parsed.kind === 'structured';
     fieldsRow.classList.toggle('off', !state.structured);
     for (const f of FIELDS) f.disabled = f !== fVerb && !state.structured;
@@ -357,8 +397,12 @@
     }
     // The line under the bar is about the resource in the fields, so typing another one has to ask
     // again just as picking one does, and with no fields there is nothing for it to be about.
-    if (!state.structured) capsBox.hidden = true;
-    else if (fields && before !== state.structured + ' ' + fKind.value + ' ' + fNamespace.value) {
+    if (!state.structured || state.helm) capsBox.hidden = true;
+    if (state.helm && state.verbs !== null) {
+      state.verbs = null;
+      setVerbOptions(view.dispatched.word);
+    }
+    if (!state.structured || state.helm) { /* nothing to ask a cluster about */ } else if (fields && before !== state.structured + ' ' + fKind.value + ' ' + fNamespace.value) {
       refreshCapabilities();
       renderTree();
     } else if (fields) describeSelectedVerb(state.caps[capsKey(fKind.value.trim())] || null);
@@ -371,6 +415,7 @@
     // is the engine's; this is the word cobra dispatches on, out of the same view.
     state.dispatched = view.dispatched.kind === 'name' ? view.dispatched.word : null;
     setSendMode();
+    dressEditor();
   }
 
   /**
@@ -486,8 +531,9 @@
   /** The rest of a command that has no fields is typed, so its first words go on the line. */
   fVerb.addEventListener('change', async () => {
     const picked = commandNamed(fVerb.value);
+    if (state.helm || isHelm(fVerb.value)) emptyFields(fVerb.value);
     if (!picked || picked.fields) { await fromFields(); return; }
-    literal.value = picked.manifest ? picked.example : 'kubectl ' + picked.verb + ' ';
+    literal.value = picked.manifest ? picked.example : (isHelm(picked.verb) ? '' : 'kubectl ') + picked.verb + ' ';
     renderTabs();
     await readNow();
     if (picked.manifest) showTab('editor');
@@ -944,16 +990,18 @@
       box.label = label;
       for (const c of commands) {
         const here = type !== null && c.fields ? caps.find((x) => x.verb === c.verb) : undefined;
-        if (type !== null && c.fields && !here && !(c.only || []).includes(type)) continue;
+        if (type !== null && c.fields && !isHelm(c.verb) && !here && !(c.only || []).includes(type)) continue;
         const o = new Option(here ? verbLabel(here) : c.verb + (c.asks ? '…' : ''), c.verb);
         if (here) { o.disabled = !runnable(here); o.title = here.reason; }
         box.append(o);
       }
       if (box.children.length > 0) fVerb.append(box);
     };
-    group('With a resource', state.commands.filter((c) => c.fields));
-    group('With the manifest in the Editor', state.commands.filter((c) => c.manifest));
-    group('Type the rest yourself', state.commands.filter((c) => !c.fields && !c.manifest));
+    const kubectl = state.commands.filter((c) => !isHelm(c.verb));
+    group('With a resource', kubectl.filter((c) => c.fields));
+    group('With the manifest in the Editor', kubectl.filter((c) => c.manifest));
+    group('Type the rest yourself', kubectl.filter((c) => !c.fields && !c.manifest));
+    group('Helm', state.commands.filter((c) => isHelm(c.verb)));
     const wanted = keep !== undefined ? keep : previous;
     const options = Array.from(fVerb.options);
     const hit = options.find((o) => o.value === wanted);
@@ -973,7 +1021,7 @@
 
   /** The sentence under the bar for the verb that is selected now. */
   function describeSelectedVerb(answer) {
-    if (answer === null) return;
+    if (answer === null || state.helm) return;
     if ((answer.types || []).length === 0) {
       setCaps('this cluster could not be asked what it offers', (answer.notes || [])[0] || '', 'warn');
       return;
@@ -1006,9 +1054,10 @@
   function refreshCapabilities() {
     clearTimeout(capsTimer);
     capsTimer = setTimeout(async () => {
-      const kind = fKind.value.trim();
+      const about = () => (state.helm ? '' : fKind.value.trim());
+      const kind = about();
       const answer = await askCapabilities(kind);
-      if (kind !== fKind.value.trim()) return; // typed on: a later question answers for this one
+      if (kind !== about()) return; // typed on: a later question answers for this one
       if (answer === null) { state.verbs = null; return; }
       renderKinds(answer.types || []);
       renderCapabilityNotes(answer);
@@ -2462,6 +2511,16 @@
     clear(box);
     updatePicked();
     if (!state.inventory) return;
+    // Not a type the cluster has: Helm keeps its releases in Secrets.
+    const releases = el('button', 'node', 'Helm releases');
+    releases.title = 'List what Helm installed';
+    releases.addEventListener('click', () => {
+      const namespace = $('fBrowseNamespace').value.trim();
+      runOnRow({ targetId: state.targetId }, {
+        verb: 'helm list', flags: namespace ? [] : [{ name: '--all-namespaces', enabled: true }], ...(namespace && { namespace }),
+      });
+    });
+    box.append(releases);
     for (const t of state.inventory.types) {
       const group = el('div', 'group');
       group.type = t;
@@ -2906,6 +2965,14 @@
     const node = $(name + 'Note');
     node.hidden = true;
     if (name === 'stdout' && res.note) banner(node, ...res.note);
+    if (name === 'stdout' && res.noHelm) {
+      const get = el('button', 'send', 'Download Helm');
+      get.addEventListener('click', async () => {
+        if (!(await getHelm(get, (why) => { res.note = ['err', 'Helm could not be downloaded', why]; if (onScreen(res)) paint(res); }))) return;
+        if (onScreen(res) && literal.value === res.command) send();
+      });
+      node.append(get);
+    }
     if (!res.receipt || (res.receipt.stream && name === 'stdout')) return;
     const { withheld, redacted = [] } = hiddenIn(res.receipt, name);
     if (!withheld && redacted.length === 0) return;
@@ -2913,7 +2980,7 @@
     if (res.raw) banner(node, '', 'Showing hidden values', 'on your screen only, not stored');
     else {
       banner(node, '', withheld ? 'This output is hidden' : 'Values are hidden here',
-        (withheld ? WITHHELD[withheld] || withheld : redacted.join(', ')) + (shown ? '' : '; it was not kept'));
+        (withheld ? WITHHELD[withheld] || withheld : redacted.map((what) => HIDDEN[what] || what).join(', ')) + (shown ? '' : '; it was not kept'));
     }
     if (!shown) return;
     const b = el('button', 'ghost', res.raw ? 'Hide' : 'Show');
@@ -3049,7 +3116,7 @@
     $('stdout').hidden = text === '' || Boolean(table);
     paintTerminal(res);
     if (table) paintTable(res, table, want); else clear($('rows'));
-    if (document_) showDocument(res, text);
+    if (document_) showDocument(res, text); else if (viewer !== null) viewer.getModel().setValue('');
     $('filter').hidden = Boolean(document_) || res.term !== null;
     $('findIn').hidden = true;
     if (!table && !log) {
@@ -3066,9 +3133,12 @@
       : streamed ? 'This output was shown as it arrived and not kept: ' + streamed.lines + (streamed.lines === 1 ? ' line.' : ' lines.')
         : res.receipt && res.receipt.wrote ? wentInto(res.receipt.wrote) + '.'
         : res.receipt && res.receipt.nothingArrived ? 'kubectl reported no error, but nothing arrived. Is the file there in the container?'
+        : res.receipt && res.receipt.exitCode === 0 && /\bkubectl\s+diff\b[^|]*$/.test(res.command) ? 'There are no differences.'
         : res.receipt && (res.receipt.pipe || []).length > 1 ? 'There was no output.'
-        : res.receipt || res.facts ? 'kubectl printed nothing.' : 'Nothing has run.';
+        : res.receipt || res.facts ? programOf(res.receipt) + ' printed nothing.' : 'Nothing has run.';
   }
+
+  const programOf = (receipt) => (receipt && receipt.pipe && receipt.pipe[0].name === 'helm' ? 'Helm' : 'kubectl');
 
   const wentInto = (wrote) => wrote.bytes.toLocaleString('en-US') + (wrote.bytes === 1 ? ' byte' : ' bytes') + ' went into ' + wrote.path;
 
@@ -3079,7 +3149,8 @@
   function readTable(text) {
     const blocks = [];
     let block = null;
-    for (const line of text.split('\n')) {
+    // Helm fills its columns up with spaces and then puts a tab.
+    for (const line of text.replaceAll('\t', '  ').split('\n')) {
       if (line.trim() === '') { block = null; continue; }
       if (block === null) {
         // Columns are at least two spaces apart; a single space is inside a heading (`LAST SEEN`).
@@ -3100,7 +3171,8 @@
   function lookOf(column, cell, cells) {
     if (column === 'STATUS' || column === 'TYPE') {
       if (/Err|BackOff|Fail|Evicted|OOMKilled|Unknown|NotReady|Invalid|Lost|CannotRun|Deadline/.test(cell)) return 'bad';
-      if (/^(Warning|Pending|Terminating|ContainerCreating|PodInitializing|Init:)|SchedulingDisabled/.test(cell)) return 'warn';
+      if (cell === 'failed') return 'bad';
+      if (/^(pending-|uninstalling|Warning|Pending|Terminating|ContainerCreating|PodInitializing|Init:)|SchedulingDisabled/.test(cell)) return 'warn';
     }
     const [ready, all] = column === 'READY' ? cell.split('/').map(Number) : [];
     if (ready < all && !cells.includes('Completed')) return 'warn';
@@ -3119,7 +3191,7 @@
       const top = el('thead');
       top.append(head);
       const body = el('tbody');
-      const nameAt = columns.findIndex((c) => c.name === 'NAME');
+      const nameAt = columns.findIndex((c) => c.name === (res.shape.helm === 'revisions' ? 'REVISION' : 'NAME'));
       const spaceAt = columns.findIndex((c) => c.name === 'NAMESPACE');
       for (const cells of rows) {
         const tr = el('tr');
@@ -3149,8 +3221,50 @@
       && (t.name === name || t.singular === name || t.kind.toLowerCase() === name || t.shortNames.includes(name)));
   }
 
+  /** What can be done with a release, with one of its revisions, or with a chart. */
+  function helmMenu(res, cell, namespace) {
+    const { helm } = res.shape;
+    const release = helm === 'releases' ? cell : res.shape.release;
+    const of = (verb, more) => ({ verb: 'helm ' + verb, name: release, flags: [], ...(namespace && { namespace }), ...more });
+    const at = { flags: [{ name: '--revision', value: cell, enabled: true }] };
+    const run = (verb, more) => runOnRow(res, of(verb, more));
+    if (helm === 'charts') {
+      const chart = (verb) => ({ verb: 'helm ' + verb, kind: cell, flags: [] });
+      return [
+        ['Its values', () => runOnRow(res, chart('show values'))],
+        ['Readme', () => runOnRow(res, chart('show readme'))],
+        ['Install…', () => startFromRow(res, chart('install'), fName)],
+      ];
+    }
+    if (helm === 'revisions') {
+      return [
+        ['Values', () => run('get values', at)],
+        ['Manifest', () => run('get manifest', at)],
+        ['Roll back to this…', () => run('rollback', { kind: cell })],
+      ];
+    }
+    return [
+      ['Status', () => run('status')],
+      ['History', () => run('history')],
+      ['Values', () => run('get values')],
+      ['Manifest', () => run('get manifest')],
+      ['Compare with the cluster', async () => {
+        const diff = await lineFor({ verb: 'diff', flags: [{ name: '-f', value: '-', enabled: true }], ...(namespace && { namespace }) });
+        if (diff !== null) runOnRow(res, of('get manifest'), ' | ' + diff);
+      }],
+      ['Upgrade…', () => startFromRow(res, of('upgrade'), fKind)],
+      ['Uninstall…', () => run('uninstall'), 'rm'],
+    ];
+  }
+
   /** An object's name, and what can be done to it. */
   function rowName(res, cell, namespace) {
+    if (res.shape.helm) {
+      const named = el('button', 'rowname', cell);
+      named.setAttribute('aria-haspopup', 'menu');
+      named.addEventListener('click', (e) => { e.stopPropagation(); openMenu(named, helmMenu(res, cell, namespace)); });
+      return named;
+    }
     const slash = cell.indexOf('/');
     const kind = slash === -1 ? res.shape.kind : cell.slice(0, slash);
     const name = cell.slice(slash + 1);
@@ -3175,12 +3289,29 @@
     return button;
   }
 
+  /** These fields as a command line, or null after saying why not. */
+  async function lineFor(structured) {
+    const r = await api('POST', '/v1/command', { structured });
+    if (r.status === 200) return r.body.text;
+    setStatus('that could not be built: ' + whyFailed(r), false);
+    return null;
+  }
+
   /** Put the command for one row in the bar, on the cluster the row came from, and send it. */
   async function runOnRow(res, structured, rest = '') {
-    const r = await api('POST', '/v1/command', { structured });
-    if (r.status !== 200) { setStatus('that could not be built: ' + whyFailed(r), false); return; }
-    openTab({ text: r.body.text + rest, targetId: res.targetId });
+    const text = await lineFor(structured);
+    if (text === null) return;
+    openTab({ text: text + rest, targetId: res.targetId });
     send();
+  }
+
+  /** The same for one that still needs something, which is typed in this field. */
+  async function startFromRow(res, structured, field) {
+    const text = await lineFor(structured);
+    if (text === null) return;
+    openTab({ text, targetId: res.targetId });
+    await settle();
+    field.focus();
   }
 
   /** One object into the editor, cleaned the way an ingest cleans it. In no file until it is saved. */
@@ -3291,7 +3422,7 @@
     show(res);
     // Not for the first moment: most commands are back before anyone could have pressed it, and a
     // button that flashes past on every Send is worse than none.
-    setTimeout(paintStatus, 400);
+    setTimeout(() => { if (onScreen(res)) paintStatus(); }, 400);
     return res;
   }
 
@@ -3306,7 +3437,8 @@
 
   const originOf = (tab) => ({ collectionId: tab.request.collectionId, requestId: tab.request.requestId });
 
-  const send = async (approval) => {
+  /** `reveal` after a yes to showing it: the question was about what would be hidden here. */
+  const send = async (approval, reveal = false) => {
     const { tab } = state;
     await settle();
     if (tab !== state.tab) return;
@@ -3351,7 +3483,8 @@
     endRun(res);
 
     if (r.status === 200) {
-      if (r.body.cancelled && mayChange) res.note = NOT_UNDONE;
+      if (r.body.cancelled && mayChange) res.note = notUndone(r.body);
+      res.raw = reveal;
       showReceipt(r.body, res);
       heardOfSignIn(res.targetId, r.body);
       if (r.body.editing) openLive(r.body);
@@ -3371,7 +3504,7 @@
       refreshCapabilities();
       return;
     }
-    if (r.status === 409) { openConfirm(r.body, 'run', tab); return; }
+    if (r.status === 409) { openConfirm(r.body, 'run', tab, body); return; }
     showFailure(r, res);
   };
   $('send').addEventListener('click', () => send());
@@ -3397,6 +3530,8 @@
     const b = r.body || {};
     const reason = b.reason || b.error || ('the service answered ' + r.status);
     res.note = ['err', labelFor(r.status, b.error), reason];
+    res.noHelm = b.error === 'no-helm';
+    if (res.noHelm) res.note = ['', labelFor(r.status, b.error), 'the app can get it from get.helm.sh'];
     res.status = {
       text: b.error === 'cancelled' ? 'stopped before it started'
         : b.error === 'unfilled' ? 'fill in ' + b.names.map((n) => '{{' + n + '}}').join(', ') : 'not run',
@@ -3420,6 +3555,7 @@
   function labelFor(status, error) {
     if (status === 403 && error === 'interpolation') return 'refused: a variable landed in a verb or flag name';
     if (error === 'cancelled') return 'stopped';
+    if (error === 'no-helm') return 'Helm is not here yet';
     if (status === 403) return 'not allowed here';
     if (error === 'unfilled') return 'a value is missing';
     if (error === 'bad-test') return 'a test is not finished';
@@ -3451,7 +3587,7 @@
    * is shown every time, because the approval is per argv and per launch and there is no
    * preference anywhere that remembers the answer.
    */
-  async function askApproval(body, kind, tab) {
+  async function askApproval(body, kind, tab, sent) {
     const dialog = $('confirmDialog');
     // A collection that is running can come with a question while another is being answered.
     while (dialog.open) await closed(dialog);
@@ -3472,16 +3608,73 @@
     // A line with a pipe in it reads as a line. Its words have marks in them for the approval.
     if (body.command) box.append(el('span', 'word', body.command));
     else for (const w of ['kubectl', ...argv]) box.append(el('span', 'word' + (box.firstChild ? '' : ' binaryname'), w));
-    const [title, yes] = ASKED[body.act] || ASKED[kind];
+    const [title, yes, rehearsed] = ASKED[body.act] || ASKED[kind];
+    $('confirmPreview').hidden = !rehearsed || !sent;
+    $('confirmPreview').onclick = () => showChanges(sent);
     $('confirmTitle').textContent = title;
     $('confirmRun').textContent = yes;
     // Red is for what cannot be taken back.
-    $('confirmRun').className = body.act === 'delete' ? 'danger' : 'send';
+    $('confirmRun').className = ['delete', 'uninstall'].includes(body.act) ? 'danger' : 'send';
     renderWhere(body.where);
     dialog.returnValue = '';
     dialog.showModal();
     await closed(dialog);
+    hideChanges();
     return dialog.returnValue === 'run' ? approvalFor(argv) : null;
+  }
+
+  /** The changes under the question that is open, while there are any. */
+  const changes = { of: null, editor: null, models: null };
+
+  function hideChanges() {
+    changes.of = null;
+    if (changes.models) {
+      changes.editor.setModel(null);
+      for (const model of Object.values(changes.models)) model.dispose();
+      changes.models = null;
+    }
+    $('confirmDialog').classList.remove('wide');
+    $('previewPart').hidden = true;
+    $('previewHost').hidden = true;
+  }
+
+  /** Ask the engine what a Helm command would change, and show that under the question. */
+  async function showChanges(sent) {
+    const button = $('confirmPreview');
+    const list = $('previewList');
+    const { text, vars, targetId, environment, manifest } = sent;
+    changes.of = sent;
+    button.disabled = true;
+    clear(list);
+    fact(list, 'changes', 'asking the cluster…', 'plain');
+    $('previewPart').hidden = false;
+    const r = await api('POST', '/v1/helm/preview', { text, vars, targetId, environment, manifest });
+    button.disabled = false;
+    if (changes.of !== sent) return;
+    clear(list);
+    if (r.status !== 200) { fact(list, 'not known', whyFailed(r), 'bad'); return; }
+    button.hidden = true;
+    const { objects } = r.body;
+    for (const [what, label] of [['changed', 'changes'], ['added', 'adds'], ['removed', 'removes'], ['runs', 'runs']]) {
+      const names = objects.filter((o) => o.what === what).map((o) => o.kind + ' ' + o.name);
+      if (names.length > 0) fact(list, label, names.slice(0, 12).join(', ') + (names.length > 12 ? ' and ' + (names.length - 12) + ' more' : ''), what === 'removed' ? 'bad' : 'plain');
+    }
+    if (objects.length === 0) fact(list, 'changes', 'none of its objects', 'plain');
+    if (objects.every((o) => o.what === 'runs')) return;
+    try { await loadMonaco(); } catch { return; }
+    if (changes.of !== sent) return;
+    $('confirmDialog').classList.add('wide');
+    $('previewHost').hidden = false;
+    const m = window.monaco.editor;
+    changes.editor = changes.editor || m.createDiffEditor($('previewHost'), {
+      theme: monacoTheme(), automaticLayout: true, readOnly: true, originalEditable: false, renderSideBySide: false, renderOverviewRuler: false,
+      minimap: { enabled: false }, scrollBeyondLastLine: false, fontSize: 12.5,
+    });
+    // With nothing on one side there is nothing to compare: the other one is shown as it is.
+    const { before, after } = r.body;
+    changes.models = { original: m.createModel(before || after, 'yaml'), modified: m.createModel(after || before, 'yaml') };
+    changes.editor.updateOptions({ hideUnchangedRegions: { enabled: before !== '' && after !== '' } });
+    changes.editor.setModel(changes.models);
   }
   $('confirmCancel').addEventListener('click', () => $('confirmDialog').close(''));
   $('confirmRun').addEventListener('click', () => $('confirmDialog').close('run'));
@@ -3494,18 +3687,23 @@
     'dry-run': ['Send this for a dry run?', 'Send it'],
     apply: ['Apply this to the cluster?', 'Apply'],
     replace: ['Save this to the cluster?', 'Save'],
+    // Of these it can be shown first what they would change.
+    install: ['Install this?', 'Install', true],
+    upgrade: ['Upgrade this release?', 'Upgrade', true],
+    rollback: ['Roll this release back?', 'Roll back', true],
+    uninstall: ['Uninstall this release?', 'Uninstall', true],
   };
   /** How each is sent again with a yes. */
   const AGAIN = {
-    run: (approval) => send(approval),
+    run: (approval, act) => send(approval, act === 'look'),
     'dry-run': (approval) => dryRun(approval),
     apply: (approval) => applyManifest(approval),
   };
 
-  async function openConfirm(body, kind, tab) {
+  async function openConfirm(body, kind, tab, sent) {
     if (tab === state.tab) setStatus('waiting for confirmation', null);
-    const approval = await askApproval(body, kind, tab);
-    if (approval) AGAIN[kind](approval);
+    const approval = await askApproval(body, kind, tab, sent);
+    if (approval) AGAIN[kind](approval, body.act);
     else setStatus('not run · confirmation declined', false);
   }
 
@@ -3737,7 +3935,7 @@
     };
     let r = await api('POST', '/v1/run', body);
     if (r.status === 409) {
-      const approval = await askApproval(r.body, 'run', tab);
+      const approval = await askApproval(r.body, 'run', tab, body);
       if (!approval) return end('failed', 'not run: you said no');
       r = await api('POST', '/v1/run', { ...body, approval });
     }
@@ -3869,7 +4067,7 @@
 
     res.live = { id: null };
     const ended = await readFrames(answer, res);
-    if (mayChange && ended && ended.reason !== 'completed') { res.note = NOT_UNDONE; paint(res); }
+    if (mayChange && ended && ended.reason !== 'completed') { res.note = notUndone(null); paint(res); }
   }
 
   /* ------------------------------------------------------------------ a terminal
@@ -4020,8 +4218,8 @@
   }
 
   /** Only for a command that was approved: nothing else can have changed anything. */
-  const NOT_UNDONE = ['warn', 'stopped, not undone',
-    'kubectl is gone, and anything it had already asked the cluster to do still happens'];
+  const notUndone = (receipt) => ['warn', 'stopped, not undone',
+    programOf(receipt) + ' is gone, and anything it had already asked the cluster to do still happens'];
 
   /**
    * Read the NDJSON body to its end, applying each frame; answers the `ended` one. Split on newlines, because a read
@@ -4210,7 +4408,7 @@
       const words = s.withheld
         ? 'not stored: ' + (WITHHELD[s.withheld] || s.withheld)
         : ((s.redacted || []).length > 0
-            ? 'stored, with ' + s.redacted.join(', ') + ' removed'
+            ? 'stored, without ' + s.redacted.map((what) => HIDDEN[what] || what).join(', ')
             : 'stored in full');
       fact(red, name, words, s.withheld ? 'warn' : 'plain');
     }
@@ -4380,12 +4578,31 @@
     ed.editor.onDidChangeModelContent(() => { renderTabs(); scheduleCheck(); });
   }
 
+  /** What the Editor starts with when Helm reads it: `-f -`. */
+  const VALUES = '# Values for the chart, as in a values.yaml. They go with the command.\n';
+
+  /** The Editor holds a manifest, or for a Helm command with `-f -` the values of a chart. */
+  function dressEditor() {
+    const values = state.helm && state.manifest;
+    const pane = $('pane-editor');
+    if (values === pane.classList.contains('values')) return;
+    pane.classList.toggle('values', values);
+    $('editorTitle').textContent = values ? 'Values for Helm' : 'Manifest';
+    const { model } = state.tab;
+    if (model && [STARTER, VALUES].includes(model.getValue())) {
+      model.setValue(values ? VALUES : STARTER);
+      state.tab.saved = model.getValue();
+    }
+    scheduleCheck(0);
+  }
+  const holdsValues = () => $('pane-editor').classList.contains('values');
+
   /** Put the front tab's manifest in the editor, starting one if it has none. */
   function showModel() {
     if (!ed.editor) return;
     const { tab } = state;
     if (tab.model === null) {
-      tab.model = window.monaco.editor.createModel(STARTER, 'yaml');
+      tab.model = window.monaco.editor.createModel(holdsValues() ? VALUES : STARTER, 'yaml');
       tab.model.updateOptions({ tabSize: 2, insertSpaces: true });
       tab.saved = tab.model.getValue();
     }
@@ -4401,6 +4618,7 @@
   const offsetOf = (model, position) => model.getOffsetAt(position);
 
   async function provideCompletions(model, position) {
+    if (holdsValues()) return { suggestions: [] };
     const offset = offsetOf(model, position);
     const r = await api('POST', '/v1/manifest', manifestBody(model.getValue(), offset));
     if (r.status !== 200 || !r.body || !r.body.completion) return { suggestions: [] };
@@ -4447,6 +4665,7 @@
    * render one as the other.
    */
   async function provideHover(model, position) {
+    if (holdsValues()) return null;
     const r = await api('POST', '/v1/manifest', manifestBody(model.getValue(), undefined, model.getOffsetAt(position)));
     if (r.status !== 200 || !r.body || !r.body.hover) return null;
     const h = r.body.hover;
@@ -4511,6 +4730,10 @@
     const model = ed.editor && ed.editor.getModel();
     if (!model) return;
     const mine = ++checkSeq;
+    if (holdsValues()) {
+      window.monaco.editor.setModelMarkers(model, 'kubectlman', []);
+      return;
+    }
     const r = await api('POST', '/v1/manifest', manifestBody(model.getValue()));
     if (mine !== checkSeq || model !== ed.editor.getModel()) return;
     const said = ed.said === model.getValue();
@@ -5270,6 +5493,40 @@
     }
   }
 
+  function renderHelmPane() {
+    const box = $('prefHelm');
+    clear(box);
+    const here = pstate.helm;
+    const row = here ? prow(here.version, here.path + ' · signature ' + here.signature) : prow('Not here yet', 'A Helm command offers it too');
+    const get = el('button', here ? 'mini' : 'mini go', here ? 'Get the newest' : 'Download');
+    get.addEventListener('click', async () => {
+      if (await getHelm(get, (why) => prefsStatus('Helm could not be downloaded: ' + why, true))) prefsStatus('Helm ' + pstate.helm.version + ' is here');
+      renderHelmPane();
+    });
+    row.append(get);
+    if (here) {
+      const rm = el('button', 'mini rm', 'Remove');
+      rm.addEventListener('click', async () => {
+        const r = await api('POST', '/v1/helm/remove');
+        if (r.status === 200) pstate.helm = r.body.installed;
+        else prefsStatus('could not remove: ' + whyFailed(r), true);
+        renderHelmPane();
+      });
+      row.append(rm);
+    }
+    box.append(row);
+  }
+
+  /** Download Helm because somebody pressed this button. Answers whether it is here now. */
+  async function getHelm(button, failed) {
+    button.disabled = true;
+    button.textContent = 'Downloading…';
+    const r = await api('POST', '/v1/helm/install');
+    if (r.status !== 200) { failed(whyFailed(r)); return false; }
+    pstate.helm = r.body.installed;
+    return true;
+  }
+
   async function installVersion(version, button) {
     const was = button.textContent;
     button.disabled = true;
@@ -5399,10 +5656,12 @@
   }
 
   async function refreshPrefsPanes() {
-    const [b, s] = await Promise.all([api('GET', '/v1/binaries'), api('GET', '/v1/storage')]);
+    const [b, s, h] = await Promise.all([api('GET', '/v1/binaries'), api('GET', '/v1/storage'), api('GET', '/v1/helm')]);
+    pstate.helm = h.status === 200 ? h.body.installed : null;
     pstate.binaries = b.status === 200 ? b.body : { binaries: [] };
     pstate.storage = s.status === 200 ? s.body : null;
     renderKubectlPane();
+    renderHelmPane();
     renderSignInPane();
     renderStoragePane();
     renderKubeconfigs();

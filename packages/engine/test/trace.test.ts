@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import { MAX_STREAM_LINE_BYTES, MAX_TEXT_BYTES } from '../src/trace.js';
 import {
-  createStreamRedactor, credentialHelperPaths, redact, redactArgv, redactText, type RedactTextOptions,
+  createStreamRedactor, credentialHelperPaths, redact, redactArgv, redactText, typedValues, type RedactTextOptions,
 } from '../src/trace.js';
 
 const rt = (t: string, o: Partial<RedactTextOptions> = {}) => redactText(t, { secretContext: false, ...o });
@@ -707,6 +707,37 @@ describe('what else on a command line is remembered without its value', () => {
       ['patch', 'deploy', 'web', '-p', '{"spec":{"replicas":3}}'], ['logs', '-p', 'web', '-c', 'data'], ['set', 'image', 'deploy/web', 'web=nginx:1.27'],
       ['get', 'pods', '-l', 'env=data'], ['label', 'pod', 'web', 'env=prod'],
     ]) expect(redactArgv(argv)).toEqual(argv);
+  });
+});
+
+describe('the values that were typed and are not kept', () => {
+  const typed = (...argv: string[]) => typedValues(argv, redactArgv(argv));
+  it('are those a password could be, so that they can be taken out of what came back', () => {
+    expect(typed('set', 'env', 'deploy/web', 'DB_PASSWORD=hunter2')).toEqual(['hunter2']);
+    expect(typed('create', 'secret', 'generic', 'db', '--from-literal=p=s3cr3t-pw')).toEqual(['s3cr3t-pw']);
+    expect(typed('patch', 'deploy', 'web', '--patch={"spec":{"app.kubernetes.io/x":"y","env":[{"name":"P","value":"hunter2"}]}}')).toEqual(['hunter2']);
+  });
+  it('and not a word or a number that is all over a cluster', () => {
+    expect(typed('set', 'env', 'deploy/web', 'A=default', 'B=1', 'C=true', 'D=IfNotPresent')).toEqual([]);
+    expect(typed('get', 'pods', '-n', 'shop-2024')).toEqual([]);
+  });
+});
+
+describe('a jsonpath in a text', () => {
+  it('is no document that broke off, as in the notes of nearly every chart', () => {
+    const notes = [
+      '1. Get the URL by running these commands:',
+      '  export NODE_PORT=$(kubectl get --namespace shop -o jsonpath="{.spec.ports[0].nodePort}" services web)',
+      '  export IP=$(kubectl get nodes -o jsonpath="{.items[0].status.addresses[?(@.type==\'ExternalIP\')].address}")',
+      '  kubectl get pods -o jsonpath=\'{range .items[*]}{.metadata.name}{end}\'', '  echo http://$IP:$NODE_PORT', '',
+    ].join('\n');
+    expect(rt(notes)).toEqual({ text: notes, redacted: [] });
+  });
+
+  it('does not take along what comes after it, or something that has a value in it', () => {
+    for (const line of ['{.items} {"password":"hunter2"', '{.password: hunter2}', '{range: hunter2}', '{.a {b: hunter2}}', '{"a":"hunter2"', '{.a}{pw: hunter2}']) {
+      expect(rt(`note ${line}\n`).text, line).not.toContain('hunter2');
+    }
   });
 });
 

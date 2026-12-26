@@ -97,6 +97,9 @@ describe.skipIf(!can)('a table of objects', PAGE, () => {
     await w.page.click('#rows >> text=web-1');
     await w.page.click('.menu >> text=Describe');
     await w.sees('#runStatus', /pick a cluster/);
+    // The run in the other tab has a timer for its Stop button, which is no reason to wipe this.
+    await new Promise((r) => { setTimeout(r, 500); });
+    expect(await w.page.textContent('#runStatus')).toMatch(/pick a cluster/);
     expect(w.ran()).toEqual(['get pods']);
   });
 
@@ -227,10 +230,8 @@ describe.skipIf(!can)('reading a result', PAGE, () => {
   });
 
   it('hides what it recognised as a secret, says so, and shows it when asked', async () => {
-    await open({ rules: [{ match: '^get secret', stdout: 'apiVersion: v1\nkind: Secret\ndata:\n  password: aHVudGVyMg==\n' }] });
-    await w.type('kubectl get secret db -o yaml');
-    await w.send();
-    await w.page.click('#confirmRun');
+    await open({ rules: [{ match: '^get cm', stdout: 'apiVersion: v1\nkind: Secret\ndata:\n  password: aHVudGVyMg==\n' }] });
+    await run('kubectl get cm db -o yaml');
     await w.sees('#stdoutNote', /hidden/);
     expect(await w.page.textContent('#pane-response')).not.toContain('aHVudGVyMg');
     await w.page.click('#stdoutNote >> text=Show');
@@ -238,6 +239,32 @@ describe.skipIf(!can)('reading a result', PAGE, () => {
     await w.sees('#stdoutNote', /not stored/);
     await run('kubectl get pods');
     expect(await visible('#stdoutNote')).toBe(false);
+  });
+
+  it('shows a Secret right after a yes to showing it, and hides it on request', async () => {
+    await open({ rules: [{ match: '^get secret', stdout: 'apiVersion: v1\nkind: Secret\ndata:\n  password: aHVudGVyMg==\n' }] });
+    await w.type('kubectl get secret db -o yaml');
+    await w.send();
+    await w.page.click('#confirmRun');
+    await w.sees('#stdoutNote', /Showing hidden values.*not stored/);
+    await w.sees('#stdout', /aHVudGVyMg/);
+    await w.page.click('#stdoutNote >> text=Hide');
+    await w.sees('#stdoutNote', /This output is hidden/);
+    expect(await w.page.evaluate(() => document.body.innerText)).not.toContain('aHVudGVyMg');
+  });
+
+  it('says in words what is hidden', async () => {
+    await open({ rules: [{ match: '^logs', stdout: 'ready\nconfig {password: hunter2}\n' }] });
+    await run('kubectl logs web-1');
+    await w.sees('#stdoutNote', /a line that could have a password in it/);
+  });
+
+  it('says that nothing is different when a comparison prints nothing', async () => {
+    await open({ rules: [{ match: '^diff', stdout: '' }, { match: '^get cm', stdout: '' }] });
+    await run('kubectl diff -f /tmp/x.yaml');
+    await w.sees('#nothing', /There are no differences/);
+    await run('kubectl get cm app -o yaml | kubectl diff -f -');
+    await w.sees('#nothing', /There are no differences/);
   });
 });
 
