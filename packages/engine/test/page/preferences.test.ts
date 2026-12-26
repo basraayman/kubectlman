@@ -10,13 +10,19 @@ afterAll(closeBrowser);
 
 const URL_OF_IT = 'https://github.com/basraayman/kubectlman/releases/tag/v9.9.9';
 
-/** Preferences, on the pane with the button, with GitHub's answer standing in for GitHub. */
+/**
+ * Preferences, on the pane with the button, with GitHub's answer standing in for GitHub. What a check
+ * found is remembered, as the engine does: Preferences asks for that too, and on a slow computer it
+ * does so after the check.
+ */
 async function about(status: number, body: object, known: () => object = () => ({})): Promise<{ asked: () => number }> {
   let asked = 0;
+  let found = {};
   w = await launch();
   await w.page.route('**/v1/update', (r) => {
-    if (r.request().method() === 'GET') return r.fulfill({ json: known() });
+    if (r.request().method() === 'GET') return r.fulfill({ json: { ...found, ...known() } });
     asked += 1;
+    if (status === 200) found = { update: body };
     return r.fulfill({ status, json: body });
   });
   await w.page.route('**/v1/releases', (r) => r.fulfill({ status: 502, json: { reason: 'not in a test' } }));
@@ -55,15 +61,13 @@ describe.skipIf(!can)('a newer version of the app', PAGE, () => {
 describe.skipIf(!can)('looking for a newer version when the app starts', PAGE, () => {
   /** Turned on in Preferences, and the app started again. */
   async function restarted(status: number, body: object): Promise<{ asked: () => number }> {
-    let known = {};
-    const it = await about(status, body, () => known);
+    const it = await about(status, body);
     expect(await w.page.isChecked('#checkUpdates')).toBe(false);
     await w.page.check('#checkUpdates');
     await w.sees('#prefsStatus', /saved/);
     expect(it.asked()).toBe(0);
     await w.page.reload();
     await expect.poll(it.asked).toBe(1);
-    if (status === 200) known = { update: body };
     return it;
   }
 
