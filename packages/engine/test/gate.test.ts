@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { freeze, GLOBAL_FLAG_ARITY, KUBECTL_VERBS } from '../src/command.js';
-import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
+import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.38.0.js';
 import { asksForTerminal,
   approvalToken, checkApproval, classify, classifyForAssistant, documentationOutput, type Classification,
 } from '../src/gate.js';
@@ -279,6 +279,8 @@ describe('flag denylist', () => {
     '--as-user-extra', '--tls-server-name', '--profile', '--profile-output',
     // Four more global flags that reach the same capabilities.
     '--kuberc', '--certificate-authority', '--user', '--cluster',
+    // Since kubectl 1.37: sends everything it does to that address, and believes what that answers.
+    '--proxy-url',
     // App-owned: the app sets the target and the timeout.
     '--context', '--request-timeout',
   ];
@@ -322,6 +324,46 @@ describe('flag denylist', () => {
   it('does not see inside a single quoted word, and does not pretend to', () =>
     // `sh -c "curl --token x"` is one argv word, not a flag; the gate classifies words.
     expect(decisionOf(['exec', 'web-1', '--', 'sh', '-c', 'curl --token x'])).toBe('confirm'));
+});
+
+/** `--proxy-url` was new in kubectl 1.37, and until this app had heard of it, it ran without a question. */
+describe('a flag the app has never heard of', () => {
+  const RUNS = [
+    'get pods', 'describe pod web-1', 'logs web-1', 'events', 'explain pods', 'api-resources', 'api-versions', 'cluster-info', 'completion zsh',
+    'help', 'options', 'version', 'top pod', `diff -f ${abs('/x.yaml')}`, `kustomize ${abs('/x')}`, 'wait --for=delete pod/web-1',
+    'auth can-i get pods', 'rollout status deploy/web', 'rollout history deploy/web',
+  ];
+
+  it('makes every command ask that otherwise does not, and says which one it is', () => {
+    for (const line of RUNS) {
+      expect([line, decisionOf(line.split(' '))]).toEqual([line, 'allow']);
+      for (const flag of ['--brand-new', '--brand-new=x', '-Z']) {
+        expect([line, flag, decisionOf([...line.split(' '), flag])]).toEqual([line, flag, 'confirm']);
+      }
+    }
+    for (const argv of [['--brand-new=x', 'get', 'pods'], ['get', 'pods', '-AZ'], ['get', 'pods', '-n', 'prod', '--brand-new'], ['auth', 'can-i', '--list', '--brand-new']]) {
+      expect([argv, classify(argv, NO_GRANTS)]).toMatchObject([argv, { decision: 'confirm', reason: expect.stringMatching(/does not know (--brand-new|-Z)\b/) }]);
+    }
+  });
+
+  it('is not one that only a subcommand has, nor a value that looks like one', () => {
+    for (const line of [
+      'auth can-i --list -n prod', 'rollout status deploy/web --watch=false', 'rollout status deploy/web -w', 'rollout history deploy/web --revision=2',
+      'top pod --containers -A', 'top pod -lapp=web --sort-by cpu', 'logs web-1 --tail -1', 'logs -fc app web-1', 'logs web-1 --since-time -x',
+      'get pods -Aoyaml', 'get pods -v=6', 'get pods --help', 'get pods -h', 'get pods -- --brand-new',
+    ]) expect([line, decisionOf(line.split(' '))]).toEqual([line, 'allow']);
+  });
+
+  it('is the business of the plugin, for a plugin that may run', () => {
+    expect(decisionOf(['neat', 'get', 'pods', '--brand-new'], { plugins: ['neat'] })).toBe('allow');
+  });
+
+  it('cannot come with a newer kubectl for every command at once: each of those has its answer', () => {
+    // Red after a new list of flags? Then decide whether the new one belongs with the refused ones.
+    expect([...GLOBAL_FLAG_ARITY.keys()].filter((f) => decisionOf(['get', 'pods', `${f}=x`]) !== 'reject').sort()).toEqual([
+      '--disable-compression', '--help', '--log-flush-frequency', '--match-server-version', '--namespace', '--v', '--vmodule', '--warnings-as-errors', '-h', '-n', '-v',
+    ]);
+  });
 });
 
 describe('secret reads', () => {
@@ -1232,12 +1274,12 @@ describe('the documentation premise, pinned to the generated flag table', () => 
   /** The flags that would make explain print something other than a schema. */
   const CHANGES_THE_OUTPUT = ['-f', '--filename', '-k', '--kustomize', '--raw', '--template'];
 
-  it('records that v1.36.1 explain defines none of the flags the premise rules out', () => {
+  it('records that explain defines none of the flags the premise rules out', () => {
     for (const flag of CHANGES_THE_OUTPUT) {
       expect([flag, defined]).toEqual([flag, expect.not.arrayContaining([flag])]);
     }
     // And the flags it does define, with their arity, which is what the checks below read.
-    expect(explain.value).toEqual(['--api-version', '--output', '-o']);
+    expect(explain.value).toEqual(['--api-version', '--max-depth', '--output', '-o']);
     expect(explain.bool).toEqual(['--recursive', '-R']);
   });
 

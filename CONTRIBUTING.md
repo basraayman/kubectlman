@@ -61,10 +61,15 @@ about every kubectl in it, and `FILTERS` has the programs that run without a que
 starts them and looks like one child to the rest of the code.
 
 A Helm command is such a line with one program in it, so it's approved, kept and stopped like the others.
-`helm.ts` decides what each command may do. Its commands and flags are in `src/generated`, read from
-Helm's own help. For a newer Helm, make that table again and point `helm.ts` at it:
+`helm.ts` decides what each command may do.
+
+The commands and flags of kubectl and Helm are in `src/generated`, read from their own help. If there's a
+newer one when you release, make its table again and point `command.ts` or `helm.ts` at it. Then decide
+about every flag that's new. kubectl 1.37 got `--proxy-url`, which sends everything to an address you
+name, and it ran without a question until we looked.
 
 ```sh
+KUBECTL=/path/to/kubectl npm run flags:generate --workspace @kubectlman/engine
 HELM=/path/to/helm npm run flags:generate --workspace @kubectlman/engine
 ```
 

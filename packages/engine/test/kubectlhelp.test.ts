@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
+import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.38.0.js';
 import {
   commandsOf, generateFlagTable, parseCompletions, parseFlags, parseSubcommands,
   renderFlagTableModule, rootCommandsOf, type HelpRunner,

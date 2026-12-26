@@ -1,5 +1,5 @@
 /**
- * GENERATED from kubectl v1.36.1. Do not edit by hand.
+ * GENERATED from kubectl v1.38.0. Do not edit by hand.
  *
  * Regenerate with `npm run flags:generate --workspace @kubectlman/engine` against the kubectl
  * this file is named for. `kubectlhelp.test.ts` regenerates it from whatever kubectl is on
@@ -12,8 +12,8 @@
 import type { FlagTable } from '../kubectlhelp.js';
 
 export const KUBECTL_FLAG_TABLE: FlagTable = {
-  version: "v1.36.1",
-  global: { value: ["--as","--as-group","--as-uid","--as-user-extra","--cache-dir","--certificate-authority","--client-certificate","--client-key","--cluster","--context","--kubeconfig","--kuberc","--log-flush-frequency","--namespace","--password","--profile","--profile-output","--request-timeout","--server","--tls-server-name","--token","--user","--username","--v","--vmodule","-n","-s","-v"], bool: ["--disable-compression","--insecure-skip-tls-verify","--match-server-version","--warnings-as-errors"] },
+  version: "v1.38.0",
+  global: { value: ["--as","--as-group","--as-uid","--as-user-extra","--cache-dir","--certificate-authority","--client-certificate","--client-key","--cluster","--context","--kubeconfig","--kuberc","--log-flush-frequency","--namespace","--password","--profile","--profile-output","--proxy-url","--request-timeout","--server","--tls-server-name","--token","--user","--username","--v","--vmodule","-n","-s","-v"], bool: ["--disable-compression","--insecure-skip-tls-verify","--match-server-version","--warnings-as-errors"] },
   commands: {
     "alpha": { value: [], bool: [] },
     "annotate": { value: ["--dry-run","--field-manager","--field-selector","--filename","--kustomize","--output","--resource-version","--selector","--template","-f","-k","-l","-o"], bool: ["--all","--all-namespaces","--allow-missing-template-keys","--list","--local","--overwrite","--recursive","--show-managed-fields","-A","-R"] },
@@ -86,7 +86,7 @@ export const KUBECTL_FLAG_TABLE: FlagTable = {
     "edit": { value: ["--field-manager","--filename","--kustomize","--output","--subresource","--template","--validate","-f","-k","-o"], bool: ["--allow-missing-template-keys","--output-patch","--recursive","--save-config","--show-managed-fields","--windows-line-endings","-R"] },
     "events": { value: ["--chunk-size","--for","--output","--template","--types","-o"], bool: ["--all-namespaces","--allow-missing-template-keys","--no-headers","--show-managed-fields","--watch","-A","-w"] },
     "exec": { value: ["--container","--filename","--pod-running-timeout","-c","-f"], bool: ["--quiet","--stdin","--tty","-i","-q","-t"] },
-    "explain": { value: ["--api-version","--output","-o"], bool: ["--recursive","-R"] },
+    "explain": { value: ["--api-version","--max-depth","--output","-o"], bool: ["--recursive","-R"] },
     "expose": { value: ["--cluster-ip","--dry-run","--external-ip","--field-manager","--filename","--kustomize","--labels","--load-balancer-ip","--name","--output","--override-type","--overrides","--port","--protocol","--selector","--session-affinity","--target-port","--template","--type","-f","-k","-l","-o"], bool: ["--allow-missing-template-keys","--recursive","--save-config","--show-managed-fields","-R"] },
     "get": { value: ["--chunk-size","--field-selector","--filename","--kustomize","--label-columns","--output","--raw","--selector","--sort-by","--subresource","--template","-L","-f","-k","-l","-o"], bool: ["--all-namespaces","--allow-missing-template-keys","--ignore-not-found","--no-headers","--output-watch-events","--recursive","--server-print","--show-kind","--show-labels","--show-managed-fields","--watch","--watch-only","-A","-R","-w"] },
     "help": { value: [], bool: [] },
@@ -110,7 +110,7 @@ export const KUBECTL_FLAG_TABLE: FlagTable = {
     "rollout resume": { value: ["--field-manager","--filename","--kustomize","--output","--selector","--template","-f","-k","-l","-o"], bool: ["--allow-missing-template-keys","--recursive","--show-managed-fields","-R"] },
     "rollout status": { value: ["--filename","--kustomize","--revision","--selector","--timeout","-f","-k","-l"], bool: ["--recursive","--watch","-R","-w"] },
     "rollout undo": { value: ["--dry-run","--filename","--kustomize","--output","--selector","--template","--to-revision","-f","-k","-l","-o"], bool: ["--allow-missing-template-keys","--recursive","--show-managed-fields","-R"] },
-    "run": { value: ["--annotations","--cascade","--detach-keys","--dry-run","--env","--field-manager","--filename","--grace-period","--image","--image-pull-policy","--kustomize","--labels","--output","--override-type","--overrides","--pod-running-timeout","--port","--restart","--template","--timeout","-f","-k","-l","-o"], bool: ["--allow-missing-template-keys","--attach","--command","--expose","--force","--leave-stdin-open","--privileged","--quiet","--recursive","--rm","--save-config","--show-managed-fields","--stdin","--tty","--wait","-R","-i","-q","-t"] },
+    "run": { value: ["--annotations","--cascade","--detach-keys","--dry-run","--env","--field-manager","--grace-period","--image","--image-pull-policy","--kustomize","--labels","--output","--override-type","--overrides","--pod-running-timeout","--port","--restart","--template","--timeout","-k","-l","-o"], bool: ["--allow-missing-template-keys","--attach","--command","--expose","--force","--leave-stdin-open","--privileged","--quiet","--recursive","--rm","--save-config","--show-managed-fields","--stdin","--tty","--wait","-R","-i","-q","-t"] },
     "scale": { value: ["--current-replicas","--dry-run","--filename","--kustomize","--output","--replicas","--resource-version","--selector","--template","--timeout","-f","-k","-l","-o"], bool: ["--all","--allow-missing-template-keys","--recursive","--show-managed-fields","-R"] },
     "set": { value: [], bool: [] },
     "set env": { value: ["--containers","--dry-run","--env","--field-manager","--filename","--from","--keys","--kustomize","--output","--prefix","--selector","--template","-c","-e","-f","-k","-l","-o"], bool: ["--all","--allow-missing-template-keys","--list","--local","--overwrite","--recursive","--resolve","--show-managed-fields","-R"] },

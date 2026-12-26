@@ -197,12 +197,12 @@ function withValues(argv: readonly string[], change: (v: HelmFlag | Value) => st
  * The same command with its files named in full, so that what is asked about is what is read. Throws
  * for one that does not say in which folder, when there is no `cwd` to go by.
  */
-export function resolveHelmPaths(argv: readonly string[], cwd: string | undefined): string[] {
+export function resolveHelmPaths(argv: readonly string[], cwd: string | undefined, platform: NodeJS.Platform = process.platform): string[] {
   const line = readHelm(argv);
   const full = (file: string): string => {
-    if (file.trim() === '-' || isAddress(file) || namesOneFile(file)) return file;
+    if (file.trim() === '-' || isAddress(file) || namesOneFile(file, platform)) return file;
     if (cwd === undefined) throw new ParseError(`"${file}" does not say in which folder. Write it as ~/${file.replace(/^\.\//, '')}, or from the start of the disk`);
-    return path.resolve(cwd, file);
+    return (platform === 'win32' ? path.win32 : path.posix).resolve(cwd, file);
   };
   const charts = new Set(chartsIn(line).map((c) => c.at));
   return withValues(argv, (v) => {

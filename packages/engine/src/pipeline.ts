@@ -71,7 +71,7 @@ export async function pipelineOf(line: Line, o: Reading): Promise<Pipeline> {
     if (name === 'helm') {
       const variable = (words: number): boolean => wordsIn(text).slice(1, 1 + words).some((w) => w.includes('{{'));
       if (variable(1) || variable(readHelm(argv).name.split(' ').length)) throw new InterpolationError('a variable is in the command of helm');
-      steps.push({ name, argv: resolveHelmPaths(argv, o.cwd), ...with_ });
+      steps.push({ name, argv: resolveHelmPaths(argv, o.cwd, platform), ...with_ });
       continue;
     }
     const ours = /(?:^|[\\/])(kubectl|helm)(?:\.exe)?$/i.exec(name)?.[1];

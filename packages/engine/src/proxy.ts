@@ -380,9 +380,9 @@ export async function startProxySession(
    * Layer A, narrowed as far as it can be narrowed.
    *
    * kubectl proxy ships a default reject list that refuses the pod `exec` and `attach`
-   * subresources. A run that needs one of them, and was confirmed, re-opens the list for that one
-   * and keeps the other refused; the value below is kubectl's own unescaped-dot spelling. Every
-   * other run passes no `--reject-paths` at all and kubectl's default applies, untouched.
+   * subresources, and since 1.38 a node's `run`. A run that needs one of the first two, and was
+   * confirmed, gets that list without the one it needs. Every other run passes no `--reject-paths` at
+   * all and kubectl's default applies, untouched.
    *
    * On purpose, only for such a run, and narrowed rather than blanked
    * (`--reject-paths=` empty is the one spelling that switches the filter off, and nothing here
@@ -411,7 +411,7 @@ export async function startProxySession(
     ...(socketPath === undefined ? ['--address=127.0.0.1', '--port=0'] : [`--unix-socket=${socketPath}`]),
     '--accept-hosts=^127\\.0\\.0\\.1$',
     // The one re-open, narrowed to refuse the other. See the comment above for why it is never blanked.
-    ...(opts?.subresource === undefined ? [] : [`--reject-paths=^/api/.*/pods/.*/${opts.subresource === 'exec' ? 'attach' : 'exec'}`]),
+    ...(opts?.subresource === undefined ? [] : [`--reject-paths=^/api/.*/pods/.*/${opts.subresource === 'exec' ? 'attach' : 'exec'},^/api/.*/nodes/.*/proxy/run`]),
     ...kubercArgs(kubercPath),
   ];
   const child = spawn(binary.path, args, {

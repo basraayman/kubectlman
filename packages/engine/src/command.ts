@@ -15,7 +15,7 @@
  */
 
 import path from 'node:path';
-import { KUBECTL_FLAG_TABLE } from './generated/kubectl-v1.36.1.js';
+import { KUBECTL_FLAG_TABLE } from './generated/kubectl-v1.38.0.js';
 import { rootCommandsOf, type CommandFlags } from './kubectlhelp.js';
 import { helmFields, helmOrder } from './helm.js';
 import { ParseError } from './parse-error.js';
@@ -168,6 +168,40 @@ export function flagArity(flag: string, verb?: string): FlagArity {
     if (own !== undefined) return own.get(flag) ?? GLOBAL_ARITY.get(flag) ?? 'unknown';
   }
   return GLOBAL_ARITY.get(flag) ?? ANY_ARITY.get(flag) ?? 'unknown';
+}
+
+/** Every flag of a command and of its subcommands: `--list` is one of `auth`, because `auth can-i` has it. */
+const FAMILY_ARITY: ReadonlyMap<string, ReadonlyMap<string, FlagArity>> = (() => {
+  const families = new Map<string, Map<string, FlagArity>>();
+  for (const [name, flags] of COMMAND_ARITY) {
+    const verb = name.split(' ')[0]!;
+    const family = families.get(verb) ?? new Map<string, FlagArity>();
+    for (const [flag, arity] of flags) family.set(flag, (family.get(flag) ?? arity) === arity ? arity : 'unknown');
+    families.set(verb, family);
+  }
+  return families;
+})();
+
+/**
+ * The first flag that kubectl's own help did not list for this command when the table was made, or
+ * undefined. A newer kubectl can have any: 1.37 got `--proxy-url`, which sends all it does elsewhere.
+ */
+export function unknownFlag(argv: readonly string[], verb: string): string | undefined {
+  const arity = (flag: string): FlagArity | undefined => FAMILY_ARITY.get(verb)?.get(flag) ?? GLOBAL_ARITY.get(flag);
+  for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
+    const word = argv[i]!;
+    if (!isFlag(word)) continue;
+    // `-Aoyaml` is `-A` and `-o` with its value. Of a long one the name is all there is to know.
+    const flags = word.startsWith('--') ? [longFlagName(word)] : [...longFlagName(word).slice(1)].map((letter) => `-${letter}`);
+    for (const [at, flag] of flags.entries()) {
+      const takes = arity(flag);
+      if (takes === undefined) return flag;
+      if (takes !== 'value') continue;
+      if (at === flags.length - 1 && !word.includes('=')) i += 1;
+      break;
+    }
+  }
+  return undefined;
 }
 
 /**

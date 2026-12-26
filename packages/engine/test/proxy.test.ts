@@ -379,15 +379,15 @@ net.createServer((c) => {
     expect(argv).toContain('--accept-hosts=^127\\.0\\.0\\.1$');
   });
 
-  it('re-opens exec for an exec-classified run, narrowed to attach-only', async () => {
+  it('re-opens exec for an exec-classified run, and nothing else of what kubectl refuses by itself', async () => {
     session = await startProxySession(
       target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }, kubercPath(),
       { subresource: 'exec' },
     );
     const argv = await proxyArgv();
-    // Exactly the attach-only list — kubectl's own unescaped-dot spelling — and nothing else
-    // starting with `--reject-paths`. attach stays refused; the list is narrowed, never blanked.
-    expect(argv.filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/attach']);
+    // kubectl's own list, in its own unescaped-dot spelling, without the one. It is narrowed, never
+    // blanked: attach stays refused, and so does running something through a node, as in kubectl 1.38.
+    expect(argv.filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run']);
     expect(argv).toContain('--accept-hosts=^127\\.0\\.0\\.1$');
   });
 
@@ -396,7 +396,7 @@ net.createServer((c) => {
       target, await okBinary(), { PATH: process.env.PATH, STUB_PORT: String(upstreamPort) }, kubercPath(),
       { subresource: 'attach' },
     );
-    expect((await proxyArgv()).filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/exec']);
+    expect((await proxyArgv()).filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/exec,^/api/.*/nodes/.*/proxy/run']);
   });
 
   it('starts layer A with the managed kuberc, which is the invocation that runs credential plugins', async () => {

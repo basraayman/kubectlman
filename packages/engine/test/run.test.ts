@@ -526,13 +526,13 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     const argv = ['exec', 'pod', '--', 'echo', 'hi'];
     await run({ stdout: 'hi\n' }, { argv, approval: approvalToken(argv, SECRET) });
     expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths')))
-      .toEqual(['--reject-paths=^/api/.*/pods/.*/attach']);
+      .toEqual(['--reject-paths=^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run']);
   });
 
   it('opens exec, and only exec, for a cp, which copies by running tar in the container', async () => {
     const argv = ['cp', 'pod:/tmp/a', '/tmp/a'];
     await run({}, { argv, approval: approvalToken(argv, SECRET) });
-    expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/attach']);
+    expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run']);
   });
 
   // kubectl v1.36.1 ends with 0 for a file that is not in the container, and mostly says nothing.
@@ -561,7 +561,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
   it('opens attach, and only attach, for a plain attach', async () => {
     const argv = ['attach', 'pod'];
     await run({}, { argv, approval: approvalToken(argv, SECRET) });
-    expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/exec']);
+    expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/exec,^/api/.*/nodes/.*/proxy/run']);
   });
 
   it('leaves layer A on kubectl’s default reject list for every other run', async () => {
@@ -705,6 +705,8 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
      * from coming back byte for byte was kubectl answering `unknown flag: --raw`. A short base64
      * value is below the opaque-token floor and single-case, so the scrub that still runs on the
      * documentation path cannot see it: nothing but the document reducers ever could.
+     *
+     * A flag `explain` does not have asks by now, so these run with a yes.
      */
     const secretList = JSON.stringify({
       kind: 'SecretList',
@@ -716,7 +718,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
       ['explain', 'pods', '-o', 'go-template={{.}}'],
       ['explain', '-f', '/abs/secret.yaml'],
     ]) {
-      const r = await run({ stdout: secretList }, { argv });
+      const r = await run({ stdout: secretList }, { argv, approval: approvalToken(argv, SECRET) });
       expect([argv.join(' '), r.stdout.includes(PW)]).toEqual([argv.join(' '), false]);
       expect([argv.join(' '), r.redaction.stdout.withheld]).toEqual([argv.join(' '), 'secret-context']);
       // The user's own screen still gets the bytes: this is a retention boundary, not a filter.

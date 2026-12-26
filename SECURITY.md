@@ -29,8 +29,9 @@ is everything the app adds:
 - **A pipe is not a shell.** The app starts each program itself and passes the output on. Every kubectl
   in the line is checked like any other. Only programs that can do nothing but print, such as `grep`,
   run without a question. Any other one asks, and so does writing a file.
-- **Nothing can quietly switch cluster or user.** `--server`, `--kubeconfig`, `--token`, `--as`,
-  `--insecure-skip-tls-verify` and similar flags are always refused, however they're spelled.
+- **Nothing can quietly switch cluster or user.** `--server`, `--proxy-url`, `--kubeconfig`, `--token`,
+  `--as`, `--insecure-skip-tls-verify` and similar flags are always refused, however they're spelled. A
+  newer kubectl can have flags this app hasn't heard of. A command with one of those asks first.
 - **A harmless-looking command can't run something else.** `kubectl kustomize` asks as soon as a flag
   lets it start a program or write a file. A command that fetches a file from a web address asks too,
   because the address alone can carry information out.

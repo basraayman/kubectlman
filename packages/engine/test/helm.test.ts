@@ -95,10 +95,15 @@ describe('what a Helm command may do', () => {
 
 describe('the files a Helm command names', () => {
   it('are named in full, or refused when nobody says in which folder', () => {
-    expect(resolveHelmPaths(w('upgrade web ./chart -f v.yaml,/x/w.yaml --set-file=a=k.pem -d out'.replace(' -d out', '')), '/work')).toEqual(w('upgrade web /work/chart -f /work/v.yaml,/x/w.yaml --set-file=a=/work/k.pem'));
-    expect(resolveHelmPaths(w('pull x/y -dout'), '/work')).toEqual(w('pull x/y -d/work/out'));
-    expect(resolveHelmPaths(w('lint web'), '/work')).toEqual(w('lint /work/web'));
-    expect(resolveHelmPaths(w('install web nginx'), '/work')).toEqual(w('install web /work/nginx'));
+    for (const [from, to] of [
+      ['upgrade web ./chart -f v.yaml,/x/w.yaml --set-file=a=k.pem', 'upgrade web /work/chart -f /work/v.yaml,/x/w.yaml --set-file=a=/work/k.pem'],
+      ['pull x/y -dout', 'pull x/y -d/work/out'], ['lint web', 'lint /work/web'], ['install web nginx', 'install web /work/nginx'],
+    ] as const) expect(resolveHelmPaths(w(from), '/work', 'linux')).toEqual(w(to));
+    // On Windows a path without a drive does not say which one: it gets that of the folder.
+    for (const [from, to] of [
+      ['upgrade web ./chart -f v.yaml,D:\\x\\w.yaml,\\y\\z.yaml --set-file=a=k.pem', 'upgrade web C:\\work\\chart -f C:\\work\\v.yaml,D:\\x\\w.yaml,C:\\y\\z.yaml --set-file=a=C:\\work\\k.pem'],
+      ['pull x/y -dout', 'pull x/y -dC:\\work\\out'], ['lint web', 'lint C:\\work\\web'], ['install web nginx', 'install web C:\\work\\nginx'],
+    ] as const) expect(resolveHelmPaths(w(from), 'C:\\work', 'win32')).toEqual(w(to));
     for (const line of ['upgrade web x/y -f -', 'upgrade web x/y -f https://x.example/v', 'upgrade web oci://x/y', 'install web nginx --repo https://x.example', 'upgrade web x/y --set a=b', 'list', 'get values web', 'search repo nginx'])
       expect(resolveHelmPaths(w(line), undefined)).toEqual(w(line));
     for (const line of ['upgrade web ./chart', 'upgrade web x/y -f v.yaml', 'lint web', 'install web nginx', 'template web x/y --set-file a=b'])

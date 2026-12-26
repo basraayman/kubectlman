@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.36.1.js';
+import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.38.0.js';
 import {
   copyDirection,
   editAsGet,
@@ -561,7 +561,7 @@ describe('insertFlags', () => {
 
 describe('per-verb flag arity', () => {
   /**
-   * Enumerated BY HAND from `kubectl <verb> --help` (v1.36.1), keeping only the letters whose
+   * Enumerated BY HAND from `kubectl <verb> --help` (v1.38.0), keeping only the letters whose
    * arity differs between verbs, and kept after the table became generated: this is the
    * independent reading that the generator must agree with. `kubectlhelp.test.ts` checks the
    * generated table against the binary; this checks it against a human's eyes.
@@ -573,7 +573,7 @@ describe('per-verb flag arity', () => {
   const MEASURED: Readonly<Record<string, { value: string[]; bool: string[] }>> = {
     '-f': {
       value: ['annotate', 'apply', 'autoscale', 'create', 'debug', 'delete', 'describe', 'diff',
-        'edit', 'exec', 'expose', 'get', 'label', 'patch', 'replace', 'run', 'scale', 'wait'],
+        'edit', 'exec', 'expose', 'get', 'label', 'patch', 'replace', 'scale', 'wait'],
       bool: ['logs'], // --follow
     },
     '-p': { value: ['patch', 'proxy'], bool: ['logs'] },      // --patch/--port vs --previous

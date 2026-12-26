@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import {
   clusterArity, copyDirection, filePathSites, flagArity, flagValueAt, GLOBAL_FLAG_ARITY, isFlag, isRelativeFilePath, isRemotePath,
   KUBECTL_VERBS, localPathSites, locateCommandName, locateVerb, longFlagName, shortFlagTakesValue,
-  shorthandLetters,
+  shorthandLetters, unknownFlag,
 } from './command.js';
 import { namesOneFile } from './paths.js';
 
@@ -66,7 +66,7 @@ const reject = (reason: string): Decision => ({ decision: 'reject', reason });
  * interactive forms of `exec` and friends are refused: it is the same hang on the same pipe.
  *
  * `alpha` is here because nobody can say what is in it. It is a staging area whose contents
- * change between kubectl releases — empty on v1.36.1, and a command kubectl lists NOWHERE, so the
+ * change between kubectl releases — empty on v1.38.0, and a command kubectl lists NOWHERE, so the
  * generator confirms it by probe. Rejecting is the one answer that stays true across versions: a
  * confirmation would have to describe a command this app has never seen.
  */
@@ -120,7 +120,7 @@ const SESSION_VERBS: ReadonlySet<string> = new Set(['exec', 'attach', 'debug', '
  */
 const DENIED_FLAGS: ReadonlySet<string> = new Set([
   // Redirect the connection, or the identity it connects as.
-  '--server', '--cluster', '--kubeconfig', '--context', '--user',
+  '--server', '--proxy-url', '--cluster', '--kubeconfig', '--context', '--user',
   // Supply credentials directly.
   '--token', '--username', '--password', '--client-certificate', '--client-key',
   // Weaken or redirect server verification.
@@ -510,7 +510,7 @@ function strandedPositional(argv: readonly string[], nameIndex: number): boolean
  * so? `[stdout, stderr]`. The flag-driven exposure (`-o jsonpath`, `-f`, `--raw`, a Secret
  * resource argument, `--v>=6`) is added on top of this in `secretExposure`.
  *
- * Every command in `kubectl --help` (v1.36.1) is listed, and a test pins this table against
+ * Every command in `kubectl --help` (v1.38.0) is listed, and a test pins this table against
  * `KUBECTL_VERBS` key by key: a verb added to the command model must state its answer here
  * rather than inherit a default. The default for a verb NOT in the table is both-true, because
  * that is a krew plugin — `kubectl view-secret` is a real one, and a third-party binary's
@@ -619,10 +619,10 @@ const DOCUMENTATION_VERBS: ReadonlySet<string> = new Set(['explain']);
  * `gate.test.ts` pins this against `KUBECTL_FLAG_TABLE.commands.explain` key by key, so
  * regenerating the table for a kubectl whose `explain` grew a flag turns a test red.
  */
-const DOCUMENTATION_FLAGS: ReadonlySet<string> = new Set(['--api-version', '--recursive', '-R']);
+const DOCUMENTATION_FLAGS: ReadonlySet<string> = new Set(['--api-version', '--max-depth', '--recursive', '-R']);
 
 /**
- * The only `-o` values `explain` accepts, verified against v1.36.1: `-o json` is answered
+ * The only `-o` values `explain` accepts, verified against v1.38.0: `-o json` is answered
  * "unrecognized format: json", `-o plaintext` exits 0. This cannot be pinned against the flag
  * table, which carries flag names and arity and has nothing to say about a flag's VALUES — which
  * is the second reason the assertions alone would not have been enough.
@@ -939,6 +939,8 @@ function decide(argv: readonly string[], grants: Grants, platform: NodeJS.Platfo
     return confirm('a word before the verb becomes a resource argument, so what is being read cannot be known');
   }
   if (decided.decision === 'allow' && filePathSites(argv).some((s) => isRemotePath(s.value))) return confirm(FETCHES);
+  const unknown = decided.decision === 'allow' && KUBECTL_VERBS.has(verb) ? unknownFlag(argv, verb) : undefined;
+  if (unknown !== undefined) return confirm(`this app does not know ${unknown}, so it cannot tell what that does`);
   return decided;
 }
 

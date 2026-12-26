@@ -195,7 +195,7 @@ describe('a line with more than one program', () => {
     });
 
     it('asks what Helm asks', async () => {
-      const said = async (text: string, assistant?: boolean) => weigh(await read(text), { plugins: [] }, 'linux', assistant);
+      const said = async (text: string, assistant?: boolean) => weigh(await read(text), { plugins: [] }, process.platform, assistant);
       expect((await said('helm list -A')).decision).toBe('allow');
       expect(await said('helm uninstall web')).toMatchObject({ decision: 'confirm', reason: expect.stringMatching(/helm uninstall/) });
       expect((await said('helm list --kube-token=x')).decision).toBe('reject');
