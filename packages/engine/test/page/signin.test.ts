@@ -17,6 +17,13 @@ const EKS: LaunchOptions = { contexts: [{ name: 'my-eks', exec: 'aws-stub' }], r
 
 /** A cloud cluster signs in with a helper program, and nothing runs until somebody allows it. */
 describe.skipIf(!can)('a cluster that signs in with a helper program', PAGE, () => {
+  it('calls the cluster what the list calls it', async () => {
+    await open({ contexts: [{ name: 'gke_shop-1_europe-west4_web', exec: 'aws-stub' }], rules: [DENIED] });
+    await w.sees('#tree .ctxname', /^web$/);
+    await w.page.click('#signInAllow');
+    await w.sees('#signInDialog', /a command targets the context web\./);
+  });
+
   it('says which program and for which cluster, instead of that the cluster has no pods', async () => {
     await open(EKS);
     await w.sees('#signIn', /my-eks/);

@@ -19,7 +19,7 @@ import { approvalWords, isHelm, isKubectl, isOurs, pipelineOf, pipelineShape, pi
 import type { ReleaseList } from './download.js';
 import { approvalToken, asksForTerminal, classify, type Grants } from './gate.js';
 import {
-  grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport,
+  grantConsent, resolveGrantRequest, type DroppedGrant, type PluginReport, type PluginStatus,
 } from './grants.js';
 import { displayNames, type Target, type TargetsReport } from './kubeconfig.js';
 import type { Added, Kubeconfigs } from './kubeconfigs.js';
@@ -1117,8 +1117,18 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const view = opts.view;
     if (view === undefined) return reply.code(503).send({ error: 'views-not-configured' });
     const { credentialPlugins: _omitted, ...rest } = await view.targets();
-    return reply.code(200).send({ ...rest, names: displayNames(rest.targets.map(({ id, context }) => ({ id, context, ...(rest.files?.[id] !== undefined && { file: rest.files[id] }) }))) });
+    return reply.code(200).send({ ...rest, names: namesIn(rest) });
   });
+
+  /** What the page calls each cluster. The ids are for the app itself. */
+  const namesIn = ({ targets, files }: Pick<TargetsReport, 'targets' | 'files'>): Record<string, string> =>
+    displayNames(targets.map(({ id, context }) => ({ id, context, ...(files?.[id] !== undefined && { file: files[id] }) })));
+
+  /** What granting a sign-in program means, about the clusters by those names. */
+  const consentTo = async (statuses: readonly PluginStatus[]): Promise<string[][]> => {
+    const names = opts.view === undefined ? {} : namesIn(await opts.view.targets());
+    return statuses.map((p) => grantConsent({ ...p, contexts: p.contexts.map((id) => names[id] ?? id) }));
+  };
 
   /** The kubeconfig files: which are read, and adding one or taking it out. Paths only, never what is in them. */
   app.get('/v1/kubeconfigs', async (_req, reply) => (opts.kubeconfigs === undefined
@@ -1162,11 +1172,12 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     const plugins = opts.plugins;
     if (plugins === undefined) return reply.code(503).send({ error: 'plugins-not-configured' });
     const report = await plugins.report();
+    const consent = await consentTo(report.plugins);
     return reply.code(200).send({
       ...report,
       // The policy a target with no granted plugin gets, named so a client never has to infer it.
       policy: 'DenyAll',
-      plugins: report.plugins.map((p) => ({ ...p, consent: grantConsent(p) })),
+      plugins: report.plugins.map((p, i) => ({ ...p, consent: consent[i] })),
     });
   });
 
@@ -1198,7 +1209,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       });
     }
     await plugins.grant(wanted.command);
-    return reply.code(200).send({ granted: wanted.command, consent: grantConsent(wanted.status) });
+    return reply.code(200).send({ granted: wanted.command, consent: (await consentTo([wanted.status]))[0] });
   });
 
   /** Revoke one grant, by the absolute path it was granted as. */
