@@ -90,10 +90,10 @@ function binaryFor(asar) {
 const FORBIDDEN_FILE = /\.(ts|mts|cts|map|tsbuildinfo)$/;
 const FORBIDDEN_DIR = /(^|\/)(test|tests|__tests__|example|examples|\.github|\.git)(\/|$)/;
 /*
- *`monaco-editor` is here because it is the one 94 MB dependency this repo has, and the only
+ *`monaco-editor` is here because it is the one 81 MB dependency this repo has, and the only
  * thing keeping it out of the archive is that it sits in `devDependencies`. Two files are vendored
  * out of it at build time; the package itself must never ship. One `npm i` with the wrong flag
- * would undo that silently, and a 94 MB archive would be the first anyone heard of it.
+ * would undo that silently, and 81 MB more to download would be the first anyone heard of it.
  */
 const BUILD_ONLY = [
   'typescript', 'vitest', 'electron', 'electron-builder', '@sigstore', '@electron', 'monaco-editor', '@xterm', 'node-addon-api',

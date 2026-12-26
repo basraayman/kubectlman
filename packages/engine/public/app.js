@@ -4523,7 +4523,7 @@
       const script = document.createElement('script');
       script.textContent = js;
       document.body.append(script);
-      return window.__monacoReady;
+      if (!window.monaco) throw new Error('its script stopped halfway');
     })();
     return ed.loading;
   }

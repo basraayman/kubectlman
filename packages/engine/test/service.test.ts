@@ -435,9 +435,7 @@ describe('the served page', () => {
     const js = await get('/vendor/monaco/monaco.js');
     expect(js.statusCode).toBe(200);
     expect(js.headers['content-type']).toContain('javascript');
-    // The loader, and the bootstrap that resolves the editor out of memory instead of fetching.
-    expect(js.body).toContain('self.__monacoReady');
-    expect(js.body).toContain('define("vs/editor.api-');
+    expect(js.body).toContain('self.monaco=');
     const css = await get('/vendor/monaco/monaco.css');
     expect(css.statusCode).toBe(200);
     expect(css.headers['content-type']).toContain('text/css');
@@ -1566,32 +1564,27 @@ describe('the manifest editor, against the real page source', () => {
   });
 });
 
-/**
- * The vendor script, run for real. It reads two content-hashed module names out of monaco-editor
- * rather than holding copies of them, which is the part that silently rots on a version bump.
- */
+/** The vendor script, run for real. That a page can use what it makes is for `page/results.test.ts`. */
 describe('vendor-monaco.mjs', () => {
   beforeAll(ensureVendored);
 
-  it('produces one self-contained file that defines the editor and fetches nothing', async () => {
+  it('makes one script that needs no other, with YAML as the only language', async () => {
     const js = await fs.readFile(path.join(vendorDir, 'monaco', 'monaco.js'), 'utf8');
-    // The loader, the editor and the YAML tokeniser, all defined by name in the one file, so the
-    // loader resolves them from its registry instead of going to the network for them.
-    expect(js).toMatch(/define\("vs\/editor\.api-[A-Za-z0-9_-]+"/);
-    expect(js).toMatch(/define\("vs\/yaml-[A-Za-z0-9_-]+"/);
-    expect(js).toContain('define("vs/basic-languages/monaco.contribution"');
-    expect(js).toContain('define("vs/nls.messages-loader"');
+    expect(js).toContain('self.monaco=');
+    expect([js.includes('text/x-yaml'), js.includes('.tsx')]).toEqual([true, false]);
     // No workers, stated in the file itself rather than left to the CSP to refuse.
-    expect(js).toContain('self.MonacoEnvironment');
     expect(js).toContain('no web workers');
-    // Source maps are not shipped, so the comments pointing at them would be dead links.
+    // Either would be a request without the bearer.
+    expect(js).not.toMatch(/\bimport\(["']/);
     expect(js).not.toContain('sourceMappingURL');
   });
 
-  it('carries monaco-editor’s licence beside the copy', async () => {
+  it('carries the licences beside the copy', async () => {
     const licence = await fs.readFile(path.join(vendorDir, 'monaco', 'LICENSE'), 'utf8');
     expect(licence).toContain('MIT');
     expect(licence).toContain('Microsoft');
+    // Of what Microsoft took from others, such as its Markdown reader.
+    expect(await fs.readFile(path.join(vendorDir, 'monaco', 'ThirdPartyNotices.txt'), 'utf8')).toContain('markedjs');
     expect(await fs.readFile(path.join(vendorDir, 'xterm', 'LICENSE'), 'utf8')).toContain('xterm.js authors');
   });
 });

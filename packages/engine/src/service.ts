@@ -804,11 +804,10 @@ const PAGE: ReadonlyMap<string, { file: string; type: string }> = new Map([
   ['/app.css', { file: 'app.css', type: 'text/css; charset=utf-8' }],
   ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
   /*
-   * Monaco, concatenated out of `node_modules` by `packages/engine/scripts/vendor-monaco.mjs` and
-   * served like the rest of the page: behind the bearer, as two literal entries in this allowlist,
-   * with no URL ever becoming part of a path. It is two files rather than the 200 `min/vs` holds
-   * because Monaco's AMD loader would fetch those with `<script src>`, which cannot carry a bearer
-   * and would be answered 401 -- see that script's header.
+   * Monaco, made out of `node_modules` by `packages/engine/scripts/vendor-monaco.mjs` and served
+   * like the rest of the page: behind the bearer, as two literal entries in this allowlist, with no
+   * URL ever becoming part of a path. It is two files because a part it fetched later would come
+   * without a bearer and be answered 401 -- see that script's header.
    *
    * ABSENT in a tree where the vendor step has not run, which is a state the page is told about
    * rather than one it discovers as a blank pane: `GET /vendor/monaco/monaco.js` then answers 503

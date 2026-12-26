@@ -177,12 +177,15 @@ describe.skipIf(!can)('reading a result', PAGE, () => {
     expect(await w.page.inputValue('#literal')).toMatch(/NAME.*web-1.*web-2/);
   });
 
-  it('shows a document in colour', async () => {
+  it('shows a document in colour, with an editor of two files that asks for nothing more', async () => {
     await open({ rules: [{ match: '-o json', stdout: '{\n  "kind": "Pod",\n  "count": 3\n}\n' }] });
+    const asked: string[] = [];
+    w.page.on('request', (r) => { if (!r.url().includes('/v1/')) asked.push(new URL(r.url()).pathname); });
     await run('kubectl get pods -o json');
     await w.sees('#viewer .view-lines', /"kind"/);
     expect(await w.page.$$eval('#viewer .view-line span span', (s) => new Set(s.map((x) => getComputedStyle(x).color)).size)).toBeGreaterThan(1);
     expect(await visible('#stdout')).toBe(false);
+    expect([asked.sort(), w.page.workers()]).toEqual([['/vendor/monaco/monaco.css', '/vendor/monaco/monaco.js'], []]);
     await run('kubectl get pods');
     expect([await visible('#viewer'), await visible('#rows')]).toEqual([false, true]);
   });
