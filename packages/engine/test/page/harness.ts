@@ -355,6 +355,8 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
     },
     reload: async () => { await page.reload(); await ready(); },
     close: async () => {
+      // A request that a test passes on may still be under way, which is no fault of that test.
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
       await context.close();
       const gone = new Promise<void>((resolve) => { child.once('exit', () => resolve()); });
       child.kill('SIGTERM');
