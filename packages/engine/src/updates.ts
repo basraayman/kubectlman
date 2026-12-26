@@ -68,6 +68,14 @@ export function openWith(platform: NodeJS.Platform, file: string, env: NodeJS.Pr
   return ['/usr/bin/xdg-open', [path.posix.dirname(file)]];
 }
 
+/** The program that opens a web address in the browser. */
+export function openLinkWith(platform: NodeJS.Platform, link: string, env: NodeJS.ProcessEnv): [string, string[]] {
+  if (platform === 'darwin') return ['/usr/bin/open', [link]];
+  // Not Explorer, which cuts an address at a comma, and not `start`, which gives it to a shell.
+  if (platform === 'win32') return [path.win32.join(env.SystemRoot ?? 'C:\\Windows', 'System32', 'rundll32.exe'), ['url.dll,FileProtocolHandler', link]];
+  return ['/usr/bin/xdg-open', [link]];
+}
+
 function nextStep(platform: NodeJS.Platform, file: string): { next: string; openLabel: string } {
   if (platform === 'darwin') return { next: 'Open it, quit kubectlman, and drag the new one onto Applications.', openLabel: 'Open' };
   if (platform === 'win32') return { next: 'Open it, quit kubectlman, and follow the installer.', openLabel: 'Open' };

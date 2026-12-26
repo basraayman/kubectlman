@@ -1470,8 +1470,8 @@ describe('POST /v1/manifest, with no cluster', () => {
     await serve();
     const r = await manifest({ text: `# ${'x'.repeat(4 * 1024 * 1024)}` });
     expect([r.statusCode, r.json().error, r.json().reason]).toEqual([400, 'too-large', expect.stringContaining('up to 4 MB')]);
-    // And everything below it gets there: this is almost twice as large once it is JSON.
-    expect((await manifest({ text: '#\n'.repeat(500_000) })).statusCode).toBe(200);
+    // And everything below it gets there: in JSON this is twice as large.
+    expect((await manifest({ text: `# ${'"'.repeat(4 * 1024 * 1024 - 100)}` })).statusCode).toBe(200);
   });
 
   it('names the command that applies it, which is another one for a large object', async () => {

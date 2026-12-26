@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -16,6 +18,7 @@ import { parseSchemaSet } from '../src/schema.js';
 import type { Target } from '../src/kubeconfig.js';
 import { sha256Hex } from '../src/verify.js';
 import { defaultPrefs, type Prefs } from '../src/prefs.js';
+import type { Child } from '../src/pty.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
 import { createService, CWD_REFUSAL, type PrefsDeps, type RunDeps } from '../src/service.js';
 
@@ -968,7 +971,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       payload: payload as object,
     });
 
-  async function serve(over: Partial<RunDeps> = {}, prefs?: PrefsDeps): Promise<void> {
+  async function serve(over: Partial<RunDeps> = {}, prefs?: PrefsDeps, openLink?: (link: string) => Promise<void>): Promise<void> {
     const binary = await fakeKubectl({ stdout: 'NAME   READY\nweb-1  1/1\n' });
     const tokenPath = path.join(dir, 'token');
     token = await issueToken(tokenPath);
@@ -982,7 +985,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       timeoutMs: 5000,
       ...over,
     };
-    app = createService({ tokenPath, bindHost: '127.0.0.1', run: deps, ...(prefs !== undefined && { prefs }) });
+    app = createService({ tokenPath, bindHost: '127.0.0.1', run: deps, ...(prefs !== undefined && { prefs }), ...(openLink !== undefined && { openLink }) });
     await app.listen({ host: '127.0.0.1', port: 0 });
   }
 
@@ -1023,6 +1026,67 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     current = await fakeKubectl({ stdout: 'NAME\n' });
     expect((await post({ text: 'kubectl get pods' })).statusCode).toBe(200);
   });
+
+  it('signs in first, whichever button it was, and knows what the app wants by itself', async () => {
+    const seen: unknown[] = [];
+    await serve({
+      signInProgram: async () => 'aws',
+      run: async (req) => {
+        seen.push([req.argv[0], req.signIn?.program, req.signIn?.forApp]);
+        throw new RefusedError('rejected', 'far enough', req.argv);
+      },
+    });
+    const text = 'apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n';
+    const send = (url: string, payload: object) => app.inject({ method: 'POST', url, headers: { host: host(), authorization: `Bearer ${token}` }, payload });
+    await send('/v1/run', { text: 'kubectl get pods' });
+    await send(`/v1/targets/${target.id}/manifest/dry-run`, { text });
+    await send(`/v1/targets/${target.id}/manifest/apply`, { text });
+    await send(`/v1/targets/${target.id}/skew`, {});
+    expect(seen).toEqual([['get', 'aws', false], ['apply', 'aws', false], ['apply', 'aws', false], ['version', 'aws', true]]);
+  });
+
+  it('tells whoever listens what a sign-in program says, and opens a link only if that program gave it', async () => {
+    // Something that runs, for as long as the program is supposed to.
+    const program = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore' });
+    const opened: string[] = [];
+    const link = 'https://login.example.com/device';
+    await serve({
+      signInProgram: async () => 'aws',
+      run: async (req) => {
+        let say = (_: string): void => {};
+        const got = await req.signIn!.by.through({ targetId: target.id, program: 'aws' }, async () => ({
+          child: Object.assign(new EventEmitter(), { pid: process.pid, exitCode: 0, signalCode: null, kill: () => true }) as unknown as Child,
+          listen: (fn: typeof say) => { say = fn; },
+          signIn: () => { setTimeout(() => say(`Open ${link} and enter ABCD-1234.\n`), 50); return new Promise<undefined>(() => {}); },
+        }));
+        throw new RefusedError('rejected', JSON.stringify(got), req.argv);
+      },
+    }, undefined, async (to) => { opened.push(to); });
+    try {
+      const events = await fetch(`http://${host()}/v1/events`, { headers: { authorization: `Bearer ${token}` } });
+      const answered = post({ text: 'kubectl get pods' });
+      const reader = events.body!.getReader();
+      const next = async (): Promise<{ type: string; signIn: { id: string }; failure?: string }> => JSON.parse(new TextDecoder().decode((await reader.read()).value));
+      const frame = await next();
+      expect(frame).toMatchObject({ type: 'sign-in', signIn: { targetId: target.id, program: 'aws', links: [link] } });
+      const at = `/v1/sign-ins/${frame.signIn.id}`;
+      const ask = async (url: string, payload: object, auth = token) =>
+        (await app.inject({ method: 'POST', url, headers: { host: host(), authorization: `Bearer ${auth}` }, payload })).statusCode;
+      expect(await ask(`${at}/open`, { link: 'https://evil.example.com/' })).toBe(400);
+      expect(await ask(`${at}/open`, { link: `${link}/../other` })).toBe(400);
+      expect(await ask(`${at}/open`, { link }, 'not-the-token')).toBe(401);
+      expect(opened).toEqual([]);
+      expect(await ask(`${at}/open`, { link })).toBe(204);
+      expect(opened).toEqual([link]);
+      expect(await ask(`${at}/input`, { data: 7 })).toBe(400);
+      expect(await ask(`${at}/size`, { cols: 0, rows: 10 })).toBe(400);
+      expect(await ask('/v1/sign-ins/another/stop', {})).toBe(404);
+      expect(await ask(`${at}/stop`, {})).toBe(200);
+      expect((await answered).json().reason).toBe('{"failure":"You cancelled it."}');
+      expect(await next()).toMatchObject({ type: 'sign-in-ended', failure: 'You cancelled it.' });
+      await reader.cancel();
+    } finally { program.kill(); }
+  }, 15_000);
 
   /* ------------------------------------------------- the skew check */
 

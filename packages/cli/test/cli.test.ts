@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import nodeFs from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -45,7 +46,7 @@ beforeEach(async () => {
 afterEach(async () => { await app?.close(); app = undefined; await fs.rm(root_, { recursive: true, force: true }); });
 
 /** A real service on a real loopback port, with the real token file, and a stand-in `run`. */
-async function serve(run: (req: any) => Promise<Receipt>) {
+async function serve(run: (req: any) => Promise<Receipt>, signInProgram?: () => Promise<string>) {
   const tokenPath = path.join(tmp, 'token');
   const token = await issueToken(tokenPath);
   app = createService({
@@ -54,6 +55,7 @@ async function serve(run: (req: any) => Promise<Receipt>) {
     run: {
       targets: () => [target], binaryFor: () => ({ choice: { kind: 'latest' as const }, binary: receipt().binary, reason: 'test' }), resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
       kubercPath: () => '/k', kubeconfigPaths: () => [], timeoutMs: 1000, run: run as any,
+      ...(signInProgram && { signInProgram }),
     },
   });
   await app.listen({ host: '127.0.0.1', port: 0 });
@@ -221,6 +223,29 @@ describe('run', () => {
     expect(errOut).toContain('stdout WITHHELD (secret-context): [withheld: this command reads Secrets]');
     expect(out).toBe('');
   });
+
+  it('shows what the sign-in program says while the command waits for it', async () => {
+    // Something that runs, for as long as the program is supposed to.
+    const program = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore' });
+    try {
+      await serve(async (req) => {
+        let say = (_: string): void => {};
+        await req.signIn.by.through({ targetId: 'docker-desktop', program: req.signIn.program }, async () => ({
+          child: { pid: process.pid },
+          listen: (fn: typeof say) => { say = fn; },
+          signIn: () => {
+            setTimeout(() => say('Open https://example.com/device and enter ABCD-1234\n'), 100);
+            return new Promise((letIn) => { setTimeout(letIn, 4500); });
+          },
+        }));
+        return receipt();
+      }, async () => 'aws');
+      expect(await main(['run', '--', 'kubectl', 'get', 'pods'], io())).toBe(0);
+    } finally { program.kill(); }
+    expect(errOut).toContain('kubectlman: aws is signing you in to docker-desktop. This is what it says:\nOpen https://example.com/device and enter ABCD-1234\n');
+    expect(errOut.match(/ABCD-1234/g)).toHaveLength(1);
+    expect(out).toBe('NAME\nweb-1\n');
+  }, 15_000);
 
   it('says that the sign-in failed, and why to who asks for everything', async () => {
     const r = receipt({ exitCode: 1 });

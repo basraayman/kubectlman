@@ -183,7 +183,12 @@
            kubelogin). Nothing runs one until it is allowed, so this is where that is asked. -->
       <div class="banner signin" id="signIn" role="status" hidden>
         <span id="signInText"></span>
-        <button id="signInAllow">Allow…</button>
+        <button class="ghost" id="signInAllow">Allow…</button>
+        <button class="ghost" id="signInAgain" hidden>Try again</button>
+        <!-- While the program is at it: the links it gives, a way to end it, and its question. -->
+        <div class="acts" id="signInLinks"></div>
+        <button class="ghost" id="signInStop" hidden>Cancel sign-in</button>
+        <div id="signInTerminal" hidden></div>
         <!-- What the program itself said, when it was allowed and failed. -->
         <pre id="signInSaid" hidden></pre>
       </div>

@@ -841,7 +841,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     expect((await listRuns(historyDir, 10))[0]!.stream?.reason).toBe('disconnected');
   }, 30000);
 
-  it('ends it as well when the page went away before it had started', async () => {
+  it('does not start it at all when the page has gone by then', async () => {
     let began = false;
     await serve({ everyMs: 30 }, { kubercPath: async () => { began = true; await new Promise((r) => { setTimeout(r, 600); }); return kubercPath; } });
     const control = new AbortController();
@@ -849,9 +849,10 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     expect(await waitFor(async () => began)).toBe(true);
     control.abort();
     await res;
-    expect(await waitFor(async () => (await listRuns(historyDir, 10)).length > 0)).toBe(true);
-    expect((await listRuns(historyDir, 10))[0]!.stream?.reason).toBe('disconnected');
-    expect(await untilGone()).toBe(true);
+    // Longer than it takes to get there.
+    await new Promise((r) => { setTimeout(r, 1500); });
+    expect(await stillRunning()).toBe(0);
+    expect(await listRuns(historyDir, 10)).toEqual([]);
   }, 30000);
 
   it('hands on the manifest that came with it', async () => {

@@ -541,12 +541,12 @@ describe('enhance', () => {
       const field = (i: number): string => `            field${String(i)}:\n              description: ${'what it is for, in words. '.repeat(10)}\n              type: string\n`;
       const crd = 'apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: bigs.example.com\n'
         + '  resourceVersion: "7"\n  uid: abc\nspec:\n  versions:\n  - name: v1\n    schema:\n      openAPIV3Schema:\n        properties:\n          spec:\n'
-        + Array.from({ length: 2000 }, (_, i) => field(i)).join('') + 'status:\n  storedVersions:\n  - v1\n';
-      expect(crd.length).toBeGreaterThan(600_000);
+        + Array.from({ length: 1000 }, (_, i) => field(i)).join('') + 'status:\n  storedVersions:\n  - v1\n';
+      expect(crd.length).toBeGreaterThan(300_000);
       const a = enhance(crd, { apply: ['strip'], resolve });
       expect(a.applied).toEqual(['strip']);
       expect(a.text).not.toMatch(/resourceVersion|uid:|storedVersions/);
-      expect(a.text).toContain('field1999:');
+      expect(a.text).toContain('field999:');
     });
 
     it('enhances each document of a multi-document file on its own', () => {

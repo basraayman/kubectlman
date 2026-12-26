@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FetchLike } from '../src/download.js';
-import { checkForUpdate, createUpdater, installerFor, openWith, ownVersion, type Updater } from '../src/updates.js';
+import { checkForUpdate, createUpdater, installerFor, openLinkWith, openWith, ownVersion, type Updater } from '../src/updates.js';
 
 const PAGE = 'https://github.com/basraayman/kubectlman/releases';
 
@@ -100,6 +100,15 @@ describe('installerFor', () => {
   it('is nothing where there is no build', () => {
     expect(installerFor({ ...host, arch: 'arm64' })).toBeUndefined();
     expect(installerFor({ ...host, platform: 'freebsd' })).toBeUndefined();
+  });
+});
+
+describe('openLinkWith', () => {
+  it('hands the address to the system as one word, and to no shell', () => {
+    const link = 'https://login.example.com/device?code=1,2&then=3';
+    expect(openLinkWith('darwin', link, {})).toEqual(['/usr/bin/open', [link]]);
+    expect(openLinkWith('linux', link, {})).toEqual(['/usr/bin/xdg-open', [link]]);
+    expect(openLinkWith('win32', link, { SystemRoot: 'D:\\Windows' })).toEqual(['D:\\Windows\\System32\\rundll32.exe', ['url.dll,FileProtocolHandler', link]]);
   });
 });
 

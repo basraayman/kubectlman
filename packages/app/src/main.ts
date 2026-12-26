@@ -149,7 +149,8 @@ function escapeHtml(s: string): string {
  *   page has no links and inserts command output as text, never as markup, so there is nothing
  *   legitimate to open — and the one thing a `window.open` here could be is cluster output that
  *   talked a renderer into opening a window. It is not handed to `shell.openExternal` either: that
- *   would turn any string the page displays into a URL the user's browser visits.
+ *   would turn any string the page displays into a URL the user's browser visits. The one address
+ *   that does get there is a sign-in program's, through the service: see `openLink` in service.ts.
  * - `will-attach-webview`: refused outright. This app has no webview and never will.
  */
 function lockDown(contents: Electron.WebContents): void {

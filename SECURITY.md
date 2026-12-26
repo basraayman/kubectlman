@@ -41,8 +41,9 @@ is everything the app adds:
   passwords in them. **Show what changes** leaves out what's in a Secret.
 - **Files from other people can't change what a command does.** A variable's value stays one single
   value. It's refused if it would become a verb or a flag, or split into two words.
-- **Sign-in programs only run if you allowed them.** Each run may use only the one its cluster needs. If
-  it fails, you see what it said. That isn't kept, and an assistant doesn't get it.
+- **Sign-in programs only run if you allowed them.** Each run may use only the one its cluster needs. You
+  see what it says and can answer it. A link it gives opens in your browser when you click it. What it
+  says and what you type aren't kept, and an assistant doesn't get them.
 - **History is cleaned before it's written.** Secret contents, registry logins and authorization
   headers are left out. So are the values you type after `set env`, `--env` or Helm's `--set`, and a
   `patch -p` that looks like it holds a password. If such a value looks like a password, it's also taken

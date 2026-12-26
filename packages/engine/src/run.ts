@@ -56,7 +56,7 @@ import {
   asksForTerminal, checkApproval, classify, classifyForAssistant, documentationOutput, NEEDS_TERMINAL, type Classification, type Grants,
 } from './gate.js';
 import type { Target } from './kubeconfig.js';
-import { endWithEngine, helperLiterals, signInRefused, startProxySession, type ProxySession, type WireCall } from './proxy.js';
+import { endWithEngine, helperLiterals, signInRefused, startProxySession, type ProxySession, type SignInWith, type WireCall } from './proxy.js';
 import { approvalWords, isHelm, isKubectl, isOurs, pipelineText, typedIn, readsOtherFiles, startPipeline, storableLine, weigh, type Pipeline, type Ran } from './pipeline.js';
 import type { BinarySelection } from './skew.js';
 import type { StreamRecord } from './stream.js';
@@ -282,6 +282,8 @@ export type RunRequest = {
   cwd?: string;
   /** The parent environment: HOME, USER, TMPDIR and the user's KUBECONFIG are read from it. */
   env?: NodeJS.ProcessEnv;
+  /** The program this cluster signs in with, when it has one and may run. It goes before the command. */
+  signIn?: SignInWith;
   /** A proxy session to reuse. One started here is stopped here; one passed in is left alone. */
   session?: ProxySession;
   /**
@@ -604,7 +606,7 @@ function proxyEnvFor(req: SessionRequest): NodeJS.ProcessEnv {
 
 /** What starting a proxy session needs: a target, a binary and the paths, without an argv. */
 export type SessionRequest =
-  Pick<RunRequest, 'target' | 'binary' | 'resolved' | 'kubercPath' | 'kubeconfigPaths' | 'env'>;
+  Pick<RunRequest, 'target' | 'binary' | 'resolved' | 'kubercPath' | 'kubeconfigPaths' | 'env' | 'signIn' | 'signal' | 'assistant'>;
 
 /**
  * One proxy session for a SEQUENCE of runs against the same target.
@@ -617,8 +619,11 @@ export type SessionRequest =
  * **The caller stops what it starts.** `runCommand` leaves a session it was handed alone, so a
  * caller that forgets leaves a `kubectl proxy` running until the service exits.
  */
-export async function openSession(req: SessionRequest): Promise<ProxySession> {
-  return startProxySession(req.target, req.binary, proxyEnvFor(req), req.kubercPath);
+export async function openSession(req: SessionRequest, subresource?: 'exec' | 'attach'): Promise<ProxySession> {
+  const { signIn, signal, assistant } = req;
+  return startProxySession(req.target, req.binary, proxyEnvFor(req), req.kubercPath, {
+    ...(subresource && { subresource }), ...(signIn && { signIn }), ...(signal && { signal }), ...(assistant && { assistant }),
+  });
 }
 
 /**
@@ -709,9 +714,13 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   if (doors.size > 1) throw new RefusedError('rejected', 'exec and attach cannot be in the same line', words);
   const [subresource] = doors;
   const ownSession = req.session === undefined;
-  const session = req.session
-    ?? (await startProxySession(req.target, req.binary, proxyEnv, req.kubercPath, { ...(subresource && { subresource }) }));
+  const session = req.session ?? await openSession(req, subresource);
   try {
+    // Checked before the spawn as well, because the listener inside `spawnChild` can only stop a child
+    // that exists -- and a delete stopped a moment too early, or while signing in, must not run.
+    if (req.signal?.aborted === true) {
+      throw new RefusedError('cancelled', 'stopped before it started, so nothing was run', argv);
+    }
     return {
       decision,
       // Before the first `--`, or kubectl never sees them: see insertFlags.
@@ -763,11 +772,6 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
   } = await prepareExec(req, [requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)]);
 
   try {
-    // Checked after the preparation and before the spawn, because the listener inside `spawnChild`
-    // can only stop a child that exists -- and a delete stopped a moment too early must not run.
-    if (req.signal?.aborted === true) {
-      throw new RefusedError('cancelled', 'stopped before it started, so nothing was run', argv);
-    }
     const { pipe } = req;
     /** The program the receipt is about: kubectl, unless there is none in the line. */
     const helm = pipe === undefined || pipe.steps.some(isKubectl) ? undefined : req.helm;

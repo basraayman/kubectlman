@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { guardLateErrors, readUpstream, splitSessionPath, startProxySession, warningHeaders, whyNotSignedIn, type ProxySession } from '../src/proxy.js';
+import { createSignIns } from '../src/signin.js';
 
 /**
  * Every layer-A stand-in below is a `#!/bin/sh` script, which Windows cannot execute. Guarded at
@@ -28,6 +29,8 @@ let seen: http.IncomingMessage[];
 let dir: string;
 let session: ProxySession | undefined;
 let upgraded: { destroy(): unknown }[];
+/** What the cluster answers when somebody signs in. */
+let onVersion: ((res: http.ServerResponse) => void) | undefined;
 
 async function fakeKubectl(script: string): Promise<Binary> {
   const p = path.join(dir, 'kubectl');
@@ -80,8 +83,10 @@ beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'proxytest-'));
   seen = [];
   upgraded = [];
+  onVersion = undefined;
   upstream = http.createServer((req, res) => {
     seen.push(req);
+    if (req.url === '/version' && onVersion !== undefined) return onVersion(res);
     if (req.url?.startsWith('/slow')) return void setTimeout(() => res.end('{}'), 60);
     if (req.url?.includes('/secrets')) {
       res.setHeader('content-type', 'application/json');
@@ -731,6 +736,72 @@ describe.skipIf(!posixOnly)('a session in which the sign-in program fails', () =
     await get(s, '/unsigned');
     expect(s.signInFailure()).toMatch(/x and that was it$/);
     expect(s.signInFailure()!.length).toBeLessThan(20_000);
+  });
+});
+
+/** The program goes first, and the command has all its time left when it starts. */
+describe.skipIf(!posixOnly)('a session for a cluster that signs in with a program', () => {
+  const NOBODY = 'getting credentials: exec: executable /x/aws failed with exit code 1';
+  const fails = (res: http.ServerResponse): void => { res.statusCode = 500; res.end(NOBODY); };
+  const says = (words: string): string => `printf '%s\\n' '${words}' 'E1226 10:52:00.403396   16951 proxy_server.go:147] Error while proxying request: ${NOBODY}' >&2\n`;
+  const serves = '#!/bin/sh\necho $$ > "$0.pid"\necho "Starting to serve on 127.0.0.1:$STUB_PORT"\n';
+  const env = (): NodeJS.ProcessEnv => ({ PATH: process.env.PATH, STUB_PORT: String(upstreamPort) });
+  const urls = (): (string | undefined)[] => seen.map((r) => r.url);
+
+  it('signs in before the command starts, which does not count as a call of that command', async () => {
+    session = await startProxySession(target, await okBinary(), env(), kubercPath(), { signIn: { program: 'aws', by: createSignIns() } });
+    expect(urls()).toEqual(['/version']);
+    expect(session.calls()).toEqual([]);
+    expect((await get(session, '/api')).status).toBe(200);
+    expect(session.calls().map((c) => c.path)).toEqual(['/api']);
+    expect(session.signInFailure()).toBeUndefined();
+  });
+
+  it('answers for the cluster when nobody gets signed in, and does not run the program again', async () => {
+    onVersion = fails;
+    const binary = await fakeKubectl(`${serves}${says('Please run: aws sso login')}exec sleep 600\n`);
+    session = await startProxySession(target, binary, env(), kubercPath(), { signIn: { program: 'aws', by: createSignIns() } });
+    expect(session.signInFailure()).toBe('Please run: aws sso login');
+    expect(isRunning(await proxyPid())).toBe(false);
+    const answer = await get(session, '/api/v1/pods');
+    expect(answer).toEqual({ status: 500, body: 'getting credentials: nobody is signed in' });
+    expect(session.calls()).toMatchObject([{ path: '/api/v1/pods', status: 500 }]);
+    expect(urls()).toEqual(['/version']);
+    expect(session.signInFailure()).toBe('Please run: aws sso login');
+  });
+
+  it('gives the program a terminal when it wants one, and what is typed gets there', async () => {
+    let held: http.ServerResponse | undefined;
+    // The program starts with the first request to each proxy. What it says before that has nobody to hear it.
+    const asked = path.join(dir, 'asked');
+    onVersion = (res) => { void fs.writeFile(asked, ''); if (urls().length === 1) fails(res); else held = res; };
+    // The script is `kubectl proxy` and the program in one, so there is no program under it to find.
+    const by = createSignIns({ programs: async () => [99999999] });
+    const leave = by.watch(() => {});
+    const asks = `while [ ! -f '${asked}' ]; do sleep 0.05; done; rm '${asked}'\n` + 'if [ -t 0 ]; then printf "Code: "; read code; echo "got $code"; else ' + says('no terminal').trim() + '; fi\nexec sleep 600\n';
+    const starting = startProxySession(target, await fakeKubectl(serves + asks), env(), kubercPath(), { signIn: { program: 'aws', by } });
+    await vi.waitFor(() => { expect(by.list()[0]).toMatchObject({ targetId: 't', terminal: true, said: expect.stringMatching(/Code: $/) as string }); }, { timeout: 8000 });
+    by.get(by.list()[0]!.id)!.write('123456\r');
+    await vi.waitFor(() => { expect(by.list()[0]!.said).toMatch(/got 123456/); });
+    held!.end('{}');
+    session = await starting;
+    leave();
+    expect(session.signInFailure()).toBeUndefined();
+    expect((await get(session, '/api')).status).toBe(200);
+  });
+
+  it('leaves nothing behind when it is stopped while the program waits', async () => {
+    onVersion = () => {};
+    const by = createSignIns({ programs: async () => [process.pid] });
+    const mine = new AbortController();
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const starting = startProxySession(target, await okBinary(), env(), kubercPath(), { signIn: { program: 'aws', by }, signal: mine.signal });
+    await vi.waitFor(() => { expect(urls()).toEqual(['/version']); });
+    mine.abort();
+    session = await starting;
+    kill.mockRestore();
+    expect(session.signInFailure()).toBe('Stopped before anybody was signed in.');
+    expect(isRunning(await proxyPid())).toBe(false);
   });
 });
 

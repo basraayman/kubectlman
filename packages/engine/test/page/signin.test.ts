@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, PAGE, PODS, type LaunchOptions, type Rule, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, PODS, type Context, type LaunchOptions, type Rule, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -96,12 +96,14 @@ describe.skipIf(!can)('a cluster that signs in with a helper program', PAGE, () 
   });
 });
 
+/** What every command comes to while nobody is signed in. */
+const NOBODY: Rule = { match: '.', stderr: 'Error from server (InternalError): an error on the server\n', exit: 1 };
+
 /** Allowed, and it fails. Mostly because the sign-in to the cloud has run out. */
 describe.skipIf(!can)('a sign-in program that fails', PAGE, () => {
   const WORDS = 'You do not have an active account.\nPlease run:\n\n  $ gcloud auth login';
-  const SIGNED_OUT: Rule = { match: '.', unsigned: WORDS, stderr: 'error: getting credentials: exec: executable gke-stub failed with exit code 1\n', exit: 1 };
   const signedOut = async (): Promise<void> => {
-    await open({ contexts: [{ name: 'my-gke', exec: 'gke-stub' }], rules: [SIGNED_OUT] });
+    await open({ contexts: [{ name: 'my-gke', exec: 'gke-stub', program: `cat >&2 <<'END'\n${WORDS}\nEND\nexit 1` }], rules: [NOBODY] });
     await w.page.click('#signInAllow');
     await w.page.click('#signInConfirm');
     await w.sees('#signIn', /gke-stub could not sign you in to my-gke/);
@@ -120,6 +122,7 @@ describe.skipIf(!can)('a sign-in program that fails', PAGE, () => {
     await w.type('kubectl get pods');
     await w.send();
     await w.sees('#runStatus', /exit 1/);
+    fs.writeFileSync(`${w.dir}/bin/gke-stub`, '#!/bin/sh\n');
     w.rules([]);
     await w.send();
     await w.sees('#stdout', /web-2/);
@@ -128,11 +131,177 @@ describe.skipIf(!can)('a sign-in program that fails', PAGE, () => {
     expect(await w.page.textContent('#discoveryNotes')).not.toMatch(/not signed in/);
   });
 
-  it('is noticed in something that is followed', async () => {
-    await open({ contexts: [{ name: 'my-gke' }], rules: [{ ...SIGNED_OUT, match: '^logs' }] });
+  it('is noticed in something that is followed, when it was fine at the start', async () => {
+    await open({ contexts: [{ name: 'my-gke' }], rules: [{ match: '^logs', unsigned: WORDS, stderr: 'error: getting credentials\n', exit: 1 }] });
     await w.type('kubectl logs -f web-1');
     await w.send();
     await w.sees('#signInSaid', /gcloud auth login/);
+  });
+});
+
+/** It has a question for somebody, or sends them to a browser. In a terminal they would see that. */
+describe.skipIf(!can)('a sign-in program that needs somebody', PAGE, () => {
+  const TERMINAL = '#signInTerminal .xterm-rows';
+  const log = 'echo run >> "$0.log"\n';
+  const ASKS = `${log}[ -t 0 ] || { echo 'no terminal to ask on' >&2; exit 1; }
+printf 'Code from your phone: ' >&2
+read code
+[ "$code" = 123456 ] || { echo 'That code is wrong.' >&2; exit 1; }
+touch "$0.in"`;
+  /** Like one that remembers: once somebody is in, it doesn't ask again. */
+  const REMEMBERS = `[ -f "$0.in" ] && exit 0\n${ASKS}`;
+  const DEVICE = `[ -f "$0.in" ] && exit 0\n${log}echo 'To sign in, open https://example.com/device?a=1 and enter ABCD-1234.' >&2
+while [ ! -f "$0.in" ]; do sleep 0.1; done`;
+  const SILENT = `[ -f "$0.in" ] && exit 0\n${log}while [ ! -f "$0.in" ]; do sleep 0.1; done`;
+  const runs = (): number => fs.readFileSync(`${w.dir}/bin/aws-stub.log`, 'utf8').split('run').length - 1;
+  const finish = (): void => fs.writeFileSync(`${w.dir}/bin/aws-stub.in`, '');
+  const start = async (program: string, more: LaunchOptions = {}): Promise<void> => {
+    await open({ contexts: [{ name: 'my-eks', exec: 'aws-stub', program }], current: 'my-eks', ...more });
+    await w.page.click('#signInAllow');
+    await w.page.click('#signInConfirm');
+  };
+
+  it('shows the question and takes the answer, and what waited for it goes on', async () => {
+    await start(REMEMBERS);
+    await w.sees('#signInText', /^aws-stub is signing you in to my-eks\. Answer it here\.$/);
+    await w.sees(TERMINAL, /Code from your phone:/);
+    await w.page.click('#signInTerminal');
+    await w.page.keyboard.type('123456\n');
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+    await w.sees('#caps', /Pod/);
+    // Once to find out that it wants a terminal, and once on one. The rest waited.
+    expect(runs()).toBe(2);
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#stdout', /web-2/);
+  });
+
+  it('gives the command all of its time after that', async () => {
+    await start(SILENT);
+    await w.sees('#signInText', /my-eks/);
+    // Longer than the five seconds that reading a cluster gets.
+    await w.page.waitForTimeout(5500);
+    finish();
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+    await w.sees('#caps', /Pod/);
+  });
+
+  it('says what the program said when the answer was wrong, and does not start it for the others', async () => {
+    await start(ASKS, { rules: [NOBODY] });
+    await w.sees(TERMINAL, /Code from your phone:/);
+    await w.page.click('#signInTerminal');
+    await w.page.keyboard.type('000000\n');
+    await w.sees('#signIn', /aws-stub could not sign you in to my-eks/);
+    await w.sees('#signInSaid', /That code is wrong\./);
+    expect(await w.page.isVisible('#signInTerminal')).toBe(false);
+    expect(runs()).toBe(2);
+  });
+
+  it('has a button for the link that the program gives', async () => {
+    await start(DEVICE);
+    await w.sees('#signInText', /^aws-stub is signing you in to my-eks\. This is what it says\.$/);
+    await w.sees(TERMINAL, /enter ABCD-1234/);
+    // Not for real: that would open a browser on the machine that runs this.
+    const asked: string[] = [];
+    await w.page.route('**/v1/sign-ins/*/open', async (r) => { asked.push(r.request().postData() ?? ''); await r.fulfill({ status: 204 }); });
+    await w.page.click('#signInLinks button >> text=Open example.com');
+    expect(asked).toEqual([JSON.stringify({ link: 'https://example.com/device?a=1' })]);
+    finish();
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+    await w.sees('#caps', /Pod/);
+  });
+
+  it('is mentioned when it says nothing, because it may have opened a window', async () => {
+    await start(SILENT);
+    await w.sees('#signInText', /^aws-stub is signing you in to my-eks\. It may have opened a window for you\.$/);
+    expect(await w.page.isVisible('#signInTerminal')).toBe(false);
+  });
+
+  it('can be stopped, for everything that waited for it', async () => {
+    await start(REMEMBERS, { rules: [NOBODY] });
+    await w.sees(TERMINAL, /Code from your phone:/);
+    await w.page.click('#signInStop');
+    await w.sees('#signIn', /aws-stub could not sign you in to my-eks/);
+    await w.sees('#signInSaid', /^You cancelled it\.$/);
+    expect(runs()).toBe(2);
+    // And started again, with the next command.
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees(TERMINAL, /Code from your phone:/);
+    expect(await w.page.isVisible('#signInSaid')).toBe(false);
+  });
+
+  it('comes back when somebody wants to try again, and not by itself', async () => {
+    await start(REMEMBERS, { rules: [NOBODY] });
+    await w.sees(TERMINAL, /Code from your phone:/);
+    await w.page.click('#signInStop');
+    await w.sees('#signIn', /could not sign you in to my-eks/);
+    await w.type('kubectl get services -n shop');
+    await w.page.click('#fName');
+    await w.page.waitForTimeout(2500);
+    expect(await w.page.isVisible('#signInTerminal')).toBe(false);
+    expect(runs()).toBe(2);
+    w.rules([]);
+    await w.page.click('#signInAgain');
+    await w.sees(TERMINAL, /Code from your phone:/);
+    await w.page.keyboard.type('123456\n');
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+    await w.sees('#caps', /Service/);
+  });
+
+  it('goes away with the command it was for, when that is stopped', async () => {
+    await start('');
+    await w.sees('#caps', /Pod/);
+    fs.writeFileSync(`${w.dir}/bin/aws-stub`, `#!/bin/sh\n${REMEMBERS}`);
+    for (const line of ['kubectl get pods', 'kubectl logs -f web-1']) {
+      await w.type(line);
+      await w.send();
+      await w.sees(TERMINAL, /Code from your phone:/);
+      await w.page.click('#stopFollow');
+      await w.sees('#runStatus', /stopped before it started/);
+      await w.page.waitForSelector('#signInTerminal', { state: 'hidden' });
+      await w.page.waitForTimeout(1500);
+      expect(await w.page.isVisible('#signInTerminal')).toBe(false);
+    }
+    expect(w.ran().filter((words) => words.includes('logs'))).toEqual([]);
+  });
+
+  it('is still there after a reload', async () => {
+    await start(REMEMBERS);
+    await w.sees(TERMINAL, /Code from your phone:/);
+    await w.reload();
+    await w.sees(TERMINAL, /Code from your phone:/);
+    await w.page.click('#signInTerminal');
+    await w.page.keyboard.type('123456\n');
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+  });
+
+  it('leaves the keyboard alone while somebody is typing', async () => {
+    await start(DEVICE);
+    await w.sees(TERMINAL, /enter ABCD-1234/);
+    finish();
+    await w.page.waitForSelector('#signIn', { state: 'hidden' });
+    fs.rmSync(`${w.dir}/bin/aws-stub.in`);
+    fs.writeFileSync(`${w.dir}/bin/aws-stub`, `#!/bin/sh\n${ASKS}`);
+    await w.type('kubectl get pods');
+    await w.page.click('#literal');
+    await w.page.keyboard.press('Enter');
+    await w.sees(TERMINAL, /Code from your phone:/);
+    await w.page.keyboard.type(' -n shop');
+    expect(await w.page.inputValue('#literal')).toMatch(/-n shop/);
+  });
+
+  it('says for which cluster it is, also when that is not the one in front, and that an assistant wants it', async () => {
+    const contexts: Context[] = [{ name: 'my-eks', exec: 'aws-stub' }, { name: 'other-eks', exec: 'other-stub', program: REMEMBERS }];
+    await start('', { contexts });
+    await w.sees('#caps', /Pod/);
+    await w.page.evaluate(async (command) => {
+      const token = new URLSearchParams(location.hash.slice(1)).get('token') ?? '';
+      const post = (url: string, body: unknown): Promise<Response> => fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      await post('/v1/plugins/grant', { command });
+      void post('/v1/run', { text: 'kubectl get pods', vars: {}, targetId: 'other-eks', origin: { assistant: true } });
+    }, 'other-stub');
+    await w.sees('#signInText', /^other-stub is signing you in to other-eks, for a command of your assistant\. Answer it here\.$/);
   });
 });
 

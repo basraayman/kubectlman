@@ -33,6 +33,7 @@ import {
 import {
   createStreamRegistry, startStream, type LiveStream, type StreamFrame,
 } from './stream.js';
+import { createSignIns, type OpenSignIn } from './signin.js';
 import { checkSkew, type BinarySelection } from './skew.js';
 import {
   capabilitiesFor, findType, inventoryTypes, madeByCluster, missingGroups, openApiPathFor, parseAdvertisedGroups,
@@ -93,6 +94,8 @@ export interface RunDeps {
    * kuberc written once at launch would instead hand every run the union of the user's decisions.
    */
   kubercPath(target: Target): Promise<string> | string;
+  /** The program this target signs in with, when it has one and somebody allowed it. */
+  signInProgram?(target: Target): Promise<string | undefined>;
   /**
    * The kubeconfig file(s) this target signs in with. Read by the proxy's layer A, never by the
    * command's child. Per target, because an added file is read alone: see `kubeconfigs.ts`.
@@ -587,6 +590,8 @@ export interface ServiceOptions {
   port?: number;
   /** Omit to serve a service that cannot run commands: `POST /v1/run` then answers 503. */
   run?: RunDeps;
+  /** Opens a web address in the browser. */
+  openLink?(link: string): Promise<void>;
   /** Omit to serve a service that does not know its own version: its two routes then answer 503. */
   app?: AppDeps;
   /** What an assistant has to start to use this. Omit and its route answers 503. */
@@ -1055,6 +1060,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    * responses are ended properly first, by the `preClose` hook below, which runs before this.
    */
   const app = Fastify({ forceCloseConnections: true });
+  /** Who is signing in to a cluster right now, with the program its kubeconfig names. */
+  const signIns = createSignIns();
 
   // Read from the listening server so that listening on port 0 works.
   const boundPort = (): number => {
@@ -1490,18 +1497,13 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     let receipt: Receipt;
     try {
       receipt = await (deps.run ?? runCommand)({
+        ...await sessionRequest(deps, target, selection.binary),
         argv,
-        target,
-        binary: selection.binary,
         selection,
-        resolved: await deps.resolvedPath(),
-        kubercPath: await deps.kubercPath(target),
-        kubeconfigPaths: await deps.kubeconfigPaths(target),
         secret: token,
         grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
         timeoutMs: Math.min(SKEW_TIMEOUT_MS, deps.timeoutMs),
         command: 'kubectl version -o json',
-        ...(deps.env !== undefined && { env: deps.env() }),
       });
     } catch (e) {
       if (e instanceof RefusedError) return reply.code(403).send({ error: e.kind, reason: e.reason });
@@ -1634,6 +1636,20 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     return snapshot;
   }
 
+  /** What a connection to a cluster takes, whatever goes over it. Most of what doesn't come from a person starts here. */
+  async function sessionRequest(deps: RunDeps, target: Target, binary: Binary, forApp = true): Promise<SessionRequest> {
+    const program = await deps.signInProgram?.(target);
+    return {
+      target,
+      binary,
+      resolved: await deps.resolvedPath(),
+      kubercPath: await deps.kubercPath(target),
+      kubeconfigPaths: await deps.kubeconfigPaths(target),
+      ...(deps.env !== undefined && { env: deps.env() }),
+      ...(program !== undefined && { signIn: { program, by: signIns, forApp } }),
+    };
+  }
+
   /**
    * Run one read for a discovery pass, through the ordinary pipeline and on a session the caller
    * owns. Returns the child's own bytes, which is what has to be parsed: the retained copy has
@@ -1692,14 +1708,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   async function discover(
     deps: RunDeps, target: Target, binary: Binary, namespace: string,
   ): Promise<CapabilitySnapshot> {
-    const base: SessionRequest = {
-      target,
-      binary,
-      resolved: await deps.resolvedPath(),
-      kubercPath: await deps.kubercPath(target),
-      kubeconfigPaths: await deps.kubeconfigPaths(target),
-      ...(deps.env !== undefined && { env: deps.env() }),
-    };
+    const base = await sessionRequest(deps, target, binary);
     const notes: string[] = [];
     const session = await openSession(base);
     let calls = 0;
@@ -1721,7 +1730,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         notes.push('`kubectl api-resources -o json` answered, but not with a resource list this app could read');
       }
       const advertised = groups.stdout === undefined ? undefined : parseAdvertisedGroups(groups.stdout);
-            const permissions: Permissions = can.stdout === undefined
+      const permissions: Permissions = can.stdout === undefined
         ? { kind: 'unknown', reason: can.problem ?? 'the permission list was not read', unparsed: 0 }
         : parsePermissions(can.stdout, can.stderr);
 
@@ -1821,14 +1830,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     deps: RunDeps, target: Target, binary: Binary, raw: string, notes: string[],
     reuse?: { base: SessionRequest; session: ProxySession },
   ): Promise<string | undefined> {
-    const base = reuse?.base ?? {
-      target,
-      binary,
-      resolved: await deps.resolvedPath(),
-      kubercPath: await deps.kubercPath(target),
-      kubeconfigPaths: await deps.kubeconfigPaths(target),
-      ...(deps.env !== undefined && { env: deps.env() }),
-    };
+    const base = reuse?.base ?? await sessionRequest(deps, target, binary);
     const session = reuse?.session ?? await openSession(base);
     try {
       const got = await discoveryRead(deps, base, session, ['get', '--raw', raw], `kubectl get --raw ${raw}`);
@@ -1845,14 +1847,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   async function openReusableSession(
     deps: RunDeps, target: Target, binary: Binary,
   ): Promise<{ base: SessionRequest; session: ProxySession }> {
-    const base: SessionRequest = {
-      target,
-      binary,
-      resolved: await deps.resolvedPath(),
-      kubercPath: await deps.kubercPath(target),
-      kubeconfigPaths: await deps.kubeconfigPaths(target),
-      ...(deps.env !== undefined && { env: deps.env() }),
-    };
+    const base = await sessionRequest(deps, target, binary);
     return { base, session: await openSession(base) };
   }
 
@@ -1908,6 +1903,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     // different binary can report a different catalogue, so a per-target version change is a
     // cache miss rather than a stale hit.
     const cached = isFresh(held, selection.binary) && body.refresh !== true;
+    if (body.refresh === true) signIns.wanted(id);
     const snapshot = cached && held !== undefined ? held : await discover(deps, target, selection.binary, namespace);
     keepSnapshot(key, snapshot);
 
@@ -2346,6 +2342,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
     }
     const binary = selection.binary;
+    signIns.wanted(id);
     const snapshot = await snapshotFor(deps, target, binary, namespace, body.refresh === true);
     const browsable = inventoryTypes(snapshot.catalogue, snapshot.permissions);
     const notes = [...snapshot.notes];
@@ -2462,6 +2459,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     }
     const binary = selection.binary;
     const notes: string[] = [];
+    signIns.wanted(id);
 
     /* The preference decides how much of the request is honoured, and the note says what was left out. */
     const stored = opts.prefs === undefined ? defaultPrefs() : await opts.prefs.read();
@@ -2667,20 +2665,15 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     let receipt: Receipt;
     try {
       receipt = await (deps.run ?? runCommand)({
+        ...await sessionRequest(deps, target, selection.binary, false),
         argv,
-        target,
-        binary: selection.binary,
         selection,
-        resolved: await deps.resolvedPath(),
-        kubercPath: await deps.kubercPath(target),
-        kubeconfigPaths: await deps.kubeconfigPaths(target),
         secret: token,
         ...(typeof approval === 'string' && { approval }),
         grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
         timeoutMs: writes ? deps.changeTimeoutMs ?? deps.timeoutMs : Math.min(DRY_RUN_TIMEOUT_MS, deps.timeoutMs),
         command: quoteCommand(argv),
         stdin: text,
-        ...(deps.env !== undefined && { env: deps.env() }),
       });
     } catch (e) {
       if (e instanceof RefusedError) {
@@ -2994,14 +2987,10 @@ export function createService(opts: ServiceOptions): FastifyInstance {
 
   /** What a run needs, from what `resolveRun` found. */
   const requestOf = async (deps: RunDeps, r: ResolvedRun): Promise<RunRequest> => ({
+    ...await sessionRequest(deps, r.target, r.binary, false),
     argv: r.argv,
-    target: r.target,
-    binary: r.binary,
     ...(r.helm !== undefined && { helm: r.helm }),
     selection: r.selection,
-    resolved: await deps.resolvedPath(),
-    kubercPath: await deps.kubercPath(r.target),
-    kubeconfigPaths: await deps.kubeconfigPaths(r.target),
     // The approval is an HMAC keyed by the launch token, which is also the bearer: the holder of
     // the token file computes it, so no endpoint hands one out.
     secret: token,
@@ -3016,6 +3005,18 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     ...(deps.env !== undefined && { env: deps.env() }),
   });
 
+  /** Keep a command where `cancel` finds it, until it is `over`. Undefined with the answer already sent. */
+  function hold(runId = crypto.randomUUID() as string, reply: FastifyReply): { stop: AbortController; over(): void } | undefined {
+    if (running.has(runId)) {
+      void reply.code(400).send({ error: 'bad-request', reason: 'a run with that runId is already in flight' });
+      return undefined;
+    }
+    const stop = new AbortController();
+    let ended!: () => void;
+    running.set(runId, { stop, done: new Promise((resolve) => { ended = resolve; }) });
+    return { stop, over: () => { running.delete(runId); ended(); } };
+  }
+
   /** @param instead what runs in place of what was typed: see `editAsGet`. */
   const runRoute = (instead?: typeof editAsGet) => async (req: FastifyRequest, reply: FastifyReply) => {
     const deps = opts.run;
@@ -3024,19 +3025,14 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if ('refused' in resolved) return resolved.refused;
     const { argv, target, origin, manifest, changes, pipe } = resolved.value;
 
-    const runId = resolved.value.runId ?? crypto.randomUUID();
-    if (running.has(runId)) {
-      return reply.code(400).send({ error: 'bad-request', reason: 'a run with that runId is already in flight' });
-    }
-    const stop = new AbortController();
-    let ended!: () => void;
-    running.set(runId, { stop, done: new Promise((resolve) => { ended = resolve; }) });
+    const held = hold(resolved.value.runId, reply);
+    if (held === undefined) return reply;
 
     try {
       const run = deps.run ?? runCommand;
       let receipt: Receipt;
       try {
-        receipt = await run({ ...await requestOf(deps, resolved.value), signal: stop.signal });
+        receipt = await run({ ...await requestOf(deps, resolved.value), signal: held.stop.signal });
       } catch (e) {
         if (e instanceof RefusedError) {
           const warning = manifest === undefined ? undefined : manifestWarning(argv, manifest);
@@ -3070,8 +3066,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       });
     } finally {
       // Last, once the run is in history: closing the service waits for this.
-      running.delete(runId);
-      ended();
+      held.over();
     }
   };
   app.post('/v1/run', MANIFEST_BODY, runRoute());
@@ -3134,7 +3129,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   /**
    * Stop one run. The run's own request answers with the receipt, `cancelled` and all; this only
    * says the signal was delivered. 404 once it has ended, which a caller that was a moment too
-   * late should read as "it finished".
+   * late should read as "it finished". For a stream, that is as soon as it has started: from there
+   * it has a stop of its own.
    */
   app.post('/v1/run/:id/cancel', async (req, reply) => {
     const held = running.get((req.params as { id: string }).id);
@@ -3244,14 +3240,18 @@ export function createService(opts: ServiceOptions): FastifyInstance {
      * itself when the stream has ended normally.
      */
     let live: LiveStream | undefined;
-    let gone = false;
+    const held = hold(resolved.value.runId, reply);
+    if (held === undefined) return reply;
+    let why: 'stopped' | 'disconnected' = 'stopped';
     reply.raw.on('close', () => {
-      gone = true;
-      if (!finished) void live?.stop('disconnected');
+      why = 'disconnected';
+      held.stop.abort();
+      if (!finished) void live?.stop(why);
     });
     try {
       live = await startStream({
         ...await requestOf(deps, resolved.value),
+        signal: held.stop.signal,
         output,
         ...(size !== null && { terminal: size }),
       }, (frame) => {
@@ -3274,9 +3274,11 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }
       throw e;
+    } finally {
+      held.over();
     }
     streams.add(live);
-    if (gone) void live.stop('disconnected');
+    if (held.stop.signal.aborted) void live.stop(why);
     /*
      * Dropped at the START of a stream rather than at its end, which is where `POST /v1/run` drops
      * it. A stream ends when the user says so, which may be an hour later, and a cached catalogue
@@ -3345,6 +3347,67 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     return live?.terminal;
   }
 
+  /** The pages that are open. They hear what nobody asked for, such as a program that wants a code. */
+  const listeners = new Set<FastifyReply>();
+
+  /** One long answer, a line of JSON for each thing that happens: `POST /v1/stream` says why not a socket. */
+  app.get('/v1/events', async (_req, reply) => {
+    reply.hijack();
+    reply.raw.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    reply.raw.flushHeaders();
+    listeners.add(reply);
+    const leave = signIns.watch((frame) => reply.raw.write(`${JSON.stringify(frame)}\n`));
+    reply.raw.once('close', () => { leave(); listeners.delete(reply); });
+    return reply;
+  });
+
+  /** For who can't listen, or doesn't want to be asked: the CLI shows what a program says while it waits. */
+  app.get('/v1/sign-ins', async (_req, reply) => reply.code(200).send({ signIns: signIns.list() }));
+
+  /** What is typed goes to the program that asked. Neither logged nor kept: it may well be a password. */
+  app.post('/v1/sign-ins/:id/input', async (req, reply) => {
+    const it = signInOf(req, reply);
+    if (it === undefined) return reply;
+    const data = isRecord(req.body) ? req.body.data : undefined;
+    if (typeof data !== 'string') return reply.code(400).send({ error: 'bad-request', reason: 'data must be the text that was typed' });
+    it.write(data);
+    return reply.code(204).send();
+  });
+
+  app.post('/v1/sign-ins/:id/size', async (req, reply) => {
+    const it = signInOf(req, reply);
+    if (it === undefined) return reply;
+    const size = readSize(req.body);
+    if (size === null) return reply.code(400).send({ error: 'bad-request', reason: 'cols and rows must be whole numbers from 1 to 1000' });
+    it.resize(size);
+    return reply.code(204).send();
+  });
+
+  app.post('/v1/sign-ins/:id/stop', async (req, reply) => {
+    const it = signInOf(req, reply);
+    if (it === undefined) return reply;
+    await it.stop();
+    return reply.code(200).send({ stopped: it.id });
+  });
+
+  /** Opens a link in the browser, if it is one the program gave. No other text on the screen gets there. */
+  app.post('/v1/sign-ins/:id/open', async (req, reply) => {
+    const it = signInOf(req, reply);
+    if (it === undefined) return reply;
+    const link = isRecord(req.body) ? req.body.link : undefined;
+    if (typeof link !== 'string' || !it.links.includes(link)) return reply.code(400).send({ error: 'bad-request', reason: 'that is not a link this program gave' });
+    if (opts.openLink === undefined) return reply.code(503).send({ error: 'no-browser', reason: 'this service was started without a way to open a browser' });
+    await opts.openLink(link);
+    return reply.code(204).send();
+  });
+
+  /** The sign-in a request names, or undefined with the answer already sent. */
+  function signInOf(req: FastifyRequest, reply: FastifyReply): OpenSignIn | undefined {
+    const it = signIns.get((req.params as { id: string }).id);
+    if (it === undefined) void reply.code(404).send({ error: 'not-found', reason: 'nobody is signing in with that id' });
+    return it;
+  }
+
   /** What is running right now. The command and when it started; never any of its output. */
   app.get('/v1/streams', async (_req, reply) => reply.code(200).send({ streams: streams.list() }));
 
@@ -3357,6 +3420,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    */
   app.addHook('preClose', async () => {
     for (const held of running.values()) held.stop.abort();
+    for (const reply of listeners) reply.raw.end();
+    await signIns.stopAll();
     await Promise.all([streams.stopAll('service-stopped'), ...[...running.values()].map((held) => held.done)]);
   });
 

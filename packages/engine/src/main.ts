@@ -38,7 +38,7 @@ import {
   start, type BinariesReport, type BinaryDeps, type PrefsDeps, type ViewDeps,
   type HelmDeps,
 } from './service.js';
-import { createUpdater, installerFor, openWith, ownVersion } from './updates.js';
+import { createUpdater, installerFor, openLinkWith, openWith, ownVersion } from './updates.js';
 import { Sha256Verifier } from './verify.js';
 
 /** The desktop app says which program of its own it is. From source it is the built CLI. */
@@ -49,15 +49,16 @@ function assistantLauncher(): Launcher {
   return { command: command!, args, ...(here !== dataDir({}) && { dataDir: here }) };
 }
 
-/** Leave a file to the program for it. Not waited for: an installer runs for as long as it likes. */
-function openFile(file: string): Promise<void> {
-  const [command, args] = openWith(process.platform, file, process.env);
-  return new Promise((done, fail) => {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
-    child.once('error', (e) => fail(new Error(`could not open ${file}: ${e.message}`)));
-    child.once('spawn', () => { child.unref(); done(); });
-  });
-}
+/** Leave something to the program for it. Not waited for: an installer runs for as long as it likes. */
+const opener = (openWith: (platform: NodeJS.Platform, what: string, env: NodeJS.ProcessEnv) => [string, string[]]) =>
+  (what: string): Promise<void> => {
+    const [command, args] = openWith(process.platform, what, process.env);
+    return new Promise((done, fail) => {
+      const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+      child.once('error', (e) => fail(new Error(`could not open ${what}: ${e.message}`)));
+      child.once('spawn', () => { child.unref(); done(); });
+    });
+  };
 
 /** The desktop app asks the system, because on Windows and Linux this folder can be anywhere. */
 function downloadsDir(): string {
@@ -243,8 +244,9 @@ async function main(): Promise<void> {
         appImage: process.env.APPIMAGE !== undefined, has: existsSync,
       }),
       platform: process.platform,
-      open: openFile,
+      open: opener(openWith),
     }),
+    openLink: opener(openLinkWith),
     assistant: assistantLauncher(),
     prefs,
     historyDir: historyDir(),
@@ -267,6 +269,12 @@ async function main(): Promise<void> {
       helm: () => helm,
       resolvedPath: () => resolved,
       kubercPath: kubercFor,
+      signInProgram: async (target) => {
+        const { credentialPlugins } = await kubeconfigs.report();
+        const { granted } = await readPluginGrants(dir);
+        if (allowedCommandsFor(target.id, credentialPlugins, granted, resolved.path).length === 0) return undefined;
+        return credentialPlugins.find((p) => p.context === target.id)?.command;
+      },
       kubeconfigPaths: (target) => kubeconfigs.pathsFor(target),
       timeoutMs: TIMEOUT_MS,
       changeTimeoutMs: CHANGE_TIMEOUT_MS,

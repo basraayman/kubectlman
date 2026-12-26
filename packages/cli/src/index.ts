@@ -245,19 +245,36 @@ export async function main(args: string[], io: Io): Promise<number> {
     return EXIT.unreachable;
   }
   const base = `http://127.0.0.1:${port}`;
+  /** How much of what each sign-in program says is on the screen already. */
+  const shown = new Map<string, number>();
+  const showSignIns = async (): Promise<void> => {
+    const r = await call('GET', '/v1/sign-ins').catch(() => undefined);
+    for (const s of r?.body.signIns ?? []) {
+      if (!shown.has(s.id)) {
+        err(`kubectlman: ${s.program} is signing you in to ${s.targetId}.${s.terminal ? ' Answer it in the kubectlman window:'
+          : s.said === '' ? ' It may have opened a window for you.' : ' This is what it says:'}`);
+      }
+      io.stderr.write(s.said.slice(shown.get(s.id) ?? 0));
+      shown.set(s.id, s.said.length);
+    }
+  };
   const call = async (method: string, url: string, body?: unknown): Promise<Reply> => {
     let res: Answer;
+    // The app signs in before it runs anything, and that can take a person.
+    const watching = url === '/v1/run' ? setInterval(() => void showSignIns(), 2000) : undefined;
     try {
       res = await io.fetch(base + url, {
         method,
         headers: { authorization: `Bearer ${token}`, ...(body !== undefined && { 'content-type': 'application/json' }) },
         ...(body !== undefined && { body: JSON.stringify(body) }),
-        // Past the engine's own ceiling for a command that changes something, so it is the engine
-        // that gives up on a slow delete, with a receipt, and not this.
-        signal: AbortSignal.timeout(11 * 60_000),
+        // Past the engine's own ceilings, 15 minutes to sign in and 10 for a command that changes
+        // something, so it is the engine that gives up on a slow delete, with a receipt, and not this.
+        signal: AbortSignal.timeout(26 * 60_000),
       });
     } catch (e) {
       throw new Unreachable((e as Error).message);
+    } finally {
+      clearInterval(watching);
     }
     const text = await res.text();
     let json: unknown;

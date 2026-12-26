@@ -177,6 +177,8 @@
     files: {},
     /** The clusters that let nobody in, the last time one was asked anything, and what the sign-in program said about it. */
     notSignedIn: new Map(),
+    /** The programs that are signing somebody in right now, oldest first: `sign-in` in `GET /v1/events`. */
+    signingIn: [],
     /** The sign-in programs this kubeconfig needs, as `GET /v1/plugins` reports them. */
     plugins: { plugins: [], unusedGrants: [] },
     /** Namespaces learned per context by running `kubectl get ns -o name`. */
@@ -758,14 +760,14 @@
    * Everything in the answer is output from a server: it reaches the DOM through textContent and
    * an option's text, like command output, and nothing of it is ever a URL or an attribute.
    */
-  async function askCapabilities(kind) {
+  async function askCapabilities(kind, refresh = false) {
     // Asking a cluster that cannot be signed in to is three failures that all say the same thing,
     // and the notice above the results already says it better.
     if (state.targetId === null || signInNeeded(state.targetId)) { setCaps('', ''); return null; }
     const key = capsKey(kind);
-    if (state.caps[key] !== undefined) return state.caps[key];
+    if (!refresh && state.caps[key] !== undefined) return state.caps[key];
     const ns = namespaceToAsk();
-    const body = { ...(ns ? { namespace: ns } : {}), ...(kind ? { type: kind } : {}) };
+    const body = { ...(ns ? { namespace: ns } : {}), ...(kind ? { type: kind } : {}), refresh };
     const asked = state.targetId;
     const r = await api('POST', `/v1/targets/${encodeURIComponent(asked)}/capabilities`, body);
     if (r.status === 200) heardOfSignIn(asked, r.body);
@@ -792,7 +794,7 @@
     const kind = fKind.value.trim();
     const ns = namespaceToAsk();
     const key = [state.targetId, ns, kind].join('\u0000');
-    if (state.targetId === null || signInNeeded(state.targetId) || !typeNamed(kind)) return;
+    if (state.targetId === null || signInNeeded(state.targetId) || state.notSignedIn.has(state.targetId) || !typeNamed(kind)) return;
     if (key === namesFor.key && Date.now() - namesFor.at < 30000) return;
     namesFor = { key, at: Date.now() };
     clear($('names'));
@@ -814,6 +816,13 @@
   const signInNeeded = (id) =>
     state.plugins.plugins.find((p) => !p.granted && p.contexts.includes(id));
 
+  $('signInAgain').addEventListener('click', async () => {
+    state.notSignedIn.delete(state.targetId);
+    renderSignIn();
+    await askCapabilities(fKind.value.trim(), true);
+    refreshCapabilities();
+  });
+
   async function loadPlugins() {
     const r = await api('GET', '/v1/plugins');
     if (r.status === 200) state.plugins = r.body;
@@ -827,25 +836,111 @@
   function heardOfSignIn(id, body) {
     const said = body.signInFailure || (body.display && body.display.signInFailure);
     if (body.signInRefused || said) state.notSignedIn.set(id, said || '');
-    else if (body.cached === false
+    else if (body.cached === false || body.exitCode === 0
       || (Array.isArray(body.calls) && body.calls.some((c) => c.status >= 200 && c.status < 500))) state.notSignedIn.delete(id);
     renderSignIn();
   }
 
+  /** What the engine has to tell without being asked, for as long as this page is open. */
+  async function listen() {
+    for (;;) {
+      try {
+        const answer = await fetch('/v1/events', { headers: { Authorization: 'Bearer ' + token } });
+        if (answer.status === 200) await eachFrame(answer, heard);
+      } catch { /* The engine is gone, and `api` says that. */ }
+      // What is still going on is told again at the start of the next answer.
+      state.signingIn = [];
+      renderSignIn();
+      await new Promise((r) => { setTimeout(r, 1000); });
+    }
+  }
+
+  function heard(frame) {
+    if (frame.type === 'sign-in') state.signingIn.push(frame.signIn);
+    if (frame.type === 'sign-in-ended') {
+      state.signingIn = state.signingIn.filter((s) => s.id !== frame.id);
+      if (frame.failure) state.notSignedIn.set(frame.targetId, frame.failure); else state.notSignedIn.delete(frame.targetId);
+    }
+    if (frame.type === 'sign-in-said') {
+      const s = state.signingIn.find((one) => one.id === frame.id);
+      Object.assign(s, { said: s.said + frame.text, links: frame.links });
+      if (asking && asking.id === s.id) asking.xterm.write(frame.text);
+    }
+    renderSignIn();
+  }
+
+  /** The screen of the program that is being shown: `{ id, xterm, fit, host }`. */
+  let asking = null;
+
+  /** Its question, for as long as it has one. */
+  async function paintAsking(s) {
+    const box = $('signInTerminal');
+    box.hidden = !s || (s.said === '' && !s.terminal);
+    if (asking && (!s || asking.id !== s.id)) {
+      asking.xterm.dispose();
+      asking.host.remove();
+      asking = null;
+    }
+    if (box.hidden || asking) return;
+    const mine = asking = { id: s.id, xterm: { dispose() {}, write() {} }, host: el('div') };
+    Object.assign(mine, await newTerminal({ disableStdin: !s.terminal, convertEol: true }));
+    // It can be over by the time there is something to draw it with.
+    if (asking !== mine) { mine.xterm.dispose(); return; }
+    box.append(mine.host);
+    mine.xterm.open(mine.host);
+    mine.xterm.write(s.said);
+    const at = signInAt(s);
+    mine.typed = '';
+    mine.xterm.onData((data) => { mine.typed += data; sendTyped(mine, at, () => asking === mine); });
+    mine.xterm.onResize((size) => api('POST', at + '/size', size));
+    mine.fit.fit();
+    // Not out from under somebody's fingers: what they type may go on after the question comes.
+    if (s.terminal && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) mine.xterm.focus();
+  }
+
+  const signInAt = (s) => '/v1/sign-ins/' + encodeURIComponent(s.id);
+  $('signInStop').addEventListener('click', () => api('POST', signInAt(state.signingIn[0]) + '/stop'));
+
+  function renderSigningIn(s) {
+    const text = $('signInText');
+    clear(text);
+    text.append(el('b', null, s.program + ' is signing you in to ' + targetName(s.targetId)));
+    text.append(document.createTextNode((s.assistant ? ', for a command of your assistant' : '')
+      + (s.terminal ? '. Answer it here.' : s.said ? '. This is what it says.' : '. It may have opened a window for you.')));
+    for (const link of s.links.slice(0, 3)) {
+      const open = el('button', null, 'Open ' + new URL(link).host);
+      open.title = link;
+      open.addEventListener('click', async () => {
+        const r = await api('POST', signInAt(s) + '/open', { link });
+        if (r.status !== 204) setStatus('the browser would not open: ' + whyFailed(r), false);
+      });
+      $('signInLinks').append(open);
+    }
+  }
+
   function renderSignIn() {
+    const [now] = state.signingIn;
     const need = signInNeeded(state.targetId);
     // What the program said, or nothing at all when it was the cluster that said no.
-    const said = need === undefined ? state.notSignedIn.get(state.targetId) : undefined;
-    $('signIn').hidden = need === undefined && said === undefined;
+    const said = need === undefined && !now ? state.notSignedIn.get(state.targetId) : undefined;
+    $('signIn').hidden = !now && need === undefined && said === undefined;
     $('signInSaid').hidden = !said;
     $('signInSaid').textContent = said || '';
+    $('signInStop').hidden = !now;
+    $('signInAgain').hidden = now !== undefined || need !== undefined;
+    clear($('signInLinks'));
+    paintAsking(now);
     if ($('signIn').hidden) return;
+    if (now) {
+      $('signInAllow').hidden = true;
+      renderSigningIn(now);
+      return;
+    }
     const text = $('signInText');
     clear(text);
     if (said) {
       const program = state.plugins.plugins.find((p) => p.contexts.includes(state.targetId));
       text.append(el('b', null, (program ? program.command : 'Your sign-in program') + ' could not sign you in to ' + targetName(state.targetId)));
-      text.append(document.createTextNode('. Solve what it says here, then send again.'));
       $('signInAllow').hidden = true;
       return;
     }
@@ -853,7 +948,7 @@
       const file = state.files[state.targetId];
       text.append(el('b', null, targetName(state.targetId) + ' does not accept your sign-in'));
       text.append(document.createTextNode('. It has expired or is wrong. '
-        + (file ? 'Put a new version of ' + file + ' in its place' : 'Sign in again the way you usually do') + ', then send again.'));
+        + (file ? 'Put a new version of ' + file + ' in its place' : 'Sign in again the way you usually do') + ', then try again.'));
       $('signInAllow').hidden = true;
       return;
     }
@@ -4087,10 +4182,11 @@
     // Before the request and not after it answers: in between, a second click would start a second
     // stream against the same page.
     const res = beginRun(state.dispatched === 'port-forward' ? 'forwarding' : state.endless ? 'following' : 'running');
+    res.running.id = crypto.randomUUID();
     const mayChange = approval !== undefined && !state.endless;
     // As kubectl wrote it: this is the user's own screen, and nothing of a stream is stored. It
     // has to be asked for, because the route answers a caller that says nothing with a redacted one.
-    const body = { text: literal.value, vars: state.tab.vars, output: 'verbatim' };
+    const body = { text: literal.value, vars: state.tab.vars, output: 'verbatim', runId: res.running.id };
     if (state.targetId !== null) body.targetId = state.targetId;
     if (state.environmentId !== null) body.environment = state.environmentId;
     if (tab.request !== null) body.origin = originOf(tab);
@@ -4167,8 +4263,8 @@
     };
   }
 
-  /** Give a result a terminal; answers its size. */
-  async function openTerminal(res) {
+  /** A screen, and what keeps it the size of its place. */
+  async function newTerminal(more) {
     await loadXterm();
     const xterm = new window.Terminal({
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'),
@@ -4181,9 +4277,16 @@
       // Whatever runs in there can print a link that says one thing and opens another.
       linkHandler: { activate() {} },
       disableStdin: true,
+      ...more,
     });
     const fit = new window.FitAddon.FitAddon();
     xterm.loadAddon(fit);
+    return { xterm, fit };
+  }
+
+  /** Give a result a terminal; answers its size. */
+  async function openTerminal(res) {
+    const { xterm, fit } = await newTerminal();
     const host = el('div');
     res.term = { xterm, fit, host, typed: '', sending: false };
     paintOutput(res);
@@ -4204,17 +4307,16 @@
     const { xterm } = term;
     const at = '/v1/streams/' + encodeURIComponent(res.live.id);
     xterm.options.disableStdin = false;
-    xterm.onData((data) => { term.typed += data; sendTyped(res, at); });
+    xterm.onData((data) => { term.typed += data; sendTyped(term, at, () => res.live); });
     xterm.onResize((size) => { if (res.live) api('POST', at + '/size', size); });
     if (onScreen(res)) xterm.focus();
   }
 
   /** One request at a time, or two keys could arrive in the other order. */
-  async function sendTyped(res, at) {
-    const { term } = res;
+  async function sendTyped(term, at, going) {
     if (term.sending) return;
     term.sending = true;
-    while (term.typed !== '' && res.live) {
+    while (term.typed !== '' && going()) {
       // A paste can be larger than a request may be. Never cut in the middle of a character.
       let cut = 65536;
       if (/[\uD800-\uDBFF]/.test(term.typed[cut - 1] || '')) cut -= 1;
@@ -4281,47 +4383,53 @@
     programOf(receipt) + ' is gone, and anything it had already asked the cluster to do still happens'];
 
   /**
-   * Read the NDJSON body to its end, applying each frame; answers the `ended` one. Split on newlines, because a read
-   * boundary falls wherever the network put it and half a line is not a frame.
+   * Read an NDJSON body to its end. Split on newlines, because a read boundary falls wherever the
+   * network put it and half a line is not a frame.
    */
-  async function readFrames(answer, res) {
+  async function eachFrame(answer, take) {
     const reader = answer.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    for (;;) {
+      const step = await reader.read();
+      if (step.value !== undefined) buffer += decoder.decode(step.value, { stream: true });
+      for (let cut = buffer.indexOf('\n'); cut !== -1; cut = buffer.indexOf('\n')) {
+        const frame = JSON.parse(buffer.slice(0, cut));
+        buffer = buffer.slice(cut + 1);
+        await take(frame);
+      }
+      if (step.done) return;
+    }
+  }
+
+  /** Put what a stream sends into its result, until it ends; answers the `ended` frame. */
+  async function readFrames(answer, res) {
     let started = null;
     let ended = null;
     try {
-      for (;;) {
-        const step = await reader.read();
-        if (step.value !== undefined) buffer += decoder.decode(step.value, { stream: true });
-        for (let cut = buffer.indexOf('\n'); cut !== -1; cut = buffer.indexOf('\n')) {
-          const frame = JSON.parse(buffer.slice(0, cut));
-          buffer = buffer.slice(cut + 1);
-          if (frame.type === 'started') {
-            started = frame;
-            res.live.id = frame.id;
-            res.command = frame.command;
-            // Only this one: a table that is still growing is text.
-            if (frame.shape && frame.shape.format === 'log') res.shape = frame.shape;
-            if (onScreen(res)) paintHead(res);
-            if (res.term) connectTerminal(res);
-            // Its tab was closed before there was anything to stop.
-            if (!state.tabs.includes(res.tab)) stopRun(res);
-          } else if (frame.type === 'out' && res.term) {
-            // Not before it is on the screen: a page that reads ahead of itself has nowhere to put it.
-            await new Promise((done) => { res.term.xterm.write(frame.text, done); });
-          } else if (frame.type === 'out') {
-            res[frame.stream] += frame.text;
-            if (onScreen(res)) showFrame(res, frame);
-          } else if (frame.type === 'ended') {
-            ended = frame;
-            endFollow(started, frame, res);
-            endRun(res);
-            heardOfSignIn(res.targetId, frame);
-          }
+      await eachFrame(answer, async (frame) => {
+        if (frame.type === 'started') {
+          started = frame;
+          res.live.id = frame.id;
+          res.command = frame.command;
+          // Only this one: a table that is still growing is text.
+          if (frame.shape && frame.shape.format === 'log') res.shape = frame.shape;
+          if (onScreen(res)) paintHead(res);
+          if (res.term) connectTerminal(res);
+          if (res.running.stopping) stopRun(res);
+        } else if (frame.type === 'out' && res.term) {
+          // Not before it is on the screen: a page that reads ahead of itself has nowhere to put it.
+          await new Promise((done) => { res.term.xterm.write(frame.text, done); });
+        } else if (frame.type === 'out') {
+          res[frame.stream] += frame.text;
+          if (onScreen(res)) showFrame(res, frame);
+        } else if (frame.type === 'ended') {
+          ended = frame;
+          endFollow(started, frame, res);
+          endRun(res);
+          heardOfSignIn(res.targetId, frame);
         }
-        if (step.done) break;
-      }
+      });
     } catch (e) {
       // The body stopped arriving: the engine went away, or this page aborted it. Either way the
       // stream is over and the controls have to come back.
@@ -4415,7 +4523,10 @@
 
   async function stopRun(res) {
     const run = res && res.running;
-    if (!run || (res.live ? !res.live.id : !run.id)) return;
+    if (!run) return;
+    // When a stream is about to start, this is too late for the one way and too early for the other.
+    run.stopping = true;
+    if (res.live && !res.live.id) return;
     if (onScreen(res)) $('stopFollow').disabled = true;
     if (!res.live) {
       run.note = 'stopping';
@@ -5926,6 +6037,7 @@
 
   renderCollections();
   loadCollections();
+  listen();
   // The remembered environment and the remembered target are both in the preferences, so both
   // wait for them.
   loadPrefs().then(() => {

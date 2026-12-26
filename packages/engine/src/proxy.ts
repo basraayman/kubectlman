@@ -21,9 +21,9 @@
  * not recorded, because it can carry field selectors and continue tokens.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -36,7 +36,8 @@ import type { Binary } from './binaries.js';
 import { kubercArgs } from './childenv.js';
 import type { Target } from './kubeconfig.js';
 import { credentialHelperPaths, redact, redactText } from './trace.js';
-import type { Child } from './pty.js';
+import { plainText, spawnInTerminal, type Child } from './pty.js';
+import type { Door, SignIns } from './signin.js';
 
 export { redact } from './trace.js';
 
@@ -68,6 +69,7 @@ export const signInRefused = (calls: readonly Pick<WireCall, 'status' | 'path'>[
 /** What `kubectl proxy` writes about a request it could not send, behind what a sign-in program wrote. */
 const NOT_SENT = /[EWIF]\d{4} \S+ +\d+ proxy_server\.go:\d+\] Error while proxying request: /;
 const NO_CREDENTIALS = 'getting credentials: ';
+const NOT_ALLOWED = `${NO_CREDENTIALS}plugin `;
 
 /**
  * Why nobody is signed in, from what `kubectl proxy` wrote to stderr: the sign-in program's own words,
@@ -77,12 +79,15 @@ const NO_CREDENTIALS = 'getting credentials: ';
 export function whyNotSignedIn(stderr: string): string | undefined {
   const parts = stderr.split(NOT_SENT);
   const why = parts.at(-1)!;
-  if (parts.length === 1 || !why.startsWith(NO_CREDENTIALS) || why.startsWith(`${NO_CREDENTIALS}plugin `)) return undefined;
+  if (parts.length === 1 || !why.startsWith(NO_CREDENTIALS) || why.startsWith(NOT_ALLOWED)) return undefined;
   const before = parts.at(-2)!;
   // All but the first start with the end of what kubectl wrote about the request before.
   const words = (parts.length === 2 ? before : before.slice(before.indexOf('\n') + 1)).trim();
   return words || why.slice(NO_CREDENTIALS.length).trim();
 }
+
+/** The program that a cluster signs in with, and who sees to it. `forApp`: see `SignInFor`. */
+export type SignInWith = { program: string; by: SignIns; forApp?: boolean };
 
 export type ProxySession = {
   capturePort: number;
@@ -249,21 +254,21 @@ type Upstream = { host: string; port: number } | { path: string };
  * Resolves with where `kubectl proxy` listens, read from its "Starting to serve on" line. The
  * listeners come off as soon as it settles.
  */
-export function readUpstream(child: ChildProcess, literals: readonly string[], socketPath?: string): Promise<Upstream> {
+export function readUpstream(child: Child, literals: readonly string[], socketPath?: string): Promise<Upstream> {
   return new Promise((resolve, reject) => {
     let out = '';
     let err = '';
     const settle = () => {
       clearTimeout(timer);
       child.stdout!.off('data', onOut);
-      child.stderr!.off('data', onErr);
+      child.stderr?.off('data', onErr);
       child.off('error', onError);
       child.off('exit', onExit);
       out = err = '';
     };
     const fail = (why: string) => {
       // stderr from a credential plugin can name the helper; it must not travel in an Error.
-      const detail = redactText(err, { literals, secretContext: false }).text.trim().slice(0, 500);
+      const detail = redactText(child.stderr === null ? plainText(out) : err, { literals, secretContext: false }).text.trim().slice(0, 500);
       settle();
       // Not awaited: `fail` rejects now, and nothing is left holding this child afterwards —
       // `startProxySession` throws, so there is no `stop()` to clean up later. The escalation
@@ -275,21 +280,66 @@ export function readUpstream(child: ChildProcess, literals: readonly string[], s
       out += d.toString();
       const m = /Starting to serve on 127\.0\.0\.1:(\d+)/.exec(out);
       if (m) { settle(); resolve({ host: '127.0.0.1', port: Number(m[1]) }); }
-      else if (socketPath !== undefined && out.includes(`Starting to serve on ${socketPath}\n`)) { settle(); resolve({ path: socketPath }); }
+      else if (socketPath !== undefined && out.split(/\r?\n/).slice(0, -1).includes(`Starting to serve on ${socketPath}`)) { settle(); resolve({ path: socketPath }); }
     };
     const onErr = (d: Buffer) => { if (err.length < 64 * 1024) err += d.toString(); };
     const onError = (e: Error) => fail(`failed to start (${e.message})`);
     const onExit = (code: number | null) => fail(`exited with code ${code} before reporting a port`);
     const timer = setTimeout(() => fail('did not report a port in time'), PORT_TIMEOUT_MS);
     child.stdout!.on('data', onOut);
-    child.stderr!.on('data', onErr);
+    child.stderr?.on('data', onErr);
     child.on('error', onError);
     child.on('exit', onExit);
   });
 }
 
+/** Layer A, serving. */
+type LayerA = Door & { at: Upstream; /** What it and the sign-in program wrote to stderr. */ said(): string };
+
+/**
+ * @param terminal the program that signs in gets one, to ask something on. kubectl passes its own on to it.
+ */
+async function startLayerA(
+  binary: Binary, args: readonly string[], env: NodeJS.ProcessEnv, literals: readonly string[], socketPath: string | undefined, terminal: boolean,
+): Promise<LayerA> {
+  const child: Child = terminal ? await spawnInTerminal(binary.path, args, env, { cols: 100, rows: 12 })
+    : spawn(binary.path, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Before anything can fail: readUpstream's failure path kills the child after detaching its own listener,
+  // and kill() can emit 'error' synchronously.
+  guardLateErrors(child);
+  endWithEngine(child);
+  let said = '';
+  let listener = (_: string): void => {};
+  const hear = (text: string): void => { said = (said + text).slice(-MAX_SAID); listener(text); };
+  child.stderr?.setEncoding('utf8').on('data', hear);
+  const at = await readUpstream(child, literals, socketPath);
+  // A terminal has one screen for both.
+  if (child.stderr === null) child.stdout!.setEncoding('utf8').on('data', hear);
+  else child.stdout!.resume();
+  return {
+    child,
+    at,
+    said: () => plainText(said),
+    listen: (fn) => { listener = fn; },
+    signIn: (signal) => new Promise((resolve) => {
+      // Any request would do. This one is small, and nobody needs a permission for it.
+      const req = http.get({ ...('path' in at ? { socketPath: at.path } : at), path: '/version', headers: { host: '127.0.0.1' }, signal }, async (res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of res) chunks.push(chunk as Buffer);
+        const body = Buffer.concat(chunks).toString('utf8');
+        if (res.statusCode !== 500 || !body.startsWith(NO_CREDENTIALS) || body.startsWith(NOT_ALLOWED)) return resolve(undefined);
+        // What the program wrote comes along another way, and can be later.
+        for (let i = 0; i < 20 && whyNotSignedIn(plainText(said)) === undefined; i++) await new Promise((r) => { setTimeout(r, 25); });
+        resolve(whyNotSignedIn(plainText(said)) ?? body.slice(NO_CREDENTIALS.length).trim());
+      });
+      // Nobody answered, which is for the command to say.
+      req.once('error', () => resolve(undefined));
+    }),
+  };
+}
+
 /** readUpstream detaches its own listeners when it settles; an unhandled 'error' event would take the process down. */
-export function guardLateErrors(child: ChildProcess): void {
+export function guardLateErrors(child: Child): void {
   child.on('error', () => {});
 }
 
@@ -313,7 +363,8 @@ export function endWithEngine(child: Child): void {
     process.on('exit', () => {
       for (const c of children) c.kill('SIGKILL');
       for (const dir of folders) {
-        try { rmSync(dir, { recursive: true, force: true }); } catch { /* in use, which Windows does not allow */ }
+        // Again when it isn't empty: a file that was on its way can arrive in between.
+        try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 10 }); } catch { /* in use, which Windows does not allow */ }
       }
     });
   }
@@ -405,13 +456,16 @@ export async function helperLiterals(env: NodeJS.ProcessEnv): Promise<string[]> 
  * @param opts.subresource the one this run needs, of the two kubectl proxy refuses by default. The
  *   list is re-opened for it and still refuses the other. Omitted: no `--reject-paths` argument at
  *   all, and kubectl's default list applies.
+ * @param opts.signIn the program this cluster signs in with, if it has one and may run. That goes
+ *   first then. When nobody gets signed in there is no layer A, and every request fails as it
+ *   would have there: asking again for each one is the last thing a person needs.
  */
 export async function startProxySession(
   target: Target,
   binary: Binary,
   env: NodeJS.ProcessEnv,
   kubercPath: string,
-  opts?: { subresource?: 'exec' | 'attach' },
+  opts?: { subresource?: 'exec' | 'attach'; signIn?: SignInWith; assistant?: boolean; signal?: AbortSignal },
 ): Promise<ProxySession> {
   const literals = await helperLiterals(env);
   const sessionSecret = crypto.randomBytes(SESSION_SECRET_BYTES).toString('hex');
@@ -443,31 +497,29 @@ export async function startProxySession(
    * is not in kubectl's default reject list and stays reachable, because the gate offers it.
    */
   // `mkdtemp` makes it 0700. The path stays far under the 104 bytes a socket's may be on a Mac.
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-capture-'));
+  // Sync, so that the engine can't end between making it and knowing about it.
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'kubectlman-capture-'));
   folders.add(dir);
-  const socketPath = process.platform === 'win32' ? undefined : path.join(dir, 'proxy');
-  const args = [
-    'proxy', `--context=${target.context}`,
-    ...(socketPath === undefined ? ['--address=127.0.0.1', '--port=0'] : [`--unix-socket=${socketPath}`]),
-    '--accept-hosts=^127\\.0\\.0\\.1$',
-    // The one re-open, narrowed to refuse the other. See the comment above for why it is never blanked.
-    ...(opts?.subresource === undefined ? [] : [`--reject-paths=^/api/.*/pods/.*/${opts.subresource === 'exec' ? 'attach' : 'exec'},^/api/.*/nodes/.*/proxy/run`]),
-    ...kubercArgs(kubercPath),
-  ];
-  const child = spawn(binary.path, args, {
-    env, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  // Before anything can fail: readUpstream's failure path kills the child after detaching its own listener,
-  // and kill() can emit 'error' synchronously.
-  guardLateErrors(child);
-  endWithEngine(child);
-  let said = '';
-  child.stderr!.setEncoding('utf8').on('data', (text: string) => { said = (said + text).slice(-MAX_SAID); });
-  const layerA = await readUpstream(child, literals, socketPath).catch(async (e: Error) => {
+  const open = (terminal: boolean): Promise<LayerA> => {
+    const socketPath = process.platform === 'win32' ? undefined : path.join(dir, terminal ? 'proxy-tty' : 'proxy');
+    return startLayerA(binary, [
+      'proxy', `--context=${target.context}`,
+      ...(socketPath === undefined ? ['--address=127.0.0.1', '--port=0'] : [`--unix-socket=${socketPath}`]),
+      '--accept-hosts=^127\\.0\\.0\\.1$',
+      // The one re-open, narrowed to refuse the other. See the comment above for why it is never blanked.
+      ...(opts?.subresource === undefined ? [] : [`--reject-paths=^/api/.*/pods/.*/${opts.subresource === 'exec' ? 'attach' : 'exec'},^/api/.*/nodes/.*/proxy/run`]),
+      ...kubercArgs(kubercPath),
+    ], env, literals, socketPath, terminal);
+  };
+  const got = await (opts?.signIn === undefined ? open(false).then((door) => ({ door })) : opts.signIn.by.through({
+    targetId: target.id, program: opts.signIn.program, ...(opts.signIn.forApp && { forApp: true }),
+    ...(opts.assistant === true && { assistant: true }), ...(opts.signal !== undefined && { signal: opts.signal }),
+  }, open)).catch(async (e: Error) => {
     await removeFolder(dir);
     throw e;
   });
-  child.stdout!.resume();
+  const layerA = 'door' in got ? got.door : undefined;
+  const failure = 'failure' in got ? got.failure : undefined;
 
   const recorded: WireCall[] = [];
   const sockets = new Set<Duplex>();
@@ -525,7 +577,16 @@ export async function startProxySession(
       if (warnings.length > 0) call.warnings = warnings;
       recorded.push(call);
     };
-    const up = http.request({ ...('path' in layerA ? { socketPath: layerA.path } : layerA), method: req.method, path: admitted.url, headers: forwardHeaders(req.headers) }, (ures) => {
+    if (layerA === undefined) {
+      req.resume();
+      status = 500;
+      res.writeHead(status, { 'content-type': 'text/plain' });
+      res.end(`${NO_CREDENTIALS}nobody is signed in`);
+      finish();
+      return;
+    }
+    const { at } = layerA;
+    const up = http.request({ ...('path' in at ? { socketPath: at.path } : at), method: req.method, path: admitted.url, headers: forwardHeaders(req.headers) }, (ures) => {
       status = ures.statusCode ?? 0;
       /*
        * Recorded here, where the response head is in hand, and redacted with the same literals
@@ -593,7 +654,7 @@ export async function startProxySession(
   // request head with credentials stripped, then pipe the two sockets. Bodies are not recorded.
   server.on('upgrade', (req, client, head) => {
     const admitted = admit(req);
-    if (admitted === undefined) {
+    if (admitted === undefined || layerA === undefined) {
       // An upgrade cannot be answered with a tidy response once the socket is this far along; the
       // honest end is a refusal line and a closed socket, and nothing recorded.
       client.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
@@ -602,7 +663,7 @@ export async function startProxySession(
     }
     const id = crypto.randomUUID();
     const started = performance.now();
-    const upstream = net.connect(layerA);
+    const upstream = net.connect(layerA.at);
     let status = 0;
     let done = false;
     const finish = () => {
@@ -654,14 +715,15 @@ export async function startProxySession(
     sessionSecret,
     calls: () => recorded.slice(),
     signInFailure() {
+      if (layerA === undefined) return failure;
       const last = recorded.at(-1)?.status ?? 0;
-      return last >= 200 && last < 500 ? undefined : whyNotSignedIn(said);
+      return last >= 200 && last < 500 ? undefined : whyNotSignedIn(layerA.said());
     },
     async stop() {
       // Awaited, and before the removal below: that directory holds the kubeconfig this child may
       // still have open, and `stop()` resolving while it serves is the one outcome its caller
       // cannot detect.
-      await endProxyChild(child);
+      if (layerA !== undefined) await endProxyChild(layerA.child);
       for (const s of sockets) s.destroy();
       await new Promise<void>((r) => server.close(() => r()));
       await removeFolder(dir);

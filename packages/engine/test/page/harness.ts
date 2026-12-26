@@ -59,7 +59,8 @@ export type Rule = {
   hang?: boolean;
 };
 
-export type Context = { name: string; server?: string; namespace?: string; exec?: string };
+/** `exec` is the program it signs in with, and `program` what that is: a script for `sh`. Without one it lets everybody in. */
+export type Context = { name: string; server?: string; namespace?: string; exec?: string; program?: string };
 
 export type LaunchOptions = {
   contexts?: Context[];
@@ -153,14 +154,13 @@ if (argv[0] === 'version') {
   console.log(JSON.stringify({ clientVersion: { gitVersion: 'v1.36.1' } }));
 } else if (argv[0] === 'proxy') {
   fs.appendFileSync(path.join(here, 'proxies.log'), process.env.KUBECONFIG + '\\n');
-  const s = http.createServer((q, r) => {
+  require(${JSON.stringify(fileURLToPath(new URL('../fixtures/proxy-that-signs-in.cjs', import.meta.url)))})(argv, (q, r) => {
     const said = q.url.split('?unsigned=')[1];
     if (said) process.stderr.write(decodeURIComponent(said) + '\\nE1226 10:52:00.403396   16951 proxy_server.go:147] Error while proxying request: getting credentials: exec: executable x failed with exit code 1\\n');
     r.statusCode = said ? 500 : /refused/.test(q.url) ? 401 : 200;
     r.setHeader('content-type', 'application/json');
     r.end('{}');
   });
-  s.listen(0, '127.0.0.1', () => console.log('Starting to serve on 127.0.0.1:' + s.address().port));
 } else {
   const words = argv.filter((w) => !w.startsWith('--kuberc=') && !w.startsWith('--request-timeout='));
   const text = words.join(' ');
@@ -272,7 +272,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
     })),
   }));
   for (const c of contexts) {
-    if (c.exec !== undefined) fs.writeFileSync(path.join(bin, c.exec), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    if (c.exec !== undefined) fs.writeFileSync(path.join(bin, c.exec), `#!/bin/sh\n${c.program ?? ''}\n`, { mode: 0o755 });
   }
 
   const child: ChildProcess = spawn(process.execPath, [

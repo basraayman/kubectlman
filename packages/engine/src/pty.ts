@@ -121,6 +121,14 @@ export async function spawnInTerminal(file: string, args: readonly string[], env
   }));
 }
 
+/** What a terminal would show of a text, without the colours and what was written over. */
+export function plainText(text: string): string {
+  return text
+    .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\^_])/g, '')
+    .replace(/\r+\n/g, '\n')
+    .replace(/[^\n]*\r/g, '');
+}
+
 /** Null for anything that is not a size a terminal could have. */
 export function readSize(v: unknown): Size | null {
   if (typeof v !== 'object' || v === null) return null;

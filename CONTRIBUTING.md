@@ -55,6 +55,11 @@ for shells, which run in a pseudo-terminal (`pty.ts`). `prepareExec` refuses a c
 terminal unless its caller says it has one, so the CLI can't end up waiting for keys. Both routes use
 those same two functions. Keep it that way, or a check will end up in only one of them.
 
+When the kubeconfig names a program to sign in with, that goes first (`signin.ts`): over the same proxy,
+but outside the time limit of the command, because somebody may have to type a code. Anything that
+talks to a cluster gets what it needs for that from `sessionRequest` in `service.ts`. What the program
+says goes to the page over `GET /v1/events`.
+
 A line with a pipe or a redirect becomes a `Pipeline` (`pipeline.ts`): programs with their own words, and
 the files at the ends. Both routes take it along next to the first kubectl's words. `weigh` asks the gate
 about every kubectl in it, and `FILTERS` has the programs that run without a question. `startPipeline`
