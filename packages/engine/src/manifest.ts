@@ -49,14 +49,44 @@ const MAX_DOCUMENTS = 200;
 const MAX_DIAGNOSTICS = 200;
 const MAX_COMPLETIONS = 200;
 /**
- * A manifest larger than this is not analysed.
+ * A manifest larger than this is not analysed, enhanced or sent.
  *
- * 256 KiB, which is far past anything a person writes and comfortably below Fastify's own 1 MiB
- * body limit — measured, because a cap ABOVE that limit is a cap that never fires: a 1 MiB
- * manifest was rejected with a bare 413 before the route saw it, where what a user needs is a
- * sentence saying what the limit is. The route's own refusal is the one that should happen.
+ * An API server takes 3 MB in one request, and a file can hold more than one object. A definition of
+ * 600 KB, which real clusters have, is checked in 25 ms and enhanced in 440.
  */
-export const MAX_MANIFEST_BYTES = 256 * 1024;
+export const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
+
+/** What to say about a text that is over the limit, and undefined about one that isn't. */
+export const tooLarge = (text: string, done: string): string | undefined => (text.length <= MAX_MANIFEST_BYTES ? undefined
+  : `a manifest is ${done} up to ${String(MAX_MANIFEST_BYTES / 1024 / 1024)} MB; this one is ${(text.length / 1024 / 1024).toFixed(1)} MB`);
+
+/** A second copy of the whole object, data included, which a plain `kubectl apply` keeps on it. */
+export const LAST_APPLIED = 'kubectl.kubernetes.io/last-applied-configuration';
+
+/** What Kubernetes allows for the annotations of one object together, names included. */
+const MAX_ANNOTATION_BYTES = 256 * 1024;
+
+/**
+ * Whether a plain `kubectl apply` of this fails for its size: with the copy above, an object can have
+ * more annotations than Kubernetes allows. `--server-side` keeps no copy. The sum is kubectl's own, to
+ * the byte, and a test holds it against what a real cluster said.
+ */
+export function tooBigToApply(text: string): boolean {
+  // Go writes a character as six at most, so a small text has no large object in it.
+  if (text.length * 6 < MAX_ANNOTATION_BYTES) return false;
+  const bytes = (s: string): number => Buffer.byteLength(s, 'utf8');
+  const tooBig = (object: unknown): boolean => {
+    if (typeof object !== 'object' || object === null || Array.isArray(object)) return false;
+    const { items, metadata } = object as { items?: unknown; metadata?: { annotations?: Record<string, unknown> | null } | null };
+    if (Array.isArray(items)) return items.some(tooBig);
+    const { [LAST_APPLIED]: _copy, ...annotations } = metadata?.annotations ?? {};
+    const kept = JSON.stringify({ ...object, metadata: { ...metadata, annotations } }).replace(/[<>&\u2028\u2029]/g, '\\u0000');
+    const own = Object.entries(annotations).reduce((sum, [name, value]) => sum + bytes(name) + bytes(String(value)), 0);
+    // With the newline that Go puts behind it.
+    return bytes(LAST_APPLIED) + bytes(kept) + 1 + own > MAX_ANNOTATION_BYTES;
+  };
+  return parseAllDocuments(text).slice(0, MAX_DOCUMENTS).some((doc) => doc.errors.length === 0 && tooBig(doc.toJS()));
+}
 
 /* ================================================================== the schema a caller supplies */
 
@@ -1000,12 +1030,13 @@ function rangeOf(text: string, node: unknown): [number, number] {
  */
 export function validate(text: string, resolve: Resolve, live: LiveValues = {}): ValidationAnswer {
   void live;
-  if (text.length > MAX_MANIFEST_BYTES) {
+  const no = tooLarge(text, 'checked');
+  if (no !== undefined) {
     return {
       documents: [],
       diagnostics: [{
         severity: 'warning', start: 0, end: Math.min(1, text.length), path: '',
-        message: `this document is larger than the ${String(MAX_MANIFEST_BYTES)} byte analysis cap and was not checked`,
+        message: no,
       }],
       truncated: true,
     };

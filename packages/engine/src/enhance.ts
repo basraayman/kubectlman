@@ -45,7 +45,7 @@ import {
   isMap, isScalar, isSeq, parseAllDocuments, type Document, type Node, type Pair, type YAMLMap,
 } from 'yaml';
 import { deref, nodeAt, type SchemaSet } from './schema.js';
-import { MAX_MANIFEST_BYTES, type Resolve } from './manifest.js';
+import { LAST_APPLIED, tooLarge, type Resolve } from './manifest.js';
 
 /** How many documents and changes are modelled. A generated file can be enormous; a page cannot. */
 const MAX_DOCUMENTS = 200;
@@ -204,9 +204,6 @@ const SERVER_ASSIGNED: readonly string[] = Object.freeze([
   'uid', 'resourceVersion', 'generation', 'creationTimestamp', 'deletionTimestamp',
   'deletionGracePeriodSeconds', 'managedFields', 'selfLink', 'ownerReferences',
 ]);
-
-/** A second copy of the whole object, data included, written by older kubectl applies. */
-const LAST_APPLIED = 'kubectl.kubernetes.io/last-applied-configuration';
 
 /** Kubernetes' own ObjectMeta, which is what says a map is metadata rather than a map called one. */
 const OBJECT_META = 'io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta';
@@ -569,9 +566,8 @@ export function enhance(text: string, opts: EnhanceOptions): EnhanceAnswer {
       notes,
     };
   };
-  if (text.length > MAX_MANIFEST_BYTES) {
-    return nothing(`a manifest is enhanced up to ${String(MAX_MANIFEST_BYTES)} bytes; this one is ${String(text.length)}`);
-  }
+  const no = tooLarge(text, 'enhanced');
+  if (no !== undefined) return nothing(no);
   const parsed = parseAllDocuments(text).slice(0, MAX_DOCUMENTS);
   if (parsed.length === 0 || parsed.some((d) => d.errors.length > 0)) {
     return nothing('this file could not be parsed, so nothing was rewritten: fix the errors in'

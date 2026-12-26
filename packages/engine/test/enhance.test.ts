@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { emissionOf, enhance, TRANSFORMS, type TransformId } from '../src/enhance.js';
-import type { Resolve } from '../src/manifest.js';
+import { MAX_MANIFEST_BYTES, type Resolve } from '../src/manifest.js';
 import { parseSchemaSet, schemaForKind, type SchemaSet } from '../src/schema.js';
 
 /**
@@ -531,10 +531,22 @@ describe('enhance', () => {
     });
 
     it('leaves a file past the analysis cap alone and says so', () => {
-      const big = `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  a: "${'x'.repeat(300 * 1024)}"\n`;
+      const big = `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  a: "${'x'.repeat(MAX_MANIFEST_BYTES)}"\n`;
       const a = enhance(big, { apply: [...TRANSFORMS], resolve });
       expect(a.text).toBe(big);
-      expect(a.notes.join(' ')).toContain('a manifest is enhanced up to 262144 bytes');
+      expect(a.notes.join(' ')).toContain('a manifest is enhanced up to 4 MB');
+    });
+
+    it('cleans a definition as large as the ones real clusters have', () => {
+      const field = (i: number): string => `            field${String(i)}:\n              description: ${'what it is for, in words. '.repeat(10)}\n              type: string\n`;
+      const crd = 'apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: bigs.example.com\n'
+        + '  resourceVersion: "7"\n  uid: abc\nspec:\n  versions:\n  - name: v1\n    schema:\n      openAPIV3Schema:\n        properties:\n          spec:\n'
+        + Array.from({ length: 2000 }, (_, i) => field(i)).join('') + 'status:\n  storedVersions:\n  - v1\n';
+      expect(crd.length).toBeGreaterThan(600_000);
+      const a = enhance(crd, { apply: ['strip'], resolve });
+      expect(a.applied).toEqual(['strip']);
+      expect(a.text).not.toMatch(/resourceVersion|uid:|storedVersions/);
+      expect(a.text).toContain('field1999:');
     });
 
     it('enhances each document of a multi-document file on its own', () => {

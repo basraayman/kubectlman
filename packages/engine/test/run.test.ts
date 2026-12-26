@@ -3109,7 +3109,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
 
     it('refuses a body that is not one', async () => {
       await serve();
-      for (const bad of [{}, { text: 7 }, { text: LIVE_POD, apply: 'strip' }, { text: 'a'.repeat(300 * 1024) }]) {
+      for (const bad of [{}, { text: 7 }, { text: LIVE_POD, apply: 'strip' }, { text: 'a'.repeat(4 * 1024 * 1024 + 1) }]) {
         expect([JSON.stringify(bad).slice(0, 40), (await enhancePost(bad)).statusCode])
           .toEqual([JSON.stringify(bad).slice(0, 40), 400]);
       }
@@ -3256,6 +3256,29 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       }));
       expect([real.timedOut, real.exitCode, dry.timedOut]).toEqual([false, 0, true]);
     }, 20_000);
+
+    it('lets the cluster do it for an object that is too large for a plain apply, and says so', async () => {
+      await serveApply();
+      const big = `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: big\ndata:\n  a: ${'x'.repeat(1_500_000)}\n`;
+      const asked = await apply({ text: big });
+      expect([asked.statusCode, asked.json().argv]).toEqual([409, ['apply', '--server-side', '-f', '-']]);
+      expect(asked.json().warning.points.join(' ')).toMatch(/too large for a plain apply/);
+      const r = await apply({ text: big, approval: approvalToken(asked.json().argv, token) });
+      expect([r.statusCode, r.json().command, r.json().stdinBytes]).toEqual([200, 'kubectl apply --server-side -f -', big.length]);
+      const dry = await post(`/v1/targets/${target.id}/manifest/dry-run`, { text: big });
+      expect(dry.json().argv).toEqual(['apply', '--server-side', '--dry-run=server', '-f', '-']);
+      expect(dry.json().warning.head).toContain('A server dry-run is not a read');
+    });
+
+    it('takes it from the command line too', async () => {
+      await serveApply();
+      const big = `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: big\ndata:\n  a: ${'x'.repeat(1_500_000)}\n`;
+      const text = 'kubectl apply --server-side -f -';
+      const asked = await post('/v1/run', { text, manifest: big, targetId: target.id });
+      expect([asked.statusCode, asked.json().warning?.points.join(' ')]).toEqual([409, expect.stringMatching(/--server-side/)]);
+      const r = await post('/v1/run', { text, manifest: big, targetId: target.id, approval: approvalToken(asked.json().argv, token) });
+      expect([r.statusCode, r.json().stdinBytes]).toEqual([200, big.length]);
+    });
 
     it('refuses an approval that was issued for the dry run', async () => {
       await serveApply();

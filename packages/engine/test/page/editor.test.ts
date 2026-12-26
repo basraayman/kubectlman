@@ -235,6 +235,32 @@ describe.skipIf(!can)('the command line above the editor', PAGE, () => {
     expect(w.ran()).toEqual(['apply -f -']);
   });
 
+  it('is the one that works for a large object, and sends it', async () => {
+    const big = `${manifest('big')}data:\n  filling: ${'x'.repeat(400_000)}\n`;
+    const items = [{ id: 'big', type: 'manifest', name: 'big', folder: '', apiVersion: 'v1', kind: 'ConfigMap', namespace: '', applied: [], reformatted: false, notes: [], text: big }];
+    w = await launch({
+      data: { [FILE]: JSON.stringify({ schema: 1, name: 'Shop', items }) },
+      rules: [{ match: '^apply --server-side -f -', stdout: 'configmap/big serverside-applied\n' }],
+    });
+    await w.page.click('.collhead .icon >> nth=0');
+    await w.page.click('.itemrow:has-text("big") .leaf');
+    await expect.poll(line).toBe('kubectl apply --server-side -f -');
+    // Nothing was typed, so nothing is asked about when it closes.
+    expect(await w.page.isVisible('#tabStrip .reqtab.on.dirty')).toBe(false);
+    await w.send();
+    await w.sees('#confirmWarning', /too large for a plain apply/);
+    await w.page.click('#confirmRun');
+    await w.sees('#stdout', /serverside-applied/);
+    // Another manifest in the same editor, and a command that somebody typed.
+    await w.page.click('[data-tab=editor]');
+    await w.page.evaluate(() => (window as any).monaco.editor.getModels().at(-1).setValue('apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: small\n'));
+    await expect.poll(line).toBe('kubectl apply -f -');
+    await w.type('kubectl create -f -');
+    await w.page.evaluate((text) => (window as any).monaco.editor.getModels().at(-1).setValue(text), big);
+    await w.page.waitForTimeout(700);
+    expect(await line()).toBe('kubectl create -f -');
+  });
+
   it('is where another command for it is picked, which opens the editor', async () => {
     w = await launch({ rules: [{ match: '^diff -f -', exit: 1, stdout: DIFF }] });
     await w.page.click('#newTab');

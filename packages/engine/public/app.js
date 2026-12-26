@@ -124,11 +124,14 @@
    * `targetId` are only filled in while a tab is behind another.
    */
   let tabCount = 0;
+  const APPLY = 'kubectl apply -f -';
   const freshTab = () => ({
     id: ++tabCount,
     text: '',
     /** The text it was opened with. While they are the same, nothing has been typed here. */
     opened: '',
+    /** What goes with its manifest until somebody picks another command. The engine says what applies it. */
+    applyWith: APPLY,
     targetId: null,
     vars: {},
     pane: 'response',
@@ -481,9 +484,6 @@
     clearTimeout(literalTimer);
     literalTimer = setTimeout(readNow, 130);
   }
-
-  /** The command that goes with a manifest until somebody picks another. */
-  const APPLY = 'kubectl apply -f -';
 
   /** What an empty line is: fields to fill in, and nothing to run. */
   const EMPTY_VIEW = {
@@ -4798,6 +4798,20 @@
     setMarkers(model, r.body);
     renderSchemaNote(r.body, said);
     renderProblems(r.body);
+    followManifest(r.body.applyWith);
+  }
+
+  /** A large object needs other words to apply it. A command that somebody chose stays. */
+  function followManifest(line) {
+    const { tab } = state;
+    if (line === tab.applyWith) return;
+    if (tab.opened === tab.applyWith) tab.opened = line;
+    if (literal.value === tab.applyWith) {
+      literal.value = line;
+      renderTabs();
+      readNow();
+    }
+    tab.applyWith = line;
   }
 
   const SEVERITY = () => window.monaco.MarkerSeverity;
@@ -5218,8 +5232,8 @@
       // What Send would do with the manifest, where there is no command yet. Not a change of the tab.
       const { tab } = state;
       if (t.dataset.tab !== 'editor' || tab.live || literal.value.trim() !== '') return;
-      if (tab.opened === '') tab.opened = APPLY;
-      literal.value = APPLY;
+      if (tab.opened === '') tab.opened = tab.applyWith;
+      literal.value = tab.applyWith;
       renderTabs();
       readNow();
     });

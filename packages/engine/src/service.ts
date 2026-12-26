@@ -7,7 +7,7 @@ import { bearerMatches, isAllowedHost, isAllowedOrigin } from './auth.js';
 import { hasPlugin, type Binary, type ResolvedPath } from './binaries.js';
 import {
   commandMeant, editAsGet, expandHome, filePathSites, findVariables, freeze, InterpolationError, interpolate, isRemotePath, KUBECTL_VERBS, locateCommandName, locateVerb,
-  namespaceOf, outputShape, type OutputShape, parseCommand, ParseError, readsManifest, renderCommand, resolveLocalPaths, runsUntilStopped, splitLine, stillNeeds, streamsOutput,
+  namespaceOf, outputShape, type OutputShape, parseCommand, ParseError, quoteCommand, readsManifest, renderCommand, resolveLocalPaths, runsUntilStopped, splitLine, stillNeeds, streamsOutput,
   type Flag, type Line, type NamespaceScope, type Parsed, type Structured, unknownFlag, withKubectl, wordsIn,
 } from './command.js';
 import { commandList } from './commands.js';
@@ -42,7 +42,7 @@ import {
 import { stringify as stringifyYaml } from 'yaml';
 import { enhance, TRANSFORMS, type TransformId } from './enhance.js';
 import {
-  completeAt, documentsIn, hoverAt, MAX_MANIFEST_BYTES, namesAnObject, objectsToSend, referenceAt, validate, versionsIn,
+  completeAt, documentsIn, hoverAt, MAX_MANIFEST_BYTES, namesAnObject, objectsToSend, referenceAt, tooBigToApply, tooLarge, validate, versionsIn,
   type LiveValues,
   type Resolve,
 } from './manifest.js';
@@ -323,9 +323,20 @@ export const DRY_RUN_WARNING: Readonly<{ head: string; points: readonly string[]
   ]),
 });
 
-/** What to say before a manifest that came with a command goes out, as its own button says it. */
-const manifestWarning = (argv: readonly string[]): typeof APPLY_WARNING | undefined =>
-  (argv.includes('--dry-run=server') ? DRY_RUN_WARNING : argv.includes('apply') ? APPLY_WARNING : undefined);
+/** What to say before a manifest goes out with a command, whoever put the two together. */
+function manifestWarning(argv: readonly string[], text: string): typeof APPLY_WARNING | undefined {
+  const warning = argv.includes('--dry-run=server') ? DRY_RUN_WARNING
+    : argv.includes('apply') ? APPLY_WARNING : argv.includes('replace') ? REPLACE_WARNING : undefined;
+  if (warning === undefined || !argv.includes('--server-side')) return warning;
+  return {
+    head: warning.head,
+    points: [...warning.points, `${tooBigToApply(text) ? 'This manifest is too large for a plain apply, which keeps a copy of it on the object. ' : ''}`
+      + 'With --server-side the cluster works out what changes, and it refuses to change a field that something else looks after.'],
+  };
+}
+
+/** For the routes that take a manifest. As JSON a text can be twice as long, and a character three bytes. */
+const MANIFEST_BODY = { bodyLimit: 3 * MAX_MANIFEST_BYTES };
 
 /** `api/v1` -> `v1`, `apis/apps/v1` -> `apps/v1`: the apiVersion a manifest would write. */
 const apiVersionOf = (ref: SchemaDocumentRef): string =>
@@ -754,9 +765,8 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   if (cwd !== undefined && !isUsableCwd(cwd)) return { error: CWD_REFUSAL };
   const { environment, origin, runId, manifest } = raw;
   if (manifest !== undefined && typeof manifest !== 'string') return { error: 'the manifest must be a string' };
-  if (manifest !== undefined && manifest.length > MAX_MANIFEST_BYTES) {
-    return { error: `a manifest is sent up to ${String(MAX_MANIFEST_BYTES)} bytes` };
-  }
+  const no = manifest === undefined ? undefined : tooLarge(manifest, 'sent');
+  if (no !== undefined) return { error: no };
   if (runId !== undefined && (typeof runId !== 'string' || !RUN_ID.test(runId))) {
     return { error: 'runId must be a UUID' };
   }
@@ -2108,17 +2118,13 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    *   404 no target with that id
    *   503 runs are not configured, or there is no kubectl to ask with
    */
-  app.post('/v1/manifest', async (req, reply) => {
+  app.post('/v1/manifest', MANIFEST_BODY, async (req, reply) => {
     const raw: unknown = req.body;
     if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
     const { text, targetId, offset, hoverOffset, namespaces, namespace, refresh } = raw;
     if (typeof text !== 'string') return reply.code(400).send({ error: 'bad-request', reason: 'text must be a string' });
-    if (text.length > MAX_MANIFEST_BYTES) {
-      return reply.code(400).send({
-        error: 'too-large',
-        reason: `a manifest is analysed up to ${String(MAX_MANIFEST_BYTES)} bytes; this one is ${String(text.length)}`,
-      });
-    }
+    const no = tooLarge(text, 'analysed');
+    if (no !== undefined) return reply.code(400).send({ error: 'too-large', reason: no });
     // Two positions, asked for separately. Monaco asks for a completion and a hover at different
     // moments and sometimes at different places, and one field would have made each force the other.
     for (const [name, value] of [['offset', offset], ['hoverOffset', hoverOffset]] as const) {
@@ -2238,6 +2244,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       ...(typeof hoverOffset === 'number' && { hover: hoverAt(text, hoverOffset, resolve) ?? null }),
       /** Whether a cluster was consulted at all. A page must not show local-only as cluster-backed. */
       local: targetId === undefined,
+      applyWith: quoteCommand(applying(text)),
       notes,
     });
   });
@@ -2259,19 +2266,15 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    *   404 no target with that id
    *   503 runs are not configured, or there is no kubectl to ask with
    */
-  app.post('/v1/manifest/enhance', async (req, reply) => {
+  app.post('/v1/manifest/enhance', MANIFEST_BODY, async (req, reply) => {
     const raw: unknown = req.body;
     if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
     const { text, targetId, apply, refresh } = raw;
     if (typeof text !== 'string' || text.trim() === '') {
       return reply.code(400).send({ error: 'bad-request', reason: 'text must be a non-empty string' });
     }
-    if (text.length > MAX_MANIFEST_BYTES) {
-      return reply.code(400).send({
-        error: 'too-large',
-        reason: `a manifest is enhanced up to ${String(MAX_MANIFEST_BYTES)} bytes; this one is ${String(text.length)}`,
-      });
-    }
+    const no = tooLarge(text, 'enhanced');
+    if (no !== undefined) return reply.code(400).send({ error: 'too-large', reason: no });
     if (targetId !== undefined && typeof targetId !== 'string') {
       return reply.code(400).send({ error: 'bad-request', reason: 'targetId must be a string' });
     }
@@ -2600,7 +2603,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    *   403 refused
    */
   /*
-    The two manifest routes. Everything below is identical for both except the three things in
+    The manifest routes. Everything below is identical for them except the two things in
     this record, and the route picks which record applies: nothing a caller sends can select it.
     That is the point of two routes rather than one with a mode. A flag that switches between
     "ask the cluster what would happen" and "write to the cluster" is a flag that eventually gets
@@ -2608,8 +2611,6 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   */
   type ManifestAction = Readonly<{
     argv: readonly string[];
-    command: string;
-    warning: Readonly<{ head: string; points: readonly string[] }>;
     /** Why this text cannot be sent this way, if it cannot. */
     refuse?: (text: string) => string | undefined;
   }>;
@@ -2617,27 +2618,23 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     // Built here, word by word. Not assembled from anything the caller sent, and `-f -` is why
     // the manifest never becomes a file on this machine.
     argv: Object.freeze(['apply', '--dry-run=server', '-f', '-']),
-    command: 'kubectl apply --dry-run=server -f -',
-    warning: DRY_RUN_WARNING,
   });
   const APPLY_ACTION: ManifestAction = Object.freeze({
     argv: Object.freeze(['apply', '-f', '-']),
-    command: 'kubectl apply -f -',
-    warning: APPLY_WARNING,
   });
   // What `kubectl edit` ends with. It prints the object, whose new version the next change needs.
   const REPLACE_ACTION: ManifestAction = Object.freeze({
     argv: Object.freeze(['replace', '-o', 'yaml', '-f', '-']),
-    command: 'kubectl replace -o yaml -f -',
-    warning: REPLACE_WARNING,
     refuse: notOneLiveObject,
   });
   const REPLACE_DRY_RUN_ACTION: ManifestAction = Object.freeze({
     argv: Object.freeze(['replace', '--dry-run=server', '-f', '-']),
-    command: 'kubectl replace --dry-run=server -f -',
-    warning: DRY_RUN_WARNING,
     refuse: notOneLiveObject,
   });
+
+  /** What applies a text. The same words, unless they would fail for the size of an object in it. */
+  const applying = (text: string, argv: readonly string[] = APPLY_ACTION.argv): string[] =>
+    (argv[0] === 'apply' && tooBigToApply(text) ? ['apply', '--server-side', ...argv.slice(1)] : [...argv]);
 
   const manifestRoute = (action: ManifestAction) => async (req: FastifyRequest, reply: FastifyReply) => {
     const deps = opts.run;
@@ -2648,9 +2645,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     if (typeof text !== 'string' || text.trim() === '') {
       return reply.code(400).send({ error: 'bad-request', reason: 'text must be a non-empty string' });
     }
-    if (text.length > MAX_MANIFEST_BYTES) {
-      return reply.code(400).send({ error: 'too-large', reason: `a manifest is sent up to ${String(MAX_MANIFEST_BYTES)} bytes` });
-    }
+    const large = tooLarge(text, 'sent');
+    if (large !== undefined) return reply.code(400).send({ error: 'too-large', reason: large });
     const no = action.refuse?.(text);
     if (no !== undefined) return reply.code(400).send({ error: 'bad-manifest', reason: no });
     if (approval !== undefined && typeof approval !== 'string') {
@@ -2666,7 +2662,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
     }
 
-    const argv = [...action.argv];
+    const argv = applying(text, action.argv);
     const writes = !argv.includes('--dry-run=server');
     let receipt: Receipt;
     try {
@@ -2682,7 +2678,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         ...(typeof approval === 'string' && { approval }),
         grants: deps.grants === undefined ? { plugins: [] } : await deps.grants(),
         timeoutMs: writes ? deps.changeTimeoutMs ?? deps.timeoutMs : Math.min(DRY_RUN_TIMEOUT_MS, deps.timeoutMs),
-        command: action.command,
+        command: quoteCommand(argv),
         stdin: text,
         ...(deps.env !== undefined && { env: deps.env() }),
       });
@@ -2692,7 +2688,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
           // The warning goes WITH the 409, which is the moment a person is asked. It is not a
           // field anybody can turn off, and there is no second route that skips it.
           ? reply.code(409).send({
-            error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, namespaceOf(e.argv), text), warning: action.warning,
+            error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, namespaceOf(e.argv), text), warning: manifestWarning(e.argv, text),
           })
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }
@@ -2704,12 +2700,12 @@ export function createService(opts: ServiceOptions): FastifyInstance {
     return reply.code(200).send(receipt);
   };
 
-  app.post('/v1/targets/:id/manifest/dry-run', manifestRoute(DRY_RUN_ACTION));
+  app.post('/v1/targets/:id/manifest/dry-run', MANIFEST_BODY, manifestRoute(DRY_RUN_ACTION));
   // The write. Separate route, separate warning, and `apply` is a confirm-first verb at the gate,
   // so reaching the cluster from here still costs a confirmation the caller cannot pre-set.
-  app.post('/v1/targets/:id/manifest/apply', manifestRoute(APPLY_ACTION));
-  app.post('/v1/targets/:id/manifest/replace', manifestRoute(REPLACE_ACTION));
-  app.post('/v1/targets/:id/manifest/replace-dry-run', manifestRoute(REPLACE_DRY_RUN_ACTION));
+  app.post('/v1/targets/:id/manifest/apply', MANIFEST_BODY, manifestRoute(APPLY_ACTION));
+  app.post('/v1/targets/:id/manifest/replace', MANIFEST_BODY, manifestRoute(REPLACE_ACTION));
+  app.post('/v1/targets/:id/manifest/replace-dry-run', MANIFEST_BODY, manifestRoute(REPLACE_DRY_RUN_ACTION));
 
   /**
    * Parse a command line into fields, or render fields into a command line — whichever the body
@@ -3043,7 +3039,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
         receipt = await run({ ...await requestOf(deps, resolved.value), signal: stop.signal });
       } catch (e) {
         if (e instanceof RefusedError) {
-          const warning = manifest === undefined ? undefined : manifestWarning(argv);
+          const warning = manifest === undefined ? undefined : manifestWarning(argv, manifest);
           return e.kind === 'confirmation-required'
             ? reply.code(409).send({
               error: e.kind, reason: e.reason, argv: [...e.argv], ...asked(target, argv, pipe, manifest), ...(warning && { warning }),
@@ -3078,7 +3074,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
       ended();
     }
   };
-  app.post('/v1/run', runRoute());
+  app.post('/v1/run', MANIFEST_BODY, runRoute());
   /** `kubectl edit`, up to the editor. The page has one, and sends the text to `manifest/replace`. */
   app.post('/v1/edit', runRoute(editAsGet));
 
@@ -3195,7 +3191,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
    * a header is already authenticated by the hook that authenticates everything else, and nothing
    * about it is new.
    */
-  app.post('/v1/stream', async (req, reply) => {
+  app.post('/v1/stream', MANIFEST_BODY, async (req, reply) => {
     const deps = opts.run;
     if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const resolved = await resolveRun(req.body, deps, reply);

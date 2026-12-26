@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  completeAt, documentsIn, hoverAt, locate, MAX_MANIFEST_BYTES, referenceAt, validate, type Resolve,
+  completeAt, documentsIn, hoverAt, locate, MAX_MANIFEST_BYTES, referenceAt, tooBigToApply, validate, type Resolve,
 } from '../src/manifest.js';
 import { parseSchemaSet, schemaForKind, type SchemaSet } from '../src/schema.js';
 
@@ -752,6 +752,46 @@ describe('hoverAt', () => {
   it('is bounded by the same cap as everything else here', () => {
     const big = `apiVersion: v1\nkind: Pod\n# ${'x'.repeat(MAX_MANIFEST_BYTES)}\nspec:\n  nodeName: a\n`;
     expect(hoverAt(big, big.indexOf('nodeName'), resolve)).toBeUndefined();
+  });
+});
+
+/* ------------------------------------------------------------------ what a plain apply can take */
+
+/** `kubectl apply` keeps a copy of the object in an annotation, and those are 256 KB together at most. */
+describe('what is too big for a plain apply', () => {
+  const object = (a: string, annotations?: Record<string, string>): object => ({
+    apiVersion: 'v1', data: { a }, kind: 'ConfigMap',
+    metadata: { ...(annotations && { annotations }), name: 'kubectlman-check-big', namespace: 'default' },
+  });
+  const size = (o: object): number => Buffer.byteLength(JSON.stringify(o));
+
+  // The largest that a v1.36.1 cluster still takes, found by asking it.
+  it.each([
+    ['of plain text', 262_078, '', undefined],
+    ['with characters that Go writes as six', 260_578, '<&>'.repeat(100), undefined],
+    ['with an annotation of its own', 261_082, '', { 'example.com/a': 'y'.repeat(1000) }],
+  ])('is known to the byte for one %s', (_what, largest, extra, annotations) => {
+    const fill = 'x'.repeat(largest - size(object(extra, annotations)));
+    expect(tooBigToApply(JSON.stringify(object(fill + extra, annotations)))).toBe(false);
+    expect(tooBigToApply(JSON.stringify(object(`${fill}x${extra}`, annotations)))).toBe(true);
+  });
+
+  it('is about each object, not about the file', () => {
+    const half = JSON.stringify(object('x'.repeat(200_000)));
+    const whole = JSON.stringify(object('x'.repeat(300_000)));
+    expect(tooBigToApply(`${half}\n---\n${half}\n`)).toBe(false);
+    expect(tooBigToApply(`${half}\n---\n${whole}\n`)).toBe(true);
+    expect(tooBigToApply(`{"apiVersion":"v1","kind":"List","items":[${half},${half}]}`)).toBe(false);
+    expect(tooBigToApply(`{"apiVersion":"v1","kind":"List","items":[${half},${whole}]}`)).toBe(true);
+  });
+
+  it('does not count the copy that an earlier apply left, which kubectl replaces', () => {
+    const copy = { 'kubectl.kubernetes.io/last-applied-configuration': 'x'.repeat(200_000) };
+    expect(tooBigToApply(JSON.stringify(object('x'.repeat(200_000), copy)))).toBe(false);
+  });
+
+  it('says no about what is no object at all', () => {
+    for (const text of ['', 'just words', '- a\n- b\n', `a: ${'x'.repeat(300_000)}\nb: [`]) expect([text.slice(0, 20), tooBigToApply(text)]).toEqual([text.slice(0, 20), false]);
   });
 });
 

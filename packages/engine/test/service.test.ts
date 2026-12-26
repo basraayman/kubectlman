@@ -1319,11 +1319,7 @@ describe('the preferences window, against the real page source', () => {
     expect(js).not.toMatch(/\bDEFAULT_TRANSFORMS\b|'strip',\s*'empty'/);
   });
 
-  /**
-   * The body limit is Fastify's, not a route's: a manifest over 1 MiB is answered 413 with an
-   * empty body before anything here has looked at it. `MAX_MANIFEST_BYTES` is 256 KiB so the
-   * normal refusal carries a reason, and a 413 is the one status the page has to explain itself.
-   */
+  /** A 413 is the HTTP server's: it answers before a route has looked, so there is no reason in it. */
   it('explains the 413 the HTTP server answers, which carries no reason of its own', async () => {
     const js = await read('app.js');
     expect(js).toContain('r.status === 413');
@@ -1472,13 +1468,17 @@ describe('POST /v1/manifest, with no cluster', () => {
 
   it('refuses a manifest past the analysis cap with a sentence, not a bare 413', async () => {
     await serve();
-    const r = await manifest({ text: `# ${'x'.repeat(256 * 1024)}` });
-    expect(r.statusCode).toBe(400);
-    expect(r.json().error).toBe('too-large');
-    // The cap has to sit BELOW Fastify's own 1 MiB body limit or it never fires: a 1 MiB manifest
-    // is refused with a 413 and no reason before this route is reached.
-    const huge = await manifest({ text: `# ${'x'.repeat(1024 * 1024)}` });
-    expect(huge.statusCode).toBe(413);
+    const r = await manifest({ text: `# ${'x'.repeat(4 * 1024 * 1024)}` });
+    expect([r.statusCode, r.json().error, r.json().reason]).toEqual([400, 'too-large', expect.stringContaining('up to 4 MB')]);
+    // And everything below it gets there: this is almost twice as large once it is JSON.
+    expect((await manifest({ text: '#\n'.repeat(500_000) })).statusCode).toBe(200);
+  });
+
+  it('names the command that applies it, which is another one for a large object', async () => {
+    await serve();
+    const configMap = (n: number): string => `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  a: ${'x'.repeat(n)}\n`;
+    expect((await manifest({ text: configMap(10) })).json().applyWith).toBe('kubectl apply -f -');
+    expect((await manifest({ text: configMap(300_000) })).json().applyWith).toBe('kubectl apply --server-side -f -');
   });
 
   it('answers 401 without the bearer, like every other route', async () => {
