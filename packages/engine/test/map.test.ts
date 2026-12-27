@@ -8,7 +8,8 @@ const map = (objects: Json[], more: Partial<Parameters<typeof mapOf>[1]> = {}): 
 const files = (objects: Json[]): MapAnswer => map(objects, { live: false });
 const thing = (m: MapAnswer, id: string) => m.things.find((t) => t.id === id);
 const line = (m: MapAnswer, a: string, b: string) => m.lines.find((l) => l.from === a && l.to === b);
-const stands = (m: MapAnswer) => m.notes.map((n) => [n.id, n.is]);
+/** What stands out, apart from what goes for everything here as long as there are no rules. */
+const stands = (m: MapAnswer) => m.notes.filter((n) => n.is !== 'no rule guards it').map((n) => [n.id, n.is]);
 const run = (m: MapAnswer) => m.things.filter((t) => t.pods !== undefined).map((t) => t.id);
 /** One that is running, with its Service. */
 const up = (name: string, made: Parameters<typeof deployment>[1] = {}): Json[] => { const d = deployment(name, { port: 8080, ...made }); return [d, ...podsOf(d, ['worker-1']), service(name, 80, 8080)]; };

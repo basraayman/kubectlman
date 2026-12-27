@@ -4,6 +4,7 @@
 */
 
 import { howOf } from './mapabout.js';
+import { gridOf, leadOf, portsOf } from './mapaccess.js';
 import { factsOf, homesIn } from './mapdraw.js';
 import { names } from './mapindex.js';
 import { partsOf } from './mapparts.js';
@@ -72,12 +73,32 @@ export function flowOf({ svg, map: { index }, middle }, faded) {
 /** What would mean something in Markdown means nothing in a name. An underscore only does at the end of a word, and two dollars are a formula on GitHub, also with something in front of them. */
 export const plain = (words) => words.replace(/\s+/g, ' ').replace(/[\\|*`<>[\]~&]|(?<!\w)_|_(?!\w)/g, '\\$&').replace(/\$/g, '&#36;');
 
+const row = (cells) => '| ' + cells.join(' | ') + ' |';
+
+/** Who may talk to whom, and under it what has a card. What isn't drawn bright is left out, but a box says what is so. */
+export function gridText({ svg, map: { index, order } }, faded) {
+  const out = new Set((faded || []).map((n) => factsOf(n).id)), { rows, columns } = gridOf(index, order), marks = new Set();
+  const says = { needed: (port) => port, open: (port) => `(${port})`, blocked: (port) => `✕ ${port}`, shut: () => '' };
+  const there = columns.map((end) => !out.has('to ' + end.id)), some = (list) => list.filter((_, i) => there[i]);
+  const table = rows.filter(({ end }) => !out.has(end.id)).map(({ end, cells }) => row([`**${plain(end.name)}**` + (end.more ? '<br>' + plain(end.more) : ''),
+    ...some(cells).map((cell) => { if (cell) marks.add(cell.is); return cell ? says[cell.is](portsOf(cell)) : '–'; })]));
+  const cards = [...svg.querySelectorAll('.card')].filter((n) => !(faded || []).includes(n)).map((n) => factsOf(n).card).map(({ title, says: why, fixes }) => {
+    const lead = leadOf(fixes).slice(0, -1), many = fixes.length > 1;
+    const lines = fixes.map(({ name, where, yaml }) => `${many ? '' : lead + ', '}${name ? (many ? 'As ' : 'as ') + plain(where) : (many ? 'In ' : 'in ') + plain(where)}:\n\n  \`\`\`yaml\n${yaml.replace(/^/gm, '  ')}\n  \`\`\``);
+    return [`- **${plain(title)}.** ${plain(why)}${many ? ` ${lead}.` : ''}${lines.length > 0 ? ' ' + lines.join('\n\n  ') : ''}`];
+  });
+  const means = { needed: 'A port is allowed and needed.', open: 'One in brackets is allowed, but nothing seems to need it.', blocked: 'A cross means that a rule blocks it.', shut: "Where there is nothing, it's closed." };
+  return {
+    text: [[row(['from ↓ to →', ...some(columns).map((end) => plain(end.name))]), row(Array(some(columns).length + 1).fill('---')), ...table].join('\n'), ...(cards.length > 0 ? [cards.join('\n')] : [])].join('\n\n'),
+    means: Object.entries(means).filter(([is]) => marks.has(is)).map(([, words]) => words).join(' '),
+  };
+}
+
 /** The parts: a row for each one that runs, and under it what belongs to none of them. */
 export function tableOf({ map: { index, order } }, faded) {
   const out = new Set((faded || []).map((n) => n.dataset.id)), isIn = (id) => !out.has(id);
   const { bands, boxes, rest } = partsOf(index, order), cell = (all) => all.map(plain).join('<br>');
   const chips = (all) => all.filter((c) => isIn(c.id)).map((c) => c.said);
-  const row = (cells) => '| ' + cells.join(' | ') + ' |';
   const text = [
     row(['What runs', 'Way in', 'Settings and storage of its own', 'Rules for it', 'Used by several']), row(Array(5).fill('---')),
     ...bands.filter(({ r }) => isIn(r.id)).map(({ r, groups }) => row([`**${plain(r.name)}**<br>${plain(r.kind)}`, ...groups.map((all) => cell(chips(all))),

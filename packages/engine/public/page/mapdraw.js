@@ -86,15 +86,19 @@ const SYMBOLS = {
   PodDisruptionBudget: 'M1.5 8a5.5 5.5 0 0 1 11 0z M7 8v3.2a1.4 1.4 0 0 0 2.8 0 M7 1.4v1',
   NetworkPolicy: 'M7 1.5l4.8 1.8v3.4c0 3-2 5-4.8 6-2.8-1-4.8-3-4.8-6V3.3z',
   ServiceAccount: 'M7 1.8a2.4 2.4 0 1 0 0 4.8a2.4 2.4 0 0 0 0-4.8z M2.2 12.5c.4-2.6 2.2-4 4.8-4s4.4 1.4 4.8 4',
-  other: 'M2 4.2L7 1.5l5 2.7v5.6l-5 2.7-5-2.7z M2 4.2l5 2.7 5-2.7 M7 6.9v5.6',
-  // Not a kind, but a sign for what is the matter.
+  Namespace: 'M1.5 4.3V2.7a1.2 1.2 0 0 1 1.2-1.2h1.6 M9.7 1.5h1.6a1.2 1.2 0 0 1 1.2 1.2v1.6 M12.5 9.7v1.6a1.2 1.2 0 0 1-1.2 1.2H9.7 M4.3 12.5H2.7a1.2 1.2 0 0 1-1.2-1.2V9.7 M4.8 4.8h4.4v4.4H4.8z',
+  Several: 'M1.5 1.5h4.2v4.2H1.5z M8.3 1.5h4.2v4.2H8.3z M1.5 8.3h4.2v4.2H1.5z M8.3 8.3h4.2v4.2H8.3z',
+};
+const OTHER = 'M2 4.2L7 1.5l5 2.7v5.6l-5 2.7-5-2.7z M2 4.2l5 2.7 5-2.7 M7 6.9v5.6';
+/** And the ones that are no kind, but say what is the matter. */
+const SIGNS = {
   no: 'M3.5 3.5l7 7 M10.5 3.5l-7 7', waits: CLOCK, look: 'M7 1.8l5.6 10H1.4z M7 5.6v2.8 M7 10.2v.1', lock: 'M3 6.5h8v5.5H3z M4.8 6.5V4.4a2.2 2.2 0 0 1 4.4 0v2.1',
   light: 'M7 4.4a2.6 2.6 0 1 0 0 5.2a2.6 2.6 0 0 0 0-5.2z M7 1v1.2 M7 11.8V13 M1 7h1.2 M11.8 7H13 M2.8 2.8l.8.8 M10.4 10.4l.8.8 M2.8 11.2l.8-.8 M10.4 3.6l.8-.8',
 };
 
-/** The symbol of a kind, from its top left corner. */
+/** The symbol of a kind, from its top left corner. The legend looks for the kinds that are in a drawing. */
 export const symbolOf = (kind, x, y, { stroke = 'var(--faint)', size = 14 } = {}) => shape('path', {
-  d: SYMBOLS[kind] ?? SYMBOLS.other, transform: `translate(${x} ${y})` + (size === 14 ? '' : ` scale(${size / 14})`),
+  d: SIGNS[kind] ?? SYMBOLS[kind] ?? OTHER, 'data-kind': !SIGNS[kind] && kind, transform: `translate(${x} ${y})` + (size === 14 ? '' : ` scale(${size / 14})`),
   fill: 'none', stroke, 'stroke-width': 1.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
 });
 
@@ -112,8 +116,10 @@ export function square(x, y, state, colour, size = 12) {
 
 /**
  * What the page knows about a piece of a drawing, for when somebody points at it or picks what stays lit:
- * the `id` of a thing, or the lines of the map that a line is `of`; what it `says`; how a line `look`s, for
- * the legend; and what it is about, as `about.who`, `about.over`, `about.kind` and `about.is`.
+ * the `id` of a thing, or the lines of the map that a line is `of`; what it `says`; how it `look`s, for the
+ * legend; what it is about, as `about.who`, `about.over`, `about.kind` and `about.is`; and the `notes` that are
+ * about it. A line keeps what is at its ends lit, except when it has `ends`: then those are only for when you
+ * point at it. `as` tells a thing from the same one in another place.
  */
 const facts = new WeakMap();
 export const factsOf = (node) => facts.get(node);

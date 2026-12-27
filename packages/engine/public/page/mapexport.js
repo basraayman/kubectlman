@@ -82,7 +82,7 @@ function pictureOf({ isTitled, isExplained, isLit, look }) {
   const faded = isLit && fadedIn(sheet);
   if (faded) {
     for (const n of faded) if (!faded.includes(n.parentNode.closest('[data-id]'))) n.setAttribute('opacity', FADED);
-    for (const n of svg.children) if (n.tagName === 'text') n.setAttribute('opacity', 0.5);
+    for (const n of svg.children) if (n.matches('text, .aside')) n.setAttribute('opacity', 0.5);
   }
   const high = top + height + (isExplained ? legend.high + EDGE : 0);
   const all = shape('svg', { viewBox: `0 0 ${wide} ${high}`, width: wide, height: high, 'font-family': 'var(--sans)' }, isTitled && shape('title', {}, `${about.title} ${about.sub}`),

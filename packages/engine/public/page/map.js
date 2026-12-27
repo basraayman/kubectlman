@@ -12,6 +12,7 @@ import { collUrl, openCollectionFile } from './collections.js';
 import { $, clear, el, refreshes } from './dom.js';
 import { openManifest } from './editor.js';
 import { drawAbout } from './mapabout.js';
+import { drawAccess } from './mapaccess.js';
 import { symbolFor } from './mapdraw.js';
 import { openExport } from './mapexport.js';
 import { giveColours, indexOf } from './mapindex.js';
@@ -19,7 +20,7 @@ import { paintLegend } from './maplegend.js';
 import { lightUp, newLight } from './maplight.js';
 import { drawParts } from './mapparts.js';
 import { newPlace, show } from './mapstage.js';
-import { flowOf, tableOf } from './maptext.js';
+import { flowOf, gridText, tableOf } from './maptext.js';
 import { drawTraffic, placesIn, readyOf } from './maptraffic.js';
 import { openMenu } from './menu.js';
 import { pstate, savePrefs } from './prefs.js';
@@ -30,9 +31,9 @@ import { activate, openTab, renderTabs } from './tabs.js';
 import { when } from './words.js';
 
 /**
- * The ways to look at it. `asks` is the question it answers, `picks` what you can highlight by, `stands` what
- * can stand out in it, in the order to pick from, and `asText` what it is in a README. In one that `isFlow` you
- * can follow the lines.
+ * The ways to look at it. `asks` is the question it answers, `picks` what you can highlight by, with `groups`
+ * to call those something else, `stands` what can stand out in it, in the order to pick from, and `asText` what
+ * it is in a README. In one that `isFlow` you can follow the lines. `lacks` says why there can't be one.
  */
 const VIEWS = {
   Traffic: {
@@ -42,6 +43,11 @@ const VIEWS = {
   Parts: {
     draw: (map) => drawParts(map.index, map.order), asks: 'What belongs together, and what do they share?', empty: 'There is nothing here.', picks: ['who', 'kind', 'is'], isFlow: false, asText: tableOf,
     stands: ["a pod isn't ready", 'no Service finds it', "isn't there", 'used by several', 'nothing uses it', 'is for nobody'],
+  },
+  Access: {
+    draw: (map, open) => drawAccess(map.index, map.order, open), asks: 'Who may talk to whom?', empty: 'Nothing runs here.', picks: ['who', 'over', 'is'], groups: { who: 'Who', is: 'What the rules say' }, isFlow: false, asText: gridText,
+    stands: ['allowed and needed', 'open for nothing', 'a rule blocks it', 'no rule guards it'],
+    lacks: (index) => (index.access ? '' : 'Nobody could read the network rules, so there is nothing to say about who may talk to whom.'),
   },
 };
 /** With one thing in the middle there is nothing to pick: everything in it has to do with that one. */
@@ -130,10 +136,10 @@ function paintHeader(map) {
   $('mapRead').textContent = !index ? '' : count + (of ? ', read ' + (isNew ? 'just now' : 'at ' + when(map.readAt)) : ', out of your own files');
 }
 
-/** What there is to see of a map now, drawn: `{ svg, map, view, middle }`. */
-function sheetOf(map) {
+/** What there is to see of a map now, drawn: `{ svg, map, view, middle }`. In a window you can also press what is in it. */
+function sheetOf(map, isInWindow = false) {
   const middle = (map.middle && map.index.thing(map.middle)) || null, view = middle ? AROUND : VIEWS[map.view];
-  return { svg: view.draw(map), map, view, middle };
+  return { svg: view.draw(map, isInWindow ? (fix) => openRule(map, fix) : undefined), map, view, middle };
 }
 
 /** The tab in front, when it has a map. */
@@ -147,7 +153,7 @@ export function paintMap(tab) {
   const why = map.why.length > 0 ? map.why : index ? index.unread : [];
   for (const words of why) unread.append(el('div', 'hint', words));
   unread.hidden = !unread.firstChild;
-  const sheet = index && sheetOf(map), middle = sheet?.middle;
+  const sheet = index && sheetOf(map, true), middle = sheet?.middle;
   $('mapAsks').textContent = middle ? '' : view.asks;
   for (const b of $('mapViews').querySelectorAll('.tab')) b.classList.toggle('on', b.textContent === map.view);
   paintActs(map, middle);
@@ -156,7 +162,7 @@ export function paintMap(tab) {
   clear(stage);
   const svg = sheet?.svg, isDrawn = Boolean(svg) && svg.querySelector('[data-id]') !== null;
   $('mapExport').disabled = !isDrawn;
-  if (!isDrawn) stage.append(el('p', 'hint', why.length > 0 ? '' : index ? view.empty : map.waits));
+  if (!isDrawn) stage.append(el('p', 'hint', (index && view.lacks?.(index)) || (why.length > 0 ? '' : index ? view.empty : map.waits)));
   else {
     svg.setAttribute('role', 'group');
     svg.setAttribute('aria-label', middle ? 'What is around ' + middle.name : map.view + ' of ' + (map.name || map.namespace));
@@ -168,10 +174,12 @@ export function paintMap(tab) {
   lightUp(isDrawn ? { ...sheet, says: middle ? middle.says : undefined, open: (id) => putInMiddle(tab, id), at: map.last } : null);
 }
 
+/** What has nothing around it here. */
+const NOBODY = [undefined, 'Outside', 'Namespace', 'Several'];
 /** Put this one in the middle, or go back with null. Whoever got here with the keyboard goes on from the same thing. */
 function putInMiddle(tab, id) {
   const { map } = tab;
-  if (id === map.middle || id === 'Outside' || (id !== null && !map.index.thing(id))) return;
+  if (id === map.middle || (id !== null && NOBODY.includes(map.index.thing(id)?.kind))) return;
   const isHere = $('pane-map').contains(document.activeElement);
   map.last = id ?? map.middle;
   map.middle = id;
@@ -201,16 +209,9 @@ function paintActs(map, t) {
   const box = $('mapActs');
   clear(box);
   const act = (words, run) => { const b = el('button', null, words); b.addEventListener('click', run); box.append(b); return b; };
-  if (!t) return;
-  if (!isOfCluster(map)) {
-    if (t.item) act('Open its manifest', () => openFileOf(map.collectionId, t.item));
-    return;
-  }
-  const object = objectOf(map, t);
-  if (!object) return;
-  const more = el('button', 'icon more', '⋯'), { words = '' } = t.pods ? readyOf(t) : {};
-  // The same things a row of a table has in its menu, and it is the same menu.
-  const all = objectMenu({ targetId: map.targetId }, object, (heading) => (heading === 'READY' ? words.replace(/ of (\d+) .*/, '/$1') : ''), more);
+  const more = el('button', 'icon more', '⋯'), all = t && isOfCluster(map) ? menuOf(map, t, more) : [];
+  if (t?.item) act('Open its manifest', () => openFileOf(map.collectionId, t.item));
+  if (all.length === 0) return;
   const [logs, edit] = ['Logs', 'Edit'].map((name) => all.find((item) => item && item[0] === name));
   if (logs) act('Show its logs', logs[1]);
   act('Open its manifest', edit[1]);
@@ -219,6 +220,19 @@ function paintActs(map, t) {
   more.setAttribute('aria-haspopup', 'menu');
   more.addEventListener('click', (e) => { e.stopPropagation(); openMenu(more, all.filter((item) => item !== logs && item !== edit)); });
   box.append(more);
+}
+
+/** The same things a row of a table has in its menu. */
+function menuOf(map, t, button) {
+  const object = objectOf(map, t), { words = '' } = t.pods ? readyOf(t) : {};
+  return object ? objectMenu({ targetId: map.targetId }, object, (heading) => (heading === 'READY' ? words.replace(/ of (\d+) .*/, '/$1') : ''), button) : [];
+}
+
+/** The rule that is in the way, or else a new one that lets it through. That is only in the editor, until somebody applies it. */
+function openRule(map, { rule, name, yaml }) {
+  if (!rule) { openManifest({ kind: 'NetworkPolicy', name, text: yaml + '\n', notes: [] }, undefined); return; }
+  const t = map.index.thing(rule);
+  if (t.item) openFileOf(map.collectionId, t.item); else menuOf(map, t, $('mapPaper')).find((item) => item && item[0] === 'Edit')[1]();
 }
 
 async function openFileOf(collectionId, id) {

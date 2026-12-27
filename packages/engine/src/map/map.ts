@@ -17,7 +17,7 @@ import { createWorld, type Entry, type Obj, type Pod, type Port, type Route, typ
 
 /** What can stand out, in the words to pick it by. */
 export type Is = 'finds no pods' | 'no Service finds it' | 'a rule blocks it' | "isn't there" | "a port isn't there" | "a pod isn't ready" | 'no address'
-  | 'nothing uses it' | 'used by several' | 'is for nobody' | 'open for nothing';
+  | 'nothing uses it' | 'used by several' | 'is for nobody' | 'open for nothing' | 'no rule guards it';
 export type Thing = {
   /** `Kind/name`. An address that something comes in on is a `Door`, and a host outside is a `Host`. */
   id: string; kind: string; name: string;

@@ -27,6 +27,8 @@ const MANY = {
   'used by several': (n) => n + ' are used by several',
   'nothing uses it': (n) => 'nothing uses ' + n + ' of them',
   'is for nobody': (n) => n + ' are for nobody here',
+  'open for nothing': (n) => n + ' are open for nothing',
+  'no rule guards it': (n) => 'no rule guards ' + n + ' of them',
 };
 
 /** What somebody picked to stay lit, by group, and whether that goes for everything on its way too. */
@@ -43,7 +45,7 @@ function choicesIn({ svg, map, view }) {
   }
   const port = (words) => Number((/\d+$/.exec(words) || ['0'])[0]);
   const all = {
-    who: map.order.map((id) => map.index.thing(id).name), kind: Object.values(KIND_WORDS), is: view.stands,
+    who: [...map.order.map((id) => map.index.thing(id).name), ...there.who], kind: Object.values(KIND_WORDS), is: view.stands,
     over: [...there.over].sort((a, b) => port(a) - port(b) || a.localeCompare(b)),
   };
   return view.picks.map((group) => [group, [...new Set(all[group])].filter((choice) => there[group].has(choice))]).filter(([, list]) => list.length > 0);
@@ -85,13 +87,14 @@ function withItsLines(svg, piece) {
   }
   // One that goes to a Service goes along with the line from there.
   for (const line of [...lit]) { const { along } = factsOf(line); if (along) lit.add(along); }
+  for (const end of mine.ends || []) lit.add(end);
   return lit;
 }
 
 /** Every piece that has nothing to do with these: they aren't one of them, or in or around one, or at the end of a line. */
 function restOf(svg, lit) {
   const ids = new Set(), lines = new Set();
-  for (const { id, of } of [...lit].map(factsOf)) if (id) ids.add(id); else { lines.add(of); for (const l of of) ids.add(l.from).add(l.to); }
+  for (const { id, of, ends } of [...lit].map(factsOf)) if (id) ids.add(id); else { lines.add(of); if (!ends) for (const l of of) ids.add(l.from).add(l.to); }
   const isLit = (piece) => { const { id, of } = factsOf(piece); return lit.has(piece) || (id ? ids.has(id) : lines.has(of)); };
   return [...svg.querySelectorAll(PIECES)].filter((piece) => {
     if (isLit(piece) || [...piece.querySelectorAll(PIECES)].some(isLit)) return false;
@@ -117,7 +120,7 @@ export function fadedIn(sheet) {
 let sheet = null;
 /** What fades for what is picked, and the piece you point at. */
 let faded = null, over = null;
-/** Where the pointer was when this drawing came. It counts again once it moves. */
+/** Where the pointer is, and where it was when what is under it changed by itself. Then it only counts again once it moves. */
 let last = { x: 0, y: 0 }, still = null, leaving;
 
 /** The row above the drawing. While you point at something it stays as high as it was, or the drawing would move. */
@@ -175,7 +178,8 @@ function rest() {
     return;
   }
   // Only what is in this drawing: another one can say the same thing in a better way.
-  const pieces = [...sheet.svg.querySelectorAll(PIECES)], place = ({ id }) => pieces.find((piece) => { const f = factsOf(piece); return f.id === id || f.of?.some((l) => l.from + '>' + l.to === id); });
+  const pieces = [...sheet.svg.querySelectorAll(PIECES)], first = (is) => pieces.find((piece) => is(factsOf(piece)));
+  const place = ({ id }) => first((f) => f.notes?.includes(id)) ?? first((f) => f.id === id || f.of?.some((l) => l.from + '>' + l.to === id));
   const notes = index.notes.filter((note) => sheet.view.stands.includes(note.is) && place(note));
   const alike = notes.length > 4 ? [...groupBy(notes, (note) => note.is).values()] : notes.map((note) => [note]);
   say(false, el('span', 'maplabel', notes.length > 0 ? 'What stands out' : 'Nothing stands out. Point at something to see what belongs to it.'), ...alike.map((same) => {
@@ -185,10 +189,11 @@ function rest() {
     });
     chip.append(symbolFor(note.bad ? 'no' : note.is === 'used by several' && about ? about.kind : 'look'), isOne ? note.words : MANY[note.is](same.length));
     // The row stays as it is, or the chip would be gone from under the pointer.
-    const show = () => (isOne ? point(place(note), false) : paint(restOf(sheet.svg, new Set(same.map(place)))));
-    chip.addEventListener('pointerenter', show);
+    let isShown = false;
+    const show = () => { if (isShown) return; isShown = true; if (isOne) point(place(note), false); else paint(restOf(sheet.svg, new Set(same.map(place)))); };
+    chip.addEventListener('pointermove', () => { if (!still) show(); });
     chip.addEventListener('focus', show);
-    for (const end of ['pointerleave', 'blur']) chip.addEventListener(end, () => paint(faded));
+    for (const end of ['pointerleave', 'blur']) chip.addEventListener(end, () => { isShown = false; paint(faded); });
     return chip;
   }));
 }
@@ -214,7 +219,7 @@ function paintPanel() {
       if (b.disabled) b.title = 'Nothing here is both this and what you picked in another group.';
       chips.append(b);
     }
-    part.append(el('h4', null, GROUPS[group]), chips);
+    part.append(el('h4', null, sheet.view.groups?.[group] ?? GROUPS[group]), chips);
     box.append(part);
   }
   if (sheet.view.isFlow) {
@@ -242,6 +247,7 @@ function clearLight() {
 
 /** After something was picked or cleared. */
 function relight() {
+  still = last;
   faded = fadedIn(sheet);
   paintPanel();
   point(null);
@@ -252,14 +258,13 @@ export function lightUp(next) {
   sheet = next;
   clearTimeout(leaving);
   over = null;
-  still = last;
   $('mapSaid').parentNode.hidden = !sheet;
   if (!sheet) { $('mapPick').hidden = true; return; }
   const things = [...sheet.svg.querySelectorAll('[data-id]')], first = things.find((t) => t.dataset.id === sheet.at) ?? things[0];
   for (const thing of things) {
-    const { kind, name } = sheet.map.index.thing(thing.dataset.id);
+    const { kind, name } = sheet.map.index.thing(thing.dataset.id), { as } = factsOf(thing);
     thing.setAttribute('role', thing.querySelector('[data-id]') ? 'group' : 'button');
-    thing.setAttribute('aria-label', kind === name || kind === 'Outside' ? name : kind + ' ' + name);
+    thing.setAttribute('aria-label', (as ? as + ' ' : '') + (kind === name || kind === 'Outside' ? name : kind + ' ' + name));
     thing.setAttribute('tabindex', thing === first ? '0' : '-1');
   }
   relight();
@@ -268,11 +273,13 @@ export function lightUp(next) {
 $('mapLight').addEventListener('click', () => { sheet.map.light.isOpen = !sheet.map.light.isOpen; relight(); });
 
 const paper = $('mapPaper');
-window.addEventListener('pointermove', (e) => { last = { x: e.clientX, y: e.clientY }; });
+// Before anything under it hears of it.
+window.addEventListener('pointermove', ({ clientX: x, clientY: y }) => {
+  last = { x, y };
+  if (still && Math.hypot(x - still.x, y - still.y) >= 6) still = null;
+}, true);
 paper.addEventListener('pointermove', (e) => {
-  if (!sheet || isDragged()) return;
-  if (still && Math.hypot(e.clientX - still.x, e.clientY - still.y) < 6) return;
-  still = null;
+  if (!sheet || still || isDragged()) return;
   const piece = e.target.closest(PIECES);
   if (piece === over) return;
   if (piece) point(piece); else leave();
@@ -284,7 +291,7 @@ paper.addEventListener('click', (e) => {
 });
 
 // With the keyboard the drawing is one stop, and the arrows go through what is in it.
-paper.addEventListener('focusin', (e) => { if (e.target.matches('[data-id]:focus-visible')) { point(e.target); reveal(e.target); } });
+paper.addEventListener('focusin', (e) => { if (e.target.matches(':focus-visible')) { point(e.target.closest(PIECES)); reveal(e.target); } });
 paper.addEventListener('focusout', () => { if (over) leave(); });
 paper.addEventListener('keydown', (e) => {
   const things = [...paper.querySelectorAll('[data-id]')], nr = things.indexOf(document.activeElement);

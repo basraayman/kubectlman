@@ -24,8 +24,11 @@ export type Cell = {
   notes?: string[];
   fix?: Fix[];
 };
-/** One end of a connection: `Outside`, `Space/<namespace>`, or what runs here. Several that the rules say the same about are one, and then they are in `of`. */
-export type End = { id: string; name: string; more?: string; of?: string[]; says: string };
+/**
+ * One end of a connection: `Outside`, `Space/<namespace>`, or what runs here. Several that the rules say the same
+ * about are one, `Several/<names>`, and then they are in `of`. `notes` are the ones of the map that are about it.
+ */
+export type End = { id: string; name: string; more?: string; of?: string[]; says: string; notes?: string[] };
 /** A cell is null when there is nothing to say: about somebody and itself, or about two that are both somewhere else. `left` is how many didn't fit. */
 export type Access = { from: End[]; to: End[]; cells: (Cell | null)[][]; left?: { from: number; to: number } };
 
@@ -33,7 +36,7 @@ export type Access = { from: End[]; to: End[]; cells: (Cell | null)[][]; left?: 
 export type Need = { from: string; to: string; protocol: string; port?: number | string | undefined; works: string; fails: string; note: string };
 
 /** An end before there is a sentence about it. `said` is what to call it in one. One that stands for several has them in `all`, and `runner` is the first. */
-export type Party = Omit<End, 'says' | 'of'> & { said: string; side?: Side; runner?: Runner; all?: Runner[] };
+export type Party = Pick<End, 'id' | 'name' | 'more'> & { said: string; side?: Side; runner?: Runner; all?: Runner[] };
 /** `ports` is what is open. It is `odd` when a rule was made for just this, and nothing seems to need it. */
 type State = { is: May; reach: Reach; ports: Ports; needs: Need[]; odd: boolean };
 type Grid = { from: Party[]; to: Party[]; states: (State | null)[][] };
@@ -142,7 +145,7 @@ function fold({ from, to, states }: Grid, isOwn: (state: State) => boolean): { g
       to,
       from: kept.map(({ members }) => {
         const same = members.map((i) => from[i]!), name = names(same.map((p) => p.name), 3);
-        return same.length === 1 ? same[0]! : { ...same[0]!, name, said: name, all: same.map((p) => p.runner!) };
+        return same.length === 1 ? same[0]! : { ...same[0]!, id: `Several/${name}`, name, said: name, all: same.map((p) => p.runner!) };
       }),
       states: kept.map(({ members }) => to.map((_, j) => members.map((i) => states[i]![j]!).find((s) => s !== null) ?? null)),
     },
@@ -174,17 +177,20 @@ function sayOpen(world: World, f: Party, t: Party, { ports, reach: { by } }: Sta
   return sentence(`${may} on any port, because ${onNode === undefined ? 'no rule is about that' : `${onNode.said} uses the network of its node and these rules aren't about that`}.${nothing === '' ? '' : ` N${nothing}`}`);
 }
 
+/** Whether there is a rule that says who may get to it. */
+const isGuarded = ({ rules }: World, r: Runner): boolean => rules.some((rule) => rule.types.includes('Ingress') && rule.runners.includes(r));
+
 type Along = { party: Party; state: State }[];
 const along = (parties: readonly Party[], states: readonly (State | null)[]): Along => states.flatMap((state, i) => (state === null ? [] : [{ party: parties[i]!, state }]));
 const isMay = ({ state: { is } }: Along[number]): boolean => is === 'needed' || is === 'open';
 const isLost = ({ state: { is } }: Along[number]): boolean => is === 'blocked';
 const saidOf = (all: Along): string => names(all.map(({ party }) => party.said));
 
-/** Who goes with which ports, the most of them first: `web and cart on TCP port 6379, and monitoring on 9090`. */
+/** Who goes with which ports, first who is in here and then by how many they are: `web and cart on TCP port 6379, and monitoring on 9090`. */
 function byPort(all: Along, first: (who: string) => string, more: (who: string) => string): string {
-  const groups = new Map<string, Along>();
+  const groups = new Map<string, Along>(), isAway = (same: Along): number => Number(same.every(({ party }) => party.runner === undefined));
   for (const one of all) { const key = overOf(one.state.ports).join(' '); groups.set(key, [...groups.get(key) ?? [], one]); }
-  return [...groups.values()].sort((a, b) => b.length - a.length).map((same, i) => {
+  return [...groups.values()].sort((a, b) => isAway(a) - isAway(b) || b.length - a.length).map((same, i) => {
     const on = sayPorts(same[0]!.state.ports);
     return i === 0 ? `${first(saidOf(same))} ${on}` : `${more(saidOf(same))} ${on.replace('on TCP port ', 'on ')}`;
   }).join(', and ');
@@ -208,11 +214,10 @@ function sayFrom({ entries }: World, f: Party, all: Along): string {
   ].filter(Boolean).join(' '));
 }
 
-function sayTo({ rules }: World, t: Party, all: Along): string {
+function sayTo(world: World, t: Party, all: Along): string {
   const may = all.filter(isMay), lost = all.filter(isLost), there = t === OUTSIDE ? 'go outside' : `get to ${t.said}`;
   const but = lost.length === 0 ? '' : ` ${sentence(`${saidOf(lost)} can't, but ${lost.length === 1 ? 'needs' : 'need'} to.`)}`;
-  const isGuarded = t.runner === undefined || rules.some((r) => r.types.includes('Ingress') && r.runners.includes(t.runner!));
-  if (!isGuarded) {
+  if (t.runner !== undefined && !isGuarded(world, t.runner)) {
     const outside = may.find(({ party }) => party === OUTSIDE);
     return `No rule says who may ${there}, so everything in the cluster may.${outside ? ` Everybody outside may too, ${sayPorts(outside.state.ports)}.` : ''}${but}`;
   }
@@ -252,11 +257,15 @@ export function accessOf(world: World, needs: readonly Need[]): { access: Access
     notes.push({ id, is: 'open for nothing', words: `${f.said} may reach ${t.said}, and nothing seems to need that`, bad: false });
     return { ...cell, notes: [id] };
   }));
-  const endOf = ({ id, name, more, all }: Party, says: string): End => ({ id, name, ...(more !== undefined && { more }), ...(all && { of: all.map((r) => r.id) }), says });
+  const endOf = ({ id, name, more, all }: Party, says: string, about: readonly Note[] = []): End => ({
+    id, name, ...(more !== undefined && { more }), ...(all && { of: all.map((r) => r.id) }), says, ...(about.length > 0 && { notes: about.map((n) => n.id) }),
+  });
+  const bare = to.map(({ runner, all = runner ? [runner] : [] }) => all.filter((r) => !isGuarded(world, r)).map((r): Note => ({ id: r.id, is: 'no rule guards it', words: `no rule guards ${r.name}`, bad: false })));
+  notes.push(...bare.flat());
   return {
     notes,
     access: {
-      from: from.map((f, i) => endOf(f, sayFrom(world, f, along(to, states[i]!)))), to: to.map((t, j) => endOf(t, sayTo(world, t, along(from, states.map((row) => row[j]!))))), cells,
+      from: from.map((f, i) => endOf(f, sayFrom(world, f, along(to, states[i]!)))), to: to.map((t, j) => endOf(t, sayTo(world, t, along(from, states.map((row) => row[j]!))), bare[j])), cells,
       ...(left.from + left.to > 0 && { left }),
     },
   };

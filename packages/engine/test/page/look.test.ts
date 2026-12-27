@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, listOf, PAGE, podThatWaits, type LaunchOptions, type Workbench } from './harness.js';
+import { shop } from '../shop.js';
+import { canOpenAPage, closeBrowser, clusterOf, launch, listOf, PAGE, podThatWaits, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -112,6 +113,24 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
         expect([width, more, at.filter(([wide, right], i) => right! > width || (i < 2 && wide! < 80))]).toEqual([width, more, []]);
         expect([width, more, at[3]![0]! < 260]).toEqual([width, more, true]);
       }
+    }
+  });
+});
+
+describe.skipIf(!can)('a map', PAGE, () => {
+  it('has a row above it where nothing lies on top of something else, also in the smallest window', async () => {
+    const name = 'arn:aws:eks:eu-west-1:123456789012:cluster/production-blue';
+    await open({ viewport: { width: 960, height: 600 }, contexts: [{ name, namespace: 'shop' }], rules: clusterOf(shop) });
+    await w.page.click('[aria-label="More for the namespace shop"]');
+    await w.page.click('.menu :text("Show as a map")');
+    await w.sees('#mapRead', /53 objects, read just now/);
+    for (const width of [960, 1100, 1280]) {
+      await w.page.setViewportSize({ width, height: 600 });
+      const row = await w.page.$$eval('.work .context > *', (all) => all.map((n) => ({ id: n.id || n.textContent, box: n.getBoundingClientRect() })).filter(({ box }) => box.width > 0)
+        .map(({ id, box }) => ({ id, left: box.left, right: box.right, high: box.height })));
+      const wrong = row.filter(({ right, high }, i) => high > 40 || right > (row[i + 1]?.left ?? width)).map(({ id }) => id);
+      expect([width, wrong]).toEqual([width, []]);
+      expect(await w.page.$eval('#mapRead', (n) => n.scrollWidth <= n.clientWidth)).toBe(true);
     }
   });
 });

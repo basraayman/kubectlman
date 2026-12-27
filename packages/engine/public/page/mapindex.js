@@ -24,6 +24,8 @@ export function indexOf(answer) {
   const byId = new Map(answer.things.map((t) => [t.id, t]));
   // You can look at one pod of something too. It has the lines of what it is `of`.
   for (const { id, kind, pods } of answer.things) if (kind !== 'Pod') for (const p of pods || []) byId.set('Pod/' + p.name, podOf(p, id));
+  // The rules can be about somebody who isn't in the map: another namespace, or several that are one there.
+  for (const { id, name, of } of answer.access ? [...answer.access.from, ...answer.access.to] : []) if (!byId.has(id)) byId.set(id, { id, kind: of ? 'Several' : id === 'Outside' ? id : 'Namespace', name });
   const from = groupBy(answer.lines, (l) => l.from), to = groupBy(answer.lines, (l) => l.to);
   /** The lines that start at this one, and the ones that end there. */
   const out = (id, ...how) => (from.get(id) || []).filter((l) => how.includes(l.how));

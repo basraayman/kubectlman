@@ -38,12 +38,14 @@
   --edge: rgba(255, 255, 255, .07);
   /*
     A map. Six colours that people who are colour-blind can tell apart too, in this order. What doesn't
-    get one of them is `--map-rest`. `--map-edge` is a box, on whatever is behind it.
+    get one of them is `--map-rest`. `--map-edge` is a box, on whatever is behind it. `--map-may` is
+    for who may talk to whom: words on its own background, and a line on that of the page.
   */
   --map-1: #338ced; --map-2: #00a888; --map-3: #d28e05; --map-4: #e24d8b; --map-5: #0aac23; --map-6: #9887ef;
   --map-rest: #7d848f;
   --map-edge: #3d414b;
   --map-bad-bg: #33232a;
+  --map-may: #cfe4fb; --map-may-bg: #1d3a5e; --map-may-line: #3f74b0;
   color-scheme: dark;
 }
 
@@ -75,6 +77,7 @@
   --map-rest: #8b929c;
   --map-edge: #d2d6dc;
   --map-bad-bg: #fdf3f2;
+  --map-may: #0e3d7e; --map-may-bg: #cce3fd; --map-may-line: #84b9f3;
   color-scheme: light;
 }
 
@@ -483,7 +486,8 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .work:not(.mapped) .ofmap, .work.mapped.offiles :is(#targetPick, .affix:has(+ #targetPick)) { display: none; }
 .work.mapped .context { gap: .5rem; margin: 0 0 .15rem; }
 #mapFile { font-weight: 600; }
-#mapRead { flex: 1; min-width: 0; padding-left: .3rem; color: var(--faint); font-size: 11.5px; }
+.work.mapped .context select { min-width: 6rem; }
+#mapRead { flex: 1 0 auto; padding-left: .3rem; color: var(--faint); font-size: 11.5px; white-space: nowrap; }
 
 #pane-map { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 #mapUnread { flex: none; padding: .4rem .7rem; border-bottom: 1px solid var(--line); }
@@ -539,7 +543,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #mapPaper :is([data-id], [data-from]) { transition: opacity .12s; }
 #mapPaper .back:not(.peek) { opacity: .14; }
 #mapPaper .back:not(.peek) .back { opacity: 1; }
-#mapPaper > svg:has(.back) > text { opacity: .5; }
+#mapPaper > svg:has(.back) > :is(text, .aside) { opacity: .5; }
 #mapPaper [data-id] [data-id].hot > rect:first-child { stroke: var(--accent); stroke-width: 1.75; }
 #mapPaper .hot > path:first-child { stroke-width: 2.75; }
 /* Something goes along a line that you point at, the way a request goes, and not past where that is blocked. */
@@ -552,6 +556,13 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
   #mapPaper .hot > .go { opacity: 0; animation: none; }
   #mapPaper :is([data-id], [data-from]) { transition: none; }
 }
+
+/* The way from two names to the box where they meet, and what you can press in a card. */
+#mapPaper .cross { fill: var(--accent); fill-opacity: .08; opacity: 0; pointer-events: none; transition: opacity .12s; }
+#mapPaper .cell:hover > .cross { opacity: 1; }
+#mapPaper .cell:hover > rect { stroke: var(--accent); }
+.mapacts { display: flex; gap: .5rem; padding: 1px 1px 3px; }
+.mapacts button { padding: .28rem .7rem; font-size: 12px; }
 
 /* What lies on the drawing: how big it is, and the legend. */
 .mapfloat { position: absolute; bottom: 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg0); box-shadow: var(--lift); }

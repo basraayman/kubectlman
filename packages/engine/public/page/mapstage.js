@@ -7,8 +7,8 @@ import { $ } from './dom.js';
 
 /** How far you can go, and how small it gets by itself: any smaller and nobody can read the names. */
 const SMALLEST = 0.15, BIGGEST = 4, READABLE = 0.5;
-/** A small drawing isn't blown up to fill a big window. And this much of it always stays in sight. */
-const FULL = 1.15, KEPT = 60;
+/** A small drawing isn't blown up to fill a big window. This much of it always stays in sight, and this much room is for what lies over it at the bottom. */
+const FULL = 1.15, KEPT = 60, LOW = 30;
 
 /** Where a drawing is. `isWhole` once somebody asked for all of it, however small that is. */
 export const newPlace = () => ({ scale: 1, x: 0, y: 0, isMoved: false, isWhole: false });
@@ -22,12 +22,12 @@ function put() {
 }
 
 function fit() {
-  const { width, height } = svg.viewBox.baseVal, { clientWidth, clientHeight } = stage;
+  const { width, height } = svg.viewBox.baseVal, { clientWidth } = stage, high = stage.clientHeight - LOW;
   if (clientWidth === 0) return;
-  const all = Math.min(clientWidth / width, clientHeight / height, FULL);
+  const all = Math.min(clientWidth / width, high / height, FULL);
   at.scale = at.isWhole ? all : Math.max(all, READABLE);
   at.x = Math.max(0, (clientWidth - width * at.scale) / 2);
-  at.y = Math.max(0, Math.min(18, (clientHeight - height * at.scale) / 2));
+  at.y = Math.max(0, Math.min(18, (high - height * at.scale) / 2));
   put();
 }
 
