@@ -82,6 +82,8 @@ export async function askCapabilities(kind, refresh = false) {
   const { caps } = state;
   const r = await api('POST', `/v1/targets/${encodeURIComponent(asked)}/capabilities`, body);
   if (r.status === 200) heardOfSignIn(asked, r.body);
+  // Another cluster was picked meanwhile, and this says nothing about that one.
+  if (asked !== state.targetId) return null;
   if (r.status !== 200) {
     // A reason, never a blank. 503 is the ordinary "no kubectl yet" case and says so.
     const why = (r.body && r.body.reason) || 'the service answered ' + r.status;
@@ -236,10 +238,12 @@ export function refreshCapabilities() {
   capsTimer = setTimeout(async () => {
     const about = () => (state.helm ? '' : fKind.value.trim());
     const kind = about();
-    const asked = state.targetId;
+    const asked = capsKey(kind);
+    const { targetId } = state;
     const answer = await askCapabilities(kind);
-    if (answer !== null) jotGaps(answer.notes, asked);
-    if (kind !== about()) return; // typed on: a later question answers for this one
+    if (answer !== null) jotGaps(answer.notes, targetId);
+    // Another resource, namespace or cluster by now: this is no answer to that.
+    if (asked !== capsKey(about())) { refreshCapabilities(); return; }
     if (answer === null) { state.verbs = null; return; }
     renderKinds(answer.types || []);
     state.verbs = kind ? (answer.capabilities || []) : null;

@@ -94,6 +94,28 @@ describe.skipIf(!can)('which cluster a command goes to', PAGE, () => {
     expect(await picked()).toBe('test');
   });
 
+  it('is also the one whose resources are offered, when the one before it answers later', async () => {
+    await open({ contexts: [{ name: 'slow' }, { name: 'quick' }], current: 'slow' });
+    await w.quiet();
+    let asked = 0;
+    await w.page.route('**/capabilities', async (r) => {
+      const late = ++asked === 1;
+      const response = await r.fetch();
+      const json = await response.json();
+      if (late) {
+        json.types = json.types.filter((t: { name: string }) => t.name === 'nodes');
+        await new Promise((go) => { setTimeout(go, 1500); });
+      }
+      await r.fulfill({ response, json });
+    });
+    await w.type('kubectl get pods -n shop');
+    await expect.poll(() => asked).toBe(1);
+    await w.page.selectOption('#targetPick', 'quick');
+    await w.quiet();
+    expect(await w.page.$$eval('#kinds option', (all) => all.map((o) => (o as HTMLOptionElement).value))).toContain('pods');
+    await w.sees('#caps', /^\s*Pod\s/);
+  });
+
   it('picks nothing when several are on offer and none is current, and says so on Send', async () => {
     await open({ contexts: [{ name: 'production' }, { name: 'dev' }] });
     expect(await picked()).toBe('');
