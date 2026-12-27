@@ -295,6 +295,19 @@ describe.skipIf(!can)('Select all over a namespace', PAGE, () => {
     await w.sees('#ingestCount', /^0$/);
   });
 
+  it('goes on saying what it ticked until a tick changes, also when something else is saved', async () => {
+    await browse([{ match: ALL, stdout: 'deployment.apps/one\ndeployment.apps/two\n' }]);
+    const says = (): Promise<string | null> => w.page.textContent('#ingestLimitHint');
+    await w.page.click('#selectAllBtn');
+    await expect.poll(says).toMatch(/^all of kube-system/);
+    await w.page.click('#footLog');
+    await expect.poll(() => w.page.textContent('#prefsStatus')).toBe('saved');
+    expect(await says()).toMatch(/^all of kube-system/);
+    await w.page.click(group('deployments') + ' .pick >> nth=0');
+    await w.sees('#ingestCount', /^1$/);
+    expect(await says()).not.toMatch(/all of/);
+  });
+
   it('finds out which of them it was when something could not be listed', async () => {
     const no = 'Error from server (Forbidden): configmaps is forbidden\n';
     await browse([

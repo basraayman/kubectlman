@@ -11,7 +11,7 @@
 */
 
 import { api, whyFailed } from './api.js';
-import { updatePicked } from './browse.js';
+import { showPicked } from './browse.js';
 import { readTargets } from './clusters.js';
 import { endOf, otherFolder } from './collections.js';
 import { $, $$, clear, copies, el } from './dom.js';
@@ -75,7 +75,7 @@ export async function savePrefs(next) {
   pstate.prefs = r.body;
   applyTheme(r.body.appearance);
   // The readout beside Ingest derives from the stored prefs, and a write can change it.
-  updatePicked();
+  showPicked();
   prefsStatus('saved', false, 1500);
   return true;
 }
@@ -88,7 +88,7 @@ export async function loadPrefs() {
     $('wrapLogs').checked = r.body.wrapLogs !== false;
     applyWrap();
     // The same readout at boot and every time the dialog opens: it must not wait for a tick.
-    updatePicked();
+    showPicked();
   } else {
     // No preferences on this service: the page still works, on the dark default.
     applyTheme('dark');

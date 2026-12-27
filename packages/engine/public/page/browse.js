@@ -262,7 +262,14 @@ async function selectAllNames() {
     : namespace + ' has nothing in it but what the cluster makes itself');
 }
 
-export function updatePicked(about = '') {
+/** What Select all said about the ticks, until one of them changes. */
+let about = '';
+function updatePicked(said = '') {
+  about = said;
+  showPicked();
+}
+
+export function showPicked() {
   $('ingestCount').textContent = String(state.picked.size);
   $('ingestSelected').disabled = state.picked.size === 0;
   const limit = pstate.prefs && typeof pstate.prefs.ingestLimitEffective === 'number' ? pstate.prefs.ingestLimitEffective : null;
