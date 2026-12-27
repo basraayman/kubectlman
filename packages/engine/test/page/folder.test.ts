@@ -77,7 +77,7 @@ describe.skipIf(!can)('a folder of your own for collections', PAGE, () => {
     await w.sees('#prefCollections', /2 collections are still in kubectlman’s own folder/);
     await press('Copy them here');
     await expect.poll(names).toEqual(['Mine', 'Notes', 'Smoke']);
-    expect(await w.page.textContent('#prefCollections')).not.toMatch(/still in/);
+    await expect.poll(() => w.page.textContent('#prefCollections')).not.toMatch(/still in/);
     expect(fs.readdirSync(w.dataFile('collections'))).toHaveLength(2);
     await w.page.click('#prefsClose');
     await w.type('kubectl get pods -A');
