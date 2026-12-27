@@ -3,7 +3,7 @@
 A Postman-style workbench for `kubectl`, and for Helm. Pick a cluster, build a command, hit Send, and
 work with what comes back. It runs on your own machine.
 
-![A table of pods, with the menu for one of them open](docs/images/workbench.png)
+![A table of pods that says which one is stuck and why, with the menu of another one open](docs/images/workbench.png)
 
 ## Install
 
@@ -55,6 +55,8 @@ tried it on EKS or AKS yet, so reports are very welcome.
 
 ## What else it does
 
+<img src="docs/images/editor.png" width="49%" alt="Objects of a namespace ticked to be copied, and a manifest with the fields that fit at the cursor and the mistakes in it"> <img src="docs/images/checks.png" width="49%" alt="A collection that ran as a set of checks: five passed, and one failed with the reason">
+
 - **Tabs:** in the desktop app, ⌘T opens one, ⌘W closes it and ⌘S saves it (Ctrl on Windows and
   Linux). A command keeps running while you work in another tab.
 - **Collections:** save commands and manifests, and export them for somebody else. You can also keep them
@@ -103,6 +105,8 @@ you get to see the exact command and say yes or no.
 Anything that changes your cluster or reads a Secret asks first and shows you the exact command.
 Options that would quietly point kubectl at another cluster or user, like `--server`, `--token` or
 `--as`, are refused. A flag that's newer than the app, so one it doesn't know, asks first too.
+
+![The question before a Helm upgrade, with the exact command and the lines it would change](docs/images/question.png)
 
 The command line knows pipes and files: `get pods -A | grep web`, `get cm app -o yaml > ~/app.yaml` or
 `apply -f - < ~/app.yaml`. `grep`, `jq`, `sort` and the like run right away. Any other program asks
