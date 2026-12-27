@@ -40,6 +40,7 @@ import {
   isMap, isScalar, isSeq, parseAllDocuments, type Document, type Node, type YAMLError,
   type YAMLWarning,
 } from 'yaml';
+import { isRecord, isString } from './json.js';
 import {
   acceptsAnyKey, deref, fieldsOf, kindsIn, nodeAt, type SchemaNode, type SchemaSet,
 } from './schema.js';
@@ -268,6 +269,16 @@ export function objectsToSend(text: string): { kind: string; name: string; names
       // Aliases that would grow without end. kubectl refuses them too.
       return [];
     }
+  });
+}
+
+/** The objects in this text, with what is in a List one by one. What isn't YAML is thrown, in the parser's words. */
+export function objectsWritten(text: string): Record<string, unknown>[] {
+  const flat = (v: unknown): Record<string, unknown>[] => (!isRecord(v) ? []
+    : isString(v.kind) && v.kind.endsWith('List') && Array.isArray(v.items) ? v.items.flatMap(flat) : [v]);
+  return parseAllDocuments(text, IN_WORDS).flatMap((doc) => {
+    if (doc.errors[0] !== undefined) throw doc.errors[0];
+    return flat(doc.toJS());
   });
 }
 

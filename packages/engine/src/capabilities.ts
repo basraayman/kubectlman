@@ -790,13 +790,14 @@ const MADE_TYPES: ReadonlySet<string> = new Set([
   'volumeattachments.storage.k8s.io', 'ipaddresses.networking.k8s.io', 'servicecidrs.networking.k8s.io', 'persistentvolumes.',
   'certificatesigningrequests.certificates.k8s.io',
 ]);
-/** And the ones that every namespace gets, of types that people write too. */
-const MADE_OBJECTS: ReadonlySet<string> = new Set(['configmaps./kube-root-ca.crt', 'serviceaccounts./default', 'services./kubernetes']);
+/** And the ones that every namespace gets, of kinds that people write too. */
+const MADE_OBJECTS: ReadonlySet<string> = new Set(['ConfigMap/kube-root-ca.crt', 'ServiceAccount/default', 'Service/kubernetes']);
+export const everyNamespaceHas = (kind: string, name: string): boolean => MADE_OBJECTS.has(`${kind}/${name}`);
 
 /** Whether the cluster makes this by itself, so that a copy of it in a collection is of no use. */
 export function madeByCluster(type: ResourceType, name?: string): boolean {
   const spelled = `${type.name}.${type.group}`;
-  return MADE_TYPES.has(spelled) || type.group === 'metrics.k8s.io' || MADE_OBJECTS.has(`${spelled}/${name ?? ''}`);
+  return MADE_TYPES.has(spelled) || type.group === 'metrics.k8s.io' || (type.group === '' && everyNamespaceHas(type.kind, name ?? ''));
 }
 
 /**

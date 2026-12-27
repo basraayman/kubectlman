@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { stringify } from 'yaml';
 import { issueToken } from '../src/auth.js';
 import { createCollectionsFolder } from '../src/collectionsfolder.js';
 import { freeze, interpolate, InterpolationError } from '../src/command.js';
@@ -21,6 +22,7 @@ import {
   readEnvironment, renderCollection,
   slugFor, WorkspaceError, writeCollection, writeEnvironment, type Collection,
 } from '../src/workspace.js';
+import { written } from './shop.js';
 
 let tmp: string;
 beforeEach(async () => { tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-ws-')); });
@@ -613,6 +615,61 @@ describe('the workspace routes', () => {
     // Asked twice, it arrives as a list. That is not a search for nothing, nor a crash.
     expect((await get('/v1/search')).json()).toEqual({ words: [], total: 0, collections: [] });
     expect((await get('/v1/search?q=web&q=logs')).statusCode).toBe(200);
+  });
+
+  /** What a map says is in `map.test.ts`. Here it is about what is on it. */
+  describe('a collection as a map', () => {
+    const file = (o: Record<string, unknown>, text = stringify(o)) => {
+      const { name, namespace = '' } = o.metadata as { name: string; namespace?: string };
+      return { type: 'manifest', id: `${String(o.apiVersion)}/${String(o.kind)}/${namespace}/${name}`, name, folder: '', apiVersion: o.apiVersion, kind: o.kind, namespace, applied: [], reformatted: false, notes: [], text };
+    };
+    const kept = async (items: unknown[]): Promise<string> => {
+      const made = await post('/v1/collections', { collection: { schema: 1, name: 'Shop', items } });
+      expect([made.statusCode, made.json().reason]).toEqual([201, undefined]);
+      return `/v1/collections/${made.json().id}/map`;
+    };
+    const inside = (name: string, o: Record<string, unknown>) => ({ ...o, metadata: { ...o.metadata as object, namespace: name } });
+    const [web, cart, redis] = ['web', 'cart', 'redis'].map((name) => written.find((o) => o.kind === 'Deployment' && (o.metadata as { name: string }).name === name)!);
+    const nowhere = (o: Record<string, unknown>) => { const { namespace, ...rest } = o.metadata as { namespace?: string }; return { ...o, metadata: rest }; };
+
+    it('is how what is in it belongs together', async () => {
+      const url = await kept([{ type: 'request', id: 'r', name: 'pods', folder: '', text: 'kubectl get pods' }, ...written.map((o) => file(o))]);
+      const r = await get(url);
+      expect(r.statusCode).toBe(200);
+      const b = r.json();
+      expect(b).toMatchObject({ namespace: 'shop', live: false, namespaces: ['shop'], unread: [], count: written.length });
+      expect(b.lines).toContainEqual(expect.objectContaining({ from: 'Deployment/web', to: 'Service/cart', label: 'HTTP 80' }));
+    });
+
+    it('is of one namespace at a time, first the one with the most that runs', async () => {
+      const url = await kept([file(inside('a', web!)), file(inside('b', web!)), file(inside('b', cart!))]);
+      const names = (b: { things: { name: string; pods?: unknown }[] }) => b.things.filter((t) => t.pods).map((t) => t.name);
+      const first = (await get(url)).json();
+      expect([first.namespace, first.namespaces, names(first)]).toEqual(['b', ['b', 'a'], ['web', 'cart']]);
+      const other = (await get(`${url}?namespace=a`)).json();
+      expect([other.namespace, names(other)]).toEqual(['a', ['web']]);
+      // One that was there a minute ago, and one that never was.
+      for (const odd of ['gone', '../x', 'b&namespace=a']) expect((await get(`${url}?namespace=${odd}`)).json().namespace).toBe('b');
+    });
+
+    it('takes what says nothing about where to be in the same place as the rest', async () => {
+      expect((await get(await kept([file(nowhere(web!)), file(cart!)]))).json()).toMatchObject({ namespace: 'shop', namespaces: ['shop'], count: 2 });
+      expect((await get(await kept([file(nowhere(web!))]))).json()).toMatchObject({ namespace: '', namespaces: [], count: 1 });
+      expect((await get(await kept([]))).json()).toMatchObject({ namespace: '', namespaces: [], count: 0, things: [], unread: [] });
+    });
+
+    it('has several objects from one file, and says which file it could not read', async () => {
+      const bad = file(redis!, 'kind: Deployment\nmetadata: {name: [\n');
+      const bomb = file({ ...redis!, metadata: { name: 'bomb', namespace: 'shop' } }, `a: &a [${'x,'.repeat(9)}x]\nb: &b [${'*a,'.repeat(9)}*a]\nc: &c [${'*b,'.repeat(9)}*b]\nd: [${'*c,'.repeat(9)}*c]\n`);
+      const b = (await get(await kept([file(web!, `${stringify(web)}---\n${stringify({ apiVersion: 'v1', kind: 'List', items: [cart] })}`), bad, bomb]))).json();
+      expect(b.count).toBe(2);
+      expect(b.unread).toEqual([expect.stringMatching(/^redis isn't on this map, because it can't be read: /), expect.stringMatching(/^bomb isn't on this map/)]);
+    });
+
+    it('is of a collection there is', async () => {
+      expect((await get('/v1/collections/nope/map')).statusCode).toBe(404);
+      expect((await get('/v1/collections/..%2Fx/map')).statusCode).toBe(400);
+    });
   });
 
   it('creates, lists, reads, updates and deletes a collection', async () => {

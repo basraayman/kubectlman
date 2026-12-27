@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { stringify } from 'yaml';
 import { MAX_STREAM_LINE_BYTES, MAX_TEXT_BYTES } from '../src/trace.js';
 import {
-  createStreamRedactor, credentialHelperPaths, redact, redactArgv, redactText, typedValues, type RedactTextOptions,
+  createStreamRedactor, credentialHelperPaths, redact, redactArgv, redactText, redactWords, typedValues, type RedactTextOptions,
 } from '../src/trace.js';
 
 const rt = (t: string, o: Partial<RedactTextOptions> = {}) => redactText(t, { secretContext: false, ...o });
@@ -792,5 +792,25 @@ describe('what kubectl describe prints', () => {
 
   it('is nothing at all when it is about a Secret', () => {
     expect(rt(POD, { description: true, secretContext: true }).withheld).toBe('secret-context');
+  });
+});
+
+describe('a sentence about an object', () => {
+  it('has no credentials in it, also not the ones a program wrote when it stopped', () => {
+    for (const [words, clean] of [
+      ['cannot connect: Authorization: Bearer abcdefghijklmnop123456', 'cannot connect: Authorization: Bearer [redacted]'],
+      ['no answer from postgres://app:hunter2@db:5432/shop, giving up', 'no answer from postgres://[redacted]@db:5432/shop, giving up'],
+      ['no answer from amqp://app:hunter 2@mq', 'no answer from amqp://[redacted]@mq'],
+      ['host=db user=app password=hunter2 sslmode=off', 'host=db user=app password=[redacted] sslmode=off'],
+      ['--db.password=hunter2 is wrong', '--db.password=[redacted] is wrong'],
+      ['DB_PASSWORD="hunter2 and more" is wrong', 'DB_PASSWORD=[redacted] is wrong'],
+    ] as const) expect(redactWords(words)).toBe(clean);
+  });
+
+  it('keeps everything a cluster says', () => {
+    for (const words of [
+      'secret "db-login" not found', "couldn't find key password in Secret shop/db-login", 'no node can take it: 2 node(s) had untolerated taint {dedicated: db}',
+      'Get "http://10.0.0.7:8080/ready": connection refused', 'Failed to pull image "example.com/web@sha256:0f1e2d": Get "https://example.com/v2/": denied', 'basic auth is off',
+    ]) expect(redactWords(words)).toBe(words);
   });
 });

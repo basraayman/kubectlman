@@ -3,6 +3,7 @@
 import type { FastifyReply } from 'fastify';
 import type { CollectionsFolder } from '../collectionsfolder.js';
 import { isRecord } from '../json.js';
+import { mapOfFiles } from '../map/files.js';
 import { searchCollections } from '../search.js';
 import {
   COLLECTION_FILE_SUFFIX, createCollection, createEnvironment, DEFAULT_PAGE, deleteCollection, deleteEnvironment,
@@ -169,6 +170,10 @@ export function workspaceRoutes({ app, opts }: Shared): void {
 
   app.get('/v1/collections/:id', async (req, reply) =>
     collectionsReply(reply, (dir) => readCollection(dir, idOf(req))));
+
+  /** What its manifests are together: the same as `POST /v1/targets/:id/map`, and the `namespaces` to choose from. */
+  app.get('/v1/collections/:id/map', async (req, reply) =>
+    collectionsReply(reply, async (dir) => mapOfFiles((await readCollection(dir, idOf(req))).collection.items, isRecord(req.query) ? req.query.namespace : undefined)));
 
   /**
    * Replace one. The body carries the `rev` the caller last read, and a stale one is refused with

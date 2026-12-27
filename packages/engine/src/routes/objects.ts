@@ -139,3 +139,21 @@ export async function readObjects(place: Place, refs: readonly Ref[]): Promise<L
   const wanted = new Set(refs.map((r) => known(r.type.group, r.type.kind, r.name)));
   return (objects ?? []).filter((o) => wanted.has(keyOf(o)));
 }
+
+/**
+ * Everything of these types in one place, and in `whole` the kinds that this really is everything of. With
+ * more than the app reads at once it takes them in parts, and of the events only the warnings.
+ */
+export async function readTypes(place: Place, types: readonly ResourceType[], only: readonly string[] = []): Promise<{ objects: LiveObject[]; whole: string[] }> {
+  const { deps, read, opened, scope, notes } = place;
+  const argv = ['get', types.map(qualified).join(','), ...(scope === '' ? [] : ['-n', scope]), ...only, '-o', 'json'];
+  const got = await read(deps, opened.base, opened.session, argv, `kubectl ${argv.join(' ')}`, deps.timeoutMs);
+  if (got.tooMuch === true && types.length > 1) {
+    const parts = await Promise.all(inParts(types, Math.ceil(types.length / 2)).map((part) => readTypes(place, part)));
+    return { objects: parts.flatMap((p) => p.objects), whole: parts.flatMap((p) => p.whole) };
+  }
+  if (got.tooMuch === true && types[0]!.name === 'events' && only.length === 0) return readTypes(place, types, ['--field-selector=type=Warning']);
+  if (got.problem !== undefined) notes.push(got.problem);
+  const kinds = types.map((t) => t.kind);
+  return { objects: (objectsIn(got.stdout ?? got.partial ?? '') ?? []).filter((o) => kinds.includes(o.kind)), whole: got.problem === undefined ? kinds : [] };
+}

@@ -23,6 +23,7 @@ import type { Child } from '../src/pty.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
 import type { PrefsDeps, RunDeps } from '../src/options.js';
 import { createService } from '../src/service.js';
+import { shop } from './shop.js';
 
 /**
  * Every `execFile` and `spawn` this module makes, so the tests can assert that a shell is never
@@ -2804,7 +2805,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
    * like every other command, and the inventory does not offer a type the gate would refuse or
    * RBAC would deny.
    */
-  describe('POST /v1/targets/:id/inventory, /ingest, /why and /behind', () => {
+  describe('POST /v1/targets/:id/inventory, /ingest, /why, /behind and /map', () => {
     const CATALOGUE = JSON.stringify({
       kind: 'APIResourceList',
       resources: [
@@ -3047,6 +3048,94 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
           }
           expect((await post('behind', of('pods', 'a'), 'nope')).statusCode).toBe(404);
         });
+      });
+    });
+
+    /** What a map says is in `map.test.ts`. Here it is about what is read for it. */
+    describe('map', () => {
+      const TYPES: [name: string, group: string, kind: string][] = [
+        ['pods', '', 'Pod'], ['deployments', 'apps', 'Deployment'], ['statefulsets', 'apps', 'StatefulSet'], ['cronjobs', 'batch', 'CronJob'], ['services', '', 'Service'],
+        ['ingresses', 'networking.k8s.io', 'Ingress'], ['networkpolicies', 'networking.k8s.io', 'NetworkPolicy'], ['configmaps', '', 'ConfigMap'], ['secrets', '', 'Secret'],
+        ['persistentvolumeclaims', '', 'PersistentVolumeClaim'], ['horizontalpodautoscalers', 'autoscaling', 'HorizontalPodAutoscaler'], ['poddisruptionbudgets', 'policy', 'PodDisruptionBudget'],
+        ['events', '', 'Event'], ['namespaces', '', 'Namespace'],
+      ];
+      // Every namespace has two of these by itself, and a ServiceAccount is only on a map when something uses it.
+      const COUNT = shop.length - 3;
+      const SERVED = JSON.stringify({ kind: 'APIResourceList', resources: TYPES.map(([name, group, kind]) => ({ name, group, kind, version: 'v1', namespaced: kind !== 'Namespace', verbs: ['get', 'list'] })) });
+      const list = (items: unknown[]): string => JSON.stringify({ apiVersion: 'v1', kind: 'List', items });
+      const secret = { apiVersion: 'v1', kind: 'Secret', metadata: { name: 'db-login', namespace: 'shop' }, data: { password: 'aHVudGVyMg==' } };
+      const about = (can = ADMIN): [string, string, number?, string?][] => [['api-resources', SERVED], ['--raw /apis', APIS], ['can-i', can]];
+      const reads = async (): Promise<string[]> => (await ranWith())
+        .map((e) => e.argv.filter((a) => !/^--(kuberc|request-timeout)=/.test(a)).join(' ')).filter((a) => a.includes('-o json') && !a.startsWith('api-resources'));
+      const call = (b: { lines: { from: string; to: string; is?: string }[] }, to: string) => b.lines.find((l) => l.from === 'Deployment/web' && l.to === `Service/${to}`);
+
+      it('is what is in a namespace and how it belongs together, without reading a Secret', async () => {
+        await serveInv([...about(), [' ', list([...shop, secret])]]);
+        const r = await post('map', { namespace: 'shop' });
+        expect(r.statusCode).toBe(200);
+        const b = r.json();
+        expect(b).toMatchObject({ namespace: 'shop', live: true, unread: [] });
+        expect(Date.parse(b.readAt)).toBeGreaterThan(Date.now() - 60_000);
+        expect(call(b, 'cart')).toMatchObject({ label: 'HTTP 80' });
+        // Each command answers with everything here, and an object is still in it once.
+        expect(b.count).toBe(COUNT);
+        const asked = await reads();
+        expect(asked.join(' ')).not.toMatch(/secret/);
+        expect(asked.flatMap((a) => a.split(' ')[1]!.split(',')).sort()).toEqual(TYPES.filter(([, , kind]) => kind !== 'Secret').map(([name, group]) => (group === '' ? name : `${name}.${group}`)).sort());
+        for (const a of asked) expect(a).toMatch(/^get namespaces -o json$|^get \S+ -n shop -o json$/);
+        expect(asked.length).toBeLessThan(6);
+        expect(r.body).not.toContain('aHVudGVyMg');
+      });
+
+      it('says what you may not see, and does not say that it is not there', async () => {
+        const can = 'Resources  Non-Resource URLs  Resource Names  Verbs\n' + ['pods', 'deployments.apps', 'configmaps', 'secrets', 'events'].map((t) => `${t}  []  []  [get list]\n`).join('');
+        await serveInv([...about(can), [' ', list(shop)]]);
+        const b = (await post('map', { namespace: 'shop' })).json();
+        expect(b.unread).toEqual(["You may not list StatefulSets, CronJobs, Services, Ingresses, NetworkPolicies, PersistentVolumeClaims, HorizontalPodAutoscalers and PodDisruptionBudgets here, so they aren't on this map."]);
+        expect(b.notes.map((n: { id: string }) => n.id)).toEqual(['Deployment/checkout', 'Secret/db-login', 'ConfigMap/old-banner']);
+        expect((await reads()).join(' ')).not.toMatch(/services|namespaces|ingresses/);
+      });
+
+      it('goes on without what could not be read, with why', async () => {
+        await serveInv([...about(), ['services', list(shop.filter((o) => o.kind === 'NetworkPolicy')), 1, 'Error from server (Timeout): the server did not answer'], [' ', list(shop)]]);
+        const b = (await post('map', { namespace: 'shop' })).json();
+        expect(b.unread).toEqual([expect.stringMatching(/the server did not answer/)]);
+        expect(b.things.some((t: { id: string }) => t.id === 'NetworkPolicy/cart-in')).toBe(true);
+        // It is on the map because `web` names it, and that is all there is to say about it.
+        expect(b.things.find((t: { id: string }) => t.id === 'Service/cart')).toEqual({ id: 'Service/cart', kind: 'Service', name: 'cart', says: 'Something here names the Service cart.' });
+        expect(JSON.stringify(b.notes)).not.toMatch(/isn't there|finds/);
+      });
+
+      it('reads less at a time when it is more than the app reads at once', async () => {
+        await serveInv([...about(), ['pods,', TOO_MUCH], ['deployments.apps,', TOO_MUCH], ['type=Warning', list([])], [' events ', TOO_MUCH], [' ', list(shop)]]);
+        const b = (await post('map', { namespace: 'shop' })).json();
+        expect(b.unread).toEqual([]);
+        expect(b.count).toBe(COUNT);
+        expect(await reads()).toEqual(expect.arrayContaining(['get events -n shop --field-selector=type=Warning -o json', 'get deployments.apps -n shop -o json']));
+      });
+
+      it('says so when one type alone is too much, and does not take its pods for gone', async () => {
+        await serveInv([...about(), ['pods', TOO_MUCH], [' ', list(shop)]]);
+        const b = (await post('map', { namespace: 'shop' })).json();
+        expect(b.unread).toEqual([expect.stringMatching(/^`kubectl get pods -n shop -o json` answered more than this app reads at once/)]);
+        expect(b.notes.filter((n: { is: string }) => n.is === "a pod isn't ready")).toEqual([]);
+      });
+
+      it('has only the reason when the cluster does not answer', async () => {
+        await serveInv([['', '', 1, 'Unable to connect to the server: dial tcp: no route to host']]);
+        const r = await post('map', { namespace: 'shop' });
+        expect([r.statusCode, r.json().things, r.json().lines]).toEqual([200, [], []]);
+        expect(r.json().unread.join(' ')).toMatch(/no route to host/);
+        expect(await reads()).toEqual([]);
+      });
+
+      it('takes the namespace of the context when there is none, and refuses what is not one', async () => {
+        await serveInv([...about(), [' ', list([])]]);
+        expect((await post('map', {})).json().namespace).toBe(target.namespace);
+        for (const bad of [{ namespace: '-A' }, { namespace: '../x' }, { namespace: 7 }]) {
+          expect([JSON.stringify(bad), (await post('map', bad)).statusCode]).toEqual([JSON.stringify(bad), 400]);
+        }
+        expect((await post('map', {}, 'nope')).statusCode).toBe(404);
       });
     });
 

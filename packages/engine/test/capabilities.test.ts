@@ -959,11 +959,12 @@ describe('inventoryTypes', () => {
   });
 
   it('knows the few objects of another type that every namespace gets', () => {
-    const type = (name: string, group = ''): ResourceType => ({ ...typeNamed('pods'), name, group });
-    expect(madeByCluster(type('configmaps'), 'kube-root-ca.crt')).toBe(true);
-    expect(madeByCluster(type('configmaps'), 'app')).toBe(false);
-    expect(madeByCluster(type('serviceaccounts'), 'default')).toBe(true);
-    expect(madeByCluster(type('services'), 'kubernetes')).toBe(true);
+    const type = (name: string, group = '', kind = 'Pod'): ResourceType => ({ ...typeNamed('pods'), name, group, kind });
+    expect(madeByCluster(type('configmaps', '', 'ConfigMap'), 'kube-root-ca.crt')).toBe(true);
+    expect(madeByCluster(type('configmaps', '', 'ConfigMap'), 'app')).toBe(false);
+    expect(madeByCluster(type('serviceaccounts', '', 'ServiceAccount'), 'default')).toBe(true);
+    expect(madeByCluster(type('services', '', 'Service'), 'kubernetes')).toBe(true);
+    expect(madeByCluster(type('services', 'serving.knative.dev', 'Service'), 'kubernetes')).toBe(false);
     expect(madeByCluster(type('replicasets', 'apps'))).toBe(true);
     // Another program's type of the same name is somebody's own.
     expect(madeByCluster(type('events', 'eventing.example.com'))).toBe(false);

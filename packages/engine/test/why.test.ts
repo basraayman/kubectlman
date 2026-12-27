@@ -249,6 +249,13 @@ describe('what makes pods', () => {
     expect(say(deployment({ readyReplicas: 1 }), [], [starting, fine])).toBe('starting: 1 of 2 pods is not ready. web-a gets its image and volumes');
   });
 
+  it('names the pod in a way that reads well whatever comes after it', () => {
+    const waits = named('web-d', unplaced('0/3 nodes are available: 3 Insufficient cpu. preemption: …', 5));
+    expect(say(deployment({}), [], [waits])).toBe('stuck: 1 of 1 pod is not ready. web-d: no node can take it: 3 Insufficient cpu');
+    const first = named('web-e', pod({ initContainerStatuses: [{ name: 'wait-for-db', ready: false, state: { running: { startedAt: ago(0.1) } } }], containerStatuses: [] }, { spec: { initContainers: [{ name: 'wait-for-db' }] } }));
+    expect(say(deployment({}), [], [first])).toBe('starting: 1 of 1 pod is not ready. web-e: wait-for-db has to finish first (1 of 1)');
+  });
+
   it('says that it may not make them', () => {
     const quota = 'pods "web-7d4-x" is forbidden: exceeded quota: small, requested: pods=1, used: pods=2, limited: pods=2';
     expect(say(deployment({ conditions: [{ type: 'ReplicaFailure', status: 'True', reason: 'FailedCreate', message: quota }] }), [], [fine]))

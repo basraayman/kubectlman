@@ -4,7 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { behind, localPort, selectorOf } from '../behind.js';
 import { findType } from '../capabilities.js';
 import { isRecord } from '../json.js';
-import { redactText } from '../trace.js';
+import { redactWords } from '../trace.js';
 import { hasPods, why, type KubeEvent, type KubeObject, type Why } from '../why.js';
 import { keyOf, known, objectsIn, readObjectRefs, readObjects, type ObjectRef, type Place, type Ref } from './objects.js';
 import type { Shared } from './shared.js';
@@ -128,9 +128,7 @@ export function rowRoutes({ app, opts, discovery, signIns }: Shared): void {
     await Promise.all(objects.map(async (live) => {
       const object = live as KubeObject;
       const answer = why(object, { events, pods: await podsOf(place, object) }, Date.now());
-      // A program writes what it wants when it stops, and some of that is in here. The option is for
-      // what a cluster says, such as a taint: without it, everything after the first `{` goes as well.
-      said.set(`${place.scope}/${keyOf(live)}`, answer && { ...answer, words: redactText(answer.words, { secretContext: false, headerValue: true }).text });
+      said.set(`${place.scope}/${keyOf(live)}`, answer && { ...answer, words: redactWords(answer.words) });
     }));
   }
 

@@ -17,6 +17,7 @@ import { historyRoutes } from './routes/history.js';
 import { ingestRoutes } from './routes/ingest.js';
 import { kubeconfigRoutes } from './routes/kubeconfigs.js';
 import { manifestRoutes } from './routes/manifest.js';
+import { mapRoutes } from './routes/map.js';
 import { PAGE_HEADERS, pageFile, pageRoutes } from './routes/page.js';
 import { prefsRoutes } from './routes/prefs.js';
 import { rowRoutes } from './routes/rows.js';
@@ -113,7 +114,7 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   };
   for (const routes of [
     pageRoutes, kubeconfigRoutes, versionRoutes, prefsRoutes, clusterRoutes, manifestRoutes, ingestRoutes,
-    rowRoutes,
+    rowRoutes, mapRoutes,
     commandRoutes, runRoutes, streamRoutes, eventRoutes, historyRoutes, workspaceRoutes,
   ]) routes(shared);
 

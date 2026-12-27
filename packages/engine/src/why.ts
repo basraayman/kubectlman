@@ -210,11 +210,13 @@ function workload(about: About): Why | undefined {
   if (pods.length === 0 && object.spec?.suspend === true) return waiting('suspended, until somebody resumes it');
   if (ways.length === 0) return pods.length === 0 ? starting('its pods are being made') : undefined;
   const worst = ways.find(({ way }) => way.state === 'stuck') ?? ways.find(({ way }) => way.state === 'waiting') ?? ways[0]!;
+  // Most of it goes on after the name of the pod, and some of it is about something else.
+  const isAside = /^(no|the) | has to finish first /.test(worst.way.words);
   // Kubernetes stops waiting after ten minutes, unless the Deployment says otherwise.
   const state = conditionOf(object, 'Progressing')?.status === 'False' ? 'stuck' : worst.way.state;
   return {
     state,
-    words: `${String(ways.length)} of ${String(pods.length)} ${pods.length === 1 ? 'pod' : 'pods'} ${ways.length === 1 ? 'is' : 'are'} not ready. ${worst.name} ${worst.way.words}`,
+    words: `${String(ways.length)} of ${String(pods.length)} ${pods.length === 1 ? 'pod' : 'pods'} ${ways.length === 1 ? 'is' : 'are'} not ready. ${worst.name}${isAside ? ':' : ''} ${worst.way.words}`,
   };
 }
 

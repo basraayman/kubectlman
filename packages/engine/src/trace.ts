@@ -613,6 +613,22 @@ export function redactText(input: string, opts: RedactTextOptions): RedactTextRe
   }
 }
 
+/** In a sentence: a header, what comes before the `@` of an address, and a setting with a value. */
+const CREDENTIALS: readonly [RegExp, string][] = [
+  [/\b(bearer|basic)\s+[\w+/=.~-]{16,}/gi, `$1 ${WITHHELD}`],
+  [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\n]*@/gi, `$1${WITHHELD}@`],
+  [/([\w.-]*(?:password|passwd|pwd|secret|token|api[-_]?key)[\w.-]*=)(?:"[^"\n]*"?|'[^'\n]*'?|\S+)/gi, `$1${WITHHELD}`],
+];
+
+/**
+ * A sentence about an object. A cluster says most of it, and a program can write what it wants when it
+ * stops. `headerValue` is for the cluster: without it, a taint takes everything after its first `{` along.
+ */
+export function redactWords(words: string): string {
+  const clean = CREDENTIALS.reduce((text, [found, instead]) => text.replace(found, instead), words);
+  return redactText(clean, { secretContext: false, headerValue: true }).text;
+}
+
 /* ---------------------------------------------------------------- output arriving over time */
 
 /**

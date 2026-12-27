@@ -1,0 +1,99 @@
+/** What a NetworkPolicy says, in words. What it comes down to is in `reach.ts`. */
+
+import { at, isRecord, isString, recordsIn } from '../json.js';
+import type { Ports, Reach } from './reach.js';
+import { asks, asksNothing, names } from './words.js';
+import type { Rule, World } from './world.js';
+
+const NAME = 'kubernetes.io/metadata.name';
+const plural = (word: string, n: number): string => (n === 1 ? word : `${word}s`);
+
+function space(selector: unknown): string {
+  if (asksNothing(selector)) return 'every namespace';
+  const name = at(selector, 'matchLabels', NAME);
+  return asks(selector) === `${NAME}=${String(name)}` ? `the namespace ${String(name)}` : `namespaces with ${asks(selector)}`;
+}
+
+/**
+ * Who a list of peers is about.
+ * @param us what to call everything in this namespace
+ * @param all what to call every address there is
+ */
+function peersIn(peers: unknown, world: World, us: string, all: string): string[] {
+  return [...new Set(recordsIn(peers).flatMap(({ ipBlock, namespaceSelector, podSelector }) => {
+    if (isRecord(ipBlock)) {
+      const but = Array.isArray(ipBlock.except) ? ipBlock.except.filter(isString) : [];
+      return [`${/^(0\.0\.0\.0|::)\/0$/.test(String(ipBlock.cidr)) ? all : String(ipBlock.cidr)}${but.length > 0 ? ` except ${names(but)}` : ''}`];
+    }
+    const isSome = isRecord(podSelector) && !asksNothing(podSelector);
+    if (isRecord(namespaceSelector)) return [`${isSome ? `pods with ${asks(podSelector)} in ` : ''}${space(namespaceSelector)}`];
+    if (!isSome) return isRecord(podSelector) ? [us] : [];
+    const found = world.runners.filter((r) => r.isPickedBy(podSelector)).map(({ name }) => name);
+    return found.length > 0 ? found : [`pods with ${asks(podSelector)}`];
+  }))];
+}
+
+const portWords = (list: readonly { protocol: string; port: string }[]): string => names([...new Set(list.map((p) => p.protocol))].map((protocol) => {
+  const ports = list.filter((p) => p.protocol === protocol).map((p) => p.port);
+  return ports.includes('') ? `any ${protocol} port` : `${protocol} ${plural('port', ports.length)} ${names(ports)}`;
+}));
+const span = (from: unknown, to: unknown): string => (to === undefined || to === from ? String(from) : `${String(from)} to ${String(to)}`);
+const onPorts = (rule: Record<string, unknown>): string => {
+  const words = portWords(recordsIn(rule.ports).map(({ protocol = 'TCP', port, endPort }) => ({ protocol: String(protocol), port: port === undefined ? '' : span(port, endPort) })));
+  return words === '' ? '' : ` on ${words}`;
+};
+
+export function sayRule(rule: Rule, world: World): string {
+  const who = rule.isForAll ? 'everything here' : names(rule.runners.map(({ name }) => name));
+  if (who === '') return `The rule ${rule.name} is for pods with ${asks(rule.selector)}, and there are none here.`;
+  /** One rule reads as a sentence, and with more of them each has its own ports. */
+  const some = (rules: readonly Record<string, unknown>[], peers: (rule: Record<string, unknown>) => string, first: (peers: string) => string, to: string): string => {
+    const [one, ...more] = rules;
+    const ports = onPorts(one!);
+    return first(peers(one!)) + (more.length === 0 && ports !== '' ? `,${ports}` : ports) + more.map((r) => `, and ${to}${peers(r)}${onPorts(r)}`).join('');
+  };
+  const said: string[] = [];
+  if (rule.types.includes('Ingress')) {
+    const isOpen = rule.Ingress.some((r) => recordsIn(r.from).length === 0);
+    const peers = (r: Record<string, unknown>): string => names(peersIn(r.from, world, 'everything here', 'everybody')) || 'everybody';
+    said.push(rule.Ingress.length === 0 ? `lets nobody in to ${rule.isForAll ? 'anything here' : who}, unless another rule does`
+      : `${isOpen ? '' : 'only '}lets ${some(rule.Ingress, peers, (p) => `${p} in to ${who}`, '')}`);
+  }
+  if (rule.types.includes('Egress')) {
+    const it = rule.isForAll && said.length > 0 ? 'them' : who;
+    const isOpen = rule.Egress.some((r) => recordsIn(r.to).length === 0);
+    const peers = (r: Record<string, unknown>): string => names(peersIn(r.to, world, rule.isForAll ? 'each other' : 'everything here', 'anywhere')) || 'anywhere';
+    said.push(rule.Egress.length === 0 ? `lets ${it} out to nowhere, unless another rule does` : `${isOpen ? '' : 'only '}lets ${some(rule.Egress, peers, (p) => `${it} out to ${p}`, 'to ')}`);
+  }
+  return `The rule ${rule.name} ${said.join('. And it ')}.`;
+}
+
+const theRules = (rules: readonly Rule[]): string => `the ${plural('rule', rules.length)} ${names(rules.map(({ name }) => name))}`;
+/** The ones about these pods say more than the ones about everything. */
+function telling(world: World, list: readonly string[]): Rule[] {
+  const rules = world.rules.filter(({ name }) => list.includes(name));
+  const own = rules.filter(({ isForAll }) => !isForAll);
+  return own.length > 0 ? own : rules;
+}
+
+/** Which rule lets it through, or '' when that is only because of a rule for everything. */
+export function sayAllowed(world: World, { by }: Reach): string {
+  const rules = telling(world, by).filter(({ isForAll }) => !isForAll);
+  return rules.length === 0 ? '' : ` ${theRules(rules).replace('t', 'T')} ${rules.length === 1 ? 'allows' : 'allow'} it.`;
+}
+
+/** What stands in the way of somebody who needs to get there. */
+export function sayBlocked(world: World, { ports, by, out, into }: Reach): string {
+  const one = (rules: readonly Rule[], verb: string): string => (rules.length === 1 ? `${verb}s` : verb);
+  if (ports.length > 0) {
+    const rules = telling(world, by);
+    return `But ${theRules(rules)} only ${one(rules, 'let')} it through on ${portWords((ports as Exclude<Ports, 'all'>).map((p) => ({ protocol: p.protocol, port: span(p.from, p.to) })))}.`;
+  }
+  if (into.length === 0) {
+    const rules = telling(world, out);
+    return `But ${theRules(rules)} ${rules.length === 1 ? "doesn't" : "don't"} let it out there.`;
+  }
+  const rules = telling(world, into);
+  const who = [...new Set(rules.flatMap((rule) => rule.Ingress.flatMap((r) => peersIn(r.from, world, 'everything here', 'everybody'))))];
+  return who.length > 0 ? `But ${theRules(rules)} only ${one(rules, 'let')} ${names(who)} in.` : `But ${theRules(rules)} ${one(rules, 'let')} nobody in, and no other rule makes an exception.`;
+}
