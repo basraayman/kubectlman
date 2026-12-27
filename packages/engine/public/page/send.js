@@ -27,11 +27,12 @@ import { notUndone } from './words.js';
 export function beginRun(doing) {
   const res = blank(literal.value, state.targetId);
   const since = performance.now();
-  const run = { since, id: null, note: null };
+  // `note` is said instead of `doing` until this moment.
+  const run = { since, id: null, doing, note: '', until: 0 };
   run.say = () => {
-    const s = Math.floor((performance.now() - since) / 1000);
-    setStatus((run.note || doing) + (s > 0 ? ' ' + s + ' s' : '…'), null, res);
-    run.note = null;
+    const now = performance.now();
+    const s = Math.floor((now - since) / 1000);
+    setStatus((now < run.until ? run.note : run.doing) + (s > 0 ? ' ' + s + ' s' : '…'), null, res);
   };
   run.tick = setInterval(run.say, 1000);
   res.running = run;
@@ -61,7 +62,7 @@ export const send = async (approval, reveal = false) => {
   if (tab !== state.tab) return;
   const last = tab.result;
   if (last && last.running) {
-    last.running.note = 'still running: stop it first, or wait.';
+    Object.assign(last.running, { note: 'still running: stop it first, or wait.', until: performance.now() + 4000 });
     last.running.say();
     return;
   }
@@ -200,7 +201,8 @@ export async function stopRun(res) {
   if (res.live && !res.live.id) return;
   if (onScreen(res)) $('stopFollow').disabled = true;
   if (!res.live) {
-    run.note = 'stopping';
+    run.doing = 'stopping';
+    run.say();
     // The run's own request answers with the receipt. A 404 means it finished first, and that
     // request is about to say so.
     await api('POST', '/v1/run/' + run.id + '/cancel');

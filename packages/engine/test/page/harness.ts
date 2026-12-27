@@ -58,6 +58,8 @@ export type Rule = {
   unsigned?: string;
   /** Never exit. What a watch, a hung cluster or a `wait` that is not satisfied looks like. */
   hang?: boolean;
+  /** Take this long to stop when it is asked to. */
+  stopMs?: number;
   /**
    * Print what the test says, as it says it: see `Workbench.says`. It says what a `get -w` prints with
    * `--output-watch-events`, and without that flag there is no first column, as with kubectl itself.
@@ -196,6 +198,7 @@ if (argv[0] === 'version') {
   const applies = (r) => new RegExp(r.match).test(text) && !(r.unlessAllowed && allowed.includes(r.unlessAllowed));
   const rule = rules.find(applies) || { stderr: 'fake kubectl has no rule for: ' + text + '\\n', exit: 1 };
   const finish = () => {
+    if (rule.stopMs) process.on('SIGTERM', () => setTimeout(() => process.exit(1), rule.stopMs));
     if (rule.hang) { setInterval(() => {}, 1 << 30); return; }
     process.exitCode = rule.exit || 0;
   };

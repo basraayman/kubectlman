@@ -21,6 +21,18 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     expect(await w.page.isVisible('#stopFollow')).toBe(false);
   });
 
+  it('says that it is stopping until it has stopped', async () => {
+    await open({ helm: true, rules: [{ match: '^helm status', hang: true, stopMs: 3000 }] });
+    await w.type('helm status shop');
+    await w.send();
+    await w.asked('helm status shop');
+    await w.page.click('#stopFollow');
+    await w.sees('#runStatus', /^stopping/);
+    await w.page.waitForTimeout(1200);
+    expect(await w.page.textContent('#runStatus')).toMatch(/^stopping \d s$/);
+    await w.sees('#runStatus', /stopped after/);
+  });
+
   it('takes the last result away when the next command starts, and names the one that is running', async () => {
     await open({ rules: [{ match: '^describe', hang: true }] });
     await w.type('kubectl get pods');
@@ -49,6 +61,10 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     await w.sees('#runStatus', /running/);
     await w.page.press('#literal', 'Enter');
     await w.sees('#runStatus', /still running/);
+    // The clock goes on every second, and that is too short to read it.
+    await w.page.waitForTimeout(1100);
+    expect(await w.page.textContent('#runStatus')).toMatch(/still running/);
+    await w.sees('#runStatus', /^running/);
     await w.asked('describe pod web');
     expect(w.ran()).toEqual(['describe pod web']);
   });
