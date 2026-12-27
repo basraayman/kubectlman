@@ -32,7 +32,7 @@ describe.skipIf(!can)('the sidebar', PAGE, () => {
     await w.page.mouse.move(handle.x + 40, 500, { steps: 4 });
     await w.page.mouse.up();
     await expect.poll(() => bottom('.rail-sec.cluster')).toBeGreaterThan(450);
-    await w.page.waitForResponse((r) => r.url().endsWith('/v1/prefs') && r.request().method() === 'PUT');
+    await w.kept('cluster', await w.page.evaluate(() => parseFloat(document.documentElement.style.getPropertyValue('--cluster-h'))));
     await w.reload();
     await expect.poll(() => bottom('.rail-sec.cluster')).toBeGreaterThan(450);
     await w.page.dblclick('#splitRail');

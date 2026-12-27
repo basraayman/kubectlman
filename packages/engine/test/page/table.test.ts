@@ -143,6 +143,7 @@ describe.skipIf(!canRun)('why something is not ready', () => {
 
   it('comes too late for a result that is gone, and does not get in the way of the next one', PAGE, async () => {
     w = await launch({ rules: [{ ...PODS[0]!, delayMs: 1200 }, ...PODS, { match: '^get cm$', stdout: 'NAME    DATA   AGE\nweb-2   1      4d\n' }] });
+    const why = w.page.waitForResponse((r) => r.url().endsWith('/why'));
     await w.type('kubectl get pods');
     await w.send();
     await w.asked('get pods');
@@ -150,7 +151,7 @@ describe.skipIf(!canRun)('why something is not ready', () => {
     await w.type('kubectl get cm');
     await w.send();
     await w.sees('#rows', /DATA/);
-    await w.page.waitForResponse((r) => r.url().endsWith('/why'));
+    await why;
     expect(await lines()).toEqual(['web-2 | 1 | 4d']);
     expect(await buttons()).toEqual([]);
   });

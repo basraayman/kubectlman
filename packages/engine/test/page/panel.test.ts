@@ -16,8 +16,6 @@ const lines = (): Promise<string[]> => w.page.$$eval('#log .logline', (all) => a
   .filter((n) => (n as HTMLElement).offsetParent !== null).map((n) => (n as HTMLElement).innerText.replace(/\s+/g, ' ').trim()));
 const line = async (about: RegExp): Promise<string | undefined> => (await lines()).find((l) => about.test(l));
 const run = async (command: string): Promise<void> => { await w.type(command); await w.send(); };
-/** The panel is written down a moment after it changed. */
-const remembered = (): Promise<unknown> => w.page.waitForResponse((r) => r.url().endsWith('/v1/prefs') && r.request().method() === 'PUT');
 const FORBIDDEN: Rule = { match: '^get ns -o name', stderr: 'Error from server (Forbidden): namespaces is forbidden\n', exit: 1 };
 
 describe.skipIf(!can)('the panel at the bottom', PAGE, () => {
@@ -30,10 +28,9 @@ describe.skipIf(!can)('the panel at the bottom', PAGE, () => {
     expect(await shown('#panel')).toBe(false);
     await press('ControlOrMeta+j');
     expect(await shown('#log')).toBe(true);
-    const written = remembered();
     await w.page.click('#panel [data-panel=problems]');
     expect([await shown('#log'), await shown('#problemsPane')]).toEqual([false, true]);
-    await written;
+    await w.kept('open', 'problems');
     await w.reload();
     await expect.poll(() => shown('#problemsPane')).toBe(true);
     await w.page.click('#panelClose');
@@ -49,11 +46,10 @@ describe.skipIf(!can)('the panel at the bottom', PAGE, () => {
     await w.page.mouse.move(handle.x + 200, handle.y + 3);
     await w.page.mouse.down();
     await w.page.mouse.move(handle.x + 200, handle.y - 117, { steps: 4 });
-    const written = remembered();
     await w.page.mouse.up();
     const higher = await height('#panel');
     expect(Math.abs(higher - first - 120)).toBeLessThan(6);
-    await written;
+    await w.kept('bottom', await w.page.evaluate(() => parseFloat(document.documentElement.style.getPropertyValue('--panel-h'))));
     await w.reload();
     await expect.poll(() => height('#panel')).toBe(higher);
     await w.page.focus('#splitPanel');
@@ -177,7 +173,9 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     await run('kubectl get nodes');
     await w.sees('#runStatus', /exit 1/);
     await w.page.click('#footLog');
-    await w.page.selectOption('#logShow', { label: 'Without the app’s own commands' });
+    // Only this one. The app has something to say as well, and how soon depends on the computer.
+    await w.page.fill('#logFilter', 'for you');
+    await expect.poll(lines).toEqual([expect.stringMatching(/you kubectl get nodes dev exit 1/)]);
     // Not the clipboard of whoever is running this.
     await w.page.evaluate(() => {
       document.execCommand = () => { (window as any).copied = (document.activeElement as HTMLTextAreaElement).value; return true; };
@@ -185,7 +183,7 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     await w.page.click('#logCopy');
     await w.sees('#logCopy', /Copied/);
     expect(await w.page.evaluate(() => (window as any).copied)).toMatch(/^kubectlman .*\n\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}you {2}kubectl get nodes {2}dev {2}exit 1 · \d+ ms\n {4}no nodes\n {4}for you\n$/);
-    await w.page.selectOption('#logShow', { label: 'Everything' });
+    await w.page.fill('#logFilter', '');
     // What still runs stays, and the app reads what the cluster offers.
     await w.quiet();
     await w.page.click('#logClear');

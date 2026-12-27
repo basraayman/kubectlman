@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page, type Request } from 'playwright-core';
+import { expect } from 'vitest';
 
 /**
  * How long to wait for something to appear. Only ever the cost of a failure: a GitHub runner can
@@ -100,6 +101,8 @@ export type Workbench = {
   asked(command: string): Promise<void>;
   /** Wait until the page has asked everything it wants to know. It goes on by itself after what somebody does. */
   quiet(): Promise<void>;
+  /** Wait until the page has written this down about its panels: a moment after the last change. */
+  kept(what: 'cluster' | 'bottom' | 'open', value: unknown): Promise<void>;
   /** Load the page again, as a person pressing reload would. */
   reload(): Promise<void>;
   close(): Promise<void>;
@@ -403,6 +406,10 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
         // On its own clock, and longer than it waits before it asks something.
         await page.evaluate(() => new Promise((r) => { setTimeout(r, 300); }));
       }
+    },
+    kept: async (what, value) => {
+      const file = path.join(data, 'prefs.json');
+      await expect.poll(() => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).panels?.[what] : undefined)).toBe(value);
     },
     reload: async () => { await page.reload(); await ready(); },
     close: async () => {
