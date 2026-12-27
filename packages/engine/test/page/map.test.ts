@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { deployment, ingress, plain, service, shop, written } from '../shop.js';
-import { canOpenAPage, closeBrowser, clusterOf, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, clusterOf, launch, PAGE, type LaunchOptions, type Rule, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -457,6 +457,60 @@ describe.skipIf(!can)('a map', PAGE, () => {
       expect(await chips()).toEqual(['checkout×']);
       await w.page.click('#mapViews :text-is("Traffic")');
       expect(await chips()).toEqual(['checkout×', 'HTTP 80×']);
+    });
+  });
+
+  describe('of a cluster you sign in to with a program', () => {
+    const DENIED: Rule = { match: '', unlessAllowed: '/aws-stub', exit: 1, stderr: 'Unable to connect to the server: getting credentials: plugin "aws-stub" not allowed: policy set to "DenyAll"\n' };
+    const EKS: LaunchOptions = { ...ON_DEMO, contexts: [{ name: 'my-eks', namespace: 'shop', exec: 'aws-stub' }], rules: [DENIED, ...clusterOf(shop)] };
+    const showIt = async () => {
+      w = await launch(EKS);
+      await w.page.click('[aria-label="More for the namespace shop"]');
+      await w.page.click('.menu :text("Show as a map")');
+      await w.sees('#tabStrip .on', /Map of shop/);
+    };
+    const allow = async () => { await w.page.click('#signInAllow'); await w.page.click('#signInConfirm'); };
+
+    it('asks it nothing before that is allowed, and draws by itself after', async () => {
+      await showIt();
+      await w.sees('#mapPaper', /^Nothing to draw yet\. This cluster needs aws-stub to sign you in\.$/);
+      expect(await w.page.isVisible('#mapUnread')).toBe(false);
+      expect(await w.page.isVisible('#signIn')).toBe(true);
+      expect(w.ran()).toEqual([]);
+      await allow();
+      await w.sees('#mapPaper', /checkout/);
+      await expect.poll(() => w.page.isVisible('#mapUnread')).toBe(false);
+    });
+
+    it('keeps the drawing when the sign-in has run out, and reads it again after', async () => {
+      await showIt();
+      await allow();
+      await w.sees('#mapPaper', /checkout/);
+      await w.quiet();
+      fs.writeFileSync(`${w.dir}/bin/aws-stub`, "#!/bin/sh\necho 'Your session has expired. Run: aws sso login' >&2\nexit 1\n");
+      w.rules([{ match: '.', stderr: 'Error from server (InternalError): an error on the server\n', exit: 1 }]);
+      await w.page.click('#mapRefresh');
+      await w.sees('#mapUnread', /^You are not signed in to this cluster\. What you see is from before that\.$/);
+      await w.sees('#signInSaid', /aws sso login/);
+      expect(await drawn('[data-id="Deployment/checkout"]')).toHaveLength(1);
+      fs.writeFileSync(`${w.dir}/bin/aws-stub`, '#!/bin/sh\n');
+      w.rules(clusterOf(shop.filter((o) => (o.metadata as { name: string }).name !== 'old-banner')));
+      await w.page.click('#signInAgain');
+      await expect.poll(() => w.page.isVisible('#mapUnread')).toBe(false);
+      await w.sees('#mapRead', /^52 objects/);
+      expect(await w.page.isVisible('#signIn')).toBe(false);
+    });
+
+    it('says so when the cluster does not accept it', async () => {
+      await showIt();
+      await allow();
+      await w.sees('#mapPaper', /checkout/);
+      await w.quiet();
+      w.rules([{ match: '.', refused: true, stderr: 'error: You must be logged in to the server (Unauthorized)\n', exit: 1 }]);
+      await w.page.click('#mapRefresh');
+      await w.sees('#signInText', /my-eks does not accept your sign-in/);
+      await w.sees('#mapUnread', /^The cluster did not accept your sign-in\. What you see is from before that\.$/);
+      expect(await drawn('[data-id="Deployment/checkout"]')).toHaveLength(1);
     });
   });
 

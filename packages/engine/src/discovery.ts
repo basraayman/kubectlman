@@ -10,7 +10,7 @@ import {
 import type { Target } from './kubeconfig.js';
 import type { Log } from './log.js';
 import type { RunDeps } from './options.js';
-import { signInRefused, type ProxySession } from './proxy.js';
+import { signInTrouble, type ProxySession, type SignInTrouble } from './proxy.js';
 import { openSession, RefusedError, type SessionRequest } from './run.js';
 import { groupVersionOf, parseOpenApiIndex, parseSchemaSet, type SchemaDocumentRef, type SchemaSet } from './schema.js';
 import type { SignIns } from './signin.js';
@@ -37,10 +37,8 @@ type CapabilitySnapshot = {
   advertised: string[];
   missing: string[];
   permissions: Permissions;
-  /** The cluster did not accept the sign-in, so none of this is an answer. */
-  signInRefused?: true;
-  /** Nor is it when there was none: `Display.signInFailure`. */
-  signInFailure?: string;
+  /** Why nobody was let in, when that was so. Then none of this is an answer. */
+  signIn: SignInTrouble['says'];
   /** Everything this pass could not establish, in this app's own words. */
   notes: string[];
   /** HTTP requests the capture proxy recorded across the pass. */
@@ -303,8 +301,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
         `kubectl auth can-i --list -n ${namespace}`,
       );
       calls = session.calls().length;
-      const refused = signInRefused(session.calls());
-      const signInFailure = session.signInFailure();
+      const trouble = signInTrouble(session);
 
       for (const p of [types.problem, groups.problem, can.problem]) if (p !== undefined) notes.push(p);
 
@@ -346,10 +343,8 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
         missing,
         permissions,
         // One reason for all of it, instead of what each question ran into because of it.
-        notes: refused ? ['The cluster did not accept your sign-in']
-          : signInFailure !== undefined ? ['You are not signed in to this cluster'] : notes,
-        ...(refused && { signInRefused: true as const }),
-        ...(signInFailure !== undefined && { signInFailure }),
+        notes: trouble === undefined ? notes : [trouble.why],
+        signIn: trouble?.says ?? {},
         calls,
         binary: binary.path,
         fetchedAt: Date.now(),

@@ -3123,6 +3123,21 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         expect(b.notes.filter((n: { is: string }) => n.is === "a pod isn't ready")).toEqual([]);
       });
 
+      it('says who did not let it in, also when it was fine before', async () => {
+        const nothing: [string, string, number] = ['', '', 1];
+        await serveInv([...about(), [' ', list(shop)]]);
+        expect((await post('map', { namespace: 'shop' })).json()).not.toHaveProperty('signInFailure');
+        // What there is in this cluster is known by now, and the token runs out after that.
+        await fakeKubectl({ ...UNSIGNED, answers: [nothing] });
+        expect((await post('map', { namespace: 'shop' })).json()).toMatchObject({ count: 0, unread: ['You are not signed in to this cluster'], signInFailure: 'Token for my-sso has expired. Please run: aws sso login' });
+        await fakeKubectl({ calls: ['/api?refused'], answers: [nothing] });
+        expect((await post('map', { namespace: 'shop' })).json()).toMatchObject({ count: 0, unread: ['The cluster did not accept your sign-in'], signInRefused: true });
+        // And when nothing is known yet.
+        await serveInv([nothing]);
+        await fakeKubectl({ ...UNSIGNED, answers: [nothing] });
+        expect((await post('map', { namespace: 'shop' })).json()).toMatchObject({ count: 0, unread: ['You are not signed in to this cluster'], signInFailure: expect.stringMatching(/^Token for my-sso/) });
+      });
+
       it('has only the reason when the cluster does not answer', async () => {
         await serveInv([['', '', 1, 'Unable to connect to the server: dial tcp: no route to host']]);
         const r = await post('map', { namespace: 'shop' });

@@ -46,7 +46,7 @@ export async function loadPlugins() {
 export function heardOfSignIn(id, body) {
   const said = body.signInFailure || (body.display && body.display.signInFailure);
   if (body.signInRefused || said) state.notSignedIn.set(id, said || '');
-  else if (body.cached === false || body.exitCode === 0
+  else if (body.cached === false || body.exitCode === 0 || body.count > 0
     || (Array.isArray(body.calls) && body.calls.some((c) => c.status >= 200 && c.status < 500))) state.notSignedIn.delete(id);
   renderSignIn();
 }

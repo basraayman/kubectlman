@@ -66,6 +66,20 @@ export type WireCall = {
 export const signInRefused = (calls: readonly Pick<WireCall, 'status' | 'path'>[]): boolean =>
   calls.some((c) => c.status === 401 && !/\/proxy(\/|$)/.test(c.path));
 
+/**
+ * Nobody was let in, as an answer says it. `why` is one reason for everything that didn't work because
+ * of it, and `signInFailure` is what the sign-in program said.
+ */
+export type SignInTrouble = { why: string; says: { signInRefused?: true; signInFailure?: string } };
+export function signInTrouble(session: Pick<ProxySession, 'calls' | 'signInFailure'>): SignInTrouble | undefined {
+  const refused = signInRefused(session.calls()), signInFailure = session.signInFailure();
+  if (!refused && signInFailure === undefined) return undefined;
+  return {
+    why: refused ? 'The cluster did not accept your sign-in' : 'You are not signed in to this cluster',
+    says: { ...(refused && { signInRefused: true as const }), ...(signInFailure !== undefined && { signInFailure }) },
+  };
+}
+
 /** What `kubectl proxy` writes about a request it could not send, behind what a sign-in program wrote. */
 const NOT_SENT = /[EWIF]\d{4} \S+ +\d+ proxy_server\.go:\d+\] Error while proxying request: /;
 const NO_CREDENTIALS = 'getting credentials: ';

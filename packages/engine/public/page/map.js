@@ -2,7 +2,7 @@
   A tab with a map: how what is in a namespace or in a collection belongs together, as a drawing.
 
   `tab.map` says what it is a map of, `{ targetId, namespace }` or `{ collectionId, name, namespace }`,
-  what was read, as `index`, or `why` nothing was, and how you look at it: which `view`, which thing is in
+  what was read, as `index`, and `why` nothing was the last time, and how you look at it: which `view`, which thing is in
   the `middle` instead, what stays lit, and where each drawing is on screen.
 */
 
@@ -24,6 +24,7 @@ import { drawTraffic, placesIn, readyOf } from './maptraffic.js';
 import { openMenu } from './menu.js';
 import { pstate, savePrefs } from './prefs.js';
 import { objectMenu } from './rowmenu.js';
+import { heardOfSignIn, signInNeeded } from './signin.js';
 import { state } from './state.js';
 import { activate, openTab, renderTabs } from './tabs.js';
 import { when } from './words.js';
@@ -53,27 +54,33 @@ export async function openMap(what) {
   const there = state.tabs.find(({ map }) => map && map.collectionId === what.collectionId && map.targetId === what.targetId
     && (what.namespace === undefined || map.namespace === what.namespace));
   if (there) { activate(there); await readMap(there); return; }
-  const map = { namespace: undefined, ...what, index: null, colours: undefined, why: '', view: 'Traffic', middle: null, last: undefined, light: newLight(), places: {}, asked: null, readAt: null };
+  const map = { namespace: undefined, ...what, index: null, colours: undefined, why: [], waits: '', view: 'Traffic', middle: null, last: undefined, light: newLight(), places: {}, asked: null, readAt: null };
   await readMap(openTab({ map, pane: 'map', ...(what.targetId && { targetId: what.targetId }) }));
 }
 
 /** Read what it is made from. What it showed stays until there is something new. */
 async function readMap(tab) {
-  const { map } = tab, asked = map.asked = {};
+  const { map } = tab, asked = map.asked = {}, isMine = isOfCluster(map), need = isMine && signInNeeded(map.targetId);
+  // Asking it now only gives errors, and above the map it says already what to do.
+  map.waits = need ? `Nothing to draw yet. This cluster needs ${need.command} to sign you in.` : 'Reading…';
   paintMap(tab);
-  const r = isOfCluster(map) ? await api('POST', '/v1/targets/' + encodeURIComponent(map.targetId) + '/map', { namespace: map.namespace })
+  if (need) return;
+  const r = isMine ? await api('POST', '/v1/targets/' + encodeURIComponent(map.targetId) + '/map', { namespace: map.namespace })
     : await api('GET', collUrl(map.collectionId) + '/map' + (map.namespace ? '?namespace=' + encodeURIComponent(map.namespace) : ''));
   // Somebody can have picked another one while this was read.
   if (map.asked !== asked) return;
   map.asked = null;
-  map.why = r.status === 200 ? '' : whyFailed(r);
-  if (r.status === 200) {
+  if (isMine && r.status === 200) heardOfSignIn(map.targetId, r.body);
+  // When nothing could be read, what was here says more than nothing at all.
+  const why = r.status !== 200 ? [whyFailed(r)] : r.body.count === 0 ? r.body.unread : [], isKept = why.length > 0 && map.index?.count > 0;
+  map.why = isKept ? [[...why, 'What you see is from before that'].map((words) => words.replace(/\.?$/, '.')).join(' ')] : r.status === 200 ? [] : why;
+  if (r.status === 200 && !isKept) {
     const index = indexOf(r.body), { order } = placesIn(index);
     giveColours(index, order, map.colours);
     if (map.middle && !index.thing(map.middle)) map.middle = null;
     Object.assign(map, { index, order, colours: index.colours, namespace: r.body.namespace, readAt: r.body.readAt ? new Date(r.body.readAt) : null });
     // It came with the names of all of them, so the tree has them too.
-    if (isOfCluster(map) && index.namespaces.length > 0) { state.namespaces[map.targetId] = index.namespaces; renderNamespaceList(); }
+    if (isMine && index.namespaces.length > 0) { state.namespaces[map.targetId] = index.namespaces; renderNamespaceList(); }
   }
   renderTabs();
   if (tab === state.tab) { renderTree(); paintMap(tab); }
@@ -81,7 +88,7 @@ async function readMap(tab) {
 
 /** Look at another place from now on. What was drawn is not of that one, so it goes. */
 function goTo(tab, place) {
-  Object.assign(tab.map, { ...place, index: null, why: '', middle: null, last: undefined, places: {} });
+  Object.assign(tab.map, { ...place, index: null, why: [], middle: null, last: undefined, places: {} });
 }
 
 /** A namespace was picked in the tree while a map is in front, so that is what somebody wants a map of. */
@@ -97,7 +104,7 @@ export function showNamespace(targetId, namespace) {
 export async function readMapAnew() {
   const { tab, targetId } = state, { map } = tab;
   if (!map || !isOfCluster(map) || targetId === null) return;
-  if (map.targetId === targetId && map.index && map.index.unread.length === 0) return;
+  if (map.targetId === targetId && map.index && map.why.length === 0 && map.index.unread.length === 0) return;
   if (map.targetId !== targetId) goTo(tab, { targetId });
   await readMap(tab);
   // The same namespace there, if there is one, and else the one kubectl would use.
@@ -137,7 +144,8 @@ export function paintMap(tab) {
   paintHeader(map);
   const unread = $('mapUnread');
   clear(unread);
-  for (const words of map.why ? [map.why] : index ? index.unread : []) unread.append(el('div', 'hint', words));
+  const why = map.why.length > 0 ? map.why : index ? index.unread : [];
+  for (const words of why) unread.append(el('div', 'hint', words));
   unread.hidden = !unread.firstChild;
   const sheet = index && sheetOf(map), middle = sheet?.middle;
   $('mapAsks').textContent = middle ? '' : view.asks;
@@ -148,7 +156,7 @@ export function paintMap(tab) {
   clear(stage);
   const svg = sheet?.svg, isDrawn = Boolean(svg) && svg.querySelector('[data-id]') !== null;
   $('mapExport').disabled = !isDrawn;
-  if (!isDrawn) stage.append(el('p', 'hint', map.why || (index && index.unread.length > 0) ? '' : index ? view.empty : 'Reading…'));
+  if (!isDrawn) stage.append(el('p', 'hint', why.length > 0 ? '' : index ? view.empty : map.waits));
   else {
     svg.setAttribute('role', 'group');
     svg.setAttribute('aria-label', middle ? 'What is around ' + middle.name : map.view + ' of ' + (map.name || map.namespace));
