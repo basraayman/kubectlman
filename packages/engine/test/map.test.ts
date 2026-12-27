@@ -229,11 +229,25 @@ describe('who calls whom', () => {
     expect(thing(m, 'Service/auth.identity')).toMatchObject({ away: 'namespace', name: 'auth', more: 'in identity' });
   });
 
+  it('can be on two ports of the same Service, and then it is one line that says both', () => {
+    const db = { ...service('db', 0, 0), spec: { selector: { app: 'db' }, ports: [{ name: 'http', port: 80, targetPort: 80 }, { name: 'stats', port: 9000, targetPort: 9000 }] } };
+    const m = (more: Json[] = []): MapAnswer => map([...up('api', { env: { DB: 'http://db', STATS: 'tcp://db:9000', AGAIN: 'http://db:80' } }), deployment('db'), db, ...more]);
+    expect(calls(m())).toMatchObject([{ to: 'Service/db', label: 'HTTP 80, TCP 9000', says: 'api is set up to call db over HTTP, on port 80: DB and AGAIN in its settings name it. api is set up to call db, on TCP port 9000: STATS in its settings names it.' }]);
+    expect(calls(m([letsIn('db-in', 'db', from('api'), 80)]))).toMatchObject([{ is: 'a rule blocks it', says: 'api is set up to call db over HTTP, on port 80: DB and AGAIN in its settings name it. The rule db-in allows it. api needs db, on TCP port 9000: STATS in its settings names it. But the rule db-in only lets it through on TCP port 80.' }]);
+  });
+
+  it('is one port when a Service only has that one, however it is written', () => {
+    expect(calls(map([...up('api', { env: { DB: 'http://db', AGAIN: 'db:8080' } }), deployment('db'), service('db', 8080)]))).toMatchObject([{ label: 'HTTP 8080', says: 'api is set up to call db over HTTP, on port 8080: DB and AGAIN in its settings name it.' }]);
+    expect(calls(map(up('api', { env: { PLAIN: 'http://pay.example.com', SAFE: 'https://pay.example.com' } })))).toMatchObject([{ to: 'Host/pay.example.com', label: 'HTTP 80, HTTPS 443' }]);
+  });
+
   it('is blocked on the way out as well', () => {
     const env = { PAY_URL: 'https://api.stripe.com', B_URL: 'http://b', FAR: 'http://auth.identity.svc' };
     const m = map([...up('a', { env }), ...up('b'), policy('a-out', 'a', { policyTypes: ['Egress'], egress: [{ to: [space('kube-system')] }] })]);
-    expect(calls(m).map((l) => [l.to, l.is])).toEqual([['Host/api.stripe.com', 'a rule blocks it'], ['Service/b', 'a rule blocks it'], ['Service/auth.identity', undefined]]);
-    expect(calls(m).map((l) => l.says.split('. ')[1])).toEqual(["But the rule a-out doesn't let it out there.", "But the rule a-out doesn't let it out there.", undefined]);
+    expect(calls(m).map((l) => [l.to, l.is])).toEqual([['Host/api.stripe.com', 'a rule blocks it'], ['Service/b', 'a rule blocks it'], ['Service/auth.identity', 'a rule blocks it']]);
+    expect(calls(m).map((l) => l.says.split('. ')[1])).toEqual(Array(3).fill("But the rule a-out doesn't let it out there."));
+    const both = map([...['a', 'c'].flatMap((name) => up(name, { env: { FAR: 'http://auth.identity.svc' } })), policy('stay', undefined, { policyTypes: ['Egress'] })]);
+    expect(both.notes.map((n) => n.words)).toEqual(["a can't reach auth in identity", "c can't reach auth in identity"]);
     const shut = map([...up('a', { env: { B_URL: 'http://b' } }), ...up('b'), policy('nobody', undefined, {})]);
     expect(calls(shut)[0]).toMatchObject({ is: 'a rule blocks it', says: 'a needs b over HTTP, on port 80: B_URL in its settings names it. But the rule nobody lets nobody in, and no other rule makes an exception.' });
   });

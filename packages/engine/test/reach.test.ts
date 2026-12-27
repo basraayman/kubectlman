@@ -11,7 +11,9 @@ const tcp = (port: number | string) => ({ protocol: 'TCP', port });
 const only = (port: number, protocol = 'TCP', to = port) => ({ protocol, from: port, to });
 
 const [web, cart, report] = [pod('web'), pod('cart'), pod('report')];
-const reach = (policies: object[], from: Side | undefined, to: Side | undefined, spaces = new Map<string, Record<string, string>>()) => createReach(policies, spaces)(from, to);
+const all = (policies: object[], from: Side | undefined, to: Side | undefined, spaces = new Map<string, Record<string, string>>()) => createReach(policies, spaces)(from, to);
+/** What comes out of it. What each of the two says by itself has a test of its own. */
+const reach = (...args: Parameters<typeof all>) => { const { leaves, enters, ...both } = all(...args); void leaves; void enters; return both; };
 
 describe('who a NetworkPolicy lets through', () => {
   it('is everybody without one', () => {
@@ -46,7 +48,10 @@ describe('who a NetworkPolicy lets through', () => {
     expect(reach([out], web, report)).toEqual({ ports: [], by: [], out: ['web-out'], into: [] });
     expect(reach([out], cart, web).ports).toBe('all');
     // Both are fine with it, and never on the same port.
-    expect(reach([out, policy('cart-in', 'cart', { ingress: [{ ports: [tcp(5)] }] })], web, cart)).toEqual({ ports: [], by: [], out: ['web-out'], into: ['cart-in'] });
+    const never = [out, policy('cart-in', 'cart', { ingress: [{ ports: [tcp(5)] }] })];
+    expect(reach(never, web, cart)).toEqual({ ports: [], by: [], out: ['web-out'], into: ['cart-in'] });
+    expect(all(never, web, cart)).toMatchObject({ enters: [only(5)] });
+    expect(all([out], web, report)).toMatchObject({ leaves: [], enters: 'all' });
   });
 
   it('is about who goes out too as soon as a file without a policyTypes says something about that', () => {

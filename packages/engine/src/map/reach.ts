@@ -13,16 +13,21 @@ export type Ports = 'all' | { protocol: string; from: number; to: number }[];
 export type Side = {
   namespace: string;
   labels: Labels;
+  /** Of pods somewhere else: whether nobody could read their labels, and those of a namespace that is only known by them. */
+  isUnread?: boolean; spaceLabels?: Labels;
   ips?: readonly string[];
   /** The ports its containers say they have. Left out when nobody can tell. */
   ports?: readonly { name?: string; containerPort?: number; protocol?: string }[];
   hostNetwork?: boolean;
 };
-/** `by` are the policies that let it through. When none does, `out` and `into` are the ones in the way, of who it comes from and who it goes to. */
-export type Reach = { ports: Ports; by: string[]; out: string[]; into: string[] };
+/**
+ * `by` are the policies that let it through. When none does, `out` and `into` are the ones in the way, of who it
+ * comes from and who it goes to. `leaves` and `enters` are what each of the two lets through by itself.
+ */
+export type Reach = { ports: Ports; by: string[]; out: string[]; into: string[]; leaves: Ports; enters: Ports };
 
 /** Every namespace has this one, whatever else it has. */
-const NAME = 'kubernetes.io/metadata.name';
+export const NAME = 'kubernetes.io/metadata.name';
 
 /**
  * Whether a selector picks what has these labels. An empty one picks everything, and one that isn't there nothing.
@@ -37,6 +42,13 @@ export function matches(selector: unknown, labels: Labels, isKnown: (key: string
       const among = has && Array.isArray(values) && values.includes(labels[key]);
       return operator === 'In' ? among : operator === 'NotIn' ? !among : operator === 'Exists' ? has : operator === 'DoesNotExist' && !has;
     });
+}
+
+/** The namespaces a selector asks for by name, or nothing when it asks for something else. */
+export function namesIn(selector: unknown): string[] | undefined {
+  const { matchLabels, matchExpressions } = recordIn(selector);
+  const [one, ...more] = [...Object.entries(recordIn(matchLabels)).map(([key, value]) => ({ key, operator: 'In', values: [value] })), ...recordsIn(matchExpressions)];
+  return more.length === 0 && one?.key === NAME && one.operator === 'In' && Array.isArray(one.values) ? one.values.filter(isString) : undefined;
 }
 
 export const lets = (ports: Ports, protocol: string, port: number): boolean =>
@@ -71,7 +83,7 @@ function isIn({ cidr, except }: Record<string, unknown>, ips: readonly string[] 
 }
 
 /** The ports a rule names, on the pod it goes to: a port can go by the name it has there. */
-function portsIn(rule: Record<string, unknown>, to: Side | undefined): Ports {
+export function portsIn(rule: Record<string, unknown>, to: Side | undefined): Ports {
   const named = recordsIn(rule.ports);
   if (named.length === 0) return 'all';
   const found: Exclude<Ports, 'all'> = [];
@@ -112,15 +124,26 @@ export function createReach(policies: readonly unknown[], spaces: ReadonlyMap<st
     if (other === undefined || (!isRecord(peer.namespaceSelector) && !isRecord(peer.podSelector))) return false;
     // It has the address of its node, and what a selector makes of that is different for every network.
     if (other.hostNetwork) return true;
-    const read = spaces.get(other.namespace);
+    const read = other.spaceLabels ?? spaces.get(other.namespace);
     return (isRecord(peer.namespaceSelector)
       ? matches(peer.namespaceSelector, { ...read, [NAME]: other.namespace }, (key) => read !== undefined || key === NAME)
-      : other.namespace === namespace) && (!isRecord(peer.podSelector) || matches(peer.podSelector, other.labels));
+      : other.namespace === namespace) && (!isRecord(peer.podSelector) || other.isUnread === true || matches(peer.podSelector, other.labels));
+  };
+
+  /** The policies about one side. A big namespace has thousands of pairs, and always the same sides. */
+  const known = new WeakMap<Side, Record<'Ingress' | 'Egress', Policy[]>>();
+  const aboutOf = (me: Side): Record<'Ingress' | 'Egress', Policy[]> => {
+    const got = known.get(me) ?? (() => {
+      const mine = me.hostNetwork ? [] : all.filter((p) => p.namespace === me.namespace && matches(p.selector, me.labels));
+      return { Ingress: mine.filter((p) => p.types.includes('Ingress')), Egress: mine.filter((p) => p.types.includes('Egress')) };
+    })();
+    known.set(me, got);
+    return got;
   };
 
   /** What one of the two has to say about it. */
   const say = (me: Side | undefined, other: Side | undefined, way: 'Ingress' | 'Egress', to: Side | undefined): { ports: Ports; by: string[]; about: string[] } => {
-    const about = me === undefined || me.hostNetwork ? [] : all.filter((p) => p.types.includes(way) && p.namespace === me.namespace && matches(p.selector, me.labels));
+    const about = me === undefined ? [] : aboutOf(me)[way];
     if (about.length === 0) return { ports: 'all', by: [], about: [] };
     const by = new Set<string>();
     let ports: Ports = [];
@@ -138,10 +161,10 @@ export function createReach(policies: readonly unknown[], spaces: ReadonlyMap<st
 
   return (from, to) => {
     const [out, into] = [say(from, to, 'Egress', to), say(to, from, 'Ingress', to)];
-    const ports = inBoth(out.ports, into.ports);
-    if (ports.length > 0) return { ports, by: [...new Set([...out.by, ...into.by])], out: [], into: [] };
+    const ports = inBoth(out.ports, into.ports), each = { leaves: out.ports, enters: into.ports };
+    if (ports.length > 0) return { ports, by: [...new Set([...out.by, ...into.by])], out: [], into: [], ...each };
     // When both let something through, and never the same, it is up to both of them.
     const both = out.ports.length > 0 && into.ports.length > 0;
-    return { ports, by: [], out: both || out.ports.length === 0 ? out.about : [], into: both || into.ports.length === 0 ? into.about : [] };
+    return { ports, by: [], out: both || out.ports.length === 0 ? out.about : [], into: both || into.ports.length === 0 ? into.about : [], ...each };
   };
 }

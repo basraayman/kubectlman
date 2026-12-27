@@ -1,17 +1,16 @@
 /** What a NetworkPolicy says, in words. What it comes down to is in `reach.ts`. */
 
-import { at, isRecord, isString, recordsIn } from '../json.js';
-import type { Ports, Reach } from './reach.js';
+import { isRecord, isString, recordsIn } from '../json.js';
+import { namesIn, type Ports, type Reach } from './reach.js';
 import { asks, asksNothing, names } from './words.js';
 import type { Rule, World } from './world.js';
 
-const NAME = 'kubernetes.io/metadata.name';
 const plural = (word: string, n: number): string => (n === 1 ? word : `${word}s`);
 
 function space(selector: unknown): string {
   if (asksNothing(selector)) return 'every namespace';
-  const name = at(selector, 'matchLabels', NAME);
-  return asks(selector) === `${NAME}=${String(name)}` ? `the namespace ${String(name)}` : `namespaces with ${asks(selector)}`;
+  const named = namesIn(selector);
+  return named === undefined ? `namespaces with ${asks(selector)}` : `the ${plural('namespace', named.length)} ${names(named)}`;
 }
 
 /**
@@ -33,9 +32,11 @@ function peersIn(peers: unknown, world: World, us: string, all: string): string[
   }))];
 }
 
+/** `on TCP ports 80 and 443`, or `on any port`. */
+export const sayPorts = (ports: Ports): string => (ports === 'all' ? 'on any port' : `on ${portWords(ports.map((p) => ({ protocol: p.protocol, port: p.from === 1 && p.to === 65535 ? '' : span(p.from, p.to) })))}`);
 const portWords = (list: readonly { protocol: string; port: string }[]): string => names([...new Set(list.map((p) => p.protocol))].map((protocol) => {
   const ports = list.filter((p) => p.protocol === protocol).map((p) => p.port);
-  return ports.includes('') ? `any ${protocol} port` : `${protocol} ${plural('port', ports.length)} ${names(ports)}`;
+  return ports.includes('') ? `any ${protocol} port` : `${protocol} ${ports.length === 1 && !ports[0]!.includes(' ') ? 'port' : 'ports'} ${names(ports)}`;
 }));
 const span = (from: unknown, to: unknown): string => (to === undefined || to === from ? String(from) : `${String(from)} to ${String(to)}`);
 const onPorts = (rule: Record<string, unknown>): string => {
@@ -76,10 +77,15 @@ function telling(world: World, list: readonly string[]): Rule[] {
   return own.length > 0 ? own : rules;
 }
 
+/** Which rules let it through, whoever they are for. */
+export function sayBy(world: World, by: readonly string[]): string {
+  const rules = telling(world, by);
+  return ` ${theRules(rules).replace('t', 'T')} ${rules.length === 1 ? 'allows' : 'allow'} it.`;
+}
+
 /** Which rule lets it through, or '' when that is only because of a rule for everything. */
 export function sayAllowed(world: World, { by }: Reach): string {
-  const rules = telling(world, by).filter(({ isForAll }) => !isForAll);
-  return rules.length === 0 ? '' : ` ${theRules(rules).replace('t', 'T')} ${rules.length === 1 ? 'allows' : 'allow'} it.`;
+  return telling(world, by).some(({ isForAll }) => !isForAll) ? sayBy(world, by) : '';
 }
 
 /** What stands in the way of somebody who needs to get there. */
@@ -87,7 +93,7 @@ export function sayBlocked(world: World, { ports, by, out, into }: Reach): strin
   const one = (rules: readonly Rule[], verb: string): string => (rules.length === 1 ? `${verb}s` : verb);
   if (ports.length > 0) {
     const rules = telling(world, by);
-    return `But ${theRules(rules)} only ${one(rules, 'let')} it through on ${portWords((ports as Exclude<Ports, 'all'>).map((p) => ({ protocol: p.protocol, port: span(p.from, p.to) })))}.`;
+    return `But ${theRules(rules)} only ${one(rules, 'let')} it through ${sayPorts(ports)}.`;
   }
   if (into.length === 0) {
     const rules = telling(world, out);

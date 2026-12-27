@@ -69,7 +69,7 @@ const MAKERS = ['Deployment', 'StatefulSet', 'DaemonSet', 'ReplicaSet', 'Replica
 export const makesPods = (kind: unknown): boolean => kind === 'Pod' || MAKERS.includes(String(kind));
 const NOT_IN_A_NAMESPACE = ['Node', 'Namespace'];
 /** Kubernetes gives pods these labels, so they are in no file, and a selector that asks for one can still be right. */
-const ADDED = /^(pod-template-hash|controller-revision-hash|pod-template-generation|job-name|statefulset\.kubernetes\.io\/pod-name|apps\.kubernetes\.io\/pod-index|batch\.kubernetes\.io\/.*)$/;
+const ADDED = /^(pod-template-hash|controller-revision-hash|pod-template-generation|job-name|controller-uid|statefulset\.kubernetes\.io\/pod-name|apps\.kubernetes\.io\/pod-index|batch\.kubernetes\.io\/.*)$/;
 
 const labelsIn = (v: unknown): Labels => Object.fromEntries(Object.entries(recordIn(v)).filter((e): e is [string, string] => isString(e[1])));
 const wholeNumber = (v: unknown): number | undefined => (typeof v === 'number' && Number.isInteger(v) ? v : undefined);
@@ -91,6 +91,13 @@ function makerOf({ raw, labels }: Obj): string | undefined {
     if (kind === 'ReplicaSet' && end !== '-' && name.endsWith(end)) return `${maker}/${name.slice(0, -end.length)}`;
   }
   return `${kind}/${name}`;
+}
+
+/** The labels to pick its pods by, or nothing when they have none that stay the same. */
+export function labelsToPick({ object, side }: Runner): Labels | undefined {
+  const lasting = (labels: unknown): [string, string][] => Object.entries(labelsIn(labels)).filter(([key]) => !ADDED.test(key));
+  const [asked, own] = [lasting(at(object?.spec, 'selector', 'matchLabels')), lasting(side.labels)];
+  return asked.length + own.length === 0 ? undefined : Object.fromEntries(asked.length > 0 ? asked : own);
 }
 
 function readable(value: unknown, { namespace, live }: Where): Obj[] {
