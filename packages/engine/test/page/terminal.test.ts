@@ -49,11 +49,44 @@ describe.skipIf(!can)('a shell in a pod', PAGE, () => {
     expect(cols).toBeGreaterThan(90);
     expect(rows).toBeGreaterThan(15);
     await w.page.setViewportSize({ width: 1000, height: 620 });
-    await w.sees(SCREEN, /now \d+x\d+/);
-    const said = (await w.page.textContent(SCREEN))!;
-    const [, less, fewer] = /.*now (\d+)x(\d+)/s.exec(said)!.map(Number);
-    expect(less).toBeLessThan(cols!);
-    expect(fewer).toBeLessThan(rows!);
+    // The pane can be a row smaller before that already, for what is said above it.
+    const now = async (): Promise<number[]> => (/.*now (\d+)x(\d+)/s.exec((await w.page.textContent(SCREEN))!) ?? ['', cols, rows]).slice(1).map(Number);
+    await expect.poll(async () => (await now())[0]).toBeLessThan(cols!);
+    expect((await now())[1]).toBeLessThan(rows!);
+  });
+
+  it('hears of a change from while it was being started', async () => {
+    await open({ rules: [SHELL] });
+    await w.page.route('**/v1/stream', async (r) => {
+      // The first one is to hear that it has to be asked.
+      if (r.request().postDataJSON().approval) {
+        await w.page.setViewportSize({ width: 1000, height: 620 });
+        // Until the pane has settled: a change after the start is another test.
+        await w.page.waitForTimeout(500);
+      }
+      await r.continue();
+    });
+    await connect();
+    await w.sees(SCREEN, /(size|now) \d\dx\d+\s*$/);
+  });
+
+  it('ends up with the last size, however long another takes to get there', async () => {
+    await open({ rules: [SHELL] });
+    await connect();
+    await w.sees(SCREEN, /size 1\d\dx\d+/);
+    let [asked, there] = [0, 0];
+    await w.page.route('**/size', async (r) => {
+      if (++asked === 1) await new Promise((go) => { setTimeout(go, 700); });
+      await r.continue();
+      await r.request().response();
+      there++;
+    });
+    await w.page.setViewportSize({ width: 1000, height: 620 });
+    await expect.poll(() => asked).toBeGreaterThan(0);
+    await w.page.setViewportSize({ width: 1280, height: 820 });
+    await w.page.waitForFunction(() => document.querySelector('#terminal .xterm-screen')!.clientWidth > 800);
+    await expect.poll(() => asked > 1 && there === asked).toBe(true);
+    await w.sees(SCREEN, /now 1\d\dx\d+\s*$/);
   });
 
   it('stays with its tab, and goes on while another is in front', async () => {

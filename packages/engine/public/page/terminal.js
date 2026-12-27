@@ -5,8 +5,8 @@
   its result, so it stays with its tab. What comes out of it is a stream like any other; what is
   typed goes back by `POST /v1/streams/:id/input`.
 
-  `{ xterm, fit, host, typed, sending }`: `host` is the element it lives in, `typed` what has not
-  been sent yet.
+  `{ xterm, fit, host, typed, sending, size }`: `host` is the element it lives in, `typed` what has
+  not been sent yet, `size` what the command was started with.
 */
 
 import { api, token } from './api.js';
@@ -78,7 +78,23 @@ export async function openTerminal(res) {
     const key = e.key.toLowerCase();
     return /Mac/.test(navigator.platform) || !e.ctrlKey || !(key === 'v' || (key === 'c' && xterm.hasSelection()));
   });
-  return { cols: xterm.cols, rows: xterm.rows };
+  return (res.term.size = sizeOf(xterm));
+}
+
+const sizeOf = ({ cols, rows }) => ({ cols, rows });
+
+/**
+ * Pass on the size a screen has, whenever that is not what the other side thinks it is. One at a
+ * time, because of two at once the old one can arrive last.
+ */
+export function keepSize(xterm, at, going, known) {
+  let before = Promise.resolve();
+  const tell = () => {
+    const size = sizeOf(xterm);
+    before = before.then(async () => { if (going()) await api('POST', at + '/size', size); });
+  };
+  xterm.onResize(tell);
+  if (!known || known.cols !== xterm.cols || known.rows !== xterm.rows) tell();
 }
 
 export function connectTerminal(res) {
@@ -87,7 +103,7 @@ export function connectTerminal(res) {
   const at = '/v1/streams/' + encodeURIComponent(res.live.id);
   xterm.options.disableStdin = false;
   xterm.onData((data) => { term.typed += data; sendTyped(term, at, () => res.live); });
-  xterm.onResize((size) => { if (res.live) api('POST', at + '/size', size); });
+  keepSize(xterm, at, () => res.live, term.size);
   if (onScreen(res)) xterm.focus();
 }
 

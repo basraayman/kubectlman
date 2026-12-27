@@ -17,7 +17,7 @@ import { scheduleCheck } from './editor.js';
 import { announce } from './log.js';
 import { prow } from './prefs.js';
 import { state } from './state.js';
-import { newTerminal, sendTyped } from './terminal.js';
+import { keepSize, newTerminal, sendTyped } from './terminal.js';
 
 /** The program this target needs and does not have permission to run yet, or undefined. */
 export const signInNeeded = (id) =>
@@ -88,8 +88,8 @@ async function paintAsking(s) {
   const at = signInAt(s);
   mine.typed = '';
   mine.xterm.onData((data) => { mine.typed += data; sendTyped(mine, at, () => asking === mine); });
-  mine.xterm.onResize((size) => api('POST', at + '/size', size));
   mine.fit.fit();
+  keepSize(mine.xterm, at, () => asking === mine);
   // Not out from under somebody's fingers: what they type may go on after the question comes.
   if (s.terminal && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) mine.xterm.focus();
 }
