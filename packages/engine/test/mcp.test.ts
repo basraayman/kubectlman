@@ -575,6 +575,9 @@ describe('collections', () => {
     expect(await add({ manifest: YAML })).toEqual({ failed: true, text: expect.stringContaining('already') });
     expect(await add({ name: 'both', command: 'get pods', manifest: YAML })).toEqual({ failed: true, text: expect.stringMatching(/either/) });
     expect(await add({ command: 'get pods' })).toEqual({ failed: true, text: expect.stringMatching(/name/) });
+    expect(await add({ manifest: 'kind: Secret\nstringData:\n  user\n  password: hunter2\n' })).toEqual({
+      failed: true, text: 'That is not a manifest: Implicit keys need to be on a single line (line 3). Nothing was saved.',
+    });
     expect((await direct('GET', `/v1/collections/${collections[0].id}`)).collection.items).toHaveLength(2);
   });
 });

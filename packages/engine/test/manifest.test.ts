@@ -896,6 +896,13 @@ describe('validate: locally, with no cluster and no permissions', () => {
     expect(got[0]!.end).toBeGreaterThan(got[0]!.start);
   });
 
+  it('says what is wrong with the YAML in words, without the lines it is about', () => {
+    const text = 'apiVersion: v1\nkind: Secret\nstringData:\n  password: hunter2\n  user\nmetadata:\n  name: x\n';
+    const said = [...validate(text, resolve).diagnostics, ...documentsIn(text)[0]!.errors].map((d) => d.message);
+    expect(said).toContain('Implicit map keys need to be followed by map values');
+    for (const words of said) expect(words).not.toMatch(/hunter2|\n|\^|at line/);
+  });
+
   it('says a document names no kind rather than validating it against nothing', () => {
     const got = validate('metadata:\n  name: x\n', resolve);
     expect(got.documents[0]!.status).toBe('no-kind');

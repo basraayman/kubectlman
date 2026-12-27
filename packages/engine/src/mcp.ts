@@ -479,7 +479,9 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
         whole(manifest!);
         const [object, ...others] = documentsIn(manifest!).filter((d) => d.kind !== '' || d.errors.length > 0);
         if (object === undefined || object.errors.some((e) => e.severity === 'error') || object.name === '') {
-          throw new Problem(`That is not a manifest: ${object?.errors[0]?.message ?? 'it needs a kind and a metadata.name'}. Nothing was saved.`);
+          const wrong = object?.errors[0];
+          const why = wrong ? `${wrong.message} (line ${String(manifest!.slice(0, wrong.start).split('\n').length)})` : 'it needs a kind and a metadata.name';
+          throw new Problem(`That is not a manifest: ${why}. Nothing was saved.`);
         }
         if (others.length > 0) throw new Problem('That has more than one object in it. Save them one at a time.');
         item = {

@@ -144,6 +144,8 @@ async function openEditorOnce() {
     insertSpaces: true,
     renderWhitespace: 'selection',
     fontSize: 13,
+    // Or the list of suggestions ends where the editor does.
+    fixedOverflowWidgets: true,
     // The two features that would ask for a web worker, off. Word-based suggestions would also
     // offer words out of the document being edited, which in a manifest means offering a value
     // from somebody's stringData block as a completion.

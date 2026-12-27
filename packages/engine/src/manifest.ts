@@ -206,7 +206,10 @@ const clampRange = (text: string, from: number, to: number): [number, number] =>
   return [start, end === start ? Math.min(start + 1, text.length) : end];
 };
 
-/** A `yaml` error or warning as a diagnostic. Its own message is kept: it names no value. */
+/** Without this the parser quotes the lines of the file in its message, which the editor shows already. */
+const IN_WORDS = { prettyErrors: false } as const;
+
+/** A `yaml` error or warning as a diagnostic, in the parser's own words. */
 function fromYaml(text: string, e: YAMLError | YAMLWarning, severity: 'error' | 'warning'): Diagnostic {
   const [start, end] = clampRange(text, e.pos[0] ?? 0, e.pos[1] ?? 0);
   return { severity, start, end, path: '', message: e.message };
@@ -232,7 +235,7 @@ function topScalar(doc: Document.Parsed, key: string): string {
  * errors are the answer rather than a reason to withhold one.
  */
 export function documentsIn(text: string): ManifestDocument[] {
-  const docs = parseAllDocuments(text).slice(0, MAX_DOCUMENTS);
+  const docs = parseAllDocuments(text, IN_WORDS).slice(0, MAX_DOCUMENTS);
   return docs.map((doc) => ({
     start: doc.range?.[0] ?? 0,
     end: doc.range?.[2] ?? text.length,
@@ -1041,7 +1044,7 @@ export function validate(text: string, resolve: Resolve, live: LiveValues = {}):
       truncated: true,
     };
   }
-  const parsed = parseAllDocuments(text).slice(0, MAX_DOCUMENTS);
+  const parsed = parseAllDocuments(text, IN_WORDS).slice(0, MAX_DOCUMENTS);
   const documents: DocumentReport[] = [];
   const diagnostics: Diagnostic[] = [];
   let truncated = false;

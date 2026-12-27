@@ -47,6 +47,31 @@ describe.skipIf(!can)('the text over a field', PAGE, () => {
   });
 });
 
+describe.skipIf(!can)('suggestions', PAGE, () => {
+  it('can all be seen, also when they go on below the editor, over the panel', async () => {
+    w = await launch({ viewport: { width: 1000, height: 800 } });
+    await w.page.route('**/v1/manifest', async (route) => {
+      const response = await route.fetch();
+      const items = Array.from({ length: 9 }, (_, i) => ({ label: `field${String(i)}`, kind: 'key', detail: 'string', documentation: '', insert: `field${String(i)}: `, required: false, source: 'cluster' }));
+      await route.fulfill({ response, json: { ...await response.json(), completion: { items, wordStart: route.request().postDataJSON().offset, status: 'cluster', reason: '' } } });
+    });
+    await w.type('kubectl apply -f -');
+    await w.page.click('#footLog');
+    await w.page.click('[data-tab=editor]');
+    await w.page.click('#editorHost .view-lines');
+    await w.page.keyboard.press('ControlOrMeta+a');
+    await w.page.keyboard.press('Backspace');
+    for (let i = 0; i < 30; i++) await w.page.keyboard.press('Enter');
+    await w.page.keyboard.press('Control+Space');
+    await w.sees('.suggest-widget.visible', /field8/);
+    const shown = (): Promise<string[]> => w.page.$$eval('.suggest-widget .monaco-list-row', (rows) => rows.filter((row) => {
+      const { left, width, top, height } = row.getBoundingClientRect();
+      return [0.2, 0.8].every((part) => row.contains(document.elementFromPoint(left + width / 2, top + height * part)));
+    }).map((row) => /field\d/.exec(row.textContent!)![0]));
+    await expect.poll(shown).toEqual(Array.from({ length: 9 }, (_, i) => `field${String(i)}`));
+  });
+});
+
 /** Monaco says "No suggestions" when there are none, and also when nobody could look. */
 describe.skipIf(!can)('suggestions that are not there', PAGE, () => {
   it('have a reason, which is given once', async () => {
