@@ -110,7 +110,9 @@ export type Workbench = {
   close(): Promise<void>;
 };
 
-const TYPES = [
+/** Name, singular, whether it is in a namespace, group, kind and short names. */
+type Type = readonly [string, string, boolean, string, string, readonly string[]];
+const TYPES: readonly Type[] = [
   ['pods', 'pod', true, '', 'Pod', ['po']],
   ['services', 'service', true, '', 'Service', ['svc']],
   ['configmaps', 'configmap', true, '', 'ConfigMap', ['cm']],
@@ -118,14 +120,28 @@ const TYPES = [
   ['namespaces', 'namespace', false, '', 'Namespace', ['ns']],
   ['nodes', 'node', false, '', 'Node', ['no']],
   ['deployments', 'deployment', true, 'apps', 'Deployment', ['deploy']],
-] as const;
+];
+/** The other types a map is about. */
+const FOR_A_MAP: readonly Type[] = [
+  ['statefulsets', 'statefulset', true, 'apps', 'StatefulSet', ['sts']],
+  ['daemonsets', 'daemonset', true, 'apps', 'DaemonSet', ['ds']],
+  ['cronjobs', 'cronjob', true, 'batch', 'CronJob', ['cj']],
+  ['jobs', 'job', true, 'batch', 'Job', []],
+  ['ingresses', 'ingress', true, 'networking.k8s.io', 'Ingress', ['ing']],
+  ['networkpolicies', 'networkpolicy', true, 'networking.k8s.io', 'NetworkPolicy', ['netpol']],
+  ['persistentvolumeclaims', 'persistentvolumeclaim', true, '', 'PersistentVolumeClaim', ['pvc']],
+  ['horizontalpodautoscalers', 'horizontalpodautoscaler', true, 'autoscaling', 'HorizontalPodAutoscaler', ['hpa']],
+  ['poddisruptionbudgets', 'poddisruptionbudget', true, 'policy', 'PodDisruptionBudget', ['pdb']],
+  ['events', 'event', true, '', 'Event', ['ev']],
+];
 
-const DISCOVERY: Rule[] = [
+/** What a cluster says when it is asked what it serves, and what somebody may do there. */
+const discovery = (types: readonly Type[]): Rule[] => [
   {
     match: '^api-resources -o json',
     stdout: JSON.stringify({
       kind: 'APIResourceList', apiVersion: 'v1', groupVersion: '',
-      resources: TYPES.map(([name, singularName, namespaced, group, kind, shortNames]) => ({
+      resources: types.map(([name, singularName, namespaced, group, kind, shortNames]) => ({
         name, singularName, namespaced, ...(group === '' ? {} : { group }), version: 'v1', kind, shortNames,
         verbs: ['create', 'delete', 'deletecollection', 'get', 'list', 'patch', 'update', 'watch'],
       })),
@@ -135,7 +151,8 @@ const DISCOVERY: Rule[] = [
     match: '^get --raw /apis$',
     stdout: JSON.stringify({
       kind: 'APIGroupList', apiVersion: 'v1',
-      groups: [{ name: 'apps', versions: [{ groupVersion: 'apps/v1', version: 'v1' }], preferredVersion: { groupVersion: 'apps/v1', version: 'v1' } }],
+      groups: [...new Set(types.map((t) => t[3]).filter((g) => g !== ''))]
+        .map((name) => ({ name, versions: [{ groupVersion: `${name}/v1`, version: 'v1' }], preferredVersion: { groupVersion: `${name}/v1`, version: 'v1' } })),
     }),
   },
   {
@@ -144,6 +161,9 @@ const DISCOVERY: Rule[] = [
   },
   { match: '^get --raw ', stderr: 'Error from server (NotFound): the server could not find the requested resource\n', exit: 1 },
 ];
+
+/** A cluster with this in it, for a map: every list has all of it, and the engine picks what it asked for. */
+export const clusterOf = (objects: object[]): Rule[] => [...discovery([...TYPES, ...FOR_A_MAP]), { match: '^get [a-z.,0-9]+( -n \\S+)? -o json$', stdout: listOf(objects) }];
 
 export const PODS = [
   'NAME    READY   STATUS    RESTARTS   AGE',
@@ -278,7 +298,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
     fs.writeFileSync(path.join(data, name), text);
   }
   const rules = (list: Rule[]): void => {
-    fs.writeFileSync(path.join(bin, 'plan.json'), JSON.stringify([...list, ...DISCOVERY, ...DEFAULTS]));
+    fs.writeFileSync(path.join(bin, 'plan.json'), JSON.stringify([...list, ...discovery(TYPES), ...DEFAULTS]));
   };
   rules(opts.rules ?? []);
   fs.writeFileSync(path.join(bin, 'kubectl'), FAKE, { mode: 0o755 });

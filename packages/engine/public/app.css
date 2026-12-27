@@ -36,6 +36,14 @@
   --lift: 0 2px 3px rgba(0, 0, 0, .3), 0 4px 10px rgba(0, 0, 0, .25);
   --press: inset 0 2px 3px rgba(0, 0, 0, .4);
   --edge: rgba(255, 255, 255, .07);
+  /*
+    A map. Six colours that people who are colour-blind can tell apart too, in this order. What doesn't
+    get one of them is `--map-rest`. `--map-edge` is a box, on whatever is behind it.
+  */
+  --map-1: #338ced; --map-2: #00a888; --map-3: #d28e05; --map-4: #e24d8b; --map-5: #0aac23; --map-6: #9887ef;
+  --map-rest: #7d848f;
+  --map-edge: #3d414b;
+  --map-bad-bg: #33232a;
   color-scheme: dark;
 }
 
@@ -63,6 +71,10 @@
   --lift: 0 2px 3px rgba(16, 22, 32, .12), 0 4px 10px rgba(16, 22, 32, .1);
   --press: inset 0 2px 3px rgba(16, 22, 32, .16);
   --edge: rgba(255, 255, 255, .85);
+  --map-1: #257de0; --map-2: #00b894; --map-3: #f2a600; --map-4: #ee7fac; --map-5: #008a17; --map-6: #6a4ce2;
+  --map-rest: #8b929c;
+  --map-edge: #d2d6dc;
+  --map-bad-bg: #fdf3f2;
   color-scheme: light;
 }
 
@@ -311,6 +323,8 @@ h2 > .icon.refresh { min-width: 24px; padding: 0; margin-right: -.35rem; }
 .node .kind { color: var(--faint); font-size: 11px; margin-left: auto; padding-left: .4rem; }
 .node.child { padding-left: 1.3rem; color: var(--dim); }
 .node.child.on { color: var(--text); font-weight: 600; }
+.nsrow { display: flex; align-items: center; }
+.nsrow > .node { flex: 1; min-width: 0; }
 .node.leaf { padding-left: 1.3rem; }
 /* What a search found: its name, what it is, and the line it is in when that is not in its name. */
 .node.hit { flex-direction: column; align-items: stretch; gap: 0; }
@@ -452,6 +466,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 
 /* A tab that runs a whole collection has no command of its own: only where it runs, and with what. */
 .work.collection .bar > :not(.context, .signin), .work.collection .sync, .work.collection .tabs { display: none; }
+
 #pane-runner .panehead { gap: .8rem; }
 .runrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; padding: .35rem 0; border-top: 1px solid var(--line); }
 .runrow .runcmd { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -460,6 +475,104 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .why.plain { color: var(--dim); }
 .banner button { margin-left: .6rem; }
 #collectionNote button { display: block; margin: .4rem 0 .2rem; }
+
+/* ------------------------------------------------------------------ a map */
+
+/* It has no command either: what it is a map of, on which cluster, and what you can do with it. */
+.work.mapped :is(.bar > :not(.context, .signin), .sync, #envPick, .affix:has(+ #envPick)), .work.mapped > .tabs,
+.work:not(.mapped) .ofmap, .work.mapped.offiles :is(#targetPick, .affix:has(+ #targetPick)) { display: none; }
+.work.mapped .context { gap: .5rem; margin: 0 0 .15rem; }
+#mapFile { font-weight: 600; }
+#mapRead { flex: 1; min-width: 0; padding-left: .3rem; color: var(--faint); font-size: 11.5px; }
+
+#pane-map { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+#mapUnread { flex: none; padding: .4rem .7rem; border-bottom: 1px solid var(--line); }
+.mapasks { margin-left: auto; color: var(--dim); font-size: 11.5px; }
+
+/* One row over the drawing, that says something about it. */
+.mapsaid { flex: none; display: flex; align-items: center; gap: .7rem; min-height: 2.75rem; padding: .3rem .9rem; border-bottom: 1px solid var(--line); background: var(--bg0); }
+#mapLight { flex: none; display: inline-flex; align-items: center; gap: .4rem; }
+#mapLight[hidden] { display: none; }
+#mapLight[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+#mapSaid { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; font-size: 12.5px; line-height: 1.4; }
+#mapSaid.pointing > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.maplabel { color: var(--faint); font-size: 12px; margin-right: .2rem; }
+.mapnote, .mapopt { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid var(--line); border-radius: 99px; color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.mapnote { padding: .2rem .65rem; background: var(--bg1); box-shadow: var(--rest); }
+.mapnote:is(:hover, :focus-visible), .mapopt:hover:not(:disabled) { border-color: var(--accent); }
+.mapnote.picked { border-color: var(--accent); background: var(--bg0); font-weight: 600; }
+.mapnote .mapsym { width: 12px; height: 12px; color: var(--dim); }
+.mapnote.bad .mapsym { color: var(--bad); }
+.mapnote.warn .mapsym { color: var(--warn); }
+.mapx { color: var(--faint); font-weight: 400; }
+.mapdot { flex: none; width: 9px; height: 9px; border-radius: 3px; }
+.maplink { padding: .2rem .3rem; border: none; background: none; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
+.maplink:hover { text-decoration: underline; }
+
+.mapbody { flex: 1 1 0; min-height: 0; display: flex; }
+#mapPick { flex: none; width: 17.5rem; overflow: auto; padding: .8rem .9rem; border-right: 1px solid var(--line); background: var(--bg1); }
+#mapPick h4 { margin: 0 0 .4rem; color: var(--faint); font-size: 11.5px; font-weight: 600; }
+#mapPick section + section { margin-top: .85rem; }
+.mapopts { display: flex; flex-wrap: wrap; gap: .35rem; }
+.mapopt { max-width: 100%; padding: .18rem .6rem; background: var(--bg0); overflow-wrap: anywhere; }
+.mapopt[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg0)); font-weight: 600; }
+.mapopt:disabled { opacity: .45; cursor: default; }
+.mapwhole { display: flex; align-items: baseline; gap: .5rem; margin-top: .95rem; padding-top: .75rem; border-top: 1px solid var(--line); font-size: 12.5px; cursor: pointer; }
+.mapwhole input { accent-color: var(--accent); }
+.mapwhole b { font-weight: 600; }
+.mapwhole small { display: block; color: var(--dim); font-size: 11.5px; }
+.mapdone { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .9rem; }
+
+/* `clip` and not `hidden`: that one still scrolls when the keyboard gets to something outside it. */
+#mapStage { flex: 1; min-width: 0; position: relative; overflow: clip; background: var(--bg0); cursor: grab; touch-action: none; user-select: none; }
+#mapStage:active { cursor: grabbing; }
+#mapPaper > svg { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: visible; font-family: var(--sans); }
+#mapPaper > .hint { padding: .6rem .9rem; }
+#mapPaper .hit { fill: none; stroke: transparent; stroke-width: 14; }
+#mapPaper .maphead > rect:first-child { fill-opacity: .1; }
+#mapPaper [data-id] { cursor: pointer; }
+#mapPaper [data-id]:focus { outline: none; }
+#mapPaper [data-id]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
+/* What has nothing to do with what is lit. A part of something that faded doesn't fade twice. */
+#mapPaper :is([data-id], [data-from]) { transition: opacity .12s; }
+#mapPaper .back:not(.peek) { opacity: .14; }
+#mapPaper .back:not(.peek) .back { opacity: 1; }
+#mapPaper [data-id] [data-id].hot > rect:first-child { stroke: var(--accent); stroke-width: 1.75; }
+#mapPaper .hot > path:first-child { stroke-width: 2.75; }
+/* Something goes along a line that you point at, the way a request goes, and not past where that is blocked. */
+#mapPaper .go { opacity: 0; offset-rotate: 0deg; }
+#mapPaper .hot > .go { opacity: 1; animation: mapgo 1.4s linear infinite; }
+#mapPaper .hot.stop > .go { animation-name: mapstop; }
+@keyframes mapgo { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+@keyframes mapstop { 0% { offset-distance: 0%; opacity: 1; } 60%, 80% { offset-distance: 42%; opacity: 1; } 100% { offset-distance: 42%; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  #mapPaper .hot > .go { opacity: 0; animation: none; }
+  #mapPaper :is([data-id], [data-from]) { transition: none; }
+}
+
+/* What lies on the drawing: how big it is, and the legend. */
+.mapfloat { position: absolute; bottom: 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg0); box-shadow: var(--lift); }
+#mapZoom { right: 14px; display: flex; align-items: center; overflow: hidden; }
+#mapZoom[hidden] { display: none; }
+#mapZoom button, #legendFold { padding: .3rem .7rem; color: var(--dim); font: inherit; font-size: 12px; cursor: pointer; }
+#mapZoom button { border: none; background: none; }
+#mapZoom button:hover, #legendFold:hover { background: var(--bg2); color: var(--text); }
+#mapFit { border-left: 1px solid var(--line) !important; }
+#mapScale { min-width: 2.7rem; color: var(--faint); font-size: 11.5px; text-align: center; }
+#legendFold { left: 14px; }
+#legendFold::after { content: "▴" / ""; margin-left: .4rem; }
+#legendFold[aria-expanded="true"]::after { content: "▾" / ""; }
+
+/* What stands for what, under the drawing. */
+.maplegend { flex: none; max-height: 34%; overflow: auto; display: flex; flex-wrap: wrap; gap: .3rem 2rem; padding: .5rem .9rem .55rem;
+             border-top: 1px solid var(--line); background: var(--bg1); color: var(--dim); font-size: 11.5px; }
+.maplegend[hidden] { display: none; }
+.maplegend dl { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem 1rem; margin: 0; }
+.maplegend dt { color: var(--faint); font-weight: 600; }
+.maplegend dd { display: inline-flex; align-items: center; gap: .38rem; margin: 0; white-space: nowrap; }
+.maplegend svg { flex: none; font-family: var(--sans); }
+.maplegend p { margin: 0; color: var(--faint); }
+.mapsym { flex: none; width: 14px; height: 14px; }
 
 #rows { padding: 0; }
 #rows table { border-collapse: collapse; font-family: var(--mono); font-size: 12px; width: 100%; }

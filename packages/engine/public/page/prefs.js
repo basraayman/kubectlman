@@ -106,6 +106,7 @@ async function read() {
     applyTheme(r.body.appearance);
     $('wrapLogs').checked = r.body.wrapLogs !== false;
     applyWrap();
+    $('legendFold').setAttribute('aria-expanded', String(r.body.mapLegend !== false));
     // The same readout at boot and every time the dialog opens: it must not wait for a tick.
     showPicked();
   } else {

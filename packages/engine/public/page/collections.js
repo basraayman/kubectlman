@@ -14,6 +14,7 @@ import { api, whyFailed } from './api.js';
 import { $, $$, banner, clear, commitOn, el } from './dom.js';
 import { openManifest } from './editor.js';
 import { announce, jot } from './log.js';
+import { openMap } from './map.js';
 import { overflow } from './menu.js';
 import { openPrefs, showPane } from './prefs.js';
 import { openRunner } from './runner.js';
@@ -231,6 +232,7 @@ function collectionGroup(summary) {
   */
   const more = overflow('Actions for the collection ' + summary.name, [
     ...(summary.requests > 0 ? [['Run all its commands', () => openRunner(summary)]] : []),
+    ...(summary.manifests > 0 ? [['Show as a map', () => openMap({ collectionId: summary.id, name: summary.name })]] : []),
     ['Save the command in the bar', () => addCurrentCommand(summary.id)],
     ['Export as a file', () => exportCollection(summary)],
     ['Delete this collection', () => removeCollection(summary), 'rm'],

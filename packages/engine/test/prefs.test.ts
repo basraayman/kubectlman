@@ -19,7 +19,7 @@ describe('defaultPrefs', () => {
   it('follows the system theme and keeps the store default', () => {
     expect(defaultPrefs()).toEqual({
       schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
-      ingestLimit: 'all', panels: { rail: 264, cluster: 55, bottom: 30, open: null }, wrapLogs: true,
+      ingestLimit: 'all', panels: { rail: 264, cluster: 55, bottom: 30, open: null }, wrapLogs: true, mapLegend: true,
       checkUpdates: false,
     });
   });
@@ -93,10 +93,10 @@ describe('parsePrefs', () => {
   it('reads a whole document', () => {
     expect(parsePrefs({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5, bottom: 44, open: 'log' }, wrapLogs: false, checkUpdates: true,
+      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5, bottom: 44, open: 'log' }, wrapLogs: false, mapLegend: false, checkUpdates: true,
     })).toEqual({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5, bottom: 44, open: 'log' }, ingestLimit: 'all', wrapLogs: false,
+      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5, bottom: 44, open: 'log' }, ingestLimit: 'all', wrapLogs: false, mapLegend: false,
       checkUpdates: true,
     });
   });
@@ -133,12 +133,14 @@ describe('parsePrefs', () => {
 
   it('copies no unknown top-level field', () => {
     const p = parsePrefs({ schema: 1, appearance: 'dark', telemetry: true, token: 'secret' }) as Record<string, unknown>;
-    expect(Object.keys(p).sort()).toEqual(['appearance', 'checkUpdates', 'environment', 'ingestLimit', 'keep', 'kubectl', 'panels', 'schema', 'target', 'wrapLogs']);
+    expect(Object.keys(p).sort()).toEqual(['appearance', 'checkUpdates', 'environment', 'ingestLimit', 'keep', 'kubectl', 'mapLegend', 'panels', 'schema', 'target', 'wrapLogs']);
   });
 
   it('wraps the lines of a log until somebody says not to', () => {
-    expect(parsePrefs({ schema: 1, wrapLogs: false }).wrapLogs).toBe(false);
-    for (const raw of [undefined, 'no', 0, null]) expect(parsePrefs({ schema: 1, wrapLogs: raw }).wrapLogs).toBe(true);
+    for (const name of ['wrapLogs', 'mapLegend'] as const) {
+      expect(parsePrefs({ schema: 1, [name]: false })[name]).toBe(false);
+      for (const raw of [undefined, 'no', 0, null]) expect(parsePrefs({ schema: 1, [name]: raw })[name]).toBe(true);
+    }
   });
 
   it('looks for a newer version at the start only for somebody who said so', () => {

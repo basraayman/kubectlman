@@ -15,6 +15,7 @@ import { fKind } from './command-bar.js';
 import { $, clear, el } from './dom.js';
 import { scheduleCheck } from './editor.js';
 import { announce } from './log.js';
+import { readMapAnew } from './map.js';
 import { prow } from './prefs.js';
 import { state } from './state.js';
 import { keepSize, newTerminal, sendTyped } from './terminal.js';
@@ -28,6 +29,7 @@ $('signInAgain').addEventListener('click', async () => {
   renderSignIn();
   await askCapabilities(fKind.value.trim(), true);
   refreshCapabilities();
+  readMapAnew();
   scheduleCheck(0);
 });
 
@@ -205,6 +207,7 @@ export function readClusterAnew() {
   renderInventory();
   if (!$('cluster').hidden && state.targetId !== null) browseCluster();
   refreshCapabilities();
+  readMapAnew();
   // The schemas it was checked against were the other one's.
   scheduleCheck();
 }

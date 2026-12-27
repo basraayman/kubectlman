@@ -158,10 +158,17 @@
 
       <div class="row context">
         <div class="sync" id="sync"><span class="arrows">⇅</span><span id="syncText"></span></div>
+        <!-- Of a tab with a map: what it is a map of. The cluster after it is the picker every tab uses. -->
+        <span class="affix ofmap">Map of</span>
+        <b class="ofmap" id="mapFile"></b>
+        <select id="mapOf" class="env ofmap" title="The namespace this is a map of"></select>
         <span class="affix">on</span>
         <select id="targetPick" class="env" title="The cluster this runs against"></select>
         <span class="affix">with</span>
         <select id="envPick" class="env" title="Environment: where the {{name}} values come from"></select>
+        <span class="ofmap" id="mapRead"></span>
+        <button class="ghost ofmap" id="mapRefresh">Refresh</button>
+        <button class="ghost ofmap" id="mapExport">Export…</button>
       </div>
 
       <!-- What the cluster says you can do here. Filled from POST /v1/targets/:id/capabilities;
@@ -268,6 +275,31 @@
       The manifest editor. Monaco, fetched with the bearer like the rest of the page and inserted
       inline for the same reason: a browser cannot put a header on a `<script src>`.
     -->
+    <!-- A map of a namespace or of a collection, as a drawing. map.js. -->
+    <div class="pane" id="pane-map" hidden>
+      <div class="unread" id="mapUnread" hidden></div>
+      <div class="tabs" id="mapViews"><span class="mapasks" id="mapAsks"></span></div>
+      <!-- What you point at, what you picked to stay lit, or what stands out. maplight.js. -->
+      <div class="mapsaid">
+        <button class="ghost" id="mapLight" aria-expanded="false" aria-controls="mapPick" title="Pick what stays lit">Highlight</button>
+        <div id="mapSaid" aria-live="polite"></div>
+      </div>
+      <div class="mapbody">
+        <div id="mapPick" hidden></div>
+        <div id="mapStage">
+          <div id="mapPaper"></div>
+          <button class="mapfloat" id="legendFold" aria-expanded="true" aria-controls="mapLegend">Legend</button>
+          <div class="mapfloat" id="mapZoom" hidden>
+            <button id="mapSmaller" aria-label="Smaller" title="Smaller">−</button>
+            <span id="mapScale"></span>
+            <button id="mapBigger" aria-label="Bigger" title="Bigger">+</button>
+            <button id="mapFit" title="Show all of it">Fit</button>
+          </div>
+        </div>
+      </div>
+      <div class="maplegend" id="mapLegend"></div>
+    </div>
+
     <div class="pane" id="pane-editor" hidden>
       <div class="panehead">
         <h3 id="editorTitle">Manifest</h3>

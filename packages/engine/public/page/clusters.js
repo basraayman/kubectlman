@@ -5,7 +5,10 @@ import { fNamespace, fromFields, setSync } from './command-bar.js';
 import { $, clear, el, oneTurn, refreshes, symbol } from './dom.js';
 import { dressVars } from './environments.js';
 import { announce, jot } from './log.js';
+import { openMap, showNamespace } from './map.js';
+import { overflow } from './menu.js';
 import { openPrefs, pstate, savePrefs, showPane } from './prefs.js';
+import { runOnRow } from './rowmenu.js';
 import { heardOfSignIn, loadPlugins, readClusterAnew, renderSignIn, signInNeeded } from './signin.js';
 import { state } from './state.js';
 
@@ -57,9 +60,11 @@ export const targetName = (id) => state.names[id] || id;
 /** The clusters whose namespaces are being asked for. */
 const askingNamespaces = new Set();
 
-/** The namespace of this cluster that the command is about. There is none for all of them at once, or when a manifest says it. */
+/** The namespace of this cluster that the command or the map is about. There is none for all of them at once, or when a manifest says it. */
 function namespaceOn(t) {
-  if (t.id !== state.targetId || !state.where) return null;
+  if (t.id !== state.targetId) return null;
+  if (state.tab.map) return state.tab.map.collectionId === undefined ? state.tab.map.namespace : null;
+  if (!state.where) return null;
   if (state.where.kind === 'named') return state.where.name;
   return state.where.kind === 'unset' ? t.namespace : null;
 }
@@ -111,11 +116,17 @@ export function renderTree() {
       leaf.append(el('span', null, ns));
       if (ns === t.namespace) leaf.append(el('span', 'kind', 'default'));
       leaf.addEventListener('click', () => {
+        if (state.tab.map) { showNamespace(t.id, ns); return; }
         selectTarget(t.id);
         if (!fNamespace.disabled) { fNamespace.value = ns; fromFields(); }
         else { setSync('warn', 'the command line is not modelled by the fields; set -n there'); }
       });
-      group.append(leaf);
+      const row = el('div', 'nsrow');
+      row.append(leaf, overflow('More for the namespace ' + ns, [
+        ['Show as a map', () => openMap({ targetId: t.id, namespace: ns })],
+        ['List its pods', () => runOnRow({ targetId: t.id }, { verb: 'get', kind: 'pods', namespace: ns, flags: [] })],
+      ]));
+      group.append(row);
     }
     tree.append(group);
     if (held === t.id) read.focus();

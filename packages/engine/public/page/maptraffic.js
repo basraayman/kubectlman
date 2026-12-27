@@ -1,0 +1,274 @@
+/*
+  Traffic: how a request gets in, who calls whom, and where it stops. You read it from left to right.
+
+  Everything is a box with a height, and `arrange` says where it goes. What runs is one box with the
+  Services that are only for it on top, because what is for one of those ends up there.
+*/
+
+import {
+  box, curve, DASH, know, label, labelWidth, lid, lines as wrap, link, shape, square, symbolOf, text, thing, widthOf, wire,
+} from './mapdraw.js';
+import { names } from './mapindex.js';
+import { arrange, groupBy } from './maplayout.js';
+
+const DIM = 'var(--dim)', FAINT = 'var(--faint)', BAD = 'var(--bad)', SOFT = 'var(--bg1)', REST = 'var(--map-rest)', LINE = 'var(--map-edge)';
+/** How wide a box may be, and how high the parts of one are: a Service on top, and what runs. */
+const LEAST = 140, MOST = 240, STRIP = 28, BODY = 72;
+/** The room around the drawing, above it for the words over the columns, and between two boxes. */
+const EDGE = 24, HEAD = 52, GAP = 26;
+
+/** As wide as the widest of these, within reason. All boxes in a column get as wide as the widest one. */
+const wideFor = (...needs) => Math.ceil(Math.min(MOST, Math.max(LEAST, ...needs)));
+const small = (words) => widthOf(words, { size: 11 }), mono = (words, size = 12, weight = 400) => widthOf(words, { size, weight, mono: true });
+
+/* ------------------------------------------------------------------ what a thing looks like */
+
+/** A symbol, a name, and a few words under it. */
+function plain(t, sub, { kind = t.kind, bad = false, round = false, dash = undefined } = {}) {
+  const high = 56, [at, edge, size] = round ? [36, 14, 11.5] : [35, 11, 13];
+  return {
+    high, wide: wideFor(at + edge + mono(t.name, size, 600), at + edge + small(sub)), draw: (x, y, wide) => thing(t.id, t.says,
+      box(x, y, wide, high, { r: round ? high / 2 : 8, fill: bad ? 'var(--map-bad-bg)' : round ? SOFT : undefined, stroke: bad ? BAD : undefined, dash }),
+      symbolOf(kind, x + (round ? 14 : 12), y + high / 2 - 7, { stroke: bad ? BAD : FAINT }),
+      text(x + at, y + high / 2 - 3, t.name, { size, bold: true, mono: true, max: wide - at - edge }), text(x + at, y + high / 2 + 14, sub, { size: 11, fill: bad ? BAD : FAINT, max: wide - at - edge })),
+  };
+}
+
+const outside = (t) => ({
+  wide: 72, high: 68, draw: (x, y) => thing(t.id, t.says, box(x, y, 72, 68, { r: 34, fill: SOFT }),
+    symbolOf('Outside', x + 26, y + 12, { stroke: DIM, size: 20 }), text(x + 36, y + 51, 'outside', { size: 12.5, middle: true, fill: DIM })),
+});
+
+/** Which path goes where. Paths that go to the same place are one row. */
+function entry(index, t) {
+  const rows = [...groupBy(index.out(t.id, 'route'), (l) => [l.host, l.to, l.label, l.is].join('\n')).values()];
+  const hosts = [...new Set(rows.map(([l]) => l.host).filter(Boolean))], [certificate] = index.out(t.id, 'uses');
+  const top = 48, row = hosts.length > 1 ? 44 : 34, title = hosts.length === 1 ? hosts[0] : t.name, pathsOf = (lines) => names(lines.map((l) => l.as || '/'), 2);
+  const sub = certificate ? 'with ' + index.thing(certificate.to).name : rows.length > 0 ? t.kind : 'goes nowhere';
+  return {
+    rows, high: top + rows.length * row, wide: wideFor(46 + mono(title, 13, 600), 60 + small(sub), ...rows.map((lines) => 24 + mono(pathsOf(lines))), ...rows.map(([l]) => (hosts.length > 1 ? 24 + small(l.host || '') : 0))),
+    leaves: new Map(rows.map((lines, i) => [lines, top + (i + 0.5) * row])),
+    draw: (x, y, wide) => thing(t.id, t.says, box(x, y, wide, top + rows.length * row),
+      symbolOf(t.kind, x + 12, y + 10), text(x + 34, y + 21, title, { size: 13, bold: true, mono: true, max: wide - 44 }),
+      certificate && symbolOf('lock', x + 34, y + 26, { stroke: 'var(--ok)', size: 12 }), text(x + (certificate ? 50 : 34), y + 37, sub, { size: 11, fill: FAINT, max: wide - 60 }),
+      rows.map((lines, i) => link(lines, routeSays(lines),
+        shape('path', { d: `M${x} ${y + top + i * row}h${wide}`, stroke: LINE }),
+        shape('rect', { x: x + 1, y: y + top + i * row + 1, width: wide - 2, height: row - 2, fill: 'transparent' }),
+        hosts.length > 1 && text(x + 12, y + top + i * row + 17, lines[0].host || 'every host', { size: 11, fill: FAINT, max: wide - 24 }),
+        text(x + 12, y + top + (i + 1) * row - 13, pathsOf(lines), { mono: true, max: wide - 24 })))),
+  };
+}
+/** Several paths to the same place are said in one sentence. */
+const routeSays = (lines) => (lines.length === 1 ? lines[0].says
+  : 'What comes in for ' + names(lines.map((l) => (l.host || '') + l.as)) + lines[0].says.slice(lines[0].says.indexOf(' goes to ')));
+
+/** A Service that finds nobody, with what it looks for and what those it was probably meant for have. */
+function lostService(t) {
+  const { asks, have } = t.lost, high = have ? 74 : 56, says = 'finds no pods', long = widthOf(says, { size: 11, weight: 600 });
+  const row = (x, y, wide, words, value, fill) => [text(x + 12, y, words, { size: 11, fill: DIM }), text(x + 66, y, value, { size: 11, mono: true, fill, max: wide - 76 })];
+  return {
+    high, wide: wideFor(48 + mono(t.name, 12, 600) + long, 76 + mono(asks, 11), 76 + mono(have || '', 11)),
+    draw: (x, y, wide) => know(thing(t.id, t.says, box(x, y, wide, high, { stroke: BAD, fill: 'var(--map-bad-bg)' }),
+      symbolOf('Service', x + 10, y + 7.5, { stroke: BAD, size: 13 }), text(x + 30, y + 19, t.name, { bold: true, mono: true, max: wide - 48 - long }),
+      text(x + wide - 10, y + 19, says, { size: 11, bold: true, fill: BAD, end: true }),
+      row(x, y + 44, wide, 'looks for', asks, BAD), have && row(x, y + 62, wide, 'they have', have)), { about: { is: t.is } }),
+  };
+}
+
+/** A Service on top of what it is for: its port, and its name if that is another one. */
+const portsOf = (s) => (s.ports || []).join(', '), stripWords = (s, r) => (s.is ? 'no such port' : s.name === r.name ? 'Service' : s.name);
+const strip = (s, r, x, y, wide) => know(thing(s.id, s.says,
+  shape('rect', { x: x + 1, y: y + 1, width: wide - 2, height: STRIP - 1, fill: 'transparent' }),
+  symbolOf('Service', x + 10, y + 7.5, { stroke: s.is ? BAD : DIM, size: 13 }), text(x + 30, y + 18.5, portsOf(s), { mono: true, max: wide * 0.6 - 30 }),
+  text(x + wide - 10, y + 18.5, stripWords(s, r), { size: 11, bold: Boolean(s.is), fill: s.is ? BAD : FAINT, end: true, max: wide - 48 - Math.min(wide * 0.6 - 30, mono(portsOf(s))) })),
+s.is ? { about: { who: [r.name], is: s.is } } : {});
+
+/** `4 of 5 ready`, and whether that is as it should be. */
+export function readyOf({ pods, wants, kind }) {
+  const all = Math.max(pods.length, wants || 0), ready = pods.filter((p) => p.state === 'ready').length;
+  return { all, words: `${ready} of ${all} ready`, good: ready === all || kind === 'CronJob' || kind === 'Job' };
+}
+/** How big the square of a pod is, how far apart they are, and how many are in a row. */
+const sizeOf = (n) => (n > 5 ? { size: 7, step: 9.4, fit: 8 } : { size: 12, step: 15, fit: 5 });
+export const squaresWide = (n) => (n === 0 ? 0 : Math.min(n, sizeOf(n).fit) * sizeOf(n).step);
+/** A square for each pod. When there are many they get smaller, and those that aren't ready come first. */
+export function squares(x, y, pods, colour) {
+  const { size, step, fit } = sizeOf(pods.length), last = fit * 2;
+  const some = pods.length > last ? [...pods].sort((a, b) => Number(a.state === 'ready') - Number(b.state === 'ready')).slice(0, last) : pods;
+  return some.map((p, i) => square(x + (i % fit) * step, y + (size === 12 ? 0 : some.length > fit ? -2 : 3) + Math.floor(i / fit) * step, p.state, colour, size));
+}
+
+/** Who a rule keeps it away from, in the words that go under it. */
+function keptOut(index, r) {
+  const blocked = index.out(r.id, 'call').filter((l) => l.is === 'a rule blocks it');
+  const nameOf = (l) => { const t = index.thing(l.to); return t.away && t.more ? t.more : t.name; };
+  if (blocked.length === 0) return '';
+  const [first] = blocked;
+  return blocked.length === 1 && first.as && !first.as.startsWith('-') ? `${first.as} names ${nameOf(first)}, but a rule keeps it out.` : `A rule keeps it out of ${names(blocked.map(nameOf))}.`;
+}
+
+/** What runs, under the Services that are only for it. */
+function card(index, r) {
+  const services = index.own(r.id), calls = new Set(index.out(r.id, 'call').map((l) => l.to)).size, colour = index.colourOf(r.id);
+  const top = services.length * STRIP, high = top + Math.max(BODY, calls * 18 + 10), { words, good, all } = readyOf(r), row = squaresWide(r.pods.length);
+  const isTimed = r.kind === 'CronJob' || r.kind === 'Job' || (r.pods.length === 0 && r.wants === undefined);
+  const low = isTimed ? r.more || '' : !index.live ? `asks for ${r.wants} pod${r.wants === 1 ? '' : 's'}` : all === 0 ? 'no pods' : words, bad = !good && index.live;
+  const wide = wideFor(45 + mono(r.name, 14, 600), 26 + row + 8 + widthOf(low, { size: 11, weight: bad ? 600 : 400 }), ...services.map((s) => 50 + mono(portsOf(s)) + small(stripWords(s, r))));
+  const said = keptOut(index, r), remark = said === '' ? [] : wrap(said, wide - 4, { size: 11.5 });
+  return {
+    wide, high: high + (remark.length > 0 ? remark.length * 15 + 8 : 0), out: [top + 9, high - 9],
+    lands: new Map([...services.map((s, i) => [s.id, i * STRIP + STRIP / 2]), [r.id, top + (high - top) / 2]]),
+    draw: (x, y, w) => know(thing(r.id, r.says, box(x, y, w, high), top > 0 && lid(x, y, w, top, colour, 0.14),
+      services.map((s, i) => [i > 0 && shape('path', { d: `M${x} ${y + i * STRIP}h${w}`, stroke: LINE }), strip(s, r, x, y + i * STRIP, w)]),
+      shape('rect', { x, y: y + (top || 8), width: 4, height: high - top - (top > 0 ? 8 : 16), fill: colour }),
+      symbolOf(r.kind, x + 13, y + top + 11), text(x + 34, y + top + 23, r.name, { size: 14, bold: true, mono: true, max: w - 44 }), text(x + 34, y + top + 39, r.kind, { size: 11, fill: FAINT }),
+      squares(x + 14, y + top + 49, r.pods, colour),
+      text(row > 0 ? x + w - 10 : x + 14, y + top + 59, low, { size: 11, bold: bad, fill: bad ? BAD : FAINT, end: row > 0, max: w - 26 - row }),
+      remark.map((line, i) => text(x + 2, y + high + 17 + i * 15, line, { size: 11.5, fill: BAD }))), { about: { who: [r.name], is: r.is } }),
+  };
+}
+
+/** What runs, below the Services that were meant for it and don't find it. */
+function together(parts) {
+  const tops = [];
+  let high = 0;
+  for (const part of parts) { tops.push(high); high += part.high + 12; }
+  return {
+    tops, high: high - 12, wide: Math.max(...parts.map((part) => part.wide)), out: parts.at(-1).out.map((y) => y + tops.at(-1)),
+    draw: (x, y, wide) => parts.map((part, i) => part.draw(x, y + tops[i], wide)),
+  };
+}
+
+/* ------------------------------------------------------------------ all of it */
+
+const WAYS = ['comes', 'route', 'serves', 'call'];
+/** The words over the columns of what runs. */
+const heads = (n) => (n === 1 ? ['What runs'] : ['In front', 'Behind that', ...Array.from({ length: Math.max(0, n - 3) }, () => 'Further back'), ...(n > 2 ? ['At the back'] : [])].slice(0, n));
+
+/** Every box of the drawing, where each thing is in one, and the lines between them. */
+function boxesOf(index) {
+  const boxes = [], at = new Map();
+  /** @type {(id: string, unit: any, lands?: Iterable<[string, number]>, column?: number) => void} */
+  const put = (id, unit, lands = [[id, unit.high / 2]], column = undefined) => {
+    const one = { id, height: unit.high, out: unit.out, column, ...unit };
+    boxes.push(one);
+    for (const [thingId, y] of lands) at.set(thingId, { one, y });
+  };
+  const doors = index.things.filter((t) => t.kind === 'Door');
+  const entries = index.things.filter((t) => t.kind !== 'Outside' && t.kind !== 'Door' && (index.into(t.id, 'comes').length > 0 || index.out(t.id, 'route').length > 0) && t.kind !== 'Service');
+  const first = (index.thing('Outside') ? 1 : 0) + (doors.length > 0 ? 1 : 0) + (entries.length > 0 ? 1 : 0);
+  if (index.thing('Outside')) put('Outside', outside(index.thing('Outside')), undefined, 0);
+  for (const t of doors) put(t.id, plain(t, t.more || 'front door', { bad: Boolean(t.is) }), undefined, 1);
+  for (const t of entries) put(t.id, entry(index, t), undefined, first - 1);
+
+  const isAlone = new Set(index.runs.flatMap((r) => index.own(r.id).map((s) => s.id)));
+  for (const r of index.runs) {
+    const lost = index.lost(r.id), own = card(index, r);
+    if (lost.length === 0) { put(r.id, own, own.lands); continue; }
+    const unit = together([...lost.map(lostService), own]);
+    for (const s of lost) isAlone.add(s.id);
+    put(r.id, unit, [...lost.map((s, i) => [s.id, unit.tops[i] + STRIP / 2]), ...[...own.lands].map(([id, y]) => [id, y + unit.tops.at(-1)])]);
+  }
+  const isNamed = (t) => index.into(t.id, ...WAYS).length > 0;
+  for (const t of index.things) {
+    if (at.has(t.id) || isAlone.has(t.id) || !(t.kind === 'Service' || t.kind === 'Host')) continue;
+    const ports = (t.ports || []).join(', ');
+    if (t.away) { if (isNamed(t) || t.kind === 'Service') put(t.id, plain(t.away === 'outside' ? { ...t, name: t.more || t.name } : t, t.away === 'outside' ? 'outside the cluster' : t.more, { kind: t.away === 'outside' ? 'Outside' : t.kind, round: true })); }
+    else if (t.lost) put(t.id, lostService(t), [[t.id, STRIP / 2]]);
+    else put(t.id, plain(t, t.gone ? "isn't there" : ports ? 'Service, port ' + ports : 'Service', { bad: Boolean(t.gone || t.is), dash: t.gone && '5 4' }));
+  }
+  return { boxes, at, first };
+}
+
+/** What a line is about, how it looks, and what it leads to. */
+function linesOf(index, { at }) {
+  const ways = [];
+  const add = (of, says, leaves) => {
+    const [line] = of, from = at.get(line.from), to = at.get(line.to);
+    if (!from || !to || from.one === to.one) return;
+    const isWay = line.how !== 'call', bad = Boolean(line.is), away = index.thing(line.to)?.away;
+    const who = [line.from, line.to].map((id) => index.behind(id)?.name).filter(Boolean);
+    ways.push({
+      from: from.one.id, to: to.one.id, leaves, lands: to.y, of, says, words: line.label,
+      stroke: bad ? BAD : away || line.how === 'comes' && !index.behind(line.to) ? REST : index.colourOf(line.to),
+      dash: line.is === 'a rule blocks it' ? DASH.blocked : isWay ? undefined : DASH.calls, isBlocked: line.is === 'a rule blocks it',
+      facts: { about: { who, over: line.label ? line.label.split(', ') : [], is: line.is ? [line.is] : [] }, look: line.is === 'a rule blocks it' ? 'blocked' : bad ? 'nobody' : isWay ? 'way' : 'call' },
+    });
+  };
+  for (const line of index.lines) if (WAYS.includes(line.how) && line.how !== 'route') add([line], line.says);
+  for (const { one } of at.values()) for (const row of one.rows || []) add(row, routeSays(row), one.leaves.get(row));
+  return ways;
+}
+
+/** Where everything is. The other views show what runs in the same order, so it is worked out once. */
+export function placesIn(index) {
+  const all = boxesOf(index), ways = linesOf(index, all), named = new Set(ways.flatMap((w) => [w.from, w.to]));
+  const boxes = all.boxes.filter((b) => named.has(b.id)), alone = all.boxes.filter((b) => !named.has(b.id));
+  const plan = arrange(boxes, ways, { first: all.first, gap: GAP });
+  const placeOf = (id) => [plan.columns.get(id) ?? Infinity, plan.tops.get(id) ?? 0];
+  const order = index.runs.map((r) => r.id).sort((a, b) => { const [p, q] = [placeOf(a), placeOf(b)]; return (p[0] === q[0] ? 0 : p[0] - q[0]) || p[1] - q[1]; });
+  return { ...all, boxes, alone, ways, plan, order };
+}
+
+/** The drawing. */
+export function drawTraffic(index) {
+  const { boxes, alone, ways, plan, first } = placesIn(index);
+  const count = boxes.length === 0 ? 0 : Math.max(...plan.columns.values()) + 1, columns = Array.from({ length: count }, (_, i) => i);
+  const wide = columns.map((c) => Math.max(0, ...boxes.filter((b) => plan.columns.get(b.id) === c).map((b) => b.wide)));
+  // The words on a line are in the gap where it starts, and for one that goes back where it ends.
+  const words = columns.map(() => 0);
+  for (const w of ways) if (w.words) { const c = plan.ways.get(w).back ? plan.columns.get(w.to) : plan.columns.get(w.from); words[c] = Math.max(words[c], labelWidth(w.words) + 8); }
+  const flat = words.map((n) => Math.max(n, 8)), left = [];
+  // And then room to turn: more of it for a line that goes far up or down.
+  const topOf = (id) => HEAD + plan.tops.get(id), stopsOf = (w) => {
+    const { leaves, lands, back, lanes } = plan.ways.get(w);
+    const stops = [[plan.columns.get(w.from), topOf(w.from) + leaves], ...lanes.map((lane) => [lane.column, HEAD + lane.y]), [plan.columns.get(w.to), topOf(w.to) + lands]];
+    return { back, stops };
+  };
+  const steep = columns.map(() => 0);
+  for (const w of ways) { const { stops } = stopsOf(w); stops.slice(1).forEach(([c, y], i) => { const [d, z] = stops[i], gap = Math.min(c, d); steep[gap] = Math.max(steep[gap], Math.abs(y - z)); }); }
+  let x = EDGE;
+  for (const c of columns) { left.push(x); x += wide[c] + flat[c] + 24 + Math.min(26, steep[c] * 0.16); }
+  const right = (c) => left[c] + wide[c], width1 = count === 0 ? 0 : right(count - 1) + EDGE;
+
+  const things = boxes.map((b) => { const c = plan.columns.get(b.id); return b.draw(left[c], topOf(b.id), wide[c]); });
+  const drawn = ways.map((w) => {
+    const { back, stops } = stopsOf(w), [[a, start]] = stops, [b] = stops.at(-1);
+    let [c, y, length] = [a, start, 0], middle;
+    let d = `M${back ? left[a] : right(a)} ${y}`;
+    for (const [next, y2] of stops.slice(1)) {
+      const isLast = next === b;
+      /** @type {[number, number][]} */
+      const turn = back ? [[left[c], y], [right(next) + flat[next], y2]] : [[right(c) + flat[c], y], [left[next] - (isLast ? 7 : 0), y2]];
+      d += `H${turn[0][0]}${curve(turn[0], turn[1])}` + (back ? `H${isLast ? right(next) + 7 : left[next]}` : isLast ? '' : `H${right(next)}`);
+      middle ??= [(turn[0][0] + turn[1][0]) / 2, (y + y2) / 2];
+      length += Math.abs(turn[1][0] - turn[0][0]) + Math.abs(y2 - y) + flat[c];
+      [c, y] = [next, y2];
+    }
+    const node = wire(w.of, d, {
+      tip: [back ? right(b) : left[b], y], turn: back ? 180 : 0, stroke: w.stroke, dash: w.dash, length, says: w.says, stopAt: w.isBlocked && middle,
+      words: w.words && label(back ? right(b) + 12 : right(a) + 6, back ? y : start, w.words, w.stroke === BAD ? BAD : undefined),
+    });
+    return know(node, w.facts);
+  });
+  const over = columns.map((c) => {
+    const says = c >= first ? heads(count - first)[c - first] : c === 0 ? 'Outside' : boxes.some((b) => b.column === c && b.rows) ? 'Which path goes where' : 'Front door';
+    return text(left[c], HEAD - 24, says, { bold: true, fill: DIM });
+  });
+
+  // What nothing leads to and what calls nothing goes below, in rows.
+  const top = count === 0 ? 0 : HEAD + plan.height + 30, each = Math.max(0, ...alone.map((b) => b.wide)), across = Math.max(1, Math.round(((width1 || Math.sqrt(alone.length * 1.7) * 200) - 2 * EDGE + 18) / (each + 18)));
+  let bottom = count === 0 ? 0 : HEAD + plan.height + EDGE;
+  if (alone.length > 0) {
+    over.push(text(EDGE, top + HEAD - 24, count === 0 ? 'What runs' : 'On their own', { bold: true, fill: DIM }));
+    let y = top + HEAD;
+    for (let i = 0; i < alone.length; i += across) {
+      const row = alone.slice(i, i + across);
+      row.forEach((b, nr) => things.push(b.draw(EDGE + nr * (each + 18), y, each)));
+      y += Math.max(...row.map((b) => b.high)) + 18;
+    }
+    bottom = y - 18 + EDGE;
+  }
+  const width = Math.max(width1, alone.length === 0 ? 0 : 2 * EDGE + Math.min(across, alone.length) * (each + 18) - 18);
+  return shape('svg', { viewBox: `0 0 ${Math.ceil(width)} ${Math.ceil(bottom)}`, width: Math.ceil(width), height: Math.ceil(bottom) }, over, drawn, things);
+}
