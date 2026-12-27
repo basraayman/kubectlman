@@ -2,7 +2,7 @@
 
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { deployment, from, ingress, letsIn, node, plain, podsOf, service, shop, written } from '../shop.js';
+import { deployment, from, ingress, letsIn, node, plain, podsOf, service, shop, space, written } from '../shop.js';
 import { canOpenAPage, closeBrowser, clusterOf, PAGE, type LaunchOptions, type Rule } from './harness.js';
 import { drawn, lit, ON_DEMO, openMap, openShop, openWith, pointAt, SHOP_FILE, start, tangled, w, type Written } from './mapharness.js';
 
@@ -67,6 +67,7 @@ describe.skipIf(!can)('a map', PAGE, () => {
     const [answer] = await Promise.all([w.page.waitForResponse((r) => r.url().endsWith('/map')), w.page.click('#mapRefresh')]), { things } = await answer.json() as { things: { id: string; kind: string }[] };
     await w.page.click('#mapViews :text-is("Parts")');
     const there = await drawn('[data-id]');
+    expect(await w.page.$$eval('#mapPaper text', (all) => all.map((n) => n.textContent).filter((one) => one!.includes('…')))).toEqual([]);
     const expected = things.filter((t) => !['Outside', 'Door', 'Host'].includes(t.kind)).map((t) => t.id).sort();
     expect([...there].sort()).toEqual(expected);
     // Several use db-login, so it stands beside them and says who.
@@ -175,6 +176,13 @@ describe.skipIf(!can)('a map', PAGE, () => {
     expect(await w.page.$$eval('#tabStrip .reqtab', (all) => all.length)).toBe(1);
   });
 
+  it('has room for every way in from outside', async () => {
+    const all = Array.from({ length: 9 }, (_, i) => deployment(`one-${i}`, { port: 8080 }));
+    await openWith([...all, ...all.flatMap((d, i) => [...podsOf(d, ['n']), service(`one-${i}`, 7000 + i, 8080, { type: 'LoadBalancer' })])], 'Traffic');
+    expect(await drawn('[data-from="Outside"]')).toHaveLength(9);
+    expect(await tangled()).toEqual([]);
+  });
+
   it('has nothing from outside when nothing comes in', async () => {
     const [front, back] = [deployment('front', { env: { API: 'http://back' } }), deployment('back')];
     await openWith([front, back, service('back', 80), ...podsOf(front, ['a']), ...podsOf(back, ['a'])], 'Traffic');
@@ -206,6 +214,92 @@ describe.skipIf(!can)('a map', PAGE, () => {
         await w.page.click('#mapBack');
       }
     }
+  });
+
+  it('has the words on lines that come back to the same place once, and different ones under each other', async () => {
+    const back = ['a', 'b', 'c', 'd'].map((name) => deployment(name, { port: 8080, env: { FRONT: 'http://web', ...(name === 'd' && { METRICS: 'web:9090' }) } })), web = deployment('web', { port: 8080, env: { A: 'http://a', B: 'http://b', C: 'http://c', D: 'http://d' } });
+    const ports = [{ port: 80, targetPort: 8080, protocol: 'TCP' }, { port: 9090, targetPort: 9090, protocol: 'TCP' }];
+    await openWith([web, ...back, service('web', 80, 8080, { ports }), ...['a', 'b', 'c', 'd'].map((name) => service(name, 80, 8080)), ...[web, ...back].flatMap((d) => podsOf(d, ['n']))], 'Traffic');
+    expect((await drawn('[data-to="Service/web"]')).sort()).toEqual(['Deployment/a>Service/web', 'Deployment/b>Service/web', 'Deployment/c>Service/web', 'Deployment/d>Service/web']);
+    expect(await tangled()).toEqual([]);
+    expect(await w.page.$$eval('#mapPaper [data-to="Service/web"]', (all) => [...new Set(all.map((n) => n.textContent))].sort())).toEqual(['HTTP 80', 'HTTP 80, TCP 9090']);
+    // And nothing is cut when there's room for it.
+    expect(await w.page.$$eval('#mapPaper text', (all) => all.map((n) => n.textContent).filter((one) => one!.includes('…')))).toEqual([]);
+  });
+
+  it('has a number for the words on lines that come back when there are more than two', async () => {
+    const calls = { a: 'http://web', b: 'web:9090', c: 'https://web:8443', d: 'web:5000' }, back = Object.entries(calls).map(([name, url]) => deployment(name, { port: 8080, env: { WEB: url } }));
+    const web = deployment('web', { port: 8080, env: Object.fromEntries(Object.keys(calls).map((name) => [name.toUpperCase(), `http://${name}`])) }), ports = [80, 9090, 8443, 5000].map((port) => ({ port, targetPort: port, protocol: 'TCP' }));
+    await openWith([web, ...back, service('web', 80, 80, { ports }), ...Object.keys(calls).map((name) => service(name, 80, 8080)), ...[web, ...back].flatMap((d) => podsOf(d, ['n']))], 'Traffic');
+    expect(await tangled()).toEqual([]);
+    expect(await w.page.$$eval('#mapPaper [data-to="Service/web"]', (all) => [...new Set(all.map((n) => n.textContent))])).toEqual(['HTTP 80 and 3 more']);
+    await pointAt('Deployment/d', 'Service/web');
+    await w.sees('#mapSaid', /d is set up to call web, on TCP port 5000/);
+  });
+
+  it('opens a long list at a size you can read, and still fits all of it when you ask', async () => {
+    await openWith(Array.from({ length: 30 }, (_, i) => deployment(`one-${i}`)), 'Parts', { viewport: { width: 1280, height: 820 } });
+    await w.sees('#mapScale', /^100%$/);
+    const box = async (selector: string) => (await w.page.locator(selector).first().boundingBox())!, stage = await box('#mapStage'), first = await box('#mapPaper text:text-is("one-0")');
+    expect(first.y).toBeGreaterThan(stage.y);
+    expect(first.y).toBeLessThan(stage.y + 120);
+    await w.page.click('#mapFit');
+    const all = await box('#mapPaper > svg');
+    expect(all.y).toBeGreaterThanOrEqual(stage.y);
+    expect(all.y + all.height).toBeLessThanOrEqual(stage.y + stage.height);
+  });
+
+  it('has many around the one in the middle too, with one line from all of them', async () => {
+    const names = Array.from({ length: 40 }, (_, i) => `worker-${i}`), all = names.map((name) => deployment(name, { port: 8080, env: { AUTH: 'http://auth' }, secrets: { PASSWORD: ['login', 'password'] } })), auth = deployment('auth', { port: 8080 });
+    await openWith([...all, auth, ...[...all, auth].flatMap((d) => podsOf(d, ['n'])), service('auth', 80, 8080), ingress('in', 'login.example.com', [['/', 'auth'], ['/token', 'auth']]), letsIn('auth-in', 'auth', [...from(...names.slice(3)), space('ingress-nginx')], 8080)], 'Parts', { viewport: { width: 1280, height: 820 } });
+    const middle = async (id: string) => { await w.page.focus(`#mapPaper [data-id="${id}"]`); await w.page.keyboard.press('Enter'); await expect.poll(() => w.page.isVisible('#mapBack')).toBe(true); };
+    const inSight = () => w.page.evaluate(() => { const { top, bottom } = document.querySelector('#mapStage')!.getBoundingClientRect(); return [...document.querySelectorAll('#mapPaper [data-id^="Deployment/worker-"]')].filter((n) => { const box = n.getBoundingClientRect(); return box.top >= top && box.bottom <= bottom; }).length; });
+    await middle('Secret/login');
+    expect(await tangled()).toEqual([]);
+    expect(await inSight()).toBe(40);
+    expect(Number.parseInt((await w.page.textContent('#mapScale'))!)).toBeGreaterThanOrEqual(60);
+    expect(await drawn('[data-to="Secret/login"]')).toHaveLength(1);
+    expect(await w.page.textContent('#mapPaper')).toContain('Who uses it, 40 in all');
+    // Any of them still says what it is about.
+    await w.page.hover('#mapPaper text:text-is("worker-7")');
+    await w.sees('#mapSaid', /worker-7/);
+    expect(await lit()).toEqual(['Deployment/worker-7', 'Secret/login']);
+    expect(await drawn('[data-from]:not(.back)')).toHaveLength(1);
+    await w.page.click('#mapBack');
+    // The ones that can't get in come first, with a line of their own.
+    await middle('Deployment/auth');
+    expect(await tangled()).toEqual([]);
+    expect(await inSight()).toBe(40);
+    // And so does what comes in from outside. The others only name it.
+    expect(await w.page.$$eval('#mapPaper [data-to="Service/auth"]', (all) => all.map((n) => [n.classList.contains('stop'), n.querySelector('path')!.getAttribute('stroke-dasharray')]))).toEqual([[true, '6 5'], [false, null], [false, '1 5']]);
+    // A line that stands for many says it of one, and who else that goes for.
+    await pointAt('Deployment/worker-3', 'Service/auth');
+    await w.sees('#mapSaid', /^worker-3 is set up to call auth [^.]*AUTH in its settings names it\. [^.]*\. The rule auth-in allows it\. The same goes for worker-4, worker-5 and 34 more\.$/);
+    await pointAt('Ingress/in', 'Service/auth');
+    await w.sees('#mapSaid', /^What comes in for login\.example\.com\/ goes to auth.* What comes in for login\.example\.com\/token goes to auth/);
+    const places = await w.page.$$eval('#mapPaper > svg > [data-id^="Deployment/worker-"]', (all) => all.map((n) => ({ id: n.getAttribute('data-id'), box: n.querySelector('rect')!.getBoundingClientRect() })).sort((a, b) => a.box.x - b.box.x || a.box.y - b.box.y).map(({ id }) => id));
+    expect(places.slice(0, 3)).toEqual(['Deployment/worker-0', 'Deployment/worker-1', 'Deployment/worker-2']);
+    // Its rules and its pods are next to it, however high the others are.
+    const [rule, me, pod] = await Promise.all(['NetworkPolicy/auth-in', 'Deployment/auth', 'Pod/auth-6c8f9-a'].map(async (id) => (await w.page.locator(`#mapPaper > svg > [data-id="${id}"] > rect`).first().boundingBox())!));
+    expect(me!.y - rule!.y - rule!.height).toBeLessThan(40);
+    expect(pod!.y - me!.y - me!.height).toBeLessThan(40);
+    expect(await w.page.$$eval('#mapPaper text', (all) => all.filter((n) => n.textContent === 'a rule keeps it out').length)).toBe(3);
+  });
+
+  it('has many that it needs in the same way, with one line to those it calls and one to what it uses', async () => {
+    const names = Array.from({ length: 18 }, (_, i) => `api-${i}`), apis = names.map((name) => deployment(name, { port: 8080 }));
+    const gateway = deployment('gateway', { port: 8080, env: Object.fromEntries(names.map((name, i) => [`URL_${i}`, `http://${name}`])), secrets: { PASSWORD: ['login', 'password'] }, files: { '/etc/login': { secret: 'login' } } });
+    await openWith([gateway, ...apis, ...names.map((name) => service(name, 80, 8080)), ...[gateway, ...apis].flatMap((d) => podsOf(d, ['n']))], 'Traffic');
+    await w.page.focus('#mapPaper [data-id="Deployment/gateway"]');
+    await w.page.keyboard.press('Enter');
+    await expect.poll(() => w.page.isVisible('#mapBack')).toBe(true);
+    expect(await tangled()).toEqual([]);
+    expect(await w.page.textContent('#mapPaper')).toContain('What it needs, 19 in all');
+    expect(await drawn('> svg > [data-from="Deployment/gateway"]')).toEqual(['Deployment/gateway>Secret/login', 'Deployment/gateway>Service/api-0']);
+    await pointAt('Deployment/gateway', 'Service/api-0');
+    await w.sees('#mapSaid', /^gateway is set up to call api-0 [^.]*URL_0 in its settings names it\. .* The same goes for api-1, api-2 and 15 more\.$/);
+    await pointAt('Deployment/gateway', 'Secret/login');
+    await w.sees('#mapSaid', /^gateway reads the Secret login when it starts, as PASSWORD\. .*\/etc\/login/);
   });
 
   it('says why there is nothing to see', async () => {

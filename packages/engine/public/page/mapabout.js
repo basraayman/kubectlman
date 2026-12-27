@@ -5,6 +5,7 @@
 */
 
 import { arrow, box, curve, DASH, know, label, labelWidth, lines as wrap, shape, stopSign, symbolOf, text, thing, widthOf, wire } from './mapdraw.js';
+import { names } from './mapindex.js';
 import { groupBy } from './maplayout.js';
 import { readyOf, squares, squaresWide } from './maptraffic.js';
 
@@ -13,6 +14,8 @@ const DIM = 'var(--dim)', FAINT = 'var(--faint)', BAD = 'var(--bad)', REST = 'va
 const EDGE = 24, HIGH = 46, STEP = 57, TURN = 58, HEAD = 22;
 /** How many rules and how many pods are drawn. What matters most comes first, and the rest is a number. */
 const MOST = 7;
+/** With more than this many on a side they stand in columns, closer together and in a frame with room around them. */
+const MANY = 14, CLOSE = 54, ROOM = 12;
 /** Settings and the like: they're used, and don't do anything themselves. */
 const isUsed = (t) => ['ConfigMap', 'Secret', 'PersistentVolumeClaim', 'ServiceAccount'].includes(t.kind);
 const small = (words) => widthOf(words, { size: 11 }), mono = (words, size) => widthOf(words, { size, weight: 600, mono: true });
@@ -35,7 +38,35 @@ const itemsOf = (index, lines, end) => [...groupBy(lines, (l) => l[end])].map(([
 });
 
 const wideOf = (items) => Math.ceil(Math.min(250, Math.max(120, ...items.map(({ t, title = t.name, how }) => 46 + Math.max(mono(title, 12.5), small(how))))));
-const tallOf = (n) => (n === 0 ? 0 : n * STEP - (STEP - HIGH));
+
+/**
+ * All of them on one side: how wide and how high that is, and where each one goes in it. A few are in a column, and each has
+ * its own lines. Many are in as many columns as show best on a screen, and what they have in common is one line.
+ */
+function sideOf(items) {
+  const n = items.length, each = n > 0 ? wideOf(items) : 0;
+  if (n <= MANY) return { items, isMany: false, each, wide: each, high: n === 0 ? 0 : n * STEP - (STEP - HIGH), at: (i) => [0, i * STEP] };
+  const wide = (columns) => 2 * ROOM + columns * (each + 10) - 10, high = (columns) => 2 * ROOM + Math.ceil(n / columns) * CLOSE - (CLOSE - HIGH);
+  // With the middle and the other side next to it that is about 700 more, in a window that is about 1000 by 480.
+  const size = (columns) => Math.min(1000 / (700 + wide(columns)), 480 / high(columns));
+  let columns = 1;
+  while (columns < n && size(columns + 1) > size(columns)) columns++;
+  const rows = Math.ceil(n / columns);
+  return { items: [...items].sort((a, b) => Number(Boolean(b.is)) - Number(Boolean(a.is))), isMany: true, each, wide: wide(columns), high: high(columns), at: (i) => [ROOM + Math.floor(i / rows) * (each + 10), ROOM + (i % rows) * CLOSE] };
+}
+/** The lines of a side that go together, as `[lines, how far down they start]`: from every one to every place it goes, or the same for many of them at once. */
+function bundlesOf({ items, isMany, high, at }, end) {
+  if (!isMany) return items.flatMap((item, i) => (item.of ? [...groupBy(item.of, (l) => l[end]).values()].map((of) => ({ of, item, y: at(i)[1] + HIGH / 2 })) : []));
+  const all = [...groupBy(items.flatMap((item) => item.of || []), (l) => `${l[end]} ${l.is ?? ''} ${l.how === 'call'}`).values()];
+  return all.map((of, i) => ({ of, item: undefined, y: high / 2 + (i - (all.length - 1) / 2) * 30 }));
+}
+/** What these lines say. They differ in what is at this end, so it's said of the first, and then who else that goes for. */
+function saidOf(index, of, end) {
+  const [[, first], ...others] = groupBy(of, (l) => l[end]);
+  return first.map((l) => l.says).join(' ') + (others.length > 0 ? ` The same goes for ${names(others.map(([id]) => index.thing(id).name), 2)}.` : '');
+}
+/** What is written on them. */
+const wordsOf = (of) => [...new Set(of.map((l) => l.label).filter(Boolean))].join(', ');
 
 /** One that is a step away. What goes in first, like a line that isn't in the map, is a part of it. */
 function besides(index, item, x, y, wide, ...first) {
@@ -97,21 +128,29 @@ export function drawAbout(index, id, order) {
   const rules = [...into(id, 'rule').map((l) => ({ t: index.thing(l.from), of: [l], title: index.thing(l.from).more, how: l.from.split('/')[0], says: l.says })),
     ...(isRun ? index.things.filter((r) => r.all).map((r) => ({ t: r, of: undefined, how: 'for everything here' })) : [])];
   const someRules = rules.slice(0, MOST), maker = t.of && index.thing(t.of), pods = isRun && t.kind !== 'Pod' ? [...t.pods].sort((a, b) => Number(a.state === 'ready') - Number(b.state === 'ready')) : [];
-  const also = new Map(isRun ? needs.filter((n) => n.of?.some((l) => l.how === 'uses' || l.how === 'call')).map((n) => [n, others(index, order, n.t, me)]) : []);
+  const leadSide = sideOf(leads), viaSide = sideOf(via), needSide = sideOf(needs), leadLines = bundlesOf(leadSide, 'to'), needLines = bundlesOf(needSide, 'from');
+  const also = new Map(isRun && !needSide.isMany ? needs.filter((n) => n.of?.some((l) => l.how === 'uses' || l.how === 'call')).map((n) => [n, others(index, order, n.t, me)]) : []);
 
   // How big the middle is, and where every column starts.
   const { words, good } = isRun ? readyOf(t) : { words: '', good: true }, row = isRun ? squaresWide(t.pods.length) : 0, kind = t.kind === 'Host' ? 'outside the cluster' : (isRun || t.kind === 'Node') && t.more ? `${t.kind}, ${t.more}` : t.kind;
   const midWide = Math.ceil(Math.min(340, Math.max(190, 62 + mono(t.name, 18), 62 + widthOf(kind, { size: 12 }), row > 0 ? 68 + row + widthOf(words, { size: 12, weight: 600 }) : 0))), midHigh = row > 0 ? 104 : 74;
-  const said = (items) => Math.max(0, ...items.map((i) => (i.words ? labelWidth(i.words) + 8 : 0)));
-  const leadWide = leads.length > 0 ? wideOf(leads) : isRun || isUsed(t) ? 150 : 0, viaWide = via.length > 0 ? wideOf(via) : 0;
-  const viaAt = EDGE + (leads.length > 0 ? leadWide + said(leads) + TURN : 0), midAt = via.length > 0 ? viaAt + viaWide + TURN : EDGE + (leadWide > 0 ? leadWide + said(leads) + TURN : 0);
-  const needAt = midAt + midWide + TURN + said(needs), needWide = needs.length > 0 ? wideOf(needs) : 0, center = midAt + midWide / 2;
+  const said = (bundles) => Math.max(0, ...bundles.map(({ of }) => (wordsOf(of) ? labelWidth(wordsOf(of)) + 8 : 0)));
+  const leadWide = leads.length > 0 ? leadSide.wide : isRun || isUsed(t) ? 150 : 0, viaWide = viaSide.wide;
+  const viaAt = EDGE + (leads.length > 0 ? leadWide + said(leadLines) + TURN : 0), midAt = via.length > 0 ? viaAt + viaWide + TURN : EDGE + (leadWide > 0 ? leadWide + said(leadLines) + TURN : 0);
+  const needAt = midAt + midWide + TURN + said(needLines), needWide = needSide.wide, center = midAt + midWide / 2;
   const means = (t.means || []).map((one) => wrap(one, 300, { size: 12.5 })), meansHigh = means.length > 0 ? 40 + means.reduce((sum, one) => sum + one.length * 18 + 6, 0) : 0;
   /** A row above or below, as close to the middle as it can be. */
   const across = (n, wide) => rowOf(n, wide, Math.max(EDGE, center - (n * (wide + 12) - 12) / 2), midAt, midWide);
-  const ruleWide = rules.length > 0 ? wideOf(someRules) : 0, above = across(someRules.length, ruleWide);
-  const top = EDGE + (rules.length > 0 ? HEAD + HIGH + above.room : 0), tall = Math.max(midHigh, meansHigh, ...[leads, via, needs].map((all) => tallOf(all.length) + HEAD));
-  const mid = top + tall / 2 + (tall > midHigh ? HEAD / 2 : 0), startOf = (n) => mid - tallOf(n) / 2;
+  /** What is beside the middle, with its lines: from where to where, and how far up and down it goes from there. Many in a frame have theirs in one place, so there's room above and below those. */
+  const beside = [
+    leads.length > 0 && { from: EDGE, to: leadSide.isMany ? EDGE + leadWide : via.length > 0 ? viaAt : midAt, reach: leadSide.high / 2 + HEAD },
+    via.length > 0 && { from: viaAt, to: midAt, reach: viaSide.high / 2 + HEAD },
+    { from: needSide.isMany ? needAt : midAt + midWide, to: Infinity, reach: needs.length > 0 || meansHigh > 0 ? Math.max(needSide.high, meansHigh) / 2 + HEAD : 0 },
+  ].filter(Boolean);
+  /** How far up or down it is free for a row from here to there. */
+  const past = (from, to) => Math.max(midHigh / 2, ...beside.filter((one) => one.from < to + 12 && one.to > from - 12).map((one) => one.reach));
+  const ruleWide = rules.length > 0 ? wideOf(someRules) : 0, above = across(someRules.length, ruleWide), full = past(-Infinity, Infinity);
+  const rulesUp = rules.length > 0 ? past(above.all[0].x, above.all.at(-1).x + ruleWide) + above.room + HIGH : 0, mid = EDGE + Math.max(full, rules.length > 0 ? rulesUp + HEAD : 0), startOf = (side) => mid - side.high / 2;
   const head = (x, y, says) => { heads.push(text(x, y, says, { bold: true, fill: DIM })); ends.push(x + widthOf(says, { size: 12, weight: 600 })); };
   /** @type {(y: number, i: number, n: number, room: number) => number} */
   const spread = (y, i, n, room) => y + (i - (n - 1) / 2) * Math.min(12, room / Math.max(1, n));
@@ -121,43 +160,47 @@ export function drawAbout(index, id, order) {
     text(midAt + 46, mid - midHigh / 2 + 52, kind, { fill: DIM, max: midWide - 58 }),
     row > 0 && [squares(midAt + 46, mid + midHigh / 2 - 32, t.pods, colour), index.live && text(midAt + 46 + row + 6, mid + midHigh / 2 - 21.5, words, { bold: !good, fill: good ? DIM : BAD })]), { isAll: true });
   things.push(middle);
+  /** Everything on one side, `x` from the left, and in a frame when there are many. */
+  const put = (side, x) => {
+    if (side.isMany) heads.push(shape('rect', { x, y: startOf(side), width: side.wide, height: side.high, rx: 10, fill: 'var(--bg1)' }));
+    return side.items.map((item, i) => { const [dx, dy] = side.at(i); return [item, x + dx, startOf(side) + dy]; });
+  };
+  const inAll = (side) => (side.isMany ? `, ${side.items.length} in all` : '');
 
   const goesOn = new Map();
   for (const [i, v] of via.entries()) {
-    const y = startOf(via.length) + i * STEP, end = spread(mid, i, via.length, midHigh - 24), from = [viaAt + viaWide, y + HIGH / 2], d = `M${from.join(' ')}${curve(from, [midAt - 7, end])}`;
+    const y = startOf(viaSide) + i * STEP, end = spread(mid, i, via.length, midHigh - 24), from = [viaAt + viaWide, y + HIGH / 2], d = `M${from.join(' ')}${curve(from, [midAt - 7, end])}`;
     if (v.of) { const w = know(wire(v.of, d, { tip: [midAt, end], stroke: colour, says: v.says }), { look: 'uses' }); wires.push(w); goesOn.set(v.t.id, w); }
     v.node = besides(index, v, viaAt, y, viaWide, v.of ? undefined : join(d, BAD, { dash: DASH.blocked, tip: [midAt, end], stopAt: [(from[0] + midAt) / 2, (from[1] + end) / 2] }));
     v.y = y + HIGH / 2;
   }
-  for (const [i, l] of leads.entries()) {
-    const y = startOf(leads.length) + i * STEP + HIGH / 2, flat = said(leads);
-    things.push(besides(index, l, EDGE, y - HIGH / 2, leadWide));
-    // One that calls two of its Services has a line to each.
-    for (const of of groupBy(l.of, (one) => one.to).values()) {
-      const [one] = of, v = via.find((s) => s.t.id === one.to), all = leads.filter((other) => other.of.some((o) => o.to === one.to)), at = v ? viaAt : midAt, end = spread(v ? v.y : mid, all.indexOf(l), all.length, v ? HIGH - 12 : midHigh - 20);
-      const from = [EDGE + leadWide + flat, y], isBlocked = one.is === 'a rule blocks it', isWay = one.how !== 'call', what = [...new Set(of.map((o) => o.label).filter(Boolean))].join(', ');
-      wires.push(know(wire(of, `M${EDGE + leadWide} ${y}H${from[0]}${curve(from, [at - 7, end])}`, {
-        tip: [at, end], stroke: one.is ? BAD : one.how === 'uses' ? index.colourOf(one.from) : colour, dash: isBlocked ? DASH.blocked : isWay ? undefined : DASH.calls, says: of.map((o) => o.says).join(' '),
-        words: what && label(EDGE + leadWide + 6, y, what, one.is ? BAD : undefined), stopAt: isBlocked ? [(from[0] + at) / 2, (y + end) / 2] : undefined,
-      }), { look: isBlocked ? 'blocked' : one.is ? 'nobody' : isWay ? 'uses' : 'call', along: v && goesOn.get(one.to) }));
-    }
+  // Many of them have a line together, and that one keeps only those lit that you point at.
+  const nodeOf = new Map([{ t, node: middle }, ...via].map((one) => [one.t.id, one.node])), endsOf = (of) => [...new Set(of.flatMap((l) => [l.from, l.to]))].map((one) => nodeOf.get(one));
+  const keep = (side, item, node) => { nodeOf.set(item.t.id, node); things.push(side.isMany ? know(node, { ends: [middle] }) : node); };
+  for (const [l, x, y] of put(leadSide, EDGE)) keep(leadSide, l, besides(index, l, x, y, leadSide.each));
+  // One that calls two of its Services has a line to each.
+  for (const bundle of leadLines) {
+    const { of, item } = bundle, [one] = of, y = startOf(leadSide) + bundle.y, v = via.find((s) => s.t.id === one.to), all = leadLines.filter((other) => other.of[0].to === one.to), at = v ? viaAt : midAt, end = spread(v ? v.y : mid, all.indexOf(bundle), all.length, v ? HIGH - 12 : midHigh - 20);
+    const from = [EDGE + leadWide + said(leadLines), y], isBlocked = one.is === 'a rule blocks it', isWay = one.how !== 'call', what = wordsOf(of);
+    wires.push(know(wire(of, `M${EDGE + leadWide} ${y}H${from[0]}${curve(from, [at - 7, end])}`, {
+      tip: [at, end], stroke: one.is ? BAD : one.how !== 'uses' ? colour : item ? index.colourOf(one.from) : REST, dash: isBlocked ? DASH.blocked : isWay ? undefined : DASH.calls, says: item ? of.map((o) => o.says).join(' ') : saidOf(index, of, 'from'),
+      words: what && label(EDGE + leadWide + 6, y, what, one.is ? BAD : undefined), stopAt: isBlocked ? [(from[0] + at) / 2, (y + end) / 2] : undefined,
+    }), { look: isBlocked ? 'blocked' : one.is ? 'nobody' : isWay ? 'uses' : 'call', along: v && goesOn.get(one.to), ends: item ? undefined : endsOf(of) }));
   }
   things.push(...via.map((v) => v.node));
-  if (leads.length > 0 || via.length > 0) head(leads.length > 0 ? EDGE : viaAt, (leads.length > 0 ? startOf(leads.length) : startOf(via.length)) - 12, isUsed(t) ? 'Who uses it' : 'What leads here');
+  if (leads.length > 0 || via.length > 0) head(leads.length > 0 ? EDGE : viaAt, startOf(leads.length > 0 ? leadSide : viaSide) - 12, (isUsed(t) ? 'Who uses it' : 'What leads here') + inAll(leadSide));
   else if (leadWide > 0) heads.push(text(EDGE, mid + 4, isUsed(t) ? 'Nothing here uses it.' : t.kind === 'CronJob' || t.kind === 'Job' ? 'It starts by itself.' : 'Nothing here leads to it.', { fill: isUsed(t) ? 'var(--warn)' : DIM }));
 
   let right = midAt + midWide;
-  for (const [i, n] of needs.entries()) {
-    const y = startOf(needs.length) + i * STEP + HIGH / 2, start = spread(mid, i, needs.length, midHigh - 24), end = needAt - said(needs), from = [midAt + midWide, start];
-    const isBlocked = n.is === 'a rule blocks it', isCall = n.of?.[0].how === 'call', d = `M${from.join(' ')}${curve(from, [end - (end === needAt ? 7 : 0), y])}` + (end === needAt ? '' : `H${needAt - 7}`), sign = [(from[0] + end) / 2, (start + y) / 2];
-    if (n.of) {
-      wires.push(know(wire(n.of, d, {
-        tip: [needAt, y], stroke: n.is ? BAD : n.of[0].how === 'uses' ? colour : index.behind(n.t.id) ? index.colourOf(n.t.id) : REST, dash: isBlocked ? DASH.blocked : isCall || n.is ? DASH.calls : undefined, says: n.says,
-        words: n.words && label(needAt - 14 - labelWidth(n.words), y, n.words, n.is ? BAD : undefined), stopAt: isBlocked ? sign : undefined,
-      }), { look: isBlocked ? 'blocked' : n.is ? 'nobody' : isCall ? 'call' : n.of[0].how === 'runs' ? 'runs' : 'uses' }));
-    }
-    const node = besides(index, n, needAt, y - HIGH / 2, needWide, n.of ? undefined : join(d, BAD, { dash: DASH.blocked, tip: [needAt, y], stopAt: sign }));
-    right = Math.max(right, needAt + needWide);
+  /** The way from the middle to there, for the one that is `i` of `n`, and the place halfway. */
+  const wayTo = (y, i, n) => {
+    const from = [midAt + midWide, spread(mid, i, n, midHigh - 24)], end = needAt - said(needLines);
+    return { d: `M${from.join(' ')}${curve(from, [end - (end === needAt ? 7 : 0), y])}` + (end === needAt ? '' : `H${needAt - 7}`), half: [(from[0] + end) / 2, (from[1] + y) / 2] };
+  };
+  if (needs.length > 0) right = needAt + needWide;
+  for (const [n, atX, atY] of put(needSide, needAt)) {
+    const y = atY + HIGH / 2, { d, half } = wayTo(y, 0, 1);
+    const node = besides(index, n, atX, atY, needSide.each, n.of ? undefined : join(d, BAD, { dash: DASH.blocked, tip: [needAt, y], stopAt: half }));
     if (also.has(n)) {
       const all = also.get(n), some = all.length > 4 ? all.slice(0, 3) : all, group = shape('g', { 'data-also': n.t.id });
       let x = needAt + needWide + 14;
@@ -171,11 +214,18 @@ export function drawAbout(index, id, order) {
       node.append(group);
       right = Math.max(right, x);
     }
-    things.push(node);
+    keep(needSide, n, node);
+  }
+  for (const [i, { of, item, y: down }] of needLines.entries()) {
+    const [one] = of, is = item ? item.is : one.is, y = startOf(needSide) + down, { d, half } = wayTo(y, i, needLines.length), isBlocked = is === 'a rule blocks it', isCall = one.how === 'call', what = wordsOf(of);
+    wires.push(know(wire(of, d, {
+      tip: [needAt, y], stroke: is ? BAD : one.how === 'uses' ? colour : item && index.behind(one.to) ? index.colourOf(one.to) : REST, dash: isBlocked ? DASH.blocked : isCall || is ? DASH.calls : undefined, says: item ? item.says : saidOf(index, of, 'to'),
+      words: what && label(needAt - 14 - labelWidth(what), y, what, is ? BAD : undefined), stopAt: isBlocked ? half : undefined,
+    }), { look: isBlocked ? 'blocked' : is ? 'nobody' : isCall ? 'call' : one.how === 'runs' ? 'runs' : 'uses', ends: item ? undefined : endsOf(of) }));
   }
   if (needs.length > 0) {
-    head(needAt, startOf(needs.length) - 12, isRun ? 'What it needs' : t.kind === 'Node' ? 'What runs on it' : t.lost ? 'Who it was probably meant for' : t.kind === 'Service' || out(id, 'rule').length > 0 ? "What it's for" : 'Where it goes');
-    if (also.size > 0) head(needAt + needWide + 14, startOf(needs.length) - 12, 'Who else needs that');
+    head(needAt, startOf(needSide) - 12, (isRun ? 'What it needs' : t.kind === 'Node' ? 'What runs on it' : t.lost ? 'Who it was probably meant for' : t.kind === 'Service' || out(id, 'rule').length > 0 ? "What it's for" : 'Where it goes') + inAll(needSide));
+    if (also.size > 0) head(needAt + needWide + 14, startOf(needSide) - 12, 'Who else needs that');
   }
   if (means.length > 0) {
     let y = mid - meansHigh / 2 + 22;
@@ -187,8 +237,8 @@ export function drawAbout(index, id, order) {
 
   const andMore = (all) => (all.length > MOST ? `. And ${all.length - MOST} more.` : '');
   if (rules.length > 0) {
-    const y = EDGE + HEAD - 6;
-    head(above.all[0].x, EDGE + 4, 'The rules for it' + andMore(rules));
+    const y = mid - rulesUp;
+    head(above.all[0].x, y - 12, 'The rules for it' + andMore(rules));
     for (const [i, r] of someRules.entries()) {
       const one = above.all[i], tip = [one.mid, mid - midHigh / 2], d = bend([one.box, y + HIGH], [one.mid, tip[1] - 7], y + HIGH + 14 + one.over * 8);
       if (r.of) wires.push(know(wire(r.of, d, { tip, turn: 90, stroke: REST, says: r.says }), { look: 'uses' }));
@@ -196,23 +246,23 @@ export function drawAbout(index, id, order) {
       right = Math.max(right, one.x + ruleWide);
     }
   }
-  let bottom = top + tall + (tall > midHigh ? HEAD : 0);
+  let bottom = mid + full;
   if (pods.length > 0) {
     const items = pods.slice(0, MOST).map((p) => ({ t: { ...index.thing('Pod/' + p.name), gone: !p.node }, how: p.node ? 'on ' + p.node : 'has no node', is: p.state === 'stuck' ? "a pod isn't ready" : undefined }));
-    const wide = wideOf(items), below = across(items.length, wide), y = bottom + below.room;
+    const wide = wideOf(items), below = across(items.length, wide), y = mid + past(below.all[0].x, below.all.at(-1).x + wide) + below.room;
     for (const [i, p] of items.entries()) {
       const one = below.all[i];
       things.push(besides(index, p, one.x, y, wide, join(bend([one.mid, mid + midHigh / 2], [one.box, y], y - 14 - one.over * 8), p.is ? BAD : colour, { dash: p.is && DASH.blocked })));
       right = Math.max(right, one.x + wide);
     }
     head(below.all[0].x, y + HIGH + 20, (pods.length === 1 ? 'Its pod, and the node it is on' : 'Its pods, and the node each one is on') + andMore(pods));
-    bottom = y + HIGH + 24;
+    bottom = Math.max(bottom, y + HIGH + 24);
   }
   if (maker) {
-    const items = [{ t: maker, how: maker.pods.length === 1 ? 'makes it' : `makes it, and ${maker.pods.length - 1} more like it`, is: undefined, says: maker.says }], wide = wideOf(items), y = bottom + 40, x = Math.max(EDGE, center - wide / 2);
+    const items = [{ t: maker, how: maker.pods.length === 1 ? 'makes it' : `makes it, and ${maker.pods.length - 1} more like it`, is: undefined, says: maker.says }], wide = wideOf(items), x = Math.max(EDGE, center - wide / 2), y = mid + past(x, x + wide) + 40;
     things.push(besides(index, items[0], x, y, wide, join(`M${center} ${mid + midHigh / 2}V${y}`, colour)));
     right = Math.max(right, x + wide);
-    bottom = y + HIGH;
+    bottom = Math.max(bottom, y + HIGH);
   }
   const [width, height] = [Math.max(right, ...ends) + EDGE, bottom + EDGE].map(Math.ceil);
   return shape('svg', { viewBox: `0 0 ${width} ${height}`, width, height }, heads, wires, things);

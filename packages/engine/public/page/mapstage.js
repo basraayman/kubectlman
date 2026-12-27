@@ -24,8 +24,9 @@ function put() {
 function fit() {
   const { width, height } = svg.viewBox.baseVal, { clientWidth } = stage, high = stage.clientHeight - LOW;
   if (clientWidth === 0) return;
-  const all = Math.min(clientWidth / width, high / height, FULL);
-  at.scale = at.isWhole ? all : Math.max(all, READABLE);
+  const [across, down] = [clientWidth / width, high / height], all = Math.min(across, down, FULL);
+  // When you'd see less than two thirds of it anyway, it's one to read bit by bit: as big as its other side allows.
+  at.scale = at.isWhole ? all : Math.max(READABLE, all < READABLE * 0.66 ? Math.min(1, Math.max(across, down)) : all);
   at.x = Math.max(0, (clientWidth - width * at.scale) / 2);
   at.y = Math.max(0, Math.min(18, (high - height * at.scale) / 2));
   put();

@@ -42,12 +42,20 @@ export async function openWith(objects: Json[], view: string, { rules = [], ...m
 export const drawn = (selector: string) => w.page.$$eval(`#mapPaper ${selector}`, (all) => all.map((n) => n.getAttribute('data-id') ?? `${n.getAttribute('data-from')}>${n.getAttribute('data-to')}`));
 /** What isn't faded, of what stands on its own. */
 export const lit = () => w.page.$$eval('#mapPaper > svg > [data-id]:not(.back)', (all) => all.map((n) => n.getAttribute('data-id')!).sort());
-/** The words in the drawing that lie over other words, or fall outside of it. Letters are less high than their box. */
+/**
+ * The words in the drawing that lie over other words, or fall outside of it. Letters are less high than their box, and words
+ * on a line have a bit of background with them. The same words in the same place are read once.
+ */
 export const tangled = () => w.page.evaluate(() => {
   const svg = document.querySelector('#mapPaper > svg')!, whole = svg.getBoundingClientRect();
-  const all = [...svg.querySelectorAll('text')].filter((n) => n.textContent !== '').map((n) => { const { left, right, top, height } = n.getBoundingClientRect(); return { words: n.textContent, left, right, top: top + height * 0.22, bottom: top + height * 0.8 }; });
+  const all = [...svg.querySelectorAll('text')].filter((n) => n.textContent !== '').map((n) => {
+    const paper = n.parentElement!.children.length === 2 && n.previousElementSibling?.matches('rect[fill="var(--bg0)"]'), { left, right, top, height } = (paper ? n.previousElementSibling! : n).getBoundingClientRect();
+    return { words: n.textContent, left, right, top: top + height * (paper ? 0 : 0.22), bottom: top + height * (paper ? 1 : 0.8) };
+  });
+  type Words = (typeof all)[number];
+  const isSame = (a: Words, b: Words) => a.words === b.words && Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1;
   const out = all.filter((a) => a.left < whole.left - 1 || a.right > whole.right + 1 || a.top < whole.top - 1 || a.bottom > whole.bottom + 1).map((a) => `${a.words} falls off`);
-  const over = all.flatMap((a, i) => all.slice(i + 1).filter((b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1.5).map((b) => `${a.words} is over ${b.words}`));
+  const over = all.flatMap((a, i) => all.slice(i + 1).filter((b) => !isSame(a, b) && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1.5).map((b) => `${a.words} is over ${b.words}`));
   return [...out, ...over];
 });
 /** Put the pointer on a line, where it is in the middle between the two. The box around a curve has little of it. */
