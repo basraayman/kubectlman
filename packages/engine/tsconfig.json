@@ -1,6 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "noEmit": true },
+  "compilerOptions": { "noEmit": true, "allowJs": true },
   "include": ["src", "test"],
   "exclude": ["test/page"]
 }
