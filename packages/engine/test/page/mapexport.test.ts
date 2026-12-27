@@ -2,9 +2,9 @@
 
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { deployment, ingress, plain, service, shop } from '../shop.js';
+import { deployment, ingress, plain, podsOf, service, shop } from '../shop.js';
 import { canOpenAPage, closeBrowser, clusterOf, PAGE, type LaunchOptions } from './harness.js';
-import { drawn, ON_DEMO, openShop, w } from './mapharness.js';
+import { drawn, ON_DEMO, openMap, openShop, start, w } from './mapharness.js';
 
 const can = await canOpenAPage();
 afterEach(() => w?.close());
@@ -118,6 +118,19 @@ describe.skipIf(!can)('a map you export', PAGE, () => {
       'Deployment_cart -. "TCP 5432, a rule blocks it" .-x StatefulSet_postgres', 'Deployment_web -. "HTTP 80, nobody answers" .-x Service_search', 'Deployment_egress_proxy -. "TCP 443" .-> Service_payments',
     ]) expect(text.split('\n').map((l) => l.trim())).toContain(line);
     expect(text).toMatch(/Nobody measured the traffic, and a rule only counts if the cluster's network keeps to it\.\n$/);
+  });
+
+  it('says of a list that several read what the drawing says of it, and has no box for it', async () => {
+    const names = ['api', 'web', 'cart'], all = names.map((name) => deployment(name, { port: 8080, from: ['urls'] }));
+    const urls = plain('ConfigMap', 'urls', { data: Object.fromEntries(names.map((name) => [`${name.toUpperCase()}_URL`, `http://${name}`])) });
+    await start({ ...ON_DEMO, rules: clusterOf([...all, ...all.flatMap((d) => podsOf(d, ['node-1'])), ...names.map((name) => service(name, 80, 8080)), urls]) });
+    await openMap();
+    await w.sees('#mapPaper', /urls/);
+    await w.page.click('#mapExport');
+    await as('Markdown');
+    const { text } = await save();
+    expect(text).toContain("The ConfigMap urls has the addresses of all 3 that read it, so it doesn't say who calls whom.");
+    expect(text).not.toContain('ConfigMap_urls');
   });
 
   it('says so when a picture can not be made, and keeps what you picked', async () => {

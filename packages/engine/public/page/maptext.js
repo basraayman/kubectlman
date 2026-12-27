@@ -48,7 +48,9 @@ function besideMap(t, middle) {
 /** Everything that stands on its own, with the lines between them, and what those mean. What faded is not in it. */
 export function flowOf({ svg, map: { index }, middle }, faded) {
   const out = new Set(faded), homes = homesIn(svg), homeOf = (id) => index.thing(homes.get(id)?.dataset.id), seen = [...svg.children].filter((n) => !out.has(n));
-  const all = seen.filter((n) => n.dataset.id).map((n) => index.thing(n.dataset.id));
+  const things = seen.filter((n) => n.dataset.id).map((n) => index.thing(n.dataset.id));
+  // A list of addresses is only there to say something, so that goes with the words below it.
+  const isTold = (t) => !middle && t.list !== undefined, all = things.filter((t) => !isTold(t));
   const lines = [
     ...seen.filter((n) => n.dataset.from).map(factsOf).map(({ of, look }) => ({ from: homeOf(of[0].from), to: homeOf(of[0].to), look, words: labelOf(of, look) })).filter(({ from, to }) => from && to),
     ...(middle ? all.map((t) => besideMap(t, middle)).filter(Boolean) : []),
@@ -67,7 +69,7 @@ export function flowOf({ svg, map: { index }, middle }, faded) {
   const arrow = ({ look, words }) => { const [start, end] = ARROWS[look]; return words ? `${start} ${quoted(words)} ${end}` : end.replace(/^\./, '-.'); };
   return {
     text: ['```mermaid', 'flowchart LR', ...[...keys].map(([t, key]) => `  ${key}${box(t)}`), ...lines.map((l) => `  ${keys.get(l.from)} ${arrow(l)} ${keys.get(l.to)}`), '```'].join('\n'),
-    means: [...new Set(Object.keys(MEANS).filter((look) => lines.some((l) => l.look === look)).map((look) => MEANS[look]))].join(' '),
+    means: [...new Set(Object.keys(MEANS).filter((look) => lines.some((l) => l.look === look)).map((look) => MEANS[look])), ...things.filter(isTold).map((t) => plain(t.list))].join(' '),
   };
 }
 

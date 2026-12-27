@@ -40,7 +40,7 @@ import { when } from './words.js';
 const VIEWS = {
   Traffic: {
     draw: (map) => drawTraffic(map.index), asks: 'How does a request get in, and where does it stop?', empty: 'Nothing runs here.', picks: ['who', 'over', 'is'], isFlow: true, asText: flowOf,
-    stands: ['finds no pods', 'a rule blocks it', "isn't there", "a port isn't there", "a pod isn't ready", 'no address'],
+    stands: ['finds no pods', 'a rule blocks it', "isn't there", "a port isn't there", "a pod isn't ready", 'no address', 'shares a list of addresses'],
   },
   Parts: {
     draw: (map) => drawParts(map.index, map.order), asks: 'What belongs together, and what do they share?', empty: 'There is nothing here.', picks: ['who', 'kind', 'is'], isFlow: false, asText: tableOf,

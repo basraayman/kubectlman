@@ -11,8 +11,11 @@ import { recordIn, recordsIn } from '../json.js';
 export type Place = { scheme?: string; port?: number } & ({ service: string; namespace: string } | { host: string });
 /** What is known about where it runs. `spaces` are the names of other namespaces, as far as anybody told. */
 export type Here = { namespace: string; services: ReadonlySet<string>; spaces: ReadonlySet<string> };
-/** `as` is the name of the setting, or of the file it is in. `map` is the ConfigMap it comes from. */
-export type Setting = { as: string; text: string; map?: string; file: boolean };
+/**
+ * `as` is the name of the setting, or of the file it is in. `map` is the ConfigMap it comes from, and it is `whole`
+ * when everything in there comes along: nobody picked this one.
+ */
+export type Setting = { as: string; text: string; map?: string; whole?: true; file: boolean };
 
 const SCHEME = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}$/i;
 const HOST = /^([a-z0-9](?:[-a-z0-9.]*[a-z0-9])?)\.?(?::(\d{1,5}))?$/i;
@@ -25,7 +28,7 @@ const isAboutAHost = (name: string): boolean => /(host|hostname|server|addr|addr
 /** Its value is nobody's business, whatever it looks like. */
 const isSecret = (name: string): boolean => !isAboutAHost(name) && wordsIn(name).some((word) => /(pass|passwd|password|pwd|secret|token|key|credential)s?$/.test(word));
 const OTHER_WORDS = new Set(('name user username login db database schema driver dialect engine type kind connection store storage cache profile active role group '
-  + 'prefix queue topic level mode env environment index table realm client id app application component module process tier stage label tag version').split(' '));
+  + 'prefix queue topic level mode env environment index table realm client id app application component module process tier stage label tag version namespace ns').split(' '));
 /** Its value says what something is or what it is called, and `postgres` is a good answer to that too. */
 function isAboutSomethingElse(name: string): boolean {
   const words = wordsIn(name);
@@ -114,29 +117,63 @@ export function placesIn(text: string, here: Here, setting?: string): Place[] {
   return [...found.values()];
 }
 
+type Maps = ReadonlyMap<string, Readonly<Record<string, string>>>;
+/**
+ * Without a text it's something nobody can know from here: it comes out of a Secret, or it's only there once
+ * it runs. `space` is for the name of the namespace, which is often the name of a Service as well.
+ */
+type Value = { text?: string; map?: string; whole?: true; space?: true };
+/** This many characters at most come in for the names in one text. Each could have the one before it in it twice. */
+const ROOM = 4096;
+
+/** `http://$(HOST):80` the way the program gets it. What nobody can know is a `_`, and that is never the name of a place. */
+function fill(text: string, known: (name: string) => string | undefined): string {
+  let room = ROOM;
+  return text.replace(/\$(?:\$|\(([\w.-]+)\))/g, (_, name?: string) => {
+    if (name === undefined) return '$';
+    const value = isSecret(name) ? undefined : known(name);
+    if (value === undefined || value.length > room) return '_';
+    room -= value.length;
+    return value;
+  });
+}
+
+/** The variables of a container. What is in `env` goes before `envFrom`, and can be made out of anything above it. */
+function variablesOf(container: Record<string, unknown>, maps: Maps, namespace: string): Map<string, Value> {
+  const [own, given] = [new Map<string, Value>(), new Map<string, Value>()];
+  for (const { configMapRef, prefix } of recordsIn(container.envFrom)) {
+    const { name: map } = recordIn(configMapRef);
+    if (typeof map === 'string') for (const [key, text] of Object.entries(maps.get(map) ?? {})) given.set((typeof prefix === 'string' ? prefix : '') + key, { text, map, whole: true });
+  }
+  for (const { name, value, valueFrom } of recordsIn(container.env)) {
+    if (typeof name !== 'string') continue;
+    const { configMapKeyRef, fieldRef } = recordIn(valueFrom);
+    const { name: map, key } = recordIn(configMapKeyRef);
+    own.set(name, typeof map === 'string' ? { text: maps.get(map)?.[String(key)], map }
+      : typeof value === 'string' ? { text: fill(value, (one) => (own.get(one) ?? given.get(one))?.text) }
+        : recordIn(fieldRef).fieldPath === 'metadata.namespace' ? { text: namespace, space: true } : {});
+  }
+  for (const [name, value] of given) if (!own.has(name)) own.set(name, value);
+  return own;
+}
+
 /**
  * Everything the pods of this spec are told when they start: their variables, their arguments and the files
  * that come out of a ConfigMap. What a Secret has in it is never read, so nothing in there is found.
  */
-export function settingsOf(spec: unknown, maps: ReadonlyMap<string, Readonly<Record<string, string>>>): Setting[] {
+export function settingsOf(spec: unknown, maps: Maps, namespace: string): Setting[] {
   const found: Setting[] = [];
-  const add = (as: unknown, text: unknown, map?: string, file = false): void => {
-    if (typeof as === 'string' && typeof text === 'string') found.push({ as, text, ...(map !== undefined && { map }), file });
+  const add = (as: string, text: string | undefined, { map, whole }: Value = {}, file = false): void => {
+    if (text !== undefined) found.push({ as, text, ...(map !== undefined && { map }), ...(whole && { whole }), file });
   };
   const { containers, initContainers, volumes } = recordIn(spec);
   for (const container of [...recordsIn(initContainers), ...recordsIn(containers)]) {
-    for (const { name, value, valueFrom } of recordsIn(container.env)) {
-      const { name: map, key } = recordIn(recordIn(valueFrom).configMapKeyRef);
-      if (typeof map === 'string') add(name, maps.get(map)?.[String(key)], map); else add(name, value);
-    }
-    for (const { configMapRef, prefix } of recordsIn(container.envFrom)) {
-      const { name: map } = recordIn(configMapRef);
-      if (typeof map !== 'string') continue;
-      for (const [key, value] of Object.entries(maps.get(map) ?? {})) add((typeof prefix === 'string' ? prefix : '') + key, value, map);
-    }
+    const variables = variablesOf(container, maps, namespace);
+    for (const [name, value] of variables) if (!value.space) add(name, value.text, value);
     let flag = '';
-    for (const word of [container.command, container.args].flat()) {
-      if (typeof word !== 'string') continue;
+    for (const given of [container.command, container.args].flat()) {
+      if (typeof given !== 'string') continue;
+      const word = fill(given, (name) => variables.get(name)?.text);
       const [, name, value] = /^(--?[\w.-]+)(?:=([^]*))?$/.exec(word) ?? [];
       if (name === undefined) add(flag, word); else if (value !== undefined) add(name, value);
       flag = value === undefined ? name ?? '' : '';
@@ -145,7 +182,7 @@ export function settingsOf(spec: unknown, maps: ReadonlyMap<string, Readonly<Rec
   const files = ({ name: map, items }: Record<string, unknown>): void => {
     if (typeof map !== 'string') return;
     const wanted = Array.isArray(items) ? recordsIn(items).map(({ key }) => key) : undefined;
-    for (const [key, text] of Object.entries(maps.get(map) ?? {})) if (wanted?.includes(key) ?? true) add(key, text, map, true);
+    for (const [key, text] of Object.entries(maps.get(map) ?? {})) if (wanted?.includes(key) ?? true) add(key, text, { map, whole: true }, true);
   };
   for (const { configMap, projected } of recordsIn(volumes)) {
     files(recordIn(configMap));

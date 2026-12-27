@@ -14,6 +14,14 @@ export function names(list, max = 4) {
   return all.length < 2 ? all.join('') : all.slice(0, -1).join(', ') + ' and ' + all.at(-1);
 }
 
+/** What is written on a line, `TCP 80, TCP 443`, with a protocol once and a number for the ones after the first few. */
+export function brief(label, max = 2) {
+  const all = label.split(', '), protocolOf = (one) => one.slice(0, one.indexOf(' ') + 1);
+  return names(all.map((one, i) => (i > 0 && protocolOf(one) === protocolOf(all[i - 1]) ? one.slice(protocolOf(one).length) : one)), max);
+}
+/** The ports of a Service in a few words. Some have none, because they're only a name. */
+export const sayPorts = ({ ports = [] }) => (ports.length === 0 ? 'no ports' : (ports.join(', ').includes(', ') ? 'ports ' : 'port ') + ports.join(', '));
+
 const HOW_IT_IS = { ready: 'is ready', starting: "isn't ready yet", stuck: "isn't ready", done: 'is done' };
 const podOf = (p, of) => ({
   id: 'Pod/' + p.name, kind: 'Pod', name: p.name, more: p.node ? 'on ' + p.node : 'on no node yet', pods: [p], of,

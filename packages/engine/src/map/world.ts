@@ -30,6 +30,8 @@ export type Runner = {
   /** What is in its pods, and how the network sees them. */
   spec: Record<string, unknown>; side: Side;
   pods: Pod[]; wants?: number;
+  /** A Job that did what it had to do. Its pods can be gone by then. */
+  isDone: boolean;
   /** Why it isn't as it should be. */
   trouble?: Why;
   object?: Obj;
@@ -251,7 +253,7 @@ export function createWorld(objects: readonly unknown[], where: Where): World {
     const isAsked = live && (knowsPods || kept.length > 0) && wants !== 0 && !(kind === 'CronJob' && running === undefined) && !(running !== undefined && isDone(running)) && kept.every(({ state }) => state.state !== 'done');
     const trouble = isAsked ? whyOf(kind === 'Pod' ? found[0]! : explained, kept.map(({ pod }) => pod)) : undefined;
     return {
-      id, kind, name, spec, pods: kept.map(({ state }) => state), ...(wants !== undefined && { wants }), ...(object !== undefined && { object }),
+      id, kind, name, spec, pods: kept.map(({ state }) => state), ...(wants !== undefined && { wants }), ...(object !== undefined && { object }), isDone: object !== undefined && isDone(object),
       ...(trouble !== undefined && trouble.state !== 'ready' && trouble.state !== 'stopping' && { trouble }),
       side: {
         namespace, labels: first?.pod.labels ?? written, hostNetwork: spec.hostNetwork === true,
@@ -270,17 +272,19 @@ export function createWorld(objects: readonly unknown[], where: Where): World {
     const { name, spec, raw } = object;
     const selector = labelsIn(spec.selector);
     const behind = Object.keys(selector).length === 0 ? [] : runners.filter((r) => r.isPickedBy({ matchLabels: selector }));
+    const headless = spec.clusterIP === 'None';
     const ports = recordsIn(spec.ports).flatMap((p): Port[] => {
       const port = wholeNumber(p.port);
       if (port === undefined) return [];
       const protocol = textAt(p, 'protocol') || 'TCP';
-      const named = portIn(p.targetPort) ?? port;
+      // Without an address of its own there is nothing that makes another port of it. And 0 says the same as nothing.
+      const named = (headless ? undefined : portIn(p.targetPort)) || port;
       const target = isString(named) ? behind.flatMap((r) => r.side.ports ?? []).find((c) => c.name === named && c.protocol === protocol)?.containerPort ?? named : named;
       const node = wholeNumber(p.nodePort);
       return [{ name: textAt(p, 'name'), port, target, protocol, speaks: textAt(p, 'appProtocol'), ...(node !== undefined && { node }) }];
     });
     const type = textAt(spec, 'type') || 'ClusterIP';
-    return { id: `Service/${name}`, name, type, selector, ports, headless: spec.clusterIP === 'None', externalName: type === 'ExternalName' ? textAt(spec, 'externalName') : '', addresses: addressesIn(raw.status), runners: behind, object };
+    return { id: `Service/${name}`, name, type, selector, ports, headless, externalName: type === 'ExternalName' ? textAt(spec, 'externalName') : '', addresses: addressesIn(raw.status), runners: behind, object };
   });
 
   const policies = of('NetworkPolicy').map(({ raw }) => ({ ...raw, metadata: { ...recordIn(raw.metadata), namespace } }));

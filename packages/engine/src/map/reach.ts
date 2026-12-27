@@ -23,8 +23,9 @@ export type Side = {
 /**
  * `by` are the policies that let it through. When none does, `out` and `into` are the ones in the way, of who it
  * comes from and who it goes to. `leaves` and `enters` are what each of the two lets through by itself.
+ * `isAsked` is whether one lets it in because it asks for its namespace, and not because it lets everybody in.
  */
-export type Reach = { ports: Ports; by: string[]; out: string[]; into: string[]; leaves: Ports; enters: Ports };
+export type Reach = { ports: Ports; by: string[]; out: string[]; into: string[]; leaves: Ports; enters: Ports; isAsked: boolean };
 
 /** Every namespace has this one, whatever else it has. */
 export const NAME = 'kubernetes.io/metadata.name';
@@ -142,26 +143,26 @@ export function createReach(policies: readonly unknown[], spaces: ReadonlyMap<st
   };
 
   /** What one of the two has to say about it. */
-  const say = (me: Side | undefined, other: Side | undefined, way: 'Ingress' | 'Egress', to: Side | undefined): { ports: Ports; by: string[]; about: string[] } => {
+  const say = (me: Side | undefined, other: Side | undefined, way: 'Ingress' | 'Egress', to: Side | undefined): { ports: Ports; by: string[]; about: string[]; isAsked: boolean } => {
     const about = me === undefined ? [] : aboutOf(me)[way];
-    if (about.length === 0) return { ports: 'all', by: [], about: [] };
+    if (about.length === 0) return { ports: 'all', by: [], about: [], isAsked: false };
     const by = new Set<string>();
-    let ports: Ports = [];
+    let ports: Ports = [], isAsked = false;
     for (const policy of about) {
       for (const rule of policy[way]) {
-        const peers = recordsIn(way === 'Ingress' ? rule.from : rule.to);
-        if (peers.length > 0 && !peers.some((peer) => isPeer(peer, other, policy.namespace))) continue;
+        const peers = recordsIn(way === 'Ingress' ? rule.from : rule.to), fits = peers.filter((peer) => isPeer(peer, other, policy.namespace));
+        if (peers.length > 0 && fits.length === 0) continue;
         const more = portsIn(rule, to);
-        if (more.length > 0) by.add(policy.name);
+        if (more.length > 0) { by.add(policy.name); isAsked ||= fits.some((peer) => isRecord(peer.namespaceSelector)); }
         ports = ports === 'all' || more === 'all' ? 'all' : [...ports, ...more];
       }
     }
-    return { ports, by: [...by], about: about.map(({ name }) => name) };
+    return { ports, by: [...by], about: about.map(({ name }) => name), isAsked };
   };
 
   return (from, to) => {
     const [out, into] = [say(from, to, 'Egress', to), say(to, from, 'Ingress', to)];
-    const ports = inBoth(out.ports, into.ports), each = { leaves: out.ports, enters: into.ports };
+    const ports = inBoth(out.ports, into.ports), each = { leaves: out.ports, enters: into.ports, isAsked: into.isAsked };
     if (ports.length > 0) return { ports, by: [...new Set([...out.by, ...into.by])], out: [], into: [], ...each };
     // When both let something through, and never the same, it is up to both of them.
     const both = out.ports.length > 0 && into.ports.length > 0;

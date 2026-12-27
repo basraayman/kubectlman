@@ -28,7 +28,7 @@ describe('what a setting names', () => {
     expect(named('postgres', '-h')).toEqual([service('postgres')]);
     expect(named('cart', 'CART_SERVICE')).toEqual([service('cart')]);
     // A word is only a word: none of these is about where it is.
-    for (const setting of ['DB_DRIVER', 'POSTGRES_USER', 'COMPONENT', 'APP', 'CACHE', 'DD_SERVICE', 'OTEL_SERVICE_NAME', 'service', '-m', '-c', '']) expect([setting, named('postgres', setting)]).toEqual([setting, []]);
+    for (const setting of ['DB_DRIVER', 'POSTGRES_USER', 'COMPONENT', 'APP', 'CACHE', 'DD_SERVICE', 'OTEL_SERVICE_NAME', 'service', 'POD_NAMESPACE', 'ns', '-m', '-c', '']) expect([setting, named('postgres', setting)]).toEqual([setting, []]);
     expect(named('debug', 'LOG_LEVEL')).toEqual([]);
     expect(named('use postgres here', 'NOTE')).toEqual([]);
   });
@@ -141,7 +141,7 @@ describe('the settings of a workload', () => {
     ['settings', { CART_URL: 'http://cart', DEBUG: 'no' }],
     ['nginx', { 'nginx.conf': 'proxy_pass http://web;', 'other.conf': 'proxy_pass http://cart;' }],
   ]);
-  const of = (spec: object) => settingsOf(spec, maps).map(({ as, text, map, file }) => [as, text, map, file]);
+  const of = (spec: object) => settingsOf(spec, maps, 'shop').map(({ as, text, map, file }) => [as, text, map, file]);
 
   it('are in its containers, also in the ones that run first', () => {
     expect(of({
@@ -161,6 +161,44 @@ describe('the settings of a workload', () => {
     expect(of({ containers: [{ name: 'app' }], volumes: [{ name: 'a', configMap: { name: 'nginx', items: [{ key: 'nginx.conf', path: 'x' }] } }, { name: 'b', secret: { secretName: 'nginx' } }] }))
       .toEqual([['nginx.conf', 'proxy_pass http://web;', 'nginx', true]]);
     expect(of({ containers: [], volumes: [{ name: 'a', projected: { sources: [{ configMap: { name: 'nginx' } }, { secret: { name: 'nginx' } }] } }] })).toHaveLength(2);
+  });
+
+  it('are filled in with the ones before them, like Kubernetes does it', () => {
+    const made = (env: object[], more = {}) => settingsOf({ containers: [{ name: 'app', env, ...more }] }, maps, 'shop').map(({ text }) => text);
+    const [name, pass] = [{ name: 'NAME', value: 'cart' }, { name: 'PASS', valueFrom: { secretKeyRef: { name: 's', key: 'p' } } }];
+    expect(made([name, { name: 'URL', value: 'http://$(NAME):80/$(NAME)' }, { name: 'AGAIN', value: '$(URL)?x' }]).slice(1)).toEqual(['http://cart:80/cart', 'http://cart:80/cart?x']);
+    // Only the ones before it, and what nobody can know is never taken for a name.
+    expect(made([{ name: 'URL', value: 'http://$(NAME)' }, name])[0]).toBe('http://_');
+    expect(placesIn('http://_', here, 'URL')).toEqual([]);
+    expect(made([{ name: 'URL', value: '$$(NAME) $(NAME $(date) $x' }])).toEqual(['$(NAME) $(NAME _ $x']);
+    // Out of a ConfigMap they come as they are, and others can be made out of those.
+    expect(made([{ name: 'URL', value: '$(APP_CART_URL)/x' }], { envFrom: [{ configMapRef: { name: 'settings' }, prefix: 'APP_' }] })[0]).toBe('http://cart/x');
+    expect(made([{ name: 'C', valueFrom: { configMapKeyRef: { name: 'settings', key: 'CART_URL' } } }, { name: 'URL', value: '$(C)/x' }])[1]).toBe('http://cart/x');
+    expect(made([{ name: 'NS', valueFrom: { fieldRef: { fieldPath: 'metadata.namespace' } } }, { name: 'URL', value: 'cart.$(NS).svc' }])).toEqual(['cart.shop.svc']);
+    expect(made([name], { command: ['run', '--to=$(NAME)'], args: ['--from', '$(NAME):80'] })).toEqual(['cart', 'run', 'cart', 'cart:80']);
+    // A password stays where it is, also when the address is made out of it.
+    const db = made([{ name: 'DB_PASSWORD', value: 'hunter2' }, pass, { name: 'DB_HOST', value: 'postgres' }, { name: 'DB_URL', value: 'postgres://$(PASS):$(DB_PASSWORD)@$(DB_HOST):5432/app' }])[2]!;
+    expect(db).toBe('postgres://_:_@postgres:5432/app');
+    expect(placesIn(db, here, 'DB_URL')).toEqual([service('postgres', { scheme: 'postgres', port: 5432 })]);
+  });
+
+  it('come out of the container itself before they come out of a ConfigMap', () => {
+    const made = (env: object[]) => settingsOf({ containers: [{ name: 'app', env, envFrom: [{ configMapRef: { name: 'settings' } }] }] }, maps, 'shop').filter(({ as }) => as === 'CART_URL' || as === 'TO');
+    expect(made([{ name: 'CART_URL', value: 'http://redis' }, { name: 'TO', value: '$(CART_URL)/x' }])).toEqual([{ as: 'CART_URL', text: 'http://redis', file: false }, { as: 'TO', text: 'http://redis/x', file: false }]);
+    // Nobody picked what comes along with all of it.
+    expect(made([])).toEqual([{ as: 'CART_URL', text: 'http://cart', map: 'settings', whole: true, file: false }]);
+  });
+
+  it('have no more than so much in one of them', () => {
+    const long = 'x'.repeat(3000), env = [{ name: 'A', value: long }, { name: 'B', value: '$(A) $(A) cart' }];
+    expect(settingsOf({ containers: [{ name: 'app', env }] }, maps, 'shop')[1]!.text).toBe(`${long} _ cart`);
+  });
+
+  it('do not grow without an end when each one has the one before it twice', () => {
+    const env = Array.from({ length: 60 }, (_, i) => ({ name: `V${i}`, value: i === 0 ? 'http://cart ' : `$(V${i - 1})$(V${i - 1})` }));
+    const all = settingsOf({ containers: [{ name: 'app', env }] }, maps, 'shop');
+    expect(all).toHaveLength(60);
+    expect(all.reduce((sum, { text }) => sum + text.length, 0)).toBeLessThan(300_000);
   });
 
   it('are none in something that is not made like that', () => {

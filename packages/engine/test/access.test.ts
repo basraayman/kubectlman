@@ -227,6 +227,35 @@ describe('what would let it in', () => {
   });
 });
 
+describe('in a list that several read', () => {
+  const urls = (...apps: string[]): Json => plain('ConfigMap', 'urls', { data: Object.fromEntries(apps.map((app) => [`${app.toUpperCase()}_URL`, `http://${app}`])) });
+  const readers = (...apps: string[]): Json[] => apps.flatMap((app) => up(app, { from: ['urls'] }));
+
+  it('is not what each of them needs', () => {
+    const a = access([...readers('a', 'b'), ...up('pg'), urls('pg'), letsIn('pg-in', 'pg', from('a'), 8080)]);
+    expect(cell(a, 'a', 'pg')).toMatchObject({ is: 'needed' });
+    expect(cell(a, 'b', 'pg')).toEqual({ is: 'shut', over: [], says: "b can't get to pg, and may not need to: PG_URL in the ConfigMap urls names it, but 2 read that." });
+    expect(cell(access([...readers('a', 'b', 'c'), urls('a', 'b', 'c')]), 'a', 'b')).toEqual({
+      is: 'open', over: ['any port'], says: 'a may get to b on any port, because no rule is about that. It may not need to: B_URL in the ConfigMap urls names it, but 3 read that.',
+    });
+  });
+
+  it('keeps those who read it apart from the others when there are many', () => {
+    const [some, others] = [['a', 'b', 'c', 'd'], Array.from({ length: 16 }, (_, i) => `job-${i}`)], a = access([...readers(...some), ...others.map((name) => deployment(name)), urls(...some)]);
+    expect(a.from.map((e) => e.name)).toEqual(['outside', 'other namespaces', 'a, b, c and d', 'job-0, job-1, job-2 and 13 more']);
+    expect(['a, b, c and d', 'job-0, job-1, job-2 and 13 more'].map((who) => a.cells[a.from.findIndex((e) => e.name === who)]!.find((c) => c !== null)!.says)).toEqual([
+      expect.stringMatching(/^a, b, c and d may get to .* They may not need to: /), expect.stringMatching(/ Nothing in their settings names it\.$/),
+    ]);
+  });
+
+  it('is needed when a rule was made for it', () => {
+    const m = map([...readers('a', 'b', 'c'), urls('a', 'b', 'c'), letsIn('b-in', 'b', from('a'), 8080)]);
+    expect(cell(m.access!, 'a', 'b')).toMatchObject({ is: 'needed', over: ['TCP 8080'], says: 'a is set up to call b over HTTP, on port 80: B_URL in the ConfigMap urls names it. The rule b-in allows it.' });
+    expect(cell(m.access!, 'c', 'b')).toMatchObject({ is: 'shut' });
+    expect(m.lines.filter((l) => l.how === 'call').map((l) => `${l.from} ${l.to}`)).toEqual(['Deployment/a Service/b']);
+  });
+});
+
 describe('without a rule', () => {
   it('everything here may get to everything, and so may the rest of the cluster', () => {
     const a = access([...up('api', { env: { DB: 'http://db' } }), ...up('db')]);
@@ -289,6 +318,22 @@ describe('somebody somewhere else', () => {
   it('is everybody when a rule lets everybody in', () => {
     const a = access([...up('api'), letsIn('open', 'api', [{ namespaceSelector: {} }], 8080)]);
     expect(open(a)).toEqual(['other namespaces>api needed TCP 8080', 'api>outside open any port']);
+  });
+
+  it('is only said to need it when a rule was made for a namespace', () => {
+    const ports = [{ port: 8080 }], made = (...ingress: Json[]): Access => access([...up('api'), policy('open', 'api', { ingress })]);
+    const shown = (...ingress: Json[]): string[] => open(made(...ingress)).filter((one) => one.includes('>api '));
+    // Lets everybody in, and says nothing about who that would be.
+    expect(shown({ ports })).toEqual(['other namespaces>api open TCP 8080']);
+    expect(cell(made({ ports }), 'other namespaces', 'api')!.says).toBe('Pods in other namespaces may get to api, on TCP port 8080. The rule open allows it.');
+    // Every address is in this one, and it's about those outside.
+    expect(shown({ from: [{ ipBlock: { cidr: '0.0.0.0/0' } }], ports })).toEqual(['other namespaces>api open TCP 8080']);
+    // What it says about one of them isn't about the rest.
+    expect(shown({ ports }, { from: [space('monitoring')], ports: [{ port: 9090 }] })).toEqual(['monitoring>api needed TCP 8080, TCP 9090', 'all the others>api open TCP 8080']);
+    expect(shown({ from: [space('monitoring'), { ipBlock: { cidr: '0.0.0.0/0' } }], ports })).toEqual(['monitoring>api needed TCP 8080', 'all the others>api open TCP 8080']);
+    expect(shown({ from: [{ ipBlock: { cidr: '10.0.0.0/8' } }, { namespaceSelector: {} }], ports })).toEqual(['other namespaces>api needed TCP 8080']);
+    // And neither is one that names them for a port that isn't there.
+    expect(shown({ ports }, { from: [{ namespaceSelector: {} }], ports: [{ port: 'metrics' }] })).toEqual(['other namespaces>api open TCP 8080']);
   });
 
   it('is a namespace that something here calls, for as far as it may leave', () => {

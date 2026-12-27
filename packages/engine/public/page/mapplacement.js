@@ -13,8 +13,8 @@ const DIM = 'var(--dim)', FAINT = 'var(--faint)', BAD = 'var(--bad)', WARN = 'va
 const EDGE = 16, PAD = 14, INNER = 14, GAP = 14;
 /** How high the name of a zone is, a tile, the room between two of those, what stands under two that go together, and a line of small words. */
 const TITLE = 28, TILE = 36, BETWEEN = 8, BOND = 20, LINE = 20;
-/** How wide a tile may be, and a node at least: also when an arrow with words on it goes there. */
-const LEAST = 122, MOST = 187, NODE = 280, AIMED = 410;
+/** How wide a tile may get for a name, and a node at least: also for a long name of its own, or when an arrow with words on it goes there. */
+const LEAST = 122, MOST = 262, NODE = 280, AIMED = 410;
 /** What waits, the room above and below that for the arrows, and how wide it is at least with the words beside it. */
 const WAIT = 46, TURN = 30, SHEET = 900;
 /** With more nodes than `ALL` those with nothing on them are left out, and there are never more than `SOME`. */
@@ -177,11 +177,13 @@ export function drawPlacement(index, order) {
     return { high: y, all };
   }
 
-  /** All of it, with so many tiles next to each other in a node, and so many nodes in a row. */
-  function planOf(across, inRow) {
-    const wide = row(across, tile, BETWEEN) + 2 * INNER, bands = bandsIn(zones, inRow);
+  const least = Math.max(NODE, Math.min(AIMED, Math.max(36 + longest + INNER, waits.length > 1 ? saidWide + 2 * INNER : 0)));
+  /** All of it, with so many more tiles next to each other in a node than it needs to have, and so many nodes in a row. */
+  function planOf(extra, inRow) {
+    const bands = bandsIn(zones, inRow);
     // With one that waits there is an arrow to every node. With more of them, or with more rows, the nodes have the words in them.
-    const isDirect = waits.length === 1 && bands.length <= 2, isInLine = 36 + longest + 12 + INLINE + INNER <= wide, plan = { across, wide, isDirect, isInLine };
+    const isDirect = waits.length === 1 && bands.length <= 2, room = (isDirect ? AIMED : least) - 2 * INNER, across = Math.max(1, Math.floor((room + BETWEEN) / (tile + BETWEEN))) + extra;
+    const inside = Math.max(room, row(across, tile, BETWEEN)), wide = inside + 2 * INNER, isInLine = 36 + longest + 12 + INLINE + INNER <= wide, plan = { across, wide, cell: (inside + BETWEEN) / across - BETWEEN, isDirect, isInLine };
     const bandWide = (band) => row(band.nodes.length, wide, GAP) + (isZoned ? 2 * PAD : 0);
     const rows = bands.map((all, i) => {
       const isAbove = isDirect && bands.length === 2 && i === 0;
@@ -193,9 +195,8 @@ export function drawPlacement(index, order) {
     return { ...plan, rows, width, height, waiting, rules, size: Math.min(1000 / width, 500 / height) };
   }
   // As many tiles in a node, and as many nodes in a row, as make all of it the easiest to read in a window.
-  const least = Math.ceil((Math.max(NODE - 2 * INNER, waits.length > 1 ? Math.min(saidWide, AIMED - 2 * INNER) : 0) + BETWEEN) / (tile + BETWEEN));
-  const plans = [0, 1, 2, 3, 4].flatMap((extra) => Array.from({ length: Math.min(6, Math.max(1, some.length)) }, (_, i) => planOf(least + extra, i + 1))).filter((p) => !p.isDirect || p.wide >= AIMED);
-  const plan = plans.reduce((best, one) => (one.size > best.size * 1.02 ? one : best)), { wide, isDirect, isInLine, rows, width, waiting, rules } = plan, middle = width / 2;
+  const plans = [0, 1, 2, 3, 4].flatMap((extra) => Array.from({ length: Math.min(6, Math.max(1, some.length)) }, (_, i) => planOf(extra, i + 1)));
+  const plan = plans.reduce((best, one) => (one.size > best.size * 1.02 ? one : best)), { wide, cell, isDirect, isInLine, rows, width, waiting, rules } = plan, middle = width / 2;
 
   /* And the drawing of it. */
 
@@ -208,9 +209,9 @@ export function drawPlacement(index, order) {
 
   function tileAt(node, { id, pods }, x, y) {
     const r = index.thing(id), colour = index.colourOf(id), isInTheWay = against.get(node.id).some(({ why }) => why.has === id), isAll = index.notes.some((n) => n.is === 'all on one node' && n.id === `${id}>${node.id}`);
-    const piece = know(thing(id, runs.get(id).says, shape('rect', { x, y, width: tile, height: TILE, rx: 6, fill: 'var(--bg0)', stroke: isInTheWay && BAD, 'stroke-width': isInTheWay && 2, 'data-look': isInTheWay && 'way' }),
-      shape('rect', { x, y, width: tile, height: TILE, rx: 6, fill: colour, 'fill-opacity': 0.13 }), shape('rect', { x, y: y + 5, width: 4, height: TILE - 10, rx: 2, fill: colour }),
-      text(x + 13, y + 13.5, r.name, { mono: true, both: true, max: tile - 20 }), squares(x + 13, y + 20.5, r.pods.filter((p) => pods.includes(p.name)), colour), pods.length > 5 && text(x + tile - 8, y + 30, pods.length, { ...SMALL, fill: DIM, end: true })), {
+    const piece = know(thing(id, runs.get(id).says, shape('rect', { x, y, width: cell, height: TILE, rx: 6, fill: 'var(--bg0)', stroke: isInTheWay && BAD, 'stroke-width': isInTheWay && 2, 'data-look': isInTheWay && 'way' }),
+      shape('rect', { x, y, width: cell, height: TILE, rx: 6, fill: colour, 'fill-opacity': 0.13 }), shape('rect', { x, y: y + 5, width: 4, height: TILE - 10, rx: 2, fill: colour }),
+      text(x + 13, y + 13.5, r.name, { mono: true, both: true, max: cell - 20 }), squares(x + 13, y + 20.5, r.pods.filter((p) => pods.includes(p.name)), colour), pods.length > 5 && text(x + cell - 8, y + 30, pods.length, { ...SMALL, fill: DIM, end: true })), {
       id: `${id} on ${node.id}`, ends: family.get(id), notes: [`${id}>${node.id}`], about: { who: [r.name], where: whereOf(node), is: [...(isInTheWay ? ['a pod waits'] : []), ...(isAll ? ['all on one node'] : [])] },
     });
     if (isInTheWay) wayOf.set(`${id} ${node.id}`, piece);
@@ -219,9 +220,9 @@ export function drawPlacement(index, order) {
 
   /** Under two tiles next to each other that go together. */
   function bondAt(node, a, b, x, y) {
-    const { who, whom, isMust } = bondOf(runs, a.id, b.id), [one, other] = [nameOf(who), nameOf(whom)], at = x + tile + BETWEEN;
+    const { who, whom, isMust } = bondOf(runs, a.id, b.id), [one, other] = [nameOf(who), nameOf(whom)], at = x + cell + BETWEEN;
     return join(know(link([{ from: `${who} on ${node.id}`, to: `${whom} on ${node.id}` }], `${one} ${isMust ? 'only goes on a node' : 'would rather be on a node'} with ${other}, and here it is.`,
-      shape('path', { d: `M${x + 20} ${y + 4}v5H${at + tile - 20}v-5`, fill: 'none', stroke: GOOD, 'stroke-width': 1.5 }), text(at - BETWEEN / 2, y + 20.5, isMust ? 'only together' : 'rather together', { ...SMALL, fill: GOOD, middle: true })),
+      shape('path', { d: `M${x + 20} ${y + 4}v5H${at + cell - 20}v-5`, fill: 'none', stroke: GOOD, 'stroke-width': 1.5 }), text(at - BETWEEN / 2, y + 20.5, isMust ? 'only together' : 'rather together', { ...SMALL, fill: GOOD, middle: true })),
     { about: { who: [one, other], where: whereOf(node) } }), a.id, b.id);
   }
 
@@ -248,8 +249,8 @@ export function drawPlacement(index, order) {
     const kids = [box(x, y, wide, high, { r: 10, stroke: node.off && note?.bad ? BAD : undefined }), node.only && stripes(x + 5, y + 5, wide - 10, high - 10), headAt(node, note, x, y + lift)];
     let at = y + lift + topOf(node, isInLine);
     for (const { row: all, high: rowHigh } of tileRows) {
-      all.forEach((one, i) => kids.push(tileAt(node, one, x + INNER + i * (tile + BETWEEN), at)));
-      all.forEach((one, i) => { if (i > 0 && bondOf(runs, all[i - 1].id, one.id)) kids.push(bondAt(node, all[i - 1], one, x + INNER + (i - 1) * (tile + BETWEEN), at + TILE)); });
+      all.forEach((one, i) => kids.push(tileAt(node, one, x + INNER + i * (cell + BETWEEN), at)));
+      all.forEach((one, i) => { if (i > 0 && bondOf(runs, all[i - 1].id, one.id)) kids.push(bondAt(node, all[i - 1], one, x + INNER + (i - 1) * (cell + BETWEEN), at + TILE)); });
       at += rowHigh + BETWEEN;
     }
     const elsewhere = others === 1 ? 'a pod of another namespace' : `${others} pods of other namespaces`;

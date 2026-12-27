@@ -136,7 +136,7 @@ export function drawAccess(index, order, open = undefined) {
   const grid = gridOf(index, order), { rows, columns } = grid, { left } = index.access || {};
   if (rows.length === 0) return shape('svg', { viewBox: '0 0 1 1', width: 1, height: 1 });
   const nameLook = { size: 12.5, weight: 600, mono: true }, headLook = { size: 11.5, weight: 600, mono: true };
-  const side = Math.ceil(Math.min(240, Math.max(130, ...rows.map(({ end }) => 46 + (end.of ? 150 : Math.max(widthOf(end.name, nameLook), widthOf(end.more || '', { size: 11 })))))));
+  const side = Math.ceil(Math.min(320, Math.max(130, ...rows.map(({ end }) => 46 + (end.of ? 150 : Math.max(widthOf(end.name, nameLook), widthOf(end.more || '', { size: 11 })))))));
   const over = columns.map((end) => linesFor(end.name, WIDE - 4, headLook, 3)), most = Math.max(...over.map((all) => all.length));
   const x0 = EDGE + side + 8, top = EDGE + 38 + most * 13, colourOf = (end) => index.colourOf(end.id);
 

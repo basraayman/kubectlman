@@ -26,6 +26,7 @@ const MANY = {
   'no address': (n) => n + ' have no address yet',
   'no Service finds it': (n) => 'no Service finds ' + n + ' of them',
   'used by several': (n) => n + ' are used by several',
+  'shares a list of addresses': (n) => n + " lists don't say who calls whom",
   'nothing uses it': (n) => 'nothing uses ' + n + ' of them',
   'is for nobody': (n) => n + ' are for nobody here',
   'open for nothing': (n) => n + ' are open for nothing',
@@ -36,6 +37,9 @@ const MANY = {
   'rather elsewhere': (n) => n + ' of them would rather be elsewhere',
   'all on one node': (n) => n + ' of them are all on one node',
 };
+
+/** Good to know, and nothing to do anything about. */
+const TOLD = ['used by several', 'shares a list of addresses'];
 
 /** What somebody picked to stay lit, by group, and whether that goes for everything on its way too. */
 export const newLight = () => ({ who: new Set(), where: new Set(), kind: new Set(), over: new Set(), is: new Set(), isWhole: false, isOpen: false });
@@ -190,11 +194,11 @@ function rest() {
   const notes = index.notes.filter((note) => sheet.view.stands.includes(note.is) && place(note));
   const alike = notes.length > 4 ? [...groupBy(notes, (note) => note.is).values()] : notes.map((note) => [note]);
   say(false, el('span', 'maplabel', notes.length > 0 ? 'What stands out' : 'Nothing stands out. Point at something to see what belongs to it.'), ...alike.map((same) => {
-    const [note] = same, isOne = same.length === 1, about = isOne ? index.thing(note.id) : undefined;
-    const chip = button('mapnote' + (note.bad ? ' bad' : note.is === 'used by several' ? '' : ' warn'), '', () => {
+    const [note] = same, isOne = same.length === 1, isTold = TOLD.includes(note.is), kinds = new Set(same.map(({ id }) => index.thing(id)?.kind));
+    const chip = button('mapnote' + (note.bad ? ' bad' : isTold ? '' : ' warn'), '', () => {
       if (isOne) sheet.open(note.id.split('>')[0]); else { light.is = new Set([note.is]); relight(); }
     });
-    chip.append(symbolFor(note.bad ? 'no' : note.is === 'used by several' && about ? about.kind : 'look'), isOne ? note.words : MANY[note.is](same.length));
+    chip.append(symbolFor(note.bad ? 'no' : !isTold ? 'look' : kinds.size === 1 ? [...kinds][0] : 'Several'), isOne ? note.words : MANY[note.is](same.length));
     // The row stays as it is, or the chip would be gone from under the pointer.
     let isShown = false;
     const show = () => { if (isShown) return; isShown = true; if (isOne) point(place(note), false); else paint(restOf(sheet.svg, new Set(same.map(place)))); };

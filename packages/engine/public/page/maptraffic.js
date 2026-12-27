@@ -8,14 +8,17 @@
 import {
   box, curve, DASH, know, label, labelWidth, lid, lines as wrap, link, shape, square, symbolOf, text, thing, widthOf, wire,
 } from './mapdraw.js';
-import { names } from './mapindex.js';
-import { arrange, groupBy, stack } from './maplayout.js';
+import { brief, names, sayPorts } from './mapindex.js';
+import { arrange, bestColumns, groupBy, stack } from './maplayout.js';
 
 const DIM = 'var(--dim)', FAINT = 'var(--faint)', BAD = 'var(--bad)', SOFT = 'var(--bg1)', REST = 'var(--map-rest)', LINE = 'var(--map-edge)';
-/** How wide a box may be, and how high the parts of one are: a Service on top, and what runs. */
-const LEAST = 140, MOST = 240, STRIP = 28, BODY = 72;
-/** The room around the drawing, above it for the words over the columns, and between two boxes. */
-const EDGE = 24, HEAD = 52, GAP = 26;
+/** How wide a box may be, how wide its ports make it, and how high the parts of one are: a Service on top, and what runs. */
+const LEAST = 140, MOST = 320, PORTS = 170, STRIP = 28, BODY = 72;
+/** The room around the drawing, above it for the words over the columns, between two boxes, and between two without a line. */
+const EDGE = 24, HEAD = 52, GAP = 26, APART = 18;
+
+/** What to pick them by that read a list with everybody's address, and the list. */
+const LISTED = 'shares a list of addresses';
 
 /** As wide as the widest of these, within reason. All boxes in a column get as wide as the widest one. */
 const wideFor = (...needs) => Math.ceil(Math.min(MOST, Math.max(LEAST, ...needs)));
@@ -80,15 +83,26 @@ function lostService(t) {
 }
 
 /** A Service on top of what it is for: its port, and its name if that is another one. */
-const portsOf = (s) => (s.ports || []).join(', '), stripWords = (s, r) => (s.is ? 'no such port' : s.name === r.name ? 'Service' : s.name);
+const stripWords = (s, r) => (s.is ? 'no such port' : s.name === r.name ? 'Service' : s.name);
 const stripRoom = (s, r) => widthOf(stripWords(s, r), { size: 11, weight: s.is ? 600 : 400 });
-/** How wide its ports may get: all that the words beside them leave, or most of it when there isn't room for both. */
-const portsRoom = (s, r, wide) => Math.max(wide * 0.6 - 30, wide - 50 - stripRoom(s, r));
-const strip = (s, r, x, y, wide) => know(thing(s.id, s.says,
-  shape('rect', { x: x + 1, y: y + 1, width: wide - 2, height: STRIP - 1, fill: 'transparent' }),
-  symbolOf('Service', x + 10, y + 7.5, { stroke: s.is ? BAD : DIM, size: 13 }), text(x + 30, y + 18.5, portsOf(s), { mono: true, max: portsRoom(s, r, wide) }),
-  text(x + wide - 10, y + 18.5, stripWords(s, r), { size: 11, bold: Boolean(s.is), fill: s.is ? BAD : FAINT, end: true, max: wide - 48 - Math.min(portsRoom(s, r, wide), mono(portsOf(s))) })),
-s.is ? { about: { who: [r.name], is: s.is } } : {});
+/** Its ports, as many as fit and how many more there are. */
+export function portsFor({ ports }, room = Infinity) {
+  if (ports.length === 0) return 'no ports';
+  const all = ports.join(', ');
+  if (mono(all) <= room) return all;
+  let some = ports.length - 2;
+  while (some > 1 && mono(names(ports, some)) > room) some--;
+  return names(ports, Math.max(1, some));
+}
+function strip(s, r, x, y, wide) {
+  // All that the words beside them leave, or most of it when there isn't room for both.
+  const room = Math.max(wide * 0.6 - 30, wide - 50 - stripRoom(s, r)), ports = portsFor(s, room);
+  return know(thing(s.id, s.says,
+    shape('rect', { x: x + 1, y: y + 1, width: wide - 2, height: STRIP - 1, fill: 'transparent' }),
+    symbolOf('Service', x + 10, y + 7.5, { stroke: s.is ? BAD : DIM, size: 13 }), text(x + 30, y + 18.5, ports, { mono: true, fill: s.ports.length === 0 ? FAINT : undefined, max: room }),
+    text(x + wide - 10, y + 18.5, stripWords(s, r), { size: 11, bold: Boolean(s.is), fill: s.is ? BAD : FAINT, end: true, max: wide - 48 - Math.min(room, mono(ports)) })),
+  s.is ? { about: { who: [r.name], is: s.is } } : {});
+}
 
 /** How a pod is, in the words of the legend. */
 export const PODS = { ready: 'ready', starting: 'on its way', stuck: "doesn't get ready", done: 'done' };
@@ -119,11 +133,11 @@ function keptOut(index, r) {
 
 /** What runs, under the Services that are only for it. */
 function card(index, r) {
-  const services = index.own(r.id), calls = new Set(index.out(r.id, 'call').map((l) => l.to)).size, colour = index.colourOf(r.id);
+  const services = index.own(r.id), calls = new Set(index.out(r.id, 'call').map((l) => l.to)).size, colour = index.colourOf(r.id), isListed = index.out(r.id, 'uses').some((l) => index.thing(l.to).list);
   const top = services.length * STRIP, high = top + Math.max(BODY, calls * 18 + 10), { words, good, all } = readyOf(r), row = squaresWide(r.pods.length);
   const isTimed = r.kind === 'CronJob' || r.kind === 'Job' || (r.pods.length === 0 && r.wants === undefined);
   const low = isTimed ? r.more || '' : !index.live ? `asks for ${r.wants} pod${r.wants === 1 ? '' : 's'}` : all === 0 ? 'no pods' : words, bad = !good && index.live;
-  const wide = wideFor(45 + mono(r.name, 14, 600), 26 + row + 8 + widthOf(low, { size: 11, weight: bad ? 600 : 400 }), ...services.map((s) => 50 + mono(portsOf(s)) + stripRoom(s, r)));
+  const wide = wideFor(45 + mono(r.name, 14, 600), 26 + row + 8 + widthOf(low, { size: 11, weight: bad ? 600 : 400 }), ...services.map((s) => 50 + Math.min(PORTS, mono(portsFor(s))) + stripRoom(s, r)));
   const said = keptOut(index, r), remark = said === '' ? [] : wrap(said, wide - 4, { size: 11.5 });
   return {
     wide, high: high + (remark.length > 0 ? remark.length * 15 + 8 : 0), out: [top + 9, high - 9],
@@ -134,7 +148,7 @@ function card(index, r) {
       symbolOf(r.kind, x + 13, y + top + 11), text(x + 34, y + top + 23, r.name, { size: 14, bold: true, mono: true, max: w - 44 }), text(x + 34, y + top + 39, r.kind, { size: 11, fill: FAINT }),
       squares(x + 14, y + top + 49, r.pods, colour),
       text(row > 0 ? x + w - 10 : x + 14, y + top + 59, low, { size: 11, bold: bad, fill: bad ? BAD : FAINT, end: row > 0, max: w - 26 - row }),
-      remark.map((line, i) => text(x + 2, y + high + 17 + i * 15, line, { size: 11.5, fill: BAD }))), { about: { who: [r.name], is: r.is } }),
+      remark.map((line, i) => text(x + 2, y + high + 17 + i * 15, line, { size: 11.5, fill: BAD }))), { about: { who: [r.name], is: [...(r.is || []), ...(isListed ? [LISTED] : [])] } }),
   };
 }
 
@@ -152,8 +166,15 @@ function together(parts) {
 /* ------------------------------------------------------------------ all of it */
 
 const WAYS = ['comes', 'route', 'serves', 'call'];
-/** The words over the columns of what runs. */
-const heads = (n) => (n === 1 ? ['What runs'] : ['In front', 'Behind that', ...Array.from({ length: Math.max(0, n - 3) }, () => 'Further back'), ...(n > 2 ? ['At the back'] : [])].slice(0, n));
+/** The words over the columns of what runs. All that is between the first two and the last one is further back. */
+const heads = (n) => (n === 1 ? ['What runs'] : ['In front', 'Behind that', ...Array.from({ length: Math.max(0, n - 3) }, (_, i) => (i === 0 ? 'Further back' : '')), ...(n > 2 ? ['At the back'] : [])].slice(0, n));
+/** And over a column before those. What only calls, like a load generator, is next to where a request comes in. */
+function headOf(index, here) {
+  if (here.some(({ id }) => id === 'Outside')) return 'Outside';
+  const isCaller = ({ id }) => Boolean(index.thing(id).pods), ways = here.filter((b) => !isCaller(b)), isMixed = ways.length < here.length;
+  if (ways.length === 0) return isMixed ? 'Callers' : '';
+  return ways.some((b) => b.rows) ? (isMixed ? 'Paths and callers' : 'Which path goes where') : isMixed ? 'Front doors and callers' : 'Front door';
+}
 
 /** Every box of the drawing, where each thing is in one, and the lines between them. */
 function boxesOf(index) {
@@ -183,10 +204,9 @@ function boxesOf(index) {
   const isNamed = (t) => index.into(t.id, ...WAYS).length > 0;
   for (const t of index.things) {
     if (at.has(t.id) || isAlone.has(t.id) || !(t.kind === 'Service' || t.kind === 'Host')) continue;
-    const ports = (t.ports || []).join(', ');
     if (t.away) { if (isNamed(t) || t.kind === 'Service') put(t.id, plain(t.away === 'outside' ? { ...t, name: t.more || t.name } : t, t.away === 'outside' ? 'outside the cluster' : t.more, { kind: t.away === 'outside' ? 'Outside' : t.kind, round: true })); }
     else if (t.lost) put(t.id, lostService(t), [[t.id, STRIP / 2]]);
-    else put(t.id, plain(t, t.gone ? "isn't there" : ports ? 'Service, port ' + ports : 'Service', { bad: Boolean(t.gone || t.is), dash: t.gone && '5 4' }));
+    else put(t.id, plain(t, t.gone ? "isn't there" : 'Service, ' + sayPorts(t), { bad: Boolean(t.gone || t.is), dash: t.gone && '5 4' }));
   }
   return { boxes, at, first };
 }
@@ -227,11 +247,12 @@ export function drawTraffic(index) {
   const count = boxes.length === 0 ? 0 : Math.max(...plan.columns.values()) + 1, columns = Array.from({ length: count }, (_, i) => i);
   const wide = columns.map((c) => Math.max(0, ...boxes.filter((b) => plan.columns.get(b.id) === c).map((b) => b.wide)));
   // The words on a line are in the gap where it starts, and for one that goes back where it ends. There the same words are read once, and when it's more than two the others are a number.
-  const isBack = (w) => plan.ways.get(w).back, said = new Map(ways.map((w) => [w, w.words]));
+  const isBack = (w) => plan.ways.get(w).back, said = new Map(ways.map((w) => [w, w.words && brief(w.words)]));
   const backs = [...groupBy(ways.filter((w) => w.words && isBack(w)), (w) => `${w.to} ${w.lands}`).values()].flatMap((here) => {
     const each = [...groupBy(here, (w) => w.words).values()];
     if (each.length <= 2) return each;
-    for (const w of here) said.set(w, `${here[0].words} and ${each.length - 1} more`);
+    const all = brief([...new Set(here.flatMap((w) => w.words.split(', ')))].join(', '), 1);
+    for (const w of here) said.set(w, all);
     return [here];
   });
   const words = columns.map(() => 0);
@@ -276,24 +297,27 @@ export function drawTraffic(index) {
     });
     return know(node, w.facts);
   });
-  const over = columns.map((c) => {
-    const says = c >= first ? heads(count - first)[c - first] : c === 0 ? 'Outside' : boxes.some((b) => b.column === c && b.rows) ? 'Which path goes where' : 'Front door';
-    return text(left[c], HEAD - 24, says, { bold: true, fill: DIM });
-  });
+  const over = columns.map((c) => text(left[c], HEAD - 24, c >= first ? heads(count - first)[c - first] : headOf(index, boxes.filter((b) => plan.columns.get(b.id) === c)), { bold: true, fill: DIM }));
 
-  // What nothing leads to and what calls nothing goes below, in rows.
-  const top = count === 0 ? 0 : HEAD + plan.height + 30, each = Math.max(0, ...alone.map((b) => b.wide)), across = Math.max(1, Math.round(((width1 || Math.sqrt(alone.length * 1.7) * 200) - 2 * EDGE + 18) / (each + 18)));
-  let bottom = count === 0 ? 0 : HEAD + plan.height + EDGE;
+  // What nothing leads to and what calls nothing, as far as anybody can tell, goes below that in rows.
+  let bottom = count === 0 ? 0 : HEAD + plan.height + EDGE, width = width1;
   if (alone.length > 0) {
-    over.push(text(EDGE, top + HEAD - 24, count === 0 ? 'What runs' : 'On their own', { bold: true, fill: DIM }));
-    let y = top + HEAD;
-    for (let i = 0; i < alone.length; i += across) {
-      const row = alone.slice(i, i + across);
-      row.forEach((b, nr) => things.push(b.draw(EDGE + nr * (each + 18), y, each)));
-      y += Math.max(...row.map((b) => b.high)) + 18;
-    }
-    bottom = y - 18 + EDGE;
+    const top = HEAD + (count === 0 ? 0 : bottom + 6), each = Math.max(...alone.map((b) => b.wide)), wideOf = (n) => Math.max(width1, 2 * EDGE + n * (each + APART) - APART);
+    const rowsOf = (n) => Array.from({ length: Math.ceil(alone.length / n) }, (_, i) => { const row = alone.slice(i * n, (i + 1) * n); return { row, high: Math.max(...row.map((b) => b.high)) + APART }; });
+    const highOf = (rows) => rows.reduce((sum, { high }) => sum + high, top - APART + EDGE), across = bestColumns(alone.length, (n) => [wideOf(n), highOf(rowsOf(n))]), rows = rowsOf(across);
+    over.push(text(EDGE, top - 24, 'No setting says who these talk to', { bold: true, fill: DIM }));
+    let y = top;
+    for (const { row, high } of rows) { row.forEach((b, nr) => things.push(b.draw(EDGE + nr * (each + APART), y, each))); y += high; }
+    [width, bottom] = [wideOf(across), highOf(rows)];
   }
-  const width = Math.max(width1, alone.length === 0 ? 0 : 2 * EDGE + Math.min(across, alone.length) * (each + 18) - 18);
+  // And below that what else there is to say: a list that several read has addresses in it, but no calls.
+  const nodes = new Map(things.flat(9).map((node) => [node.dataset.id, node])), lists = index.things.filter((t) => t.list);
+  if (lists.length > 0) width = Math.max(width, 460);
+  for (const t of lists) {
+    const said = wrap(t.list, width - 2 * EDGE - 22, { size: 12 }), high = said.length * 17, y = bottom + 4, readers = index.into(t.id, 'uses').map((l) => index.thing(l.from));
+    things.push(know(thing(t.id, t.list, shape('rect', { x: EDGE, y, width: width - 2 * EDGE, height: high, fill: 'transparent' }), symbolOf(t.kind, EDGE, y + 1), said.map((line, i) => text(EDGE + 22, y + 13 + i * 17, line, { fill: DIM }))),
+      { about: { who: readers.map((r) => r.name), is: [LISTED] }, ends: readers.map((r) => nodes.get(r.id)) }));
+    bottom = y + high + EDGE;
+  }
   return shape('svg', { viewBox: `0 0 ${Math.ceil(width)} ${Math.ceil(bottom)}`, width: Math.ceil(width), height: Math.ceil(bottom) }, over, drawn, things);
 }

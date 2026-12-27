@@ -37,7 +37,7 @@ export function cut(words, max, look) {
 }
 
 /** The same with the … in the middle, for a name. Often its end says which one it is. */
-function cutInside(words, max, look) {
+export function cutInside(words, max, look) {
   let keep = words.length;
   const short = () => (keep === words.length ? words : words.slice(0, Math.ceil(keep / 2)) + '…' + words.slice(words.length - Math.floor(keep / 2)));
   while (keep > 2 && widthOf(short(), look) > max) keep--;
@@ -52,14 +52,15 @@ export function text(x, y, words, { size = 12, bold = false, mono = false, fill 
   }, (both ? cutInside : cut)(String(words), max, look));
 }
 
-/** Words that go on on the next line. */
+/** Words that go on on the next line. A name that is too long for a line goes on after a - or a dot in it, and what is too long then is cut. */
 export function lines(words, max, look) {
-  const all = [];
+  const all = [], fits = (line) => widthOf(line, look) <= max;
   for (const word of words.split(' ')) {
-    const longer = all.length > 0 ? all.at(-1) + ' ' + word : word;
-    if (all.length > 0 && widthOf(longer, look) <= max) all[all.length - 1] = longer; else all.push(word);
+    if (all.length > 0 && fits(all.at(-1) + ' ' + word)) { all[all.length - 1] += ' ' + word; continue; }
+    all.push('');
+    for (const part of word.split(/(?<=[-._/])/)) if (all.at(-1) === '' || fits(all.at(-1) + part)) all[all.length - 1] += part; else all.push(part);
   }
-  return all;
+  return all.map((line) => cutInside(line, max, look));
 }
 
 /* ------------------------------------------------------------------ boxes and symbols */

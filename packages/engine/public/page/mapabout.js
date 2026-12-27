@@ -5,8 +5,8 @@
 */
 
 import { arrow, box, curve, DASH, know, label, labelWidth, lines as wrap, shape, stopSign, symbolOf, text, thing, widthOf, wire } from './mapdraw.js';
-import { names } from './mapindex.js';
-import { groupBy } from './maplayout.js';
+import { brief, names, sayPorts } from './mapindex.js';
+import { bestColumns, groupBy } from './maplayout.js';
 import { readyOf, squares, squaresWide } from './maptraffic.js';
 
 const DIM = 'var(--dim)', FAINT = 'var(--faint)', BAD = 'var(--bad)', REST = 'var(--map-rest)';
@@ -47,11 +47,8 @@ function sideOf(items) {
   const n = items.length, each = n > 0 ? wideOf(items) : 0;
   if (n <= MANY) return { items, isMany: false, each, wide: each, high: n === 0 ? 0 : n * STEP - (STEP - HIGH), at: (i) => [0, i * STEP] };
   const wide = (columns) => 2 * ROOM + columns * (each + 10) - 10, high = (columns) => 2 * ROOM + Math.ceil(n / columns) * CLOSE - (CLOSE - HIGH);
-  // With the middle and the other side next to it that is about 700 more, in a window that is about 1000 by 480.
-  const size = (columns) => Math.min(1000 / (700 + wide(columns)), 480 / high(columns));
-  let columns = 1;
-  while (columns < n && size(columns + 1) > size(columns)) columns++;
-  const rows = Math.ceil(n / columns);
+  // With the middle and the other side next to it that is about 700 more.
+  const columns = bestColumns(n, (some) => [700 + wide(some), high(some)]), rows = Math.ceil(n / columns);
   return { items: [...items].sort((a, b) => Number(Boolean(b.is)) - Number(Boolean(a.is))), isMany: true, each, wide: wide(columns), high: high(columns), at: (i) => [ROOM + Math.floor(i / rows) * (each + 10), ROOM + (i % rows) * CLOSE] };
 }
 /** The lines of a side that go together, as `[lines, how far down they start]`: from every one to every place it goes, or the same for many of them at once. */
@@ -66,7 +63,7 @@ function saidOf(index, of, end) {
   return first.map((l) => l.says).join(' ') + (others.length > 0 ? ` The same goes for ${names(others.map(([id]) => index.thing(id).name), 2)}.` : '');
 }
 /** What is written on them. */
-const wordsOf = (of) => [...new Set(of.map((l) => l.label).filter(Boolean))].join(', ');
+const wordsOf = (of) => brief([...new Set(of.flatMap((l) => (l.label ? l.label.split(', ') : [])))].join(', '));
 
 /** One that is a step away. What goes in first, like a line that isn't in the map, is a part of it. */
 function besides(index, item, x, y, wide, ...first) {
@@ -118,7 +115,7 @@ export function drawAbout(index, id, order) {
   const { out, into } = seenFrom(index, t), heads = [], wires = [], things = [], ends = [];
 
   // What leads here, by way of its Services when it has any.
-  const own = isRun ? into(id, 'serves').map((l) => ({ t: index.thing(l.from), of: [l], how: 'port ' + (index.thing(l.from).ports || []).join(', '), says: l.says, is: undefined })) : [];
+  const own = isRun ? into(id, 'serves').map((l) => ({ t: index.thing(l.from), of: [l], how: sayPorts(index.thing(l.from)), says: l.says, is: undefined })) : [];
   const lost = isRun ? index.lost(me).map((s) => ({ t: s, of: undefined, how: 'looks for ' + s.lost.asks, says: s.says, is: 'finds no pods' })) : [];
   const via = [...own, ...lost], doors = new Set([id, ...via.map((v) => v.t.id)]);
   const leads = itemsOf(index, [...doors].flatMap((one) => into(one, 'comes', 'route', 'call', ...(isRun ? [] : ['uses', 'serves']))).filter((l) => l.from !== id), 'from');

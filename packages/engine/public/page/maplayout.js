@@ -40,13 +40,8 @@ function partsOf(boxes, lines) {
   return parts.sort((a, b) => outside(b) - outside(a) || b.length - a.length);
 }
 
-/** The columns of one part. */
-function columnsIn(part, lines, first) {
-  const at = new Map(part.filter((box) => box.column !== undefined).map((box) => [box.id, box.column]));
-  const calls = new Map(part.map((box) => [box.id, []])), calledBy = new Map(part.map((box) => [box.id, []]));
-  for (const { from, to } of lines) if (calls.has(from) && calls.has(to) && !at.has(to)) { calls.get(from).push(to); calledBy.get(to).push(from); }
-
-  // Everybody, with callers before what they call. If they call each other, somebody has to be first.
+/** Everybody, with callers before what they call. When they call each other in a circle, somebody is first. */
+function inOrder(starts, calls) {
   const order = [], seen = new Set();
   const visit = (id) => {
     if (seen.has(id)) return;
@@ -54,8 +49,46 @@ function columnsIn(part, lines, first) {
     calls.get(id).forEach(visit);
     order.unshift(id);
   };
-  const ids = part.map((box) => box.id);
-  [...at.keys(), ...ids.filter((id) => calledBy.get(id).length === 0), ...ids].forEach(visit);
+  starts.forEach(visit);
+  return order;
+}
+
+/**
+ * The calls without the ones that have to go back, because they'd close a circle. First come the ones
+ * from who calls a lot to what is called a lot. So what everybody calls ends up behind them, also when
+ * it calls one of them itself.
+ */
+function withoutCircles(order, calls, calledBy) {
+  const circles = new Set(order), within = (list) => list.filter((id) => circles.has(id));
+  // Whoever nobody calls isn't in one, and what calls nobody isn't either.
+  for (let before = -1; before !== circles.size;) {
+    before = circles.size;
+    for (const id of circles) if (within(calls.get(id)).length === 0 || within(calledBy.get(id)).length === 0) circles.delete(id);
+  }
+  if (circles.size === 0) return calls;
+  const kept = new Map(order.map((id) => [id, circles.has(id) ? calls.get(id).filter((to) => !circles.has(to)) : calls.get(id)]));
+  const leadsTo = (from, to) => {
+    const seen = new Set([from]);
+    // It goes on with what is added on the way.
+    for (const id of seen) { if (id === to) return true; for (const next of within(kept.get(id))) seen.add(next); }
+    return false;
+  };
+  const weight = new Map([...circles].map((id) => [id, within(calls.get(id)).length - within(calledBy.get(id)).length]));
+  const all = [...circles].flatMap((from) => within(calls.get(from)).map((to) => ({ from, to, weight: weight.get(from) - weight.get(to) })));
+  for (const { from, to } of all.sort((a, b) => b.weight - a.weight)) if (!leadsTo(to, from)) kept.get(from).push(to);
+  return kept;
+}
+
+/** The columns of one part. */
+function columnsIn(part, lines, first) {
+  const at = new Map(part.filter((box) => box.column !== undefined).map((box) => [box.id, box.column]));
+  const ids = part.map((box) => box.id), nobody = () => new Map(ids.map((id) => [id, []]));
+  const [all, callers, calledBy] = [nobody(), nobody(), nobody()];
+  for (const { from, to } of lines) if (all.has(from) && all.has(to) && from !== to && !at.has(to)) { all.get(from).push(to); callers.get(to).push(from); }
+  const starts = [...at.keys(), ...ids.filter((id) => callers.get(id).length === 0), ...ids];
+  // A line that goes back says nothing about where something has to be.
+  const calls = withoutCircles(inOrder(starts, all), all, callers), order = inOrder(starts, calls);
+  for (const [from, list] of calls) for (const to of list) calledBy.get(to).push(from);
 
   const least = at.size > 0 ? Math.min(...at.values()) + 1 : first;
   const free = ids.filter((id) => !at.has(id));
@@ -65,8 +98,8 @@ function columnsIn(part, lines, first) {
     for (let before = -1; before !== at.size;) {
       before = at.size;
       for (const id of order) {
-        const callers = placed(calledBy.get(id));
-        if (!at.has(id) && callers.length > 0) at.set(id, Math.max(first, ...callers.map((column) => column + 1)));
+        const before = placed(calledBy.get(id));
+        if (!at.has(id) && before.length > 0) at.set(id, Math.max(first, ...before.map((column) => column + 1)));
       }
       for (const id of [...order].reverse()) {
         const next = placed(calls.get(id));
@@ -110,6 +143,21 @@ export function stack(items) {
     for (let i = 0; i < count; i++) { tops.push(top); top += items[tops.length - 1].height; }
   }
   return tops;
+}
+
+/**
+ * In how many columns `n` of them show best in a window, which is about 1000 by 480. `size` says how wide and how
+ * high the drawing gets with that many. It isn't blown up to fill a window, so a few go next to each other. A long
+ * list gets no wider than you can read all of it, so that you only have to go down. And where it makes no
+ * difference the rows are equally long, as far as that goes.
+ */
+export function bestColumns(n, size) {
+  let [best, biggest] = [n, 0];
+  for (let columns = n; columns > 0; columns--) {
+    const [wide, high] = size(columns), shown = wide > 2000 ? 1 / wide : Math.min(1.15, 1000 / wide, 480 / high), isSame = Math.ceil(n / columns) === Math.ceil(n / best);
+    if (shown > biggest || (shown === biggest && isSame)) [best, biggest] = [columns, shown];
+  }
+  return best;
 }
 
 /** The two sides of a box: which pieces of lines are there, which end of them is its own, and which is the other. */
@@ -231,7 +279,7 @@ export function arrange(boxes, lines, { first = 0, gap = 26 } = {}) {
     spreadEnds(nodes);
     setHeights(own, gap);
     // As far up as it fits under what is there.
-    const by = Math.max(...nodes.map((node) => (free[node.column] ?? 0) - node.top), -Math.min(...nodes.map((node) => node.top)));
+    const by = nodes.reduce((most, node) => Math.max(most, (free[node.column] ?? 0) - node.top), -Infinity);
     for (const node of nodes) node.top += by;
     for (const node of nodes) free[node.column] = Math.max(free[node.column] ?? 0, node.top + node.height + gap);
 

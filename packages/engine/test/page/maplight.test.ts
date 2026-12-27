@@ -1,8 +1,9 @@
 /** What you highlight on a map. */
 
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { deployment, plain, podsOf, service, type Json } from '../shop.js';
 import { canOpenAPage, closeBrowser, PAGE } from './harness.js';
-import { drawn, lit, openShop, w } from './mapharness.js';
+import { drawn, lit, openShop, openWith, w } from './mapharness.js';
 
 const can = await canOpenAPage();
 afterEach(() => w?.close());
@@ -29,6 +30,28 @@ describe.skipIf(!can)('what you highlight on a map', PAGE, () => {
     await w.page.click('#mapPick :text-is("Done")');
     expect((await w.page.locator('#mapStage').boundingBox())!.width).toBeGreaterThan(width + 200);
     expect(await w.page.isVisible('#mapPick')).toBe(false);
+  });
+
+  it.each([
+    ['ConfigMap', 'of the kind they all are', ['a', 'b', 'c', 'd', 'e'].map((name) => plain('ConfigMap', name, { data: { X: '1' } }))],
+    ['Several', 'for several kinds', [...['a', 'b', 'c'].map((name) => plain('ConfigMap', name, { data: { X: '1' } })), plain('Secret', 'd'), plain('Secret', 'e')]],
+  ])('has no warning for what is only good to know, but the symbol %s, %s', async (kind, _, shared: Json[]) => {
+    const uses = { from: shared.filter((o) => o.kind === 'ConfigMap').map((o) => (o.metadata as { name: string }).name), secrets: Object.fromEntries(shared.filter((o) => o.kind === 'Secret').map((o) => { const { name } = o.metadata as { name: string }; return [name.toUpperCase(), [name, 'key'] as [string, string]]; })) };
+    const up = (name: string): Json[] => { const d = deployment(name, { port: 8080, ...uses }); return [d, ...podsOf(d, ['node-1']), service(name, 80, 8080)]; };
+    await openWith([...['api', 'web', 'cart'].flatMap(up), ...shared], 'Parts');
+    await w.sees('#mapSaid', /5 are used by several/);
+    expect(await w.page.$$eval('#mapSaid .mapnote:has-text("used by several") path', (all) => all.map((n) => n.getAttribute('data-kind')))).toEqual([kind]);
+  });
+
+  it('has no warning either for a list of addresses that several read, and keeps those lit', async () => {
+    const names = ['api', 'web', 'cart'], up = (name: string, from: string[] = []): Json[] => { const d = deployment(name, { port: 8080, from }); return [d, ...podsOf(d, ['node-1']), service(name, 80, 8080)]; };
+    const urls = plain('ConfigMap', 'urls', { data: Object.fromEntries(names.map((name) => [`${name.toUpperCase()}_URL`, `http://${name}`])) });
+    await openWith([...names.flatMap((name) => up(name, ['urls'])), ...up('other'), urls], 'Traffic');
+    const note = '#mapSaid .mapnote:has-text("the list in urls")';
+    await w.sees('#mapSaid', /the list in urls doesn't say who calls whom/);
+    expect(await w.page.$$eval(`${note} path`, (all) => all.map((n) => n.getAttribute('data-kind')))).toEqual(['ConfigMap']);
+    await w.page.click(note);
+    await expect.poll(lit).toEqual(['ConfigMap/urls', 'Deployment/api', 'Deployment/cart', 'Deployment/web']);
   });
 
   it('keeps everything lit that fits, also when you point at something else', async () => {

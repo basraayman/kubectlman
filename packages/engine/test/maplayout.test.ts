@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrange, columnsOf, stack } from '../public/page/maplayout.js';
+import { arrange, bestColumns, columnsOf, stack } from '../public/page/maplayout.js';
 
 type Line = { from: string; to: string; leaves?: number; lands?: number };
 /** `a>b` is a line from one to the other. */
@@ -35,6 +35,14 @@ describe('in which column something goes', () => {
     expect(columns('job web cart db', lines('job>db', 'web>cart', 'cart>db'))).toEqual({ web: 0, cart: 1, db: 2, job: 1 });
   });
 
+  it('is behind everybody for what everybody calls, also when that calls one of them', () => {
+    // A collector gets something from all of them, and asks the first one how it is doing.
+    const all = ['log>a', 'a>b', 'b>c', 'c>d', 'a>log', 'b>log', 'c>log', 'd>log'];
+    // Whatever the order they come in, and wherever it starts.
+    for (const ids of ['log a b c d', 'd c b a log', 'b log d a c', 'c a log b d']) expect([ids, columns(ids, lines(...all))]).toEqual([ids, { a: 0, b: 1, c: 2, d: 3, log: 4 }]);
+    expect(columns('outside@0 log a b c d', lines('outside>a', ...all), 1)).toEqual({ outside: 0, a: 1, b: 2, c: 3, d: 4, log: 5 });
+  });
+
   it('is found for those who call each other too', () => {
     expect(columns('a b', lines('a>b', 'b>a'))).toEqual({ a: 0, b: 1 });
     expect(columns('a b c d', lines('a>b', 'b>c', 'c>a', 'c>d'))).toEqual({ a: 0, b: 1, c: 2, d: 3 });
@@ -52,6 +60,32 @@ describe('how high they are', () => {
     expect(at(30, 0)).toEqual([10, 20]);
     expect(stack([{ want: 50, height: 10, weight: 3 }, { want: 50, height: 10, weight: 1 }])).toEqual([47.5, 57.5]);
     expect(stack([])).toEqual([]);
+  });
+});
+
+describe('in how many columns they go', () => {
+  /** Boxes of 160 by 120, under something that is `wide` by `high`. */
+  const under = (n: number, wide = 0, high = 0): number => bestColumns(n, (columns: number) => [Math.max(wide, columns * 160), high + Math.ceil(n / columns) * 120]);
+
+  it('is what shows them the biggest in a window', () => {
+    expect([12, 24, 60].map((n) => under(n))).toEqual([4, 6, 10]);
+    // Where there's little room left below something else, they go next to each other.
+    expect(under(12, 400, 360)).toBe(6);
+  });
+
+  it('is one row for a few of them, which are never blown up to fill it', () => {
+    expect([1, 2, 3, 5].map((n) => under(n))).toEqual([1, 2, 3, 5]);
+  });
+
+  it('is no wider than a window at the smallest size you can read, so that you only have to go down', () => {
+    expect([200, 300, 2000].map((n) => under(n))).toEqual([12, 12, 12]);
+    // What stands above them can be wider than that already.
+    expect(under(300, 4000, 1000)).toBe(25);
+  });
+
+  it('has as many in every row, when that makes no difference for the rest', () => {
+    // Two rows of five show as big as nine and one, and look better.
+    expect(under(10, 900, 500)).toBe(5);
   });
 });
 

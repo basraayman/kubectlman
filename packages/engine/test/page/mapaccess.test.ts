@@ -165,12 +165,13 @@ describe.skipIf(!can)('a map of who may talk to whom', PAGE, () => {
     expect((await litEnds())[1]).toHaveLength(5);
   });
 
-  it('has all of a long name in a card, and as much as fits above a column', async () => {
+  it('has all of a long name at the left and in a card, and as much as fits above a column', async () => {
     const [from, to] = ['orders-worker-for-the-night', 'orders-database-with-a-long-name'];
     await show([...up(from, { DB: `http://${to}` }), ...up(to), letsIn('db-in', to, [{ podSelector: { matchLabels: { app: 'nobody' } } }], 8080)]);
     const [card] = await cards();
     expect(card).toContain(`${from} to ${to} is blocked`);
     expect(card).not.toContain('…');
+    expect(await w.page.$$eval('#mapPaper [data-id][aria-label^="from Deployment "] text:first-of-type', (all) => all.map((n) => n.textContent))).toEqual([from, to]);
     // The names above two columns never run into each other.
     const heads = await w.page.$$eval('#mapPaper [data-id][aria-label^="to "] text', (all) => all.map((n) => n.getBoundingClientRect()).map(({ left, right, top }) => ({ left, right, top })));
     const level = new Map<number, { left: number; right: number }[]>();

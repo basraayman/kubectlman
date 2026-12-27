@@ -5,15 +5,15 @@
   the bands, and only that gets lines. Everything in the namespace is in here somewhere, once.
 */
 
-import { box, curve, know, link, shape, symbolOf, text, thing, widthOf, wire } from './mapdraw.js';
-import { groupBy, stack } from './maplayout.js';
-import { readyOf, squares, squaresWide } from './maptraffic.js';
+import { box, curve, cutInside, know, link, shape, symbolOf, text, thing, widthOf, wire } from './mapdraw.js';
+import { bestColumns, groupBy, stack } from './maplayout.js';
+import { portsFor, readyOf, squares, squaresWide } from './maptraffic.js';
 
 const DIM = 'var(--dim)', FAINT = 'var(--faint)', BAD = 'var(--bad)', WARN = 'var(--warn)';
-const EDGE = 24, HEAD = 52, CHIP = 26, STEP = 32, BAND = 50, BETWEEN = 8;
+const EDGE = 24, HEAD = 52, CHIP = 26, STEP = 32, BAND = 50, BETWEEN = 8, APART = 40;
 /** How wide the chips of a band may get before they go on on the next line: ways in, its own things, rules. */
 /** @type {[string, number][]} */
-const COLUMNS = [['Way in', 240], ['Settings and storage of its own', 320], ['Rules for it', 340]];
+const COLUMNS = [['Way in', 280], ['Settings and storage of its own', 320], ['Rules for it', 340]];
 
 /** What to call each kind when you pick what stays lit. */
 export const KIND_WORDS = {
@@ -23,15 +23,19 @@ export const KIND_WORDS = {
 const kindOf = (t) => (KIND_WORDS[t.kind] ? [KIND_WORDS[t.kind]] : []);
 const mono = (words, size = 12, weight = 400) => widthOf(words, { size, weight, mono: true }), small = (words) => widthOf(words, { size: 11 });
 
-/** Something small that belongs to one of them: a symbol, a name, and in a word how it is used. When there isn't room for both, that word gets at least a third of it. */
-function chip(t, says, words, how = '', { bad = false, warn = false, who = undefined, most = 400 } = {}) {
-  const room = most - 48, beside = Math.ceil(Math.min(small(how), Math.max(room / 3, room - mono(words)))), extra = how === '' ? 0 : beside + 7, wide = Math.min(most, 41 + mono(words) + extra), ink = bad ? BAD : warn ? WARN : undefined;
+/**
+ * Something small that belongs to one of them: a symbol, a name with the `ports` it has, and in a word how it is used.
+ * When there isn't room for both, that word gets at least a third of it, and ports more than half of what is left.
+ */
+function chip(t, says, name, how = '', { bad = false, warn = false, who = undefined, most = 400, ports = [] } = {}) {
+  const words = [name, ports.join(', ')].filter(Boolean).join(' '), room = most - 48, beside = Math.ceil(Math.min(small(how), Math.max(room / 3, room - mono(words)))), extra = how === '' ? 0 : beside + 7;
+  const wide = Math.min(most, 41 + mono(words) + extra), left = wide - 40 - extra, some = ports.length > 0 ? portsFor({ ports }, name === '' ? left : left * 0.6) : '', ink = bad ? BAD : warn ? WARN : undefined;
   return {
     id: t.id, wide,
     /** The same in words. Without the symbol it takes the kind to know what a name is of. */
     said: (words === t.name ? t.kind + ' ' : '') + words + (how === '' ? '' : ` (${how})`),
     draw: (x, y) => know(thing(t.id, says, box(x, y, wide, CHIP, { r: 6, stroke: ink, fill: bad ? 'var(--map-bad-bg)' : undefined }), symbolOf(t.kind, x + 9, y + 6.5, { stroke: ink, size: 13 }),
-      text(x + 30, y + 17, words, { mono: true, both: true, max: wide - 40 - extra }), how !== '' && text(x + wide - 10, y + 17, how, { size: 11, fill: bad ? BAD : FAINT, end: true, max: beside })),
+      text(x + 30, y + 17, some === '' || name === '' ? name + some : cutInside(name, left - mono(' ' + some), { size: 12, weight: 400, mono: true }) + ' ' + some, { mono: true, both: true, max: left }), how !== '' && text(x + wide - 10, y + 17, how, { size: 11, fill: bad ? BAD : FAINT, end: true, max: beside })),
     { about: { who: who && [who], kind: kindOf(t), is: t.is } }),
   };
 }
@@ -55,7 +59,7 @@ const HOW = { env: 'at the start', file: 'as files', image: 'for its image' };
 function ownOf(index, r, isShared) {
   const [ways, needs, limits] = COLUMNS.map(([, most]) => ({ who: r.name, most }));
   const isOwn = (l, id) => !isShared(id);
-  const services = index.own(r.id).map((s) => chip(s, s.says, [s.name === r.name ? '' : s.name, (s.ports || []).join(', ')].filter(Boolean).join(' ') || s.name, s.is ? 'no such port' : '', { ...ways, bad: Boolean(s.is) }));
+  const services = index.own(r.id).map((s) => chip(s, s.says, s.name === r.name && s.ports.length > 0 ? '' : s.name, s.is ? 'no such port' : '', { ...ways, bad: Boolean(s.is), ports: s.ports }));
   const lost = index.lost(r.id).map((s) => chip(s, s.says, s.name, "doesn't find it", { ...ways, bad: true }));
   const entries = [...new Set(index.own(r.id).flatMap((s) => index.into(s.id, 'route')).map((l) => l.from))].filter((id) => !isShared(id)).map(index.thing).map((t) => chip(t, t.says, t.more, '', ways));
   const uses = index.out(r.id, 'uses').filter((l) => isOwn(l, l.to) && l.by !== 'account').map((l) => {
@@ -75,15 +79,16 @@ function sharedBox(index, t, order) {
     .map(([id, all]) => ({ r: index.thing(id), all, how: all.map((l) => l.as).filter(Boolean).join(', ') })).sort((a, b) => order.indexOf(a.r.id) - order.indexOf(b.r.id));
   const certificates = index.out(t.id, 'uses'), count = users.length;
   const sub = t.kind === 'Ingress' || t.kind === 'HTTPRoute' ? t.more : `${t.kind}, ${isFrom ? 'for ' + count + ' of them' : count + ' use it'}`;
-  const top = 48, row = 21, high = top + (users.length + certificates.length) * row + 8;
-  const wide = Math.ceil(Math.min(320, Math.max(190, 46 + mono(t.name, 13, 600), 46 + small(sub), ...users.map((u) => 50 + mono(u.r.name, 11, 600) + (u.how ? mono(u.how, 11) + 8 : 0)), ...certificates.map((l) => 120 + mono(index.thing(l.to).name, 11)))));
-  const rowAt = (i) => top + i * row;
+  const top = 48, row = 21, high = top + (users.length + certificates.length) * row + 8, rowAt = (i) => top + i * row;
+  /** How wide the row of one of them gets, with this much of how it's used. The name comes first. */
+  const rowWide = ({ r, how }, most) => 50 + mono(r.name, 11, 600) + (how ? Math.min(most, mono(how, 11)) + 8 : 0);
+  const wide = Math.ceil(Math.max(190, Math.min(320, Math.max(46 + mono(t.name, 13, 600), 46 + small(sub), ...users.map((u) => rowWide(u, 320)), ...certificates.map((l) => 120 + mono(index.thing(l.to).name, 11)))), ...users.map((u) => Math.min(420, rowWide(u, 120)))));
   return {
     t, isFrom, users, ids: [t.id, ...certificates.map((l) => l.to)], high, wide, middleOf: (i) => rowAt(i) + row / 2,
     draw: (x, y, w) => know(thing(t.id, t.says, box(x, y, w, high), symbolOf(t.kind, x + 12, y + 12), text(x + 34, y + 23, t.name, { size: 13, bold: true, mono: true, max: w - 44 }), text(x + 34, y + 39, sub, { size: 11, fill: FAINT, max: w - 44 }),
       users.map(({ r, all, how }, i) => know(link(all, all.map((l) => l.says).join(' '), shape('rect', { x: x + 4, y: y + rowAt(i), width: w - 8, height: row, fill: 'transparent' }),
-        shape('rect', { x: x + 13, y: y + rowAt(i) + 6, width: 9, height: 9, rx: 2.5, fill: index.colourOf(r.id) }), text(x + 29, y + rowAt(i) + 14.5, r.name, { size: 11, bold: true, mono: true, max: how ? w * 0.6 - 29 : w - 39 }),
-        how && text(x + w - 10, y + rowAt(i) + 14.5, how, { size: 11, mono: true, fill: FAINT, end: true, max: w - 50 - Math.min(w * 0.6 - 29, mono(r.name, 11, 600)) })), { about: { who: [r.name], kind: kindOf(t), is: t.is } })),
+        shape('rect', { x: x + 13, y: y + rowAt(i) + 6, width: 9, height: 9, rx: 2.5, fill: index.colourOf(r.id) }), text(x + 29, y + rowAt(i) + 14.5, r.name, { size: 11, bold: true, mono: true, max: how ? Math.max(w * 0.6, w - 138) - 29 : w - 39 }),
+        how && text(x + w - 10, y + rowAt(i) + 14.5, how, { size: 11, mono: true, fill: FAINT, end: true, max: w - 47 - Math.min(Math.max(w * 0.6, w - 138) - 29, mono(r.name, 11, 600)) })), { about: { who: [r.name], kind: kindOf(t), is: t.is } })),
       certificates.map((l, i) => { const s = index.thing(l.to), yy = y + rowAt(users.length + i); return know(thing(s.id, l.says, shape('rect', { x: x + 4, y: yy, width: w - 8, height: row, fill: 'transparent' }), symbolOf('Secret', x + 11, yy + 4, { size: 13 }), text(x + 29, yy + 14.5, s.name, { size: 11, mono: true, max: w - 110 }), text(x + w - 10, yy + 14.5, 'certificate', { size: 11, fill: FAINT, end: true })), { about: { kind: ['Secrets'] } }); })),
     { about: { kind: kindOf(t), is: t.is } }),
   };
@@ -124,26 +129,26 @@ export function partsOf(index, order) {
 export function drawParts(index, order) {
   const { bands, boxes: shared, rest } = partsOf(index, order), runs = bands.map((b) => b.r);
   const wide = COLUMNS.map(([words, most], i) => { const need = Math.max(...bands.map((b) => Math.min(most, allIn(b.groups[i])))); return need > 0 ? Math.max(need, widthOf(words, { size: 12, weight: 600 })) : 0; });
-  const names = Math.min(260, Math.max(96, ...runs.map((r) => mono(r.name, 13.5, 600)), ...runs.map((r) => squaresWide(r.pods.length) + 50), ...runs.map((r) => (r.pods.length === 0 && r.more ? small(r.more) : 0))));
+  const names = Math.min(300, Math.max(96, ...runs.map((r) => mono(r.name, 13.5, 600)), ...runs.map((r) => squaresWide(r.pods.length) + 50), ...runs.map((r) => (r.pods.length === 0 && r.more ? small(r.more) : 0))));
   const starts = [EDGE + 38 + names + 26];
   wide.forEach((w, i) => starts.push(starts[i] + (w > 0 ? w + 26 : 0)));
-  const right = starts.at(-1) - (starts.at(-1) > starts[0] ? 12 : 0);
-  let y = HEAD;
+  const right = starts.at(-1) - (starts.at(-1) > starts[0] ? 12 : 0), step = right - EDGE + APART;
   for (const b of bands) {
     b.flows = b.groups.map((chips, i) => flow(chips, wide[i]));
     b.high = Math.max(BAND, Math.max(...b.flows.map((f) => f.rows)) * STEP + 12);
-    b.top = y;
-    y += b.high + BETWEEN;
   }
-  const under = y - BETWEEN;
+  // The lines to what stands beside them need the room there. Without any of those they can go on in a next column.
+  const columnsOf = (n) => Array.from({ length: n }, (_, i) => bands.slice(i * Math.ceil(bands.length / n), (i + 1) * Math.ceil(bands.length / n))), underOf = (all) => HEAD - BETWEEN + Math.max(...all.map((column) => column.reduce((sum, b) => sum + b.high + BETWEEN, 0)));
+  const columns = columnsOf(shared.length > 0 ? 1 : bestColumns(bands.length, (n) => [2 * EDGE - APART + n * step, underOf(columnsOf(n)) + EDGE])), under = underOf(columns);
+  columns.forEach((column, i) => { let y = HEAD; for (const b of column) { Object.assign(b, { left: i * step, top: y }); y += b.high + BETWEEN; } });
 
   const node = (b) => {
-    const { r, top, high } = b, colour = index.colourOf(r.id), { words, good, all } = readyOf(r), row = squaresWide(r.pods.length), low = r.pods.length > 0 ? (good ? '' : words.replace(' ready', '')) : r.more || (index.live ? all === 0 ? '' : 'no pods' : r.wants === undefined ? '' : `asks for ${r.wants} pod${r.wants === 1 ? '' : 's'}`);
+    const { r, left, top, high } = b, colour = index.colourOf(r.id), { words, good, all } = readyOf(r), row = squaresWide(r.pods.length), low = r.pods.length > 0 ? (good ? '' : words.replace(' ready', '')) : r.more || (index.live ? all === 0 ? '' : 'no pods' : r.wants === undefined ? '' : `asks for ${r.wants} pod${r.wants === 1 ? '' : 's'}`);
     const bad = !good && index.live;
     return know(thing(r.id, r.says,
-      know(shape('g', { class: 'maphead' }, shape('rect', { x: EDGE, y: top, width: right - EDGE, height: high, rx: 8, fill: colour, 'fill-opacity': 0.1 }), shape('rect', { x: EDGE, y: top, width: 5, height: high, rx: 2.5, fill: colour }), symbolOf(r.kind, EDGE + 15, top + 8),
-        text(EDGE + 36, top + 20, r.name, { size: 13.5, bold: true, mono: true, max: names }), squares(EDGE + 36, top + 28, r.pods, colour), low !== '' && text(EDGE + 36 + (row > 0 ? row + 5 : 0), top + 38, low, { size: 11, bold: bad, fill: bad ? BAD : FAINT, max: names - row })), {}),
-      b.flows.map((f, i) => f.placed.map(([c, x, dy]) => c.draw(starts[i] + x, top + (high - (f.rows * STEP - 6)) / 2 + dy)))),
+      know(shape('g', { class: 'maphead' }, shape('rect', { x: left + EDGE, y: top, width: right - EDGE, height: high, rx: 8, fill: colour, 'fill-opacity': 0.1 }), shape('rect', { x: left + EDGE, y: top, width: 5, height: high, rx: 2.5, fill: colour }), symbolOf(r.kind, left + EDGE + 15, top + 8),
+        text(left + EDGE + 36, top + 20, r.name, { size: 13.5, bold: true, mono: true, max: names }), squares(left + EDGE + 36, top + 28, r.pods, colour), low !== '' && text(left + EDGE + 36 + (row > 0 ? row + 5 : 0), top + 38, low, { size: 11, bold: bad, fill: bad ? BAD : FAINT, max: names - row })), {}),
+      b.flows.map((f, i) => f.placed.map(([c, x, dy]) => c.draw(left + starts[i] + x, top + (high - (f.rows * STEP - 6)) / 2 + dy)))),
     { about: { who: [r.name], is: r.is } });
   };
   const things = bands.map(node);
@@ -167,9 +172,10 @@ export function drawParts(index, order) {
     });
   });
 
-  const heads = [text(EDGE + 15, HEAD - 18, 'What runs', { bold: true, fill: DIM }), ...COLUMNS.map(([words], i) => wide[i] > 0 && text(starts[i], HEAD - 18, words, { bold: true, fill: DIM })), boxes.length > 0 && text(side, HEAD - 18, 'Used by several', { bold: true, fill: DIM })];
+  const head = (x, words) => text(x, HEAD - 18, words, { bold: true, fill: DIM });
+  const heads = [...columns.flatMap((_, n) => [head(n * step + EDGE + 15, 'What runs'), ...COLUMNS.map(([words], i) => wide[i] > 0 && head(n * step + starts[i], words))]), boxes.length > 0 && head(side, 'Used by several')];
   let bottom = Math.max(under, ...boxes.map((b) => b.top + b.high));
-  const full = Math.max(boxes.length > 0 ? side + beside : right, 700);
+  const full = Math.max(boxes.length > 0 ? side + beside : (columns.length - 1) * step + right, 700);
   if (rest.length > 0) bottom = Math.max(under, boxes.some((b) => b.top + b.high > under + 20) ? bottom : 0) + 22;
   // Next to each other as far as they fit, because there is often only one of each.
   let [from, tall] = [EDGE + 15, 0];

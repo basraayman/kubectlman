@@ -13,7 +13,7 @@ const only = (port: number, protocol = 'TCP', to = port) => ({ protocol, from: p
 const [web, cart, report] = [pod('web'), pod('cart'), pod('report')];
 const all = (policies: object[], from: Side | undefined, to: Side | undefined, spaces = new Map<string, Record<string, string>>()) => createReach(policies, spaces)(from, to);
 /** What comes out of it. What each of the two says by itself has a test of its own. */
-const reach = (...args: Parameters<typeof all>) => { const { leaves, enters, ...both } = all(...args); void leaves; void enters; return both; };
+const reach = (...args: Parameters<typeof all>) => { const { leaves, enters, isAsked, ...both } = all(...args); void leaves; void enters; void isAsked; return both; };
 
 describe('who a NetworkPolicy lets through', () => {
   it('is everybody without one', () => {

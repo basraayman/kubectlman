@@ -275,14 +275,28 @@ describe.skipIf(!can)('a map of where it runs', PAGE, () => {
   });
 
   it('keeps both ends of a long name, because the end says which one it is', async () => {
-    const [a, b] = ['a', 'b'].map((end) => deployment(`recommendation-service-for-everybody-${end}`)), long = 'gke-kubectlman-check-default-pool-1f0c9b4e-xa7q-of-a-very-big-cluster-in-europe-west4';
+    const [a, b] = ['a', 'b'].map((end) => deployment(`recommendation-service-for-everybody-everywhere-in-the-world-${end}`)), long = 'gke-kubectlman-check-default-pool-1f0c9b4e-xa7q-of-a-very-big-cluster-in-europe-west4';
     await show([a!, b!, ...podsOf(a!, [long]), ...podsOf(b!, [long]), node(long)]);
     const [name, ...tiles] = (await w.page.$$eval(`${box(long)} text`, (all) => all.map((n) => n.textContent!))).filter((words) => words.includes('…'));
     expect(name).toMatch(/^gke-kubectlman-.*…[a-z0-9-]*-europe-west4$/);
-    expect(tiles).toEqual([expect.stringMatching(/^recommend.*….*everybody-a$/), expect.stringMatching(/^recommend.*….*everybody-b$/)]);
+    expect(tiles).toEqual([expect.stringMatching(/^recommend.*….*world-a$/), expect.stringMatching(/^recommend.*….*world-b$/)]);
     await w.page.click('#mapViews :text-is("Parts")');
     await expect.poll(async () => (await drawn('[data-id^="Deployment/"]')).length).toBe(2);
-    expect((await w.page.$$eval('#mapPaper [data-id^="Deployment/"] text', (all) => all.map((n) => n.textContent!))).filter((words) => words.startsWith('rec'))).toEqual([expect.stringMatching(/body-a$/), expect.stringMatching(/body-b$/)]);
+    expect((await w.page.$$eval('#mapPaper [data-id^="Deployment/"] text', (all) => all.map((n) => n.textContent!))).filter((words) => words.startsWith('rec'))).toEqual([expect.stringMatching(/world-a$/), expect.stringMatching(/world-b$/)]);
+  });
+
+  it('has names in full that only differ in the middle', async () => {
+    const all = ['argocd-applicationset-controller', 'argocd-application-controller', 'argocd-server'].map((name) => deployment(name));
+    await show([...all, ...all.flatMap((d) => podsOf(d, ['node-1'])), node('node-1')]);
+    expect(await read(box('node-1'))).toEqual([expect.stringMatching(/ argocd-applicationset-controller argocd-application-controller argocd-server$/)]);
+  });
+
+  it('has the names that clouds give to nodes in full, with tiles that fill the node', async () => {
+    const names = ['ip-10-100-123-145.eu-west-1.compute.internal', 'ip-10-100-201-17.eu-west-1.compute.internal'], all = ['api', 'web', 'db'].map((name) => deployment(name));
+    await show([...all, ...all.flatMap((d) => podsOf(d, names)), ...names.map((name, i) => node(name, `eu-west-1${'ab'[i]!}`))]);
+    expect((await Promise.all(names.map((name) => read(box(name))))).flat()).toEqual(names.map((name) => expect.stringMatching(new RegExp(`^${name} CPU `))));
+    const [whole, ...tiles] = await Promise.all([box(names[0]!) + ' > rect', ...all.map((_, i) => `${box(names[0]!)} [data-id^="Deployment/"] >> nth=${i} >> rect >> nth=0`)].map(place)), right = Math.max(...tiles.map((t) => t.x + t.width));
+    expect(whole!.x + whole!.width - right).toBeCloseTo(tiles[0]!.x - whole!.x, 0);
   });
 
   it('is as plain as the cluster is: one node, in no zone, and nothing that waits', async () => {

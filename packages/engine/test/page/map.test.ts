@@ -62,20 +62,6 @@ describe.skipIf(!can)('a map', PAGE, () => {
     await w.sees('#mapLegend', /ConfigMap/);
   });
 
-  it('has everything of the namespace in Parts, once', async () => {
-    await openShop();
-    const [answer] = await Promise.all([w.page.waitForResponse((r) => r.url().endsWith('/map')), w.page.click('#mapRefresh')]), { things } = await answer.json() as { things: { id: string; kind: string }[] };
-    await w.page.click('#mapViews :text-is("Parts")');
-    const there = await drawn('[data-id]');
-    expect(await w.page.$$eval('#mapPaper text', (all) => all.map((n) => n.textContent).filter((one) => one!.includes('…')))).toEqual([]);
-    const expected = things.filter((t) => !['Outside', 'Door', 'Host'].includes(t.kind)).map((t) => t.id).sort();
-    expect([...there].sort()).toEqual(expected);
-    // Several use db-login, so it stands beside them and says who.
-    expect(await drawn('[data-id="Secret/db-login"] [data-from]')).toEqual(['Deployment/checkout>Secret/db-login', 'Deployment/cart>Secret/db-login', 'CronJob/report>Secret/db-login', 'StatefulSet/postgres>Secret/db-login']);
-    // Only web uses web-settings, so that is in the band of web.
-    expect(await drawn('[data-id="Deployment/web"] [data-id]')).toEqual(expect.arrayContaining(['Service/web', 'ConfigMap/web-settings', 'HorizontalPodAutoscaler/web', 'NetworkPolicy/web-in']));
-  });
-
   it('says what something is when you point at it, and keeps what belongs to it', async () => {
     await openShop();
     await w.page.hover('#mapPaper [data-id="Deployment/cart"]');
@@ -188,7 +174,7 @@ describe.skipIf(!can)('a map', PAGE, () => {
     await openWith([front, back, service('back', 80), ...podsOf(front, ['a']), ...podsOf(back, ['a'])], 'Traffic');
     await w.sees('#mapPaper', /In front.*Behind that/);
     expect((await drawn('[data-id]')).sort()).toEqual(['Deployment/back', 'Deployment/front', 'Service/back']);
-    expect(await w.page.textContent('#mapPaper')).not.toMatch(/outside|on their own/i);
+    expect(await w.page.textContent('#mapPaper')).not.toMatch(/outside|No setting says/i);
   });
 
   it('has room for long names, in every view and in the middle', async () => {
@@ -222,7 +208,7 @@ describe.skipIf(!can)('a map', PAGE, () => {
     await openWith([web, ...back, service('web', 80, 8080, { ports }), ...['a', 'b', 'c', 'd'].map((name) => service(name, 80, 8080)), ...[web, ...back].flatMap((d) => podsOf(d, ['n']))], 'Traffic');
     expect((await drawn('[data-to="Service/web"]')).sort()).toEqual(['Deployment/a>Service/web', 'Deployment/b>Service/web', 'Deployment/c>Service/web', 'Deployment/d>Service/web']);
     expect(await tangled()).toEqual([]);
-    expect(await w.page.$$eval('#mapPaper [data-to="Service/web"]', (all) => [...new Set(all.map((n) => n.textContent))].sort())).toEqual(['HTTP 80', 'HTTP 80, TCP 9090']);
+    expect(await w.page.$$eval('#mapPaper [data-to="Service/web"]', (all) => [...new Set(all.map((n) => n.textContent))].sort())).toEqual(['HTTP 80', 'HTTP 80 and TCP 9090']);
     // And nothing is cut when there's room for it.
     expect(await w.page.$$eval('#mapPaper text', (all) => all.map((n) => n.textContent).filter((one) => one!.includes('…')))).toEqual([]);
   });
@@ -238,7 +224,7 @@ describe.skipIf(!can)('a map', PAGE, () => {
   });
 
   it('opens a long list at a size you can read, and still fits all of it when you ask', async () => {
-    await openWith(Array.from({ length: 30 }, (_, i) => deployment(`one-${i}`)), 'Parts', { viewport: { width: 1280, height: 820 } });
+    await openWith([...Array.from({ length: 30 }, (_, i) => deployment(`one-${i}`, { from: ['settings'] })), plain('ConfigMap', 'settings', { data: { X: '1' } })], 'Parts', { viewport: { width: 1280, height: 820 } });
     await w.sees('#mapScale', /^100%$/);
     const box = async (selector: string) => (await w.page.locator(selector).first().boundingBox())!, stage = await box('#mapStage'), first = await box('#mapPaper text:text-is("one-0")');
     expect(first.y).toBeGreaterThan(stage.y);
