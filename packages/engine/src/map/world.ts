@@ -102,7 +102,7 @@ function readable(value: unknown, { namespace, live }: Where): Obj[] {
 }
 
 /** What the pods of this are made with. The value of a setting is no business of this, only where it comes from. */
-function usesIn({ kind, name, spec, wants = 1, object }: Runner): Use[] {
+function usesIn({ kind, name, spec, object }: Runner): Use[] {
   const uses: Use[] = [];
   const add = (use: Pick<Use, 'kind' | 'by'> & { name: unknown; as: string; optional?: unknown; isCopy?: boolean; each?: string[] }): void => {
     if (isString(use.name) && use.name !== '') uses.push({ ...use, name: use.name, optional: use.optional === true, isCopy: use.isCopy === true });
@@ -137,7 +137,7 @@ function usesIn({ kind, name, spec, wants = 1, object }: Runner): Use[] {
   }
   for (const template of recordsIn(at(object?.spec, 'volumeClaimTemplates'))) {
     const disk = textAt(template, 'metadata', 'name');
-    const all = Array.from({ length: Math.min(wants, 1000) }, (_, i) => `${disk}-${name}-${String(i)}`);
+    const all = Array.from({ length: Math.min(wholeNumber(object?.spec.replicas) ?? 1, 1000) }, (_, i) => `${disk}-${name}-${String(i)}`);
     if (kind === 'StatefulSet' && disk !== '') add({ kind: 'PersistentVolumeClaim', by: 'disk', name: `${disk}-${name}`, as: mountOf(disk).as, each: all });
   }
   for (const { name: secret } of recordsIn(at(spec, 'imagePullSecrets'))) add({ kind: 'Secret', by: 'image', name: secret, as: '' });

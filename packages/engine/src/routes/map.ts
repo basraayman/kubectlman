@@ -1,7 +1,7 @@
 /** What is in a namespace and how it belongs together, for the page to draw. See `map/map.ts`. */
 
 import { findType, inventoryTypes, type ResourceType } from '../capabilities.js';
-import { isRecord, isString } from '../json.js';
+import { at, isRecord, isString, textAt } from '../json.js';
 import { mapOf } from '../map/map.js';
 import { names, severalOf } from '../map/words.js';
 import { NAMESPACE } from './clusters.js';
@@ -26,7 +26,8 @@ export function mapRoutes({ app, opts, discovery, signIns }: Shared): void {
 
   /**
    * Everything in a namespace that says something about how it works, as things and lines, and in `unread`
-   * what isn't in there, with why. A cluster that doesn't answer is a map with nothing but the reason.
+   * what isn't in there, with why. A cluster that doesn't answer is a map with nothing but the reason. And which
+   * `namespaces` there are, because those are read anyway.
    *
    *   400 that is not a namespace
    *   404 no target with that id
@@ -56,17 +57,19 @@ export function mapRoutes({ app, opts, discovery, signIns }: Shared): void {
     })).filter((types) => types.length > 0);
 
     const readAt = new Date();
-    if (commands.length === 0) return reply.code(200).send({ ...mapOf([], { namespace, live: true, now: readAt.getTime(), read: [] }), unread: notes, readAt });
+    if (commands.length === 0) return reply.code(200).send({ ...mapOf([], { namespace, live: true, now: readAt.getTime(), read: [] }), namespaces: [], unread: notes, readAt });
     const problems: string[] = [];
     const opened = await openReusableSession(deps, target, binary);
     try {
       const place = (types: readonly ResourceType[]) => ({ deps, read: discoveryRead, opened, scope: types[0]!.namespaced ? namespace : '', notes: problems });
       const got = await Promise.all(commands.map((types) => readTypes(place(types), types)));
-      const map = mapOf(got.flatMap(({ objects }) => objects), { namespace, live: true, now: readAt.getTime(), read: got.flatMap(({ whole }) => whole) });
+      const objects = got.flatMap((g) => g.objects);
+      const map = mapOf(objects, { namespace, live: true, now: readAt.getTime(), read: got.flatMap(({ whole }) => whole) });
+      const namespaces = [...new Set(objects.filter((o) => at(o, 'kind') === 'Namespace').map((o) => textAt(o, 'metadata', 'name')))].sort();
       // When a cluster says no it says it to every command, and once is enough.
       const once = [...new Map(problems.map((p) => [p.replace(/^`[^`]*` /, ''), p])).values()];
       return await reply.code(200).send({
-        ...map, readAt, unread: [...(refused.length > 0 ? [`You may not list ${names(refused, refused.length)} here, so they aren't on this map.`] : []), ...once],
+        ...map, namespaces, readAt, unread: [...(refused.length > 0 ? [`You may not list ${names(refused, refused.length)} here, so they aren't on this map.`] : []), ...once],
       });
     } finally {
       await opened.session.stop();

@@ -90,9 +90,10 @@ describe('a Service', () => {
   it('stands out when it finds nobody, with who it was probably meant for', () => {
     const m = map(shop);
     expect(thing(m, 'Service/search')).toMatchObject({ is: ['finds no pods'], says: 'The Service search looks for pods with app=search-api, and there are none. Those of search have app=search.' });
+    expect(thing(m, 'Service/search')!.lost).toEqual({ asks: 'app=search-api', have: 'app=search', meant: 'Deployment/search' });
     expect(thing(m, 'Deployment/search')!.is).toEqual(['no Service finds it']);
     expect(m.notes.filter((n) => /search/.test(n.id)).map((n) => n.words)).toEqual(['the Service search finds no pods', 'no Service finds search']);
-    expect(thing(map([service('gone', 80)]), 'Service/gone')!.says).toBe('The Service gone looks for pods with app=gone, and there are none.');
+    expect(thing(map([service('gone', 80)]), 'Service/gone')).toMatchObject({ lost: { asks: 'app=gone' }, says: 'The Service gone looks for pods with app=gone, and there are none.' });
     // One that is scaled to nothing is still the one it is for.
     expect(map([deployment('off', { replicas: 0 }), service('off', 80)]).notes).toEqual([]);
   });
@@ -335,6 +336,12 @@ describe('what there is to say about one that runs', () => {
 });
 
 describe('what could not be read', () => {
+  it('leaves a StatefulSet all its disks', () => {
+    const m = map(shop, { read: ['Service', 'PersistentVolumeClaim'] });
+    expect(thing(m, 'PersistentVolumeClaim/data-postgres')).toMatchObject({ name: 'data-postgres-0, -1' });
+    expect(stands(m)).not.toContainEqual(['PersistentVolumeClaim/data-postgres-1', 'nothing uses it']);
+  });
+
   it('is not taken for gone', () => {
     const [web] = up('web', { env: { PG: 'postgres://pg' } });
     const m = map([web!, service('pg', 5432)], { read: ['Service'] });

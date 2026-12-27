@@ -3070,11 +3070,12 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const call = (b: { lines: { from: string; to: string; is?: string }[] }, to: string) => b.lines.find((l) => l.from === 'Deployment/web' && l.to === `Service/${to}`);
 
       it('is what is in a namespace and how it belongs together, without reading a Secret', async () => {
-        await serveInv([...about(), [' ', list([...shop, secret])]]);
+        const space = (name: string): unknown => ({ apiVersion: 'v1', kind: 'Namespace', metadata: { name } });
+        await serveInv([...about(), [' ', list([...shop, secret, space('staging'), space('shop')])]]);
         const r = await post('map', { namespace: 'shop' });
         expect(r.statusCode).toBe(200);
         const b = r.json();
-        expect(b).toMatchObject({ namespace: 'shop', live: true, unread: [] });
+        expect(b).toMatchObject({ namespace: 'shop', live: true, unread: [], namespaces: ['shop', 'staging'] });
         expect(Date.parse(b.readAt)).toBeGreaterThan(Date.now() - 60_000);
         expect(call(b, 'cart')).toMatchObject({ label: 'HTTP 80' });
         // Each command answers with everything here, and an object is still in it once.
@@ -3093,6 +3094,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         const b = (await post('map', { namespace: 'shop' })).json();
         expect(b.unread).toEqual(["You may not list StatefulSets, CronJobs, Services, Ingresses, NetworkPolicies, PersistentVolumeClaims, HorizontalPodAutoscalers and PodDisruptionBudgets here, so they aren't on this map."]);
         expect(b.notes.map((n: { id: string }) => n.id)).toEqual(['Deployment/checkout', 'Secret/db-login', 'ConfigMap/old-banner']);
+        expect(b.namespaces).toEqual([]);
         expect((await reads()).join(' ')).not.toMatch(/services|namespaces|ingresses/);
       });
 

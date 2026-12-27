@@ -28,6 +28,8 @@ export type Thing = {
   pods?: Pod[]; wants?: number;
   /** Of a Service: `80`, or `80 → 8080`. */
   ports?: string[];
+  /** Of a Service that finds no pods: the labels it asks for in vain, who it was probably meant for, and what those have. */
+  lost?: { asks: string; have?: string; meant?: string };
   /** What it takes before a change to it is used. */
   means?: string[];
   away?: 'outside' | 'namespace';
@@ -89,11 +91,15 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
   }
   const isElsewhere = (host: string): string | undefined => /^[^.]+\.([^.]+)\.svc(\.|$)/.exec(host)?.[1];
 
-  function sayLost({ name, selector }: Service): string {
+  function lostOf({ name, selector }: Service): NonNullable<Thing['lost']> {
     const meant = meantFor.get(name);
     const wrong = Object.keys(selector).filter((key) => meant?.side.labels[key] !== selector[key]);
     const have = wrong.map((key) => (meant?.side.labels[key] === undefined ? `no label ${key}` : `${key}=${meant.side.labels[key]}`));
-    return `The Service ${name} looks for pods with ${asks({ matchLabels: selector })}, and there are none.${meant === undefined ? '' : ` Those of ${meant.name} have ${names(have)}.`}`;
+    return { asks: names(wrong.map((key) => `${key}=${selector[key]!}`)), ...(meant !== undefined && { have: names(have), meant: meant.id }) };
+  }
+  function sayLost(s: Service): string {
+    const { have } = lostOf(s);
+    return `The Service ${s.name} looks for pods with ${asks({ matchLabels: s.selector })}, and there are none.${have === undefined ? '' : ` Those of ${meantFor.get(s.name)!.name} have ${have}.`}`;
   }
 
   function sayService(s: Service): string {
@@ -467,7 +473,7 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     const isGoingNowhere = s.runners.length > 0 && live && s.ports.some((p) => isString(p.target));
     const is: Is[] = isLost(s) ? ['finds no pods'] : isGoingNowhere ? ["a port isn't there"] : [];
     const away = s.externalName === '' ? undefined : isElsewhere(s.externalName) === undefined ? 'outside' as const : 'namespace' as const;
-    put({ id: s.id, kind: 'Service', name: s.name, says: sayService(s), ...(is.length > 0 && { is }), ports: s.ports.map(showPort), ...(away !== undefined && { away, more: s.externalName }) });
+    put({ id: s.id, kind: 'Service', name: s.name, says: sayService(s), ...(is.length > 0 && { is }), ports: s.ports.map(showPort), ...(isLost(s) && { lost: lostOf(s) }), ...(away !== undefined && { away, more: s.externalName }) });
     // In files it can be that who it is for is somewhere else.
     if (isLost(s)) note(s.id, 'finds no pods', `the Service ${s.name} finds no pods`, live || meantFor.has(s.name));
     if (isGoingNowhere) note(s.id, "a port isn't there", `the Service ${s.name} hands requests to a port that isn't there`);
