@@ -24,7 +24,7 @@ import { listen } from './events.js';
 import { loadHistory } from './history.js';
 import { applyPanels, restoreSplits } from './layout.js';
 import { loadPrefs, pstate } from './prefs.js';
-import { loadPlugins, renderSignIn } from './signin.js';
+import { renderSignIn } from './signin.js';
 import { openTab } from './tabs.js';
 import { loadTestKinds } from './tests.js';
 import { lookForUpdate } from './updates.js';
@@ -43,7 +43,7 @@ loadPrefs().then(() => {
   applyPanels(pstate.prefs);
   loadEnvironments();
   lookForUpdate();
-  Promise.all([loadTargets(), loadPlugins()]).then(() => {
+  loadTargets().then(() => {
     renderSignIn();
     renderNamespaceList();
     refreshCapabilities();

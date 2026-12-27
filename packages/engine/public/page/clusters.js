@@ -12,8 +12,9 @@ import { state } from './state.js';
 /** The files that give no clusters, and why. */
 let unreadable = [];
 
+/** With what it takes to sign in to them: a cluster that is known without that gets questions it cannot answer yet. */
 export async function loadTargets() {
-  const r = await api('GET', '/v1/targets');
+  const [r] = await Promise.all([api('GET', '/v1/targets'), loadPlugins()]);
   if (r.status !== 200) { announce('err', 'your clusters could not be read', whyFailed(r)); return; }
   state.targets = r.body.targets || [];
   state.targetsKnown = true;
@@ -33,7 +34,7 @@ export async function loadTargets() {
 /** The list again, after something may have changed it. The cluster in use may be gone from it. */
 export async function readTargets() {
   const was = state.targetId;
-  await Promise.all([loadTargets(), loadPlugins()]);
+  await loadTargets();
   if (state.targetId !== was) readClusterAnew();
 }
 

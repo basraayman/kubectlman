@@ -31,6 +31,20 @@ describe.skipIf(!can)('a cluster that signs in with a helper program', PAGE, () 
     expect(await w.page.textContent('#caps')).not.toMatch(/serves no resource/);
   });
 
+  it('is asked nothing before the page knows that, not even when it hears of it late', async () => {
+    await open(EKS);
+    await w.page.route('**/v1/plugins', async (r) => {
+      const response = await r.fetch();
+      await new Promise((go) => { setTimeout(go, 1000); });
+      await r.fulfill({ response });
+    });
+    await w.reload();
+    await w.sees('#signIn', /aws-stub/);
+    await w.page.click('#footLog');
+    await w.sees('#log', /./);
+    expect(await w.page.textContent('#log')).not.toMatch(/api-resources|could be read/);
+  });
+
   it('is allowed from the page, after reading what that means', async () => {
     await open(EKS);
     await w.page.click('#signInAllow');
