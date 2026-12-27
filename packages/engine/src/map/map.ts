@@ -10,6 +10,7 @@
 import { isString, recordIn, textAt } from '../json.js';
 import { accessOf, type Access, type Need } from './access.js';
 import { placesIn, settingsOf, type Place, type Setting } from './mentions.js';
+import { placementOf, type Placement } from './placement.js';
 import { lets, type Reach } from './reach.js';
 import { sayAllowed, sayBlocked, sayRule } from './rules.js';
 import { asks, names, whenOf } from './words.js';
@@ -17,7 +18,8 @@ import { createWorld, type Entry, type Obj, type Pod, type Port, type Route, typ
 
 /** What can stand out, in the words to pick it by. */
 export type Is = 'finds no pods' | 'no Service finds it' | 'a rule blocks it' | "isn't there" | "a port isn't there" | "a pod isn't ready" | 'no address'
-  | 'nothing uses it' | 'used by several' | 'is for nobody' | 'open for nothing' | 'no rule guards it';
+  | 'nothing uses it' | 'used by several' | 'is for nobody' | 'open for nothing' | 'no rule guards it'
+  | 'a pod waits' | 'rather elsewhere' | 'all on one node' | 'a node has trouble' | 'a node takes no new pods';
 export type Thing = {
   /** `Kind/name`. An address that something comes in on is a `Door`, and a host outside is a `Host`. */
   id: string; kind: string; name: string;
@@ -57,6 +59,8 @@ export type MapAnswer = {
   namespace: string; live: boolean; count: number; things: Thing[]; lines: Line[]; notes: Note[];
   /** Who may get to whom. Not there when nobody could read the rules. */
   access?: Access;
+  /** Where it runs, when somebody asked for that. */
+  placement?: Placement;
 };
 
 const SPEAKS: Record<string, string> = { http: 'HTTP', https: 'HTTPS', grpc: 'gRPC', grpcs: 'gRPC', ws: 'WebSocket', wss: 'WebSocket', 'kubernetes.io/h2c': 'HTTP', 'kubernetes.io/ws': 'WebSocket', 'kubernetes.io/wss': 'WebSocket' };
@@ -552,7 +556,8 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
   putUsed();
   putRules();
   const grid = !live || read.includes('NetworkPolicy') ? accessOf(world, needs) : undefined;
-  notes.push(...grid?.notes ?? []);
+  const placed = live && where.placement !== undefined ? placementOf(world, where.placement.asked) : undefined;
+  notes.push(...grid?.notes ?? [], ...placed?.notes ?? []);
 
-  return { namespace, live, count: world.count, things: [...things.values()], lines, notes: [...notes.filter((n) => n.bad), ...notes.filter((n) => !n.bad)], ...(grid && { access: grid.access }) };
+  return { namespace, live, count: world.count, things: [...things.values()], lines, notes: [...notes.filter((n) => n.bad), ...notes.filter((n) => !n.bad)], ...(grid && { access: grid.access }), ...(placed && { placement: placed.placement }) };
 }

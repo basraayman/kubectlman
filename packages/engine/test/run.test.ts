@@ -23,7 +23,8 @@ import type { Child } from '../src/pty.js';
 import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
 import type { PrefsDeps, RunDeps } from '../src/options.js';
 import { createService } from '../src/service.js';
-import { shop } from './shop.js';
+import { asked as askedByAll, node, nodes, plain, podsOf, shop, workload } from './shop.js';
+import { ASKED } from '../src/map/nodes.js';
 
 /**
  * Every `execFile` and `spawn` this module makes, so the tests can assert that a shell is never
@@ -3057,11 +3058,12 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         ['pods', '', 'Pod'], ['deployments', 'apps', 'Deployment'], ['statefulsets', 'apps', 'StatefulSet'], ['cronjobs', 'batch', 'CronJob'], ['services', '', 'Service'],
         ['ingresses', 'networking.k8s.io', 'Ingress'], ['networkpolicies', 'networking.k8s.io', 'NetworkPolicy'], ['configmaps', '', 'ConfigMap'], ['secrets', '', 'Secret'],
         ['persistentvolumeclaims', '', 'PersistentVolumeClaim'], ['horizontalpodautoscalers', 'autoscaling', 'HorizontalPodAutoscaler'], ['poddisruptionbudgets', 'policy', 'PodDisruptionBudget'],
-        ['events', '', 'Event'], ['namespaces', '', 'Namespace'],
+        ['events', '', 'Event'], ['namespaces', '', 'Namespace'], ['nodes', '', 'Node'], ['persistentvolumes', '', 'PersistentVolume'],
       ];
+      const APART = ['Namespace', 'Node', 'PersistentVolume'];
       // Every namespace has two of these by itself, and a ServiceAccount is only on a map when something uses it.
       const COUNT = shop.length - 3;
-      const SERVED = JSON.stringify({ kind: 'APIResourceList', resources: TYPES.map(([name, group, kind]) => ({ name, group, kind, version: 'v1', namespaced: kind !== 'Namespace', verbs: ['get', 'list'] })) });
+      const SERVED = JSON.stringify({ kind: 'APIResourceList', resources: TYPES.map(([name, group, kind]) => ({ name, group, kind, version: 'v1', namespaced: !APART.includes(kind), verbs: ['get', 'list'] })) });
       const list = (items: unknown[]): string => JSON.stringify({ apiVersion: 'v1', kind: 'List', items });
       const secret = { apiVersion: 'v1', kind: 'Secret', metadata: { name: 'db-login', namespace: 'shop' }, data: { password: 'aHVudGVyMg==' } };
       const about = (can = ADMIN): [string, string, number?, string?][] => [['api-resources', SERVED], ['--raw /apis', APIS], ['can-i', can]];
@@ -3082,10 +3084,58 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         expect(b.count).toBe(COUNT);
         const asked = await reads();
         expect(asked.join(' ')).not.toMatch(/secret/);
-        expect(asked.flatMap((a) => a.split(' ')[1]!.split(',')).sort()).toEqual(TYPES.filter(([, , kind]) => kind !== 'Secret').map(([name, group]) => (group === '' ? name : `${name}.${group}`)).sort());
+        expect(asked.flatMap((a) => a.split(' ')[1]!.split(',')).sort()).toEqual(TYPES.filter(([, , kind]) => !['Secret', 'Node', 'PersistentVolume'].includes(kind)).map(([name, group]) => (group === '' ? name : `${name}.${group}`)).sort());
         for (const a of asked) expect(a).toMatch(/^get namespaces -o json$|^get \S+ -n shop -o json$/);
         expect(asked.length).toBeLessThan(6);
         expect(r.body).not.toContain('aHVudGVyMg');
+      });
+
+      it('has the nodes when somebody asks where it runs, with how full they are', async () => {
+        await serveInv([...about(), ['custom-columns', askedByAll], [' ', list([...shop, ...nodes])]]);
+        const without = (await post('map', { namespace: 'shop' })).json();
+        expect(without).not.toHaveProperty('placement');
+        expect((await ranWith()).filter((e) => /nodes|-A/.test(e.argv.join(' ')))).toEqual([]);
+
+        const b = (await post('map', { namespace: 'shop', nodes: true })).json();
+        expect(b).toMatchObject({ count: without.count, unread: [] });
+        expect(b.placement.nodes[0]).toMatchObject({ name: 'worker-1', zone: 'eu-west-1a', cpu: 1500 / 1930 });
+        expect(b.placement.waits[0].why[0].words).toBe('has one already and is too full');
+        const [asked] = (await ranWith()).filter((e) => e.argv.includes('-A'));
+        expect(asked!.argv.filter((a) => !/^--(kuberc|request-timeout)=/.test(a))).toEqual(ASKED);
+        expect(await reads()).toContain('get nodes -o json');
+        // Nobody waits for a disk, and then there is nothing to know about one.
+        expect((await reads()).join(' ')).not.toMatch(/persistentvolumes( |\/)/);
+      });
+
+      it('looks where a disk is when a pod that waits has one', async () => {
+        const db = workload('StatefulSet', 'db', { cpu: '100m', memory: '1Mi', files: { '/data': { claim: 'files' } } });
+        const bound = plain('PersistentVolumeClaim', 'files', { spec: { volumeName: 'pv-1' }, status: { phase: 'Bound' } });
+        const volume = { apiVersion: 'v1', kind: 'PersistentVolume', metadata: { name: 'pv-1' }, spec: { nodeAffinity: { required: { nodeSelectorTerms: [{ matchExpressions: [{ key: 'topology.kubernetes.io/zone', operator: 'In', values: ['east'] }] }] } } } };
+        await serveInv([...about(), ['persistentvolumes/pv-1', JSON.stringify(volume)], ['custom-columns', ''], [' ', list([db, ...podsOf(db, [undefined]), bound, node('a', 'west')])]]);
+        const b = (await post('map', { namespace: 'shop', nodes: true })).json();
+        expect(b.placement.waits[0]).toMatchObject({ help: 'One more node in east.', why: [{ words: "can't reach its disk" }] });
+        expect(await reads()).toContain('get persistentvolumes/pv-1 --ignore-not-found -o json');
+        // One that nobody may see is no news: it only made the reason better.
+        await fakeKubectl({ answers: [...about(), ['persistentvolumes/pv-1', '', 1, 'Error from server (Forbidden): no'], ['custom-columns', ''], [' ', list([db, ...podsOf(db, [undefined]), bound, node('a', 'west')])]], stdout: '' });
+        expect((await post('map', { namespace: 'shop', nodes: true })).json()).toMatchObject({ unread: [], placement: { waits: [{ why: [] }] } });
+      });
+
+      it('says what you may not see of the nodes, and shows what it does know', async () => {
+        const but = (...no: string[]): string => 'Resources  Non-Resource URLs  Resource Names  Verbs\n' + TYPES.filter(([name]) => !no.includes(name)).map(([name, group]) => `${name}${group === '' ? '' : `.${group}`}  []  []  [get list]\n`).join('');
+        await serveInv([...about(but('nodes')), [' ', list(shop)]]);
+        const b = (await post('map', { namespace: 'shop', nodes: true })).json();
+        expect(b.unread).toEqual(["You may not list the nodes, so this map only has their names."]);
+        expect(b.placement.nodes[0]).toEqual({ id: 'Node/db-1', name: 'db-1', on: [{ id: 'StatefulSet/postgres', pods: ['postgres-0'] }], says: 'postgres runs on db-1.' });
+        expect((await ranWith()).filter((e) => e.argv.includes('-A'))).toEqual([]);
+
+        await serveInv([...about(), ['custom-columns', '', 1, 'Error from server (Forbidden): pods is forbidden: User "me" cannot list resource "pods" in API group "" at the cluster scope'], [' ', list([...shop, ...nodes])]]);
+        const alone = (await post('map', { namespace: 'shop', nodes: true })).json();
+        expect(alone.unread).toEqual(["You may not list the pods of other namespaces, so this map can't tell how full the nodes are."]);
+        expect([alone.placement.nodes[0].zone, alone.placement.nodes[0].cpu]).toEqual(['eu-west-1a', undefined]);
+        // What was cut off is only a part of it.
+        await serveInv([...about(), ['custom-columns', TOO_MUCH], [' ', list([...shop, ...nodes])]]);
+        const some = (await post('map', { namespace: 'shop', nodes: true })).json();
+        expect([some.unread, some.placement.nodes[0].cpu]).toEqual([[expect.stringMatching(/^`kubectl get pods -A .*…` answered more than this app reads at once/)], undefined]);
       });
 
       it('says what you may not see, and does not say that it is not there', async () => {

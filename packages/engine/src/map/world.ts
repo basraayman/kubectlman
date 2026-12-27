@@ -19,6 +19,8 @@ export type Where = {
   now: number;
   /** The kinds of which everything is here, so that one that isn't here isn't there. */
   read: readonly string[];
+  /** Given when somebody wants to know where it runs, with what `kubectl` said to `ASKED` for as far as it did. */
+  placement?: { asked?: string };
 };
 export type Obj = { kind: string; name: string; labels: Labels; spec: Record<string, unknown>; raw: Record<string, unknown> };
 export type Pod = { name: string; state: 'ready' | 'starting' | 'stuck' | 'done'; node?: string; words?: string };
@@ -67,7 +69,7 @@ export type World = {
 /** The kinds that make pods. A ReplicaSet and a Job can be made by something else in turn, and then it is about that. */
 const MAKERS = ['Deployment', 'StatefulSet', 'DaemonSet', 'ReplicaSet', 'ReplicationController', 'Job', 'CronJob'];
 export const makesPods = (kind: unknown): boolean => kind === 'Pod' || MAKERS.includes(String(kind));
-const NOT_IN_A_NAMESPACE = ['Node', 'Namespace'];
+const NOT_IN_A_NAMESPACE = ['Node', 'Namespace', 'PersistentVolume'];
 /** Kubernetes gives pods these labels, so they are in no file, and a selector that asks for one can still be right. */
 const ADDED = /^(pod-template-hash|controller-revision-hash|pod-template-generation|job-name|controller-uid|statefulset\.kubernetes\.io\/pod-name|apps\.kubernetes\.io\/pod-index|batch\.kubernetes\.io\/.*)$/;
 

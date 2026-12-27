@@ -108,9 +108,9 @@ export const autoscaler = (name: string, min: number, max: number): Json => ({ a
 export const budget = (name: string, spec: Json): Json => ({ apiVersion: 'policy/v1', kind: 'PodDisruptionBudget', metadata: meta(name), spec: { selector: like(name), ...spec } });
 export const claim = (name: string, storage: string): Json => plain('PersistentVolumeClaim', name, { spec: { storageClassName: 'ssd', resources: { requests: { storage } } }, status: { phase: 'Bound' } });
 
-const node = (name: string, zone: string, more: { labels?: Json; taints?: Json[] } = {}): Json => ({
-  apiVersion: 'v1', kind: 'Node', metadata: { name, labels: { [HOST]: name, [ZONE]: zone, ...more.labels } },
-  spec: { taints: more.taints ?? [] }, status: { allocatable: { cpu: '1930m', memory: '7Gi', pods: '110' }, conditions: [{ type: 'Ready', status: 'True' }] },
+export const node = (name: string, zone?: string, more: { labels?: Json; taints?: Json[]; allocatable?: Json; spec?: Json } = {}): Json => ({
+  apiVersion: 'v1', kind: 'Node', metadata: { name, labels: { [HOST]: name, ...(zone !== undefined && { [ZONE]: zone }), ...more.labels } },
+  spec: { ...(more.taints && { taints: more.taints }), ...more.spec }, status: { allocatable: { cpu: '1930m', memory: '7Gi', pods: '110', ...more.allocatable }, conditions: [{ type: 'Ready', status: 'True' }] },
 });
 const forDatabases = { labels: { disk: 'ssd' }, taints: [{ key: 'dedicated', value: 'database', effect: 'NoSchedule' }] };
 
@@ -174,3 +174,13 @@ export const pods = [
 export const shop: Json[] = [
   ...written, ...pods, claim('data-postgres-0', '50Gi'), claim('data-postgres-1', '50Gi'), plain('ConfigMap', 'kube-root-ca.crt', { data: { 'ca.crt': 'x' } }), plain('ServiceAccount', 'default'),
 ];
+
+/** What `kubectl get pods -A -o custom-columns=…` says of these, and of others with what they ask for: a node, a namespace, CPU and memory. */
+export const askedBy = (all: readonly Json[], others: readonly [string, string, string, string][] = []): string => [
+  ...all.map(({ metadata, spec }) => {
+    const { nodeName = '<none>', containers } = spec as { nodeName?: string; containers: { resources?: { requests?: { cpu?: string; memory?: string } } }[] }, asks = containers.map((c) => c.resources?.requests);
+    const list = (what: 'cpu' | 'memory'): string => asks.flatMap((a) => a?.[what] ?? []).join(',') || '<none>';
+    return [nodeName, (metadata as { namespace: string }).namespace, list('cpu'), list('memory')];
+  }), ...others,
+].map((row) => [...row, '<none>', '<none>', '<none>', '<none>'].join('   ') + '\n').join('');
+export const asked = askedBy(pods, [['worker-2', 'ingress-nginx', '100m', '90Mi'], ['worker-4', 'ingress-nginx', '100m', '90Mi'], ['worker-4', 'monitoring', '500m', '2Gi']]);
