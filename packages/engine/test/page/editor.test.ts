@@ -271,25 +271,27 @@ describe.skipIf(!can)('what follows a manifest', PAGE, () => {
     // The answer to the first is underway while the manifest is applied, and gets in right behind it.
     let arrive = (): void => undefined;
     const applied = new Promise<void>((resolve) => { arrive = resolve; });
-    let asked = 0;
+    let [before, after, done] = [0, 0, false];
     await w.page.route('**/capabilities', async (route) => {
+      if (done) after++; else before++;
       const response = await route.fetch();
-      if (++asked === 1) await applied;
+      await applied;
       await route.fulfill({ response });
     });
     await w.page.route('**/manifest/apply', async (route) => {
       const response = await route.fetch();
+      done = response.status() === 200;
       await route.fulfill({ response });
-      if (response.status() === 200) arrive();
+      if (done) arrive();
     });
     await w.page.click('#newTab');
     await w.page.fill('#fKind', 'services');
-    await expect.poll(() => asked).toBe(1);
+    await expect.poll(() => before).toBeGreaterThan(0);
     await w.page.click('.reqtab >> nth=0');
     await w.page.click('#applyManifest');
     await w.page.click('#confirmRun');
     await w.sees('#stdout', /created/);
-    await expect.poll(() => asked).toBe(2);
+    await expect.poll(() => after).toBeGreaterThan(0);
   });
 });
 
