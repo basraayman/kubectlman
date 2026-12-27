@@ -74,6 +74,14 @@ comes from the object itself, over `src/routes/rows.ts`. `why.ts` has the words 
 ready. To teach it another type, add a function to `BY_KIND`. `behind.ts` finds the pods and ports for the
 menu of a row, and `CAN` in `page/rowmenu.js` says which types get which items.
 
+A map is worked out in `src/map` from plain objects, so it's the same for a namespace and for the manifests of
+a collection. `world.ts` finds what runs and who a Service leads to, `mentions.ts` which Service a setting
+names, `reach.ts` what the network policies let through and `placement.ts` which nodes can take a pod. `map.ts`
+makes things and lines of all that, each with a sentence. The page draws them, a file per view:
+`page/maptraffic.js`, `mapparts.js`, `mapplacement.js` and `mapaccess.js`. `maplayout.js` finds the places.
+The value of a setting can have a password in it and never leaves the engine, not even in a sentence. Where
+Kubernetes doesn't say something, the map says that nobody knows.
+
 A line with a pipe or a redirect becomes a `Pipeline` (`pipeline.ts`): programs with their own words, and
 the files at the ends. Both routes take it along next to the first kubectl's words. `weigh` asks the gate
 about every kubectl in it, and `FILTERS` has the programs that run without a question. `startPipeline`

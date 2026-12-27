@@ -53,6 +53,23 @@ On EKS, GKE or AKS, the app first asks if it may run the sign-in program from yo
 or sends you to your browser, you see that in the app and answer it there. That works on GKE. Nobody has
 tried it on EKS or AKS yet, so reports are very welcome.
 
+## See how it hangs together
+
+Choose **Show as a map** in the menu of a namespace or a collection, and you get a drawing of what's in it:
+
+[![Which way a request goes through a shop, who calls whom, and the two places where it stops](docs/images/map.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/map.png)
+
+- **Traffic:** how a request gets in, who calls whom, and where it stops.
+- **Parts:** the settings, Secrets and disks everything is made with, and what several of them share.
+- **Placement:** what runs on which node, and why a pod has to wait.
+- **Access:** who may talk to whom, going by your network policies.
+
+Click something to put it in the middle of what it's connected to, or use **Highlight** to pick what stays
+lit. **Export** makes an SVG or a PNG of it, or text that GitHub and GitLab draw in a README.
+
+Kubernetes doesn't keep track of who calls whom. The map goes by what's set up, like a setting that names a
+Service. It doesn't measure anything, so a call that's only in a program's own code isn't on it.
+
 ## What else it does
 
 <a href="https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/editor.png"><img src="docs/images/editor.png" width="49%" alt="Objects of a namespace ticked to be copied, and a manifest with the fields that fit at the cursor and the mistakes in it"></a> <a href="https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/checks.png"><img src="docs/images/checks.png" width="49%" alt="A collection that ran as a set of checks: five passed, and one failed with the reason"></a>
