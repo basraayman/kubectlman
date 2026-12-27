@@ -238,7 +238,7 @@ document.addEventListener('keydown', (e) => {
 export const applyWrap = () => $('stdout').classList.toggle('oneline', !$('wrapLogs').checked);
 $('wrapLogs').addEventListener('change', () => {
   applyWrap();
-  if (pstate.prefs) savePrefs({ ...pstate.prefs, wrapLogs: $('wrapLogs').checked });
+  if (pstate.prefs) savePrefs({ wrapLogs: $('wrapLogs').checked });
 });
 
 copies($('copyOut'), () => {

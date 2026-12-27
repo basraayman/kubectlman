@@ -64,7 +64,7 @@ export async function lookForUpdate() {
 
 $('checkUpdate').addEventListener('click', checkForUpdate);
 $('newVersion').addEventListener('click', () => { showPane('about'); openPrefs(); });
-$('checkUpdates').addEventListener('change', () => savePrefs({ ...pstate.prefs, checkUpdates: $('checkUpdates').checked }));
+$('checkUpdates').addEventListener('change', () => savePrefs({ checkUpdates: $('checkUpdates').checked }));
 $('getUpdate').addEventListener('click', async () => {
   const does = $('getUpdate').dataset.does;
   const r = await api('POST', '/v1/update/' + does, {});

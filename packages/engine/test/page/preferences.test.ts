@@ -94,6 +94,40 @@ describe.skipIf(!can)('looking for a newer version when the app starts', PAGE, (
   });
 });
 
+describe.skipIf(!can)('saving Preferences', PAGE, () => {
+  const saved = (): unknown => fs.existsSync(w.dataFile('prefs.json')) && JSON.parse(fs.readFileSync(w.dataFile('prefs.json'), 'utf8'));
+  /** The engine does it at once, and the page hears about it later. */
+  const late = (method: string): Promise<unknown> => w.page.route('**/v1/prefs', async (r) => {
+    const response = await r.fetch();
+    if (r.request().method() === method) await new Promise((go) => { setTimeout(go, 900); });
+    await r.fulfill({ response });
+  });
+
+  it('keeps both when you change two things right after each other', async () => {
+    w = await launch();
+    await late('PUT');
+    await w.page.click('#openPrefs');
+    await w.page.click('[data-ptab=appearance]');
+    await w.page.click('#ppane-appearance label:has-text("Dark")');
+    await w.page.click('[data-ptab=about]');
+    await w.page.click('#checkUpdates');
+    await expect.poll(saved).toMatchObject({ appearance: 'dark', checkUpdates: true });
+  });
+
+  it('keeps what was saved while the window was opening', async () => {
+    w = await launch();
+    await late('GET');
+    const opened = w.page.waitForResponse((r) => r.url().endsWith('/v1/prefs') && r.request().method() === 'GET');
+    await w.page.click('#footLog');
+    await w.page.click('#openPrefs');
+    await opened;
+    await w.kept('open', 'log');
+    await w.page.click('[data-ptab=appearance]');
+    await w.page.click('#ppane-appearance label:has-text("Dark")');
+    await expect.poll(saved).toMatchObject({ appearance: 'dark', panels: { open: 'log' } });
+  });
+});
+
 describe.skipIf(!can)('what Preferences could not do', PAGE, () => {
   it('is said at the bottom when they are not open', async () => {
     w = await launch();

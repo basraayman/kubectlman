@@ -168,7 +168,7 @@ export function selectTarget(id, remember = true) {
   renderTargetPicker();
   renderTree();
   renderSignIn();
-  if (changed && remember && pstate.prefs) savePrefs({ ...pstate.prefs, target: id });
+  if (changed && remember && pstate.prefs) savePrefs({ target: id });
   // A different cluster serves different types and answers can-i differently, so nothing the
   // page learned about the last one carries over. The engine's own cache is keyed by target
   // too; this clears the page's copy so it asks again.

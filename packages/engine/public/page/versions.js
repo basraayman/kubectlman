@@ -62,9 +62,8 @@ export function renderKubectlPane() {
       const next = v === 'latest' ? { kind: 'latest' }
         : v.startsWith('version:') ? { kind: 'version', version: v.slice(8) }
         : { kind: 'path', path: v.slice(5) };
-      // The preferences as they are now: this list was drawn before whatever was changed since.
-      const now = pstate.prefs;
-      if (await savePrefs({ ...now, kubectl: { ...now.kubectl, [t.id]: next } })) await refreshPrefsPanes();
+      // From what there is by then: this list was drawn before whatever was changed since.
+      if (await savePrefs((now) => ({ kubectl: { ...now.kubectl, [t.id]: next } }))) await refreshPrefsPanes();
     });
     row.append(sel);
     const check = el('button', 'mini', 'Check versions');

@@ -109,7 +109,7 @@ export function savePanels() {
     saveTimer = null;
     if (!pstate.prefs) return; // Preferences have not arrived; there is nothing to merge into.
     const panels = { rail: currentRail(), cluster: currentCluster(), bottom: currentBottom(), open: openPanel() };
-    await savePrefs({ ...pstate.prefs, panels });
+    await savePrefs({ panels });
   }, 400);
 }
 

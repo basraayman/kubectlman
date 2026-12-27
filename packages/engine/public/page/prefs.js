@@ -64,8 +64,25 @@ export function prefsSaid(kind, words, said) {
   announce(kind, words, said);
 }
 
+/** @type {Promise<unknown>} */
+let before = Promise.resolve();
+/**
+ * One at a time. What starts from a document that is still being saved puts back what it said before.
+ * @template T @param {() => Promise<T>} job
+ */
+function inTurn(job) {
+  const mine = before.then(job, job);
+  before = mine;
+  return mine;
+}
+
+/** Change some of it: `change` has what is new, or makes that from what there is. */
+export function savePrefs(change) {
+  return inTurn(() => put({ ...pstate.prefs, ...(typeof change === 'function' ? change(pstate.prefs) : change) }));
+}
+
 /** Replace the whole document. The engine answers with what it actually stored; that wins. */
-export async function savePrefs(next) {
+async function put(next) {
   prefsStatus('saving…');
   const r = await api('PUT', '/v1/prefs', next);
   if (r.status !== 200) {
@@ -80,7 +97,9 @@ export async function savePrefs(next) {
   return true;
 }
 
-export async function loadPrefs() {
+export function loadPrefs() { return inTurn(read); }
+
+async function read() {
   const r = await api('GET', '/v1/prefs');
   if (r.status === 200) {
     pstate.prefs = r.body;
@@ -128,14 +147,14 @@ function ingestLimitRow() {
   const save = async () => {
     num.disabled = all.checked;
     if (all.checked) {
-      if (await savePrefs({ ...pstate.prefs, ingestLimit: 'all' })) await refreshPrefsPanes();
+      if (await savePrefs({ ingestLimit: 'all' })) await refreshPrefsPanes();
       return;
     }
     const n = Number(num.value);
     if (!Number.isInteger(n) || n < 1) {
       return prefsStatus('the ingest limit must be a whole number of at least 1', true);
     }
-    if (await savePrefs({ ...pstate.prefs, ingestLimit: n })) await refreshPrefsPanes();
+    if (await savePrefs({ ingestLimit: n })) await refreshPrefsPanes();
   };
   all.addEventListener('change', save);
   num.addEventListener('change', save);
@@ -308,13 +327,13 @@ export function showPane(name) {
 for (const t of $$('.ptab')) t.addEventListener('click', () => showPane(t.dataset.ptab));
 for (const r of $('prefTheme').querySelectorAll('input')) {
   r.addEventListener('change', () => {
-    if (r.checked) savePrefs({ ...pstate.prefs, appearance: r.value });
+    if (r.checked) savePrefs({ appearance: r.value });
   });
 }
 $('prefKeepSave').addEventListener('click', async () => {
   const n = Number($('prefKeep').value);
   if (!Number.isFinite(n) || n < 1) return prefsStatus('runs kept must be at least 1', true);
-  if (await savePrefs({ ...pstate.prefs, keep: n })) await refreshPrefsPanes();
+  if (await savePrefs({ keep: n })) await refreshPrefsPanes();
 });
 $('prefClear').addEventListener('click', async () => {
   $('prefClear').disabled = true;
