@@ -7,6 +7,7 @@ import { openConfirm } from './confirm.js';
 import { $, clear, el } from './dom.js';
 import { openEditor } from './editor.js';
 import { loadHistory } from './history.js';
+import { takeKept, varsOf } from './kept.js';
 import { openLive } from './manifest.js';
 import { fact, showReceipt } from './receipt.js';
 import { blank, onScreen, paint, show } from './result.js';
@@ -90,7 +91,7 @@ export const send = async (approval, reveal = false) => {
   const mayChange = approval !== undefined && !state.endless;
   const runId = crypto.randomUUID();
   res.running.id = runId;
-  const body = { text: literal.value, vars: state.tab.vars, runId };
+  const body = { text: literal.value, vars: varsOf(tab), runId };
   if (state.targetId !== null) body.targetId = state.targetId;
   // The environment's ID, never its values: the engine merges them under `vars` just before
   // interpolation, which is the one place a variable is checked for what it may become.
@@ -108,6 +109,7 @@ export const send = async (approval, reveal = false) => {
     if (r.body.cancelled && mayChange) res.note = notUndone(r.body);
     res.raw = reveal;
     showReceipt(r.body, res);
+    takeKept(r.body.kept, body.text, res.targetId);
     heardOfSignIn(res.targetId, r.body);
     if (r.body.editing) openLive(r.body);
     loadHistory();

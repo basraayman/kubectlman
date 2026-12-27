@@ -391,12 +391,15 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .send:hover { filter: brightness(1.08); }
 .send:disabled { opacity: .5; cursor: progress; }
 
-.row.vars { flex-wrap: wrap; gap: .4rem; margin-top: .45rem; }
+.row.vars { flex-wrap: wrap; gap: .4rem 1rem; margin-top: .45rem; }
 .var { display: flex; align-items: center; gap: .25rem; }
 .var label { color: var(--accent); font-family: var(--mono); font-size: 11px; }
 .var input { background: var(--bg2); border: 1px solid var(--line); border-radius: 4px;
              color: var(--text); font-family: var(--mono); font-size: 11.5px; padding: .18rem .35rem;
-             width: 10rem; }
+             /* As wide as what is in it: the names of pods are the same until their last letters. */
+             field-sizing: content; min-width: 10rem; max-width: 26rem; }
+.varfrom { color: var(--faint); font-size: 11px; }
+.var input:not(:placeholder-shown) + .varfrom { display: none; }
 
 /* ------------------------------------------------------------------ tabs and panes */
 
@@ -452,7 +455,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .runrow .runcmd { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
                   color: var(--dim); font-size: 11.5px; }
 .runrow .runtook { color: var(--dim); font-size: 11px; }
-.runrow .why.plain { color: var(--dim); }
+.why.plain { color: var(--dim); }
 .banner button { margin-left: .6rem; }
 
 #rows { padding: 0; }
@@ -858,6 +861,8 @@ input.unstored-field { outline: 1px solid var(--bad); }
 }
 .varname { flex: 2; font-family: var(--mono); font-size: 11px; }
 .varvalue { flex: 3; }
+span:is(.varname, .varvalue) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#keptValues .varrow { padding-left: .3rem; }
 #historyScope { align-items: center; gap: .35rem; color: var(--dim); cursor: pointer; }
 
 /* ------------------------------------------------------------------ the cluster browser */
@@ -923,8 +928,9 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .reqtab.running .reqname::before { content: "● "; color: var(--ok); }
 #newTab { flex: none; padding: 0 .7rem; font-size: 15px; }
 
-#saveDialog { width: min(26rem, 90vw); }
+:is(#saveDialog, #keepDialog) { width: min(26rem, 90vw); }
+#keepValue { overflow-wrap: anywhere; max-height: 8rem; overflow-y: auto; }
 #saveTitle { color: var(--text); }
-#saveForm .field { display: block; margin: .5rem 0; font-size: 12px; color: var(--dim); }
+:is(#saveForm, #keepForm) .field { display: block; margin: .5rem 0; font-size: 12px; color: var(--dim); }
 #saveForm .field[hidden] { display: none; }
-#saveForm .fld { display: block; width: 100%; margin-top: .2rem; }
+:is(#saveForm, #keepForm) .fld { display: block; width: 100%; margin-top: .2rem; }

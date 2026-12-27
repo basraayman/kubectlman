@@ -228,6 +228,14 @@ type Piece = {
 type Token = { start: number; end: number; pieces: Piece[] };
 
 const VARIABLE = /\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}/y;
+const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+/**
+ * Whether a value can be kept under this name: one that `{{name}}` cannot find is refused where it is saved,
+ * and not silently of no use later. `__proto__` behaves differently from every other key, so it is none.
+ */
+export const isVariableName = (name: string): boolean => VARIABLE_NAME.test(name) && name.length <= 64 && name !== '__proto__';
+/** One value. Long enough for a selector or an image reference, short of a document. */
+export const MAX_VALUE_LENGTH = 4096;
 const isSpace = (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r';
 
 /** The words a Go template is made of that look exactly like a variable. */

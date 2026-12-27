@@ -66,18 +66,24 @@ export function searches(field, list, look) {
   }
 }
 
+/** Put this on the clipboard, and answer whether it is there. */
+export function copyText(text, beside = document.body.lastElementChild) {
+  // Through a selection and not `navigator.clipboard`, which asks for a permission that the
+  // desktop window grants to nobody.
+  const held = el('textarea');
+  held.value = text;
+  // Beside the button that was pressed: an open dialog lets nothing outside it be selected.
+  beside.after(held);
+  held.select();
+  const ok = document.execCommand('copy');
+  held.remove();
+  return ok;
+}
+
 /** Make a button copy what `read` answers, and say that it did. */
 export function copies(button, read) {
   button.addEventListener('click', () => {
-    // Through a selection and not `navigator.clipboard`, which asks for a permission that the
-    // desktop window grants to nobody.
-    const held = el('textarea');
-    held.value = read();
-    // Beside the button: an open dialog lets nothing outside it be selected.
-    button.after(held);
-    held.select();
-    const ok = document.execCommand('copy');
-    held.remove();
+    const ok = copyText(read(), button);
     button.textContent = ok ? 'Copied' : 'Not copied';
     setTimeout(() => { button.textContent = 'Copy'; }, 1500);
   });

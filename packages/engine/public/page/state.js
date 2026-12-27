@@ -121,6 +121,8 @@ export const state = {
   environments: [],
   environmentId: null,
   envValues: {},
+  /** What was kept from results, by the name of the variable: `{ value, command, targetId }`. See kept.js. */
+  kept: new Map(),
   /** The environment files the Env tab has opened for editing, keyed by id. */
   envOpen: {},
   envExpanded: new Set(),

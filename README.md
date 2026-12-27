@@ -63,6 +63,10 @@ tried it on EKS or AKS yet, so reports are very welcome.
 - **Tests:** say what a command should return, like `.status.readyReplicas` is 3, and every run tells you
   if it did. **Run all its commands** in a collection's menu checks the whole lot.
 - **Environments:** put `{{namespace}}` in a command and switch its value per environment.
+- **Values from a result:** click a name in a table, or right-click a value (in plain text, select it
+  first), and choose **Set as variable**. Your next command can use it as `{{pod}}`, until you close the
+  window. A test with **set as** does it each time its command runs, so in a collection one command can
+  look up the pod for the next.
 - **Editor:** write manifests with completion and checks that come from your cluster, CRDs included. Do
   a dry run against the cluster, then apply. `kubectl edit`, or **Edit** on a row of a result, opens the
   live object here and saves it back to the cluster.

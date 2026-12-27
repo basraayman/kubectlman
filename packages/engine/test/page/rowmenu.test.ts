@@ -34,15 +34,16 @@ describe.skipIf(!can)('the menu of a row', PAGE, () => {
       { match: '^get ds', stdout: table('NAME   DESIRED   CURRENT   READY', 'log    1         1         1') }, { match: '^get cm', stdout: table('NAME   DATA', 'web    1') });
     const shown = async (name: string): Promise<string[]> => { const items = await menuOf(name); await w.page.keyboard.press('Escape'); return items; };
     const look = ['Describe', 'YAML'];
-    const [logs, end] = [['Logs', 'Shell', 'Port forward…'], ['-', 'Edit', 'Clean copy', '-', 'Delete…']];
+    const [logs, last] = [['Logs', 'Shell', 'Port forward…'], ['Clean copy', 'Set name as variable…', '-', 'Delete…']];
+    const end = ['-', 'Edit', ...last];
     await run('kubectl get pods -n shop');
     expect(await shown('web-1')).toEqual([...look, '-', ...logs, ...end]);
     // There are only logs from before a restart when there was one.
     expect(await shown('web-2')).toEqual([...look, '-', 'Logs', 'Logs before the restart', 'Shell', 'Port forward…', ...end]);
     await run('kubectl get deploy -n shop');
-    expect(await shown('web')).toEqual([...look, 'Its pods', '-', ...logs, '-', 'Edit', 'Scale…', 'Restart…', 'Clean copy', '-', 'Delete…']);
+    expect(await shown('web')).toEqual([...look, 'Its pods', '-', ...logs, '-', 'Edit', 'Scale…', 'Restart…', ...last]);
     await run('kubectl get ds -n shop');
-    expect(await shown('log')).toEqual([...look, 'Its pods', '-', ...logs, '-', 'Edit', 'Restart…', 'Clean copy', '-', 'Delete…']);
+    expect(await shown('log')).toEqual([...look, 'Its pods', '-', ...logs, '-', 'Edit', 'Restart…', ...last]);
     await run('kubectl get svc -n shop');
     expect(await shown('web')).toEqual([...look, 'Its pods', '-', 'Port forward…', ...end]);
     await run('kubectl get cm -n shop');

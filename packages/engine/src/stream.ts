@@ -38,7 +38,7 @@ import {
   NO_REQUEST_TIMEOUT, pipeFacts, pipeStart, prepareExec, provenanceOf, RefusedError, type Receipt, type RunRequest,
 } from './run.js';
 import { asksForTerminal } from './gate.js';
-import type { TestResult } from './tests.js';
+import type { Checks } from './tests.js';
 import { createStreamRedactor, MAX_STREAM_LINE_BYTES, redactArgv } from './trace.js';
 
 /**
@@ -134,9 +134,7 @@ export type StreamFrame =
     signInRefused?: true;
     /** `Display.signInFailure`, for a screen: only on a verbatim stream. */
     signInFailure?: string;
-    /** How the tests that came with it went. */
-    tests?: TestResult[];
-  };
+  } & Partial<Checks>;
 
 /** A stream that is running. */
 export type LiveStream = {

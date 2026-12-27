@@ -40,7 +40,8 @@ is everything the app adds:
   goes to an address you typed, or prints a release's values or manifests, because those can have
   passwords in them. **Show what changes** leaves out what's in a Secret.
 - **Files from other people can't change what a command does.** A variable's value stays one single
-  value. It's refused if it would become a verb or a flag, or split into two words.
+  value, also when it comes from an earlier result. It's refused if it would become a verb or a flag, or
+  split into two words. What the app hides, such as a Secret, can't be put in a variable.
 - **Sign-in programs only run if you allowed them.** Each run may use only the one its cluster needs. You
   see what it says and can answer it. A link it gives opens in your browser when you click it. What it
   says and what you type are never written to disk, and an assistant doesn't get them.

@@ -113,7 +113,7 @@ export function streamRoutes({ app, opts, streams, runs, discovery, log }: Share
         changes: isRecord(req.body) && req.body.changes === true,
         ...(size !== null && { terminal: size }),
       }, (frame) => {
-        write(frame.type === 'ended' && check !== undefined ? { ...frame, tests: check(frame) } : frame);
+        write(frame.type === 'ended' && check !== undefined ? { ...frame, ...check(frame) } : frame);
       }, async (receipt) => {
         /*
          * The last step of ending, awaited inside `stop()`: the run is remembered and the response
@@ -121,7 +121,7 @@ export function streamRoutes({ app, opts, streams, runs, discovery, log }: Share
          * BEFORE the close also means a client that has read the `ended` frame and seen the body
          * finish can read the run out of history; the other order left a window where it could not.
          */
-        await remember(receipt, origin, check?.(receipt));
+        await remember(receipt, origin, check?.(receipt).tests);
         line.ended(receipt);
         finished = true;
         reply.raw.end();

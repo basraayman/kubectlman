@@ -14,12 +14,13 @@ export function showReceipt(receipt, res = blank('', null)) {
   res.tests = receipt.tests || null;
   const after = took(receipt.durationMs);
   const tested = testsSaid(receipt);
+  const kept = Object.entries(receipt.kept || {}).filter(([, value]) => value !== null).map(([name]) => '{{' + name + '}}').join(', ');
   res.status = howItEnded(receipt) === 'stopped' ? { text: 'stopped after ' + after, ok: null }
     : receipt.timedOut ? { text: 'gave up after ' + after + ': no answer from the cluster', ok: false }
       : {
           text: 'exit ' + String(receipt.exitCode) + ' · ' + after + (receipt.truncated ? ' · output cut short' : '')
             + (receipt.nothingArrived ? ' · nothing copied' : '')
-            + (tested ? ' · ' + tested : ''),
+            + (tested ? ' · ' + tested : '') + (kept ? ' · set ' + kept : ''),
           ok: howItEnded(receipt) === '' ? true : receipt.stream && receipt.stream.reason !== 'completed' ? null : false,
         };
   res.facts = () => renderReceipt(receipt);

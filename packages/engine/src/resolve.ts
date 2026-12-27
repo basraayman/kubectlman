@@ -22,13 +22,14 @@ import { isHelm, isKubectl, isOurs, pipelineOf, pipelineText, weigh, type Pipeli
 import type { Receipt, RunRequest } from './run.js';
 import type { BinarySelection } from './skew.js';
 import { appendRun, type RunOrigin } from './store.js';
-import { checkResult, parseTests, type Checked, type TestResult } from './tests.js';
+import { checkResult, parseTests, type Checked, type Checks, type Kept, type TestResult } from './tests.js';
 import { isItemId, isWorkspaceId, readEnvironment, WorkspaceError } from './workspace.js';
 
 type Body = {
   /** The command text, with `{{variables}}` still in it. */
   text: string;
-  vars: Record<string, string>;
+  /** What somebody typed, and what was kept from earlier results. Null for what was not in there: see `Kept`. */
+  vars: Kept;
   targetId?: string;
   approval?: string;
   timeoutMs?: number;
@@ -145,7 +146,7 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   if (typeof text !== 'string' || text.trim() === '') return { error: 'text must be a non-empty command string' };
   if (vars !== undefined && !isRecord(vars)) return { error: 'vars must be an object' };
   const entries = Object.entries(vars ?? {});
-  if (entries.some(([, v]) => typeof v !== 'string')) return { error: 'every variable value must be a string' };
+  if (entries.some(([, v]) => v !== null && typeof v !== 'string')) return { error: 'every variable value must be a string' };
   if (targetId !== undefined && typeof targetId !== 'string') return { error: 'targetId must be a string' };
   if (approval !== undefined && typeof approval !== 'string') return { error: 'approval must be a string' };
   if (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
@@ -171,7 +172,7 @@ function readBody(raw: unknown): { body: Body } | { error: string } {
   return {
     body: {
       text,
-      vars: Object.fromEntries(entries) as Record<string, string>,
+      vars: Object.fromEntries(entries) as Kept,
       ...(targetId !== undefined && { targetId }),
       ...(approval !== undefined && { approval }),
       ...(timeoutMs !== undefined && { timeoutMs }),
@@ -241,7 +242,7 @@ type ResolvedRun = {
   /** What goes in on standard input, for a command that has `-f -`. */
   manifest?: string;
   /** The tests that came with it, ready for its result. Absent when none did. */
-  check?: (ran: Checked) => TestResult[];
+  check?: (ran: Checked) => Checks;
 };
 
 /** Whom a command is for that came in from outside the engine. */
@@ -289,7 +290,9 @@ export function createRuns(opts: ServiceOptions, token: string, discovery: Disco
         }) };
       }
     }
-    const resolvedVars = { ...stored, ...vars };
+    // One that is null was to come out of an earlier result, and was not in there. It has no value then: with that
+    // of the environment, the command would be about something else than the one before it.
+    const resolvedVars = Object.fromEntries(Object.entries({ ...stored, ...vars }).filter((one): one is [string, string] => one[1] !== null));
     const origin: RunOrigin | undefined = parsed.body.origin === undefined && environment === undefined
       ? undefined
       : { ...parsed.body.origin, ...(environment !== undefined && { environmentId: environment }) };

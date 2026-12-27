@@ -16,28 +16,32 @@ function closeMenu() {
   const { node, anchor } = openMenuNode;
   openMenuNode = null;
   node.remove();
-  if (anchor.isConnected) anchor.setAttribute('aria-expanded', 'false');
+  if (anchor && anchor.isConnected) anchor.setAttribute('aria-expanded', 'false');
 }
 
-/** Open this menu under this button, or close it when it is the one already open. An item that is null is a line between two groups. */
-export function openMenu(button, items) {
-  const mine = openMenuNode && openMenuNode.anchor === button;
+/**
+ * Open this menu under this button, or close it when it is the one already open. Without a button it opens at
+ * this point. An item that is null is a line between two groups.
+ */
+export function openMenu(button, items, at) {
+  const mine = button && openMenuNode && openMenuNode.anchor === button;
   closeMenu();
   if (mine) return;
   const menu = el('div', 'menu');
   menu.setAttribute('role', 'menu');
+  const goBack = () => { closeMenu(); if (button) button.focus(); };
   const buttons = [];
   for (const item of items) {
     if (!item) { if (menu.lastChild && menu.lastChild.nodeName !== 'HR') menu.append(el('hr')); continue; }
     const [text, run, cls] = item;
     const b = el('button', cls || null, text);
     b.setAttribute('role', 'menuitem');
-    b.addEventListener('click', () => { closeMenu(); button.focus(); run(); });
+    b.addEventListener('click', () => { goBack(); run(); });
     menu.append(b);
     buttons.push(b);
   }
   menu.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') { ev.preventDefault(); closeMenu(); button.focus(); return; }
+    if (ev.key === 'Escape') { ev.preventDefault(); goBack(); return; }
     if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
     ev.preventDefault();
     const at = buttons.indexOf(document.activeElement);
@@ -52,17 +56,17 @@ export function openMenu(button, items) {
   */
   menu.style.visibility = 'hidden';
   document.body.append(menu);
-  const box = button.getBoundingClientRect();
+  const box = button ? button.getBoundingClientRect() : { top: at.y, bottom: at.y, left: at.x, right: at.x };
   const size = menu.getBoundingClientRect();
   const below = box.bottom + 2;
   menu.style.top = Math.round(below + size.height <= window.innerHeight - 4
     ? below
     : Math.max(4, box.top - size.height - 2)) + 'px';
   menu.style.left = Math.round(
-    Math.min(Math.max(4, button.classList.contains('more') ? box.right - size.width : box.left), window.innerWidth - size.width - 4),
+    Math.min(Math.max(4, button && button.classList.contains('more') ? box.right - size.width : box.left), window.innerWidth - size.width - 4),
   ) + 'px';
   menu.style.visibility = '';
-  button.setAttribute('aria-expanded', 'true');
+  if (button) button.setAttribute('aria-expanded', 'true');
   openMenuNode = { node: menu, anchor: button };
   buttons[0].focus();
 }

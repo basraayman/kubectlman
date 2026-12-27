@@ -14,12 +14,13 @@ import { displayOrder, openCollectionFile } from './collections.js';
 import { askApproval } from './confirm.js';
 import { $, banner, clear, el } from './dom.js';
 import { loadHistory } from './history.js';
+import { takeKept } from './kept.js';
 import { showReceipt } from './receipt.js';
 import { blank } from './result.js';
 import { loadRequest } from './saving.js';
 import { state } from './state.js';
 import { activate, isRunning, openTab, renderTabs } from './tabs.js';
-import { testsIn } from './tests.js';
+import { setsVariable, testsIn } from './tests.js';
 import { took } from './words.js';
 
 const rowsFor = (collection) => displayOrder(collection).filter((item) => item.type === 'request')
@@ -48,11 +49,13 @@ async function runCollection(tab) {
     name: file.collection.name, rows: rowsFor(file.collection), targetId: state.targetId, busy: true, stopping: false,
   });
   const environment = state.environmentId;
+  // What one command of this run found for the next, and nothing from before it: the same as `kubectlman test`.
+  const kept = {};
   for (const row of run.rows) {
     if (run.stopping) break;
     row.how = 'running';
     paintRunner(tab);
-    await runRow(tab, row, environment);
+    await runRow(tab, row, environment, kept);
     loadHistory();
   }
   run.busy = false;
@@ -61,16 +64,20 @@ async function runCollection(tab) {
   refreshCapabilities();
 }
 
-async function runRow(tab, row, environment) {
+async function runRow(tab, row, environment, kept) {
   const run = tab.runner;
   const end = (how, ...said) => Object.assign(row, { how, said });
+  const tests = testsIn(row.item.tests);
+  const vars = { ...kept };
+  // What this one is to find has no value until it has.
+  for (const test of tests.filter(setsVariable)) kept[test.value] = null;
   const { body: view } = await api('POST', '/v1/command', { text: row.item.text });
   if (view.terminal) return end('skipped', 'it needs a terminal');
   if (view.endless) return end('skipped', 'it runs until somebody stops it');
   if (run.stopping) return end('');
   row.runId = crypto.randomUUID();
   const body = {
-    text: row.item.text, runId: row.runId, tests: testsIn(row.item.tests),
+    text: row.item.text, vars, runId: row.runId, tests,
     origin: { collectionId: run.collectionId, requestId: row.item.id },
     ...(run.targetId !== null && { targetId: run.targetId }), ...(environment !== null && { environment }),
   };
@@ -82,6 +89,8 @@ async function runRow(tab, row, environment) {
   }
   if (r.status !== 200) return end('failed', 'not run: ' + whyFailed(r));
   row.receipt = r.body;
+  Object.assign(kept, r.body.kept);
+  takeKept(r.body.kept, row.item.text, run.targetId);
   if (r.body.cancelled) return end('stopped', 'stopped');
   const wrong = r.body.tests.filter((t) => !t.ok);
   if (wrong.length === 0) return end('passed');

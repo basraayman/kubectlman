@@ -6,6 +6,7 @@ import { selectTarget, targetName } from './clusters.js';
 import { fKind, fName, literal, settle } from './command-bar.js';
 import { el } from './dom.js';
 import { openManifest } from './editor.js';
+import { askToKeep } from './kept.js';
 import { announce } from './log.js';
 import { openMenu } from './menu.js';
 import { send } from './send.js';
@@ -35,6 +36,9 @@ function builtIn(kind) {
   const [, word] = /^([a-z]+)(?:\.(?:v\w+\.)?(?:apps|batch))?$/.exec(kind.toLowerCase()) || [];
   return word === undefined || CAN[word] ? word : SHORT[word] || word + 's';
 }
+
+/** What one of these is called. Somebody sees it before it is used, so without the cluster's own word a guess will do. */
+const oneOf = (kind) => (typeNamed(kind) || {}).singular || builtIn(kind).replace(/s$/, '');
 
 /** What can be done with a release, with one of its revisions, or with a chart. */
 function helmMenu(res, cell, namespace) {
@@ -67,6 +71,7 @@ function helmMenu(res, cell, namespace) {
       const diff = await lineFor({ verb: 'diff', flags: [{ name: '-f', value: '-', enabled: true }], ...(namespace && { namespace }) });
       if (diff !== null) runOnRow(res, of('get manifest'), ' | ' + diff);
     }],
+    ['Set name as variable…', () => askToKeep({ value: release, name: 'release' }, res)],
     ['Upgrade…', () => startFromRow(res, of('upgrade'), fKind)],
     ['Uninstall…', () => run('uninstall'), 'rm'],
   ];
@@ -103,6 +108,7 @@ function objectMenu(res, object, under, button) {
     ...only('scale', 'Scale…', () => startFromRow(res, of('scale', [flag('--replicas', wanted)]), wanted.length)),
     ...only('restart', 'Restart…', () => act('rollout restart')),
     ['Clean copy', () => copyRow(res, kind, name, namespace)],
+    ['Set name as variable…', () => askToKeep({ value: name, name: oneOf(kind) }, res)],
     null,
     ['Delete…', () => act('delete'), 'rm'],
   ];

@@ -18,6 +18,8 @@ export async function loadTestKinds() {
 export const testsIn = (tests) => (tests || []).map(({ of, path, op, value }) => ({
   of, ...(of === 'json' && { path: path || '' }), op, ...(!op.endsWith('exist') && op !== 'exists' && { value: value || '' }),
 }));
+/** Whether it is one that takes a value along for the next command, under the name that is its own `value`. */
+export const setsVariable = (test) => test.op === 'set as';
 export const sameTests = (a, b) => JSON.stringify(testsIn(a)) === JSON.stringify(testsIn(b));
 
 export function addTests(body, res) {
@@ -67,7 +69,8 @@ function testRow(test) {
   }));
   if (test.of === 'json') row.append(field('path', 't-path', 'Path of the value', '.status.phase'));
   row.append(pick('t-op', 'How to compare it', ops.map((o) => [o, o]), test.op, (op) => { test.op = op; }));
-  if (testsIn([test])[0].value !== undefined) row.append(field('value', 't-value', 'What to compare it with', test.op.startsWith('is') ? 'nothing' : ''));
+  if (setsVariable(test)) row.append(field('value', 't-value', 'Name of the variable', 'pod'));
+  else if (testsIn([test])[0].value !== undefined) row.append(field('value', 't-value', 'What to compare it with', test.op.startsWith('is') ? 'nothing' : ''));
   const remove = el('button', 'icon t-remove', '×');
   remove.title = 'Remove this test';
   remove.setAttribute('aria-label', 'Remove this test');
@@ -86,10 +89,12 @@ export function paintTestAnswers() {
   const box = $('testList');
   const { tests, tested, note } = tab.result || { tests: null, tested: [], note: null };
   const answers = tests || [];
+  const kept = (tab.result && tab.result.receipt && tab.result.receipt.kept) || {};
   for (const old of box.querySelectorAll('.testres')) old.remove();
   box.querySelectorAll('.testrow').forEach((row, i) => {
     const asked = i < tested.length && sameTests([tested[i]], [tab.tests[i]]);
-    answerOn(row, asked ? answers[i] : undefined);
+    const name = setsVariable(tab.tests[i]) ? tab.tests[i].value.replace(/[{}\s]/g, '') : '';
+    answerOn(row, asked ? answers[i] : undefined, kept[name] ? '{{' + name + '}} is now ' + kept[name] : '');
   });
   // The rest: the exit code nobody wrote a test for, or all of them on a run out of History.
   for (const answer of answers.slice(tested.length)) {
@@ -107,11 +112,14 @@ export function paintTestAnswers() {
   label.classList.toggle('failed', Boolean(count && count.failed > 0));
 }
 
-function answerOn(row, answer) {
+/** `found` is what there is to say about one that passed. */
+function answerOn(row, answer, found = '') {
   const mark = row.querySelector('.testmark');
   mark.className = 'testmark' + (answer ? (answer.ok ? ' hist-ok' : ' hist-bad') : '');
   mark.textContent = answer ? (answer.ok ? '●' : '✕') : '';
   mark.title = answer ? (answer.ok ? 'passed' : 'failed') : '';
-  row.querySelector('.why').textContent = answer && !answer.ok ? answer.why : '';
-  row.querySelector('.why').hidden = !answer || answer.ok;
+  const why = row.querySelector('.why');
+  why.textContent = !answer ? '' : answer.ok ? found : answer.why;
+  why.classList.toggle('plain', Boolean(answer && answer.ok));
+  why.hidden = why.textContent === '';
 }

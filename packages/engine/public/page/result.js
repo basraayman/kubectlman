@@ -5,6 +5,7 @@ import { targetName } from './clusters.js';
 import { checkUnstored, fromLiteral, literal } from './command-bar.js';
 import { $, banner, clear, copies, el } from './dom.js';
 import { loadMonaco, monacoTheme } from './editor.js';
+import { keepPointed } from './kept.js';
 import { announce } from './log.js';
 import { isLog, startLog } from './loglines.js';
 import { pstate, savePrefs } from './prefs.js';
@@ -206,6 +207,7 @@ async function showDocument(res, text) {
       readOnly: true, language: 'yaml', theme: monacoTheme(), automaticLayout: true, minimap: { enabled: false },
       scrollBeyondLastLine: false, fontSize: 12.5, links: false, wordBasedSuggestions: 'off',
     });
+    viewer.addAction({ id: 'keep', label: 'Set as variable…', contextMenuGroupId: 'navigation', run: keepPointed });
   }
   viewer.getModel().setValue(text);
 }

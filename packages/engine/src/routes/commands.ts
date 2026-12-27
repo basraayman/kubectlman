@@ -8,8 +8,9 @@ import { commandList } from '../commands.js';
 import { asksForTerminal } from '../gate.js';
 import { classifyHelm, HELM_COMMANDS, helmNeeds, readHelm, readsValues } from '../helm.js';
 import { isRecord, isString } from '../json.js';
+import { pathAt, pieceOf } from '../jsonpath.js';
 import { TEST_KINDS } from '../tests.js';
-import type { Shared } from './shared.js';
+import { MANIFEST_BODY, type Shared } from './shared.js';
 
 /** What the page is told about one command text. Everything here comes from `command.ts`. */
 type CommandView = {
@@ -172,6 +173,16 @@ const offered = [...commandList(), ...HELM_COMMANDS.map((c) => ({
 
 export function commandRoutes({ app }: Shared): void {
   app.get('/v1/test-kinds', async (_req, reply) => reply.code(200).send(TEST_KINDS));
+
+  /** What can be kept of an output for the next command: this piece of it, or the value at this place in it. */
+  app.post('/v1/to-keep', MANIFEST_BODY, async (req, reply) => {
+    const { text, offset } = isRecord(req.body) ? req.body : {};
+    if (!isString(text) || (offset !== undefined && !Number.isInteger(offset))) {
+      return reply.code(400).send({ error: 'bad-request', reason: 'the body must hold a text, and can hold a place in it' });
+    }
+    const it = offset === undefined ? pieceOf(text) : pathAt(text, offset as number);
+    return 'why' in it ? reply.code(400).send({ error: 'not-to-keep', reason: it.why }) : reply.code(200).send(it);
+  });
 
   app.get('/v1/commands', async (_req, reply) => reply.code(200).send({ commands: offered }));
 

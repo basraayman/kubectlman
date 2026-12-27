@@ -25,6 +25,7 @@ import { literal } from './command-bar.js';
 import { openConfirm } from './confirm.js';
 import { $ } from './dom.js';
 import { loadHistory } from './history.js';
+import { takeKept, varsOf } from './kept.js';
 import { addToLog, log } from './loglines.js';
 import { showStreamReceipt } from './receipt.js';
 import { onScreen, paint, paintHead, paintOutput } from './result.js';
@@ -45,7 +46,7 @@ export async function startFollow(approval, manifest) {
   const mayChange = approval !== undefined && !state.endless;
   // As kubectl wrote it: this is the user's own screen, and nothing of a stream is stored. It
   // has to be asked for, because the route answers a caller that says nothing with a redacted one.
-  const body = { text: literal.value, vars: state.tab.vars, output: 'verbatim', changes: true, runId: res.running.id };
+  const body = { text: literal.value, vars: varsOf(tab), output: 'verbatim', changes: true, runId: res.running.id };
   if (state.targetId !== null) body.targetId = state.targetId;
   if (state.environmentId !== null) body.environment = state.environmentId;
   if (tab.request !== null) body.origin = originOf(tab);
@@ -161,6 +162,7 @@ function endFollow(started, ended, res) {
   const ports = (ended.forwards || []).map((f) => f.local + ' -> ' + f.remote).join(', ');
   const after = took(ended.durationMs);
   res.tests = ended.tests || null;
+  takeKept(ended.kept, res.command, res.targetId);
   const tested = testsSaid(ended);
   setStatus((ended.reason === 'completed' ? 'exit ' + String(ended.exitCode) + ' · ' + after
     : (ENDED[ended.reason] || ended.reason) + ' after ' + after)

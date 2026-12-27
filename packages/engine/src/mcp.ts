@@ -32,7 +32,7 @@ import { documentsIn } from './manifest.js';
 import { dataDir } from './paths.js';
 import { storableLine } from './pipeline.js';
 import { storableCommand } from './run.js';
-import { TEST_KINDS } from './tests.js';
+import { notYetKept, TEST_KINDS, type Kept } from './tests.js';
 import { redactArgv, redactText } from './trace.js';
 
 export type AssistantDeps = {
@@ -127,7 +127,8 @@ const testsArg = z.array(z.strictObject({
   of: z.enum(Object.keys(TEST_KINDS) as [string, ...string[]]).describe('What it is about. `json` looks up `path` in the output of -o json or -o yaml.'),
   path: z.string().optional().describe("Only for `json`, such as `.status.readyReplicas` or `.status.conditions[?(@.type=='Ready')].status`."),
   op: z.enum([...new Set(Object.values(TEST_KINDS).flatMap((k) => [...k.ops]))] as [string, ...string[]]),
-  value: z.string().optional().describe('What to compare with. Left out for `exists` and `does not exist`.'),
+  value: z.string().optional().describe('What to compare with. Left out for `exists` and `does not exist`. For `set as` it is a name, such as `pod`:'
+    + ' the commands after this one in the collection find the value as `{{pod}}`.'),
 }));
 
 const READS = { readOnlyHint: true, destructiveHint: false, openWorldHint: true };
@@ -425,16 +426,22 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
         summary[result] += 1;
         commands.push({ name: nameOf(item), result, ...(why.length > 0 && { why }) });
       };
+      // What one command found for the next. It fills one word of a command that only reads, as any `{{variable}}`
+      // does, and anything else is skipped below. The assistant does not get to see it here.
+      const kept: Kept = {};
       for (const item of inOrder(collection.items.filter((i) => i.type === 'request'))) {
         if (ctx.mcpReq.signal.aborted) break;
+        const vars = { ...kept };
+        Object.assign(kept, notYetKept(item.tests));
         const why = await neverEnds(item.text);
         if (why !== undefined) { note(item, 'skipped', why); continue; }
         const body = await runBody({ command: item.text, cluster: args.cluster, environment: args.environment });
-        const r = await run(ctx, { ...body, tests: item.tests ?? [], origin: { collectionId: id, requestId: item.id, assistant: true } });
+        const r = await run(ctx, { ...body, vars, tests: item.tests ?? [], origin: { collectionId: id, requestId: item.id, assistant: true } });
         if (r.status === 409) note(item, 'skipped', 'it needs the user to approve it');
         else if (r.body.error === 'target-required' || r.body.error === 'unknown-target') throw await refused(r);
         else if (r.status !== 200) note(item, 'failed', `not run: ${r.body.reason ?? r.body.error}`);
         else {
+          Object.assign(kept, r.body.kept);
           const wrong = r.body.tests.filter((t: { ok: boolean }) => !t.ok).map((t: { name: string; why: string }) => `${t.name}: ${t.why}`);
           note(item, wrong.length === 0 ? 'passed' : 'failed', ...wrong, ...(r.body.exitCode !== 0 && r.body.stderr ? [cut(r.body.stderr.trim())] : []));
         }

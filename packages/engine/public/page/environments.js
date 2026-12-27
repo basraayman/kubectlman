@@ -2,7 +2,9 @@
 
 import { api, whyFailed } from './api.js';
 import { refreshCapabilities } from './capabilities.js';
+import { targetName } from './clusters.js';
 import { $, banner, clear, commitOn, el } from './dom.js';
+import { forgetKept, foundBy } from './kept.js';
 import { announce } from './log.js';
 import { pstate, savePrefs } from './prefs.js';
 import { state } from './state.js';
@@ -10,11 +12,11 @@ import { state } from './state.js';
 /**
  * One input per `{{name}}` in the command.
  *
- * A name the active environment supplies shows that value as the PLACEHOLDER and leaves the box
- * empty, because an empty box means "use the environment's" and a filled one overrides it for
- * this run. That is the same precedence `POST /v1/run` applies, and it applies it there rather
- * than here: the page sends the overrides and the environment's id, never a merged set, so what
- * the receipt says the run used cannot drift from what filled it.
+ * A name that was kept from a result, or that the active environment supplies, shows that value as the
+ * PLACEHOLDER and leaves the box empty: an empty box means "use that", and a filled one overrides it
+ * for this run. The environment's values are filled in by `POST /v1/run` and not here: the page sends
+ * its id and what goes before it, never a merged set, so what the receipt says the run used cannot
+ * drift from what filled it.
  */
 export function renderVars(names) {
   state.variables = names;
@@ -28,20 +30,35 @@ export function renderVars(names) {
     input.dataset.name = name;
     input.value = state.tab.vars[name] || '';
     input.spellcheck = false;
-    if (Object.hasOwn(state.envValues, name)) {
-      input.placeholder = state.envValues[name];
-      input.title = 'from the ' + activeEnvironmentName() + ' environment; type to override it for this run';
-    } else if (state.environmentId !== null) {
-      input.placeholder = 'not in ' + activeEnvironmentName();
-    }
     input.addEventListener('input', () => {
       // An emptied box is not an empty value: it is "no override", so the stored one applies.
       if (input.value === '') delete state.tab.vars[name];
       else state.tab.vars[name] = input.value;
     });
-    wrap.append(input);
+    wrap.append(input, el('span', 'varfrom'));
     row.append(wrap);
   }
+  dressVars();
+}
+
+/** Say at each box what is used while it is empty, and where that is from. */
+export function dressVars() {
+  for (const { children: [, input, from] } of $('varsRow').children) {
+    const { name } = input.dataset;
+    const kept = state.kept.get(name);
+    const stored = !kept && Object.hasOwn(state.envValues, name);
+    input.placeholder = kept ? kept.value ?? 'not in the last result'
+      : stored ? state.envValues[name] : state.environmentId !== null ? 'not in ' + activeEnvironmentName() : '';
+    const where = kept ? foundBy(kept) : 'the ' + activeEnvironmentName() + ' environment';
+    input.title = kept || stored ? 'from ' + where + '; type to override it for this run' : '';
+    from.textContent = !kept || kept.value === null ? '' : kept.targetId === state.targetId ? 'from a result' : 'from a result on ' + targetName(kept.targetId);
+  }
+}
+
+/** The value `{{name}}` has right now, or undefined. */
+export function valueNow(name) {
+  const kept = state.kept.get(name);
+  return state.tab.vars[name] || (kept ? kept.value ?? undefined : state.envValues[name]);
 }
 
 const activeEnvironmentName = () => {
@@ -110,6 +127,8 @@ $('envPick').addEventListener('change', async (e) => {
   state.environmentId = e.target.value === '' ? null : e.target.value;
   if (pstate.prefs) await savePrefs({ ...pstate.prefs, environment: state.environmentId });
   await loadActiveEnvironment();
+  // Somebody who picks one wants what it says, and not what was kept under the same name before that.
+  forgetKept(Object.keys(state.envValues));
   // A different environment can mean a different namespace, and what this cluster lets you do
   // is answered per namespace, so the question is asked again rather than answered from before.
   refreshCapabilities();

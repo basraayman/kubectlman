@@ -19,6 +19,7 @@ import { clusterUrl } from './browse.js';
 import { targetName } from './clusters.js';
 import { fKind, fNamespace, fVerb, isHelm, literal, quietly, readNow } from './command-bar.js';
 import { $, clear, el } from './dom.js';
+import { valueNow } from './environments.js';
 import { jot } from './log.js';
 import { heardOfSignIn, signInNeeded } from './signin.js';
 import { state } from './state.js';
@@ -42,7 +43,7 @@ const ONE_VARIABLE = /^\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}$/;
  *
  * A saved request carries `{{ns}}`, and a template is not a namespace: sent as one it is a 400
  * that reads "namespace must be a DNS label" over a request that is perfectly good. So a field
- * holding one variable is read through the active environment, and anything still not a DNS
+ * holding one variable is read as the value that has now, and anything still not a DNS
  * label sends no namespace at all, which the engine answers for the target's own.
  *
  * This resolves for a QUESTION and never for a command. What a run interpolates is the engine's
@@ -53,7 +54,7 @@ export function namespaceToAsk() {
   const raw = fNamespace.value.trim();
   if (NS_LABEL.test(raw)) return raw;
   const named = ONE_VARIABLE.exec(raw);
-  const value = named === null ? undefined : state.envValues[named[1]];
+  const value = named === null ? undefined : valueNow(named[1]);
   return value !== undefined && NS_LABEL.test(value) ? value : '';
 }
 

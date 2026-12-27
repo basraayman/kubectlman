@@ -66,6 +66,17 @@ describe.skipIf(!can)('Helm on the page', PAGE, () => {
     await reads('helm repo add ');
   });
 
+  it('makes the name of a release a variable for the next command', async () => {
+    await open({ rules: [{ match: '^helm list', stdout: LIST }, { match: '^helm history', stdout: HISTORY }] });
+    await w.type('helm list -A');
+    await w.send();
+    await pick('web', 'Set name as variable…');
+    await w.page.click('#keepOk');
+    await w.type('helm history {{release}} -n shop');
+    await w.send();
+    await w.asked('helm history web -n shop');
+  });
+
   it('lists the releases of a cluster, and what can be done with each', async () => {
     await open({ rules: [
       { match: '^helm list', stdout: LIST }, { match: '^helm history', stdout: HISTORY }, { match: '^helm status', stdout: 'STATUS: deployed\n' },

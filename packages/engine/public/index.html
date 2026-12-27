@@ -91,6 +91,7 @@
         <div class="row clusterbar">
           <button id="newEnvironment">New environment</button>
         </div>
+        <div class="group" id="keptValues" hidden></div>
         <div class="banner" id="environmentNote" hidden></div>
         <div id="environmentTree"></div>
       </div>
@@ -245,7 +246,8 @@
         <button id="addTest" class="ghost">Add a test</button>
       </div>
       <p class="hint">Checked each time this command runs, and saved with it. The exit code has to be 0 unless a
-         test says otherwise. <code>{{variables}}</code> work here too.</p>
+         test says otherwise. <code>{{variables}}</code> work here too. <b>set as</b> makes a value a
+         variable for the next command.</p>
       <div class="banner" id="testNote" hidden></div>
       <div id="testList"></div>
     </div>
@@ -404,6 +406,22 @@
     <div class="dialog-actions">
       <button type="button" id="saveCancel" class="ghost">Cancel</button>
       <button type="submit" id="saveOk" class="send">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Names a value out of a result, for the next command. -->
+<dialog id="keepDialog">
+  <form method="dialog" id="keepForm">
+    <h2>Set as variable</h2>
+    <div class="mono" id="keepValue"></div>
+    <label class="field">Name <input id="keepName" class="fld mono" spellcheck="false" autocomplete="off" required maxlength="64"
+      pattern="[A-Za-z_][A-Za-z0-9_.\-]*" title="Letters, digits, dots, dashes and underscores, and a letter first"></label>
+    <label class="pick" id="keepEachRow"><input type="checkbox" id="keepEach"> Again each time this command runs</label>
+    <p class="hint">Use it in any command as <code>{{name}}</code>, until you close this window.</p>
+    <div class="dialog-actions">
+      <button type="button" id="keepCancel" class="ghost">Cancel</button>
+      <button type="submit" id="keepOk" class="send">Set variable</button>
     </div>
   </form>
 </dialog>

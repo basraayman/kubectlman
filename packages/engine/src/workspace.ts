@@ -44,6 +44,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { isVariableName, MAX_VALUE_LENGTH } from './command.js';
 import { isRecord } from './json.js';
 import { parseTests, type Test } from './tests.js';
 
@@ -166,8 +167,6 @@ export const MAX_COLLECTIONS = 200;
 /** One page, when a caller names no size. Fills a sidebar twice over and parses 50 files. */
 export const DEFAULT_PAGE = 50;
 export const MAX_VARIABLES = 200;
-/** One variable value. Long enough for a selector or an image reference, short of a document. */
-export const MAX_VALUE_LENGTH = 4096;
 const MAX_NAME_LENGTH = 120;
 const MAX_FOLDER_LENGTH = 200;
 const MAX_FOLDER_DEPTH = 4;
@@ -265,17 +264,6 @@ export function isFolderLabel(v: unknown): v is string {
 /* ------------------------------------------------------------------ parsing */
 
 type Parsed<T> = { value: T } | { error: string };
-
-/**
- * A variable name a template could actually name. The same shape `command.ts` scans for, so a
- * value that can never be substituted is refused at the point it is saved rather than silently
- * doing nothing later.
- *
- * `__proto__` is refused on top of that: interpolation reads values with `Object.hasOwn`, so it
- * is not exploitable, and a key that behaves differently from every other key is still not one to
- * write into a file.
- */
-const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 
 function parseItem(raw: unknown, index: number): Parsed<Item> {
   const at = `item ${String(index + 1)}`;
@@ -398,7 +386,7 @@ export function parseEnvironment(raw: unknown): Parsed<Environment> {
   }
   const out: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const [name, value] of entries) {
-    if (name === '__proto__' || !VARIABLE_NAME.test(name) || name.length > 64) {
+    if (!isVariableName(name)) {
       return { error: `${JSON.stringify(name)} is not a name a {{variable}} could use` };
     }
     if (typeof value !== 'string' || value.length > MAX_VALUE_LENGTH) {

@@ -589,6 +589,22 @@ describe('the workspace routes', () => {
     expect((await get(`/v1/runs/${summary.id}`)).json().tests).toEqual(tests);
   });
 
+  it('answers with the value to keep, and stores what came of it but not the value', async () => {
+    const tests = [{ of: 'output', op: 'set as', value: '{{out}}' }];
+    const r = await post('/v1/run', { text: 'kubectl get pods', tests });
+    expect(r.json().kept).toEqual({ out: r.json().stdout.trim() });
+    const [summary] = (await get('/v1/runs')).json().runs;
+    expect((await get(`/v1/runs/${summary.id}`)).json()).not.toHaveProperty('kept');
+  });
+
+  it('says what can be kept of an output, and why not', async () => {
+    expect((await post('/v1/to-keep', { text: 'metadata:\n  name: web-1\n', offset: 20 })).json()).toEqual({ path: '.metadata.name', value: 'web-1', name: 'name' });
+    expect((await post('/v1/to-keep', { text: 'web-1' })).json()).toEqual({ value: 'web-1' });
+    const no = await post('/v1/to-keep', { text: '' });
+    expect([no.statusCode, no.json()]).toEqual([400, { error: 'not-to-keep', reason: 'it is empty' }]);
+    for (const bad of [{}, { text: 1 }, { text: 'a: 1', offset: 'x' }, { text: 'a: 1', offset: 0.5 }]) expect((await post('/v1/to-keep', bad)).json().error).toBe('bad-request');
+  });
+
   it('says nothing about tests to a run that has none', async () => {
     expect((await post('/v1/run', { text: 'kubectl get pods' })).json()).not.toHaveProperty('tests');
     expect((await get('/v1/runs')).json().runs[0]).not.toHaveProperty('tests');
@@ -928,6 +944,19 @@ describe('the workspace routes', () => {
     expect(r.statusCode).toBe(200);
     expect(ran[0]).toEqual(['get', 'pods', '-n', 'default']);
     expect((await get('/v1/runs')).json().runs[0].origin).toMatchObject({ environmentId: env.id });
+  });
+
+  /** The command after one that was to say which pod: not one of the same name from before, or from elsewhere. */
+  it('does not use the value of the environment for one that did not come out of a result', async () => {
+    await post('/v1/environments', { name: 'prod' });
+    const [env] = (await get('/v1/environments')).json().environments;
+    await app.inject({
+      method: 'PUT', url: `/v1/environments/${env.id}`, headers: auth(),
+      payload: { rev: env.rev, environment: { schema: 1, name: 'prod', values: { pod: 'web-9' } } },
+    });
+    const r = await post('/v1/run', { text: 'kubectl get pod {{pod}}', targetId: 'prod', environment: env.id, vars: { pod: null } });
+    expect([r.statusCode, r.json().error, r.json().names]).toEqual([400, 'unfilled', ['pod']]);
+    expect(ran).toEqual([]);
   });
 
   it('refuses a run naming an environment that is not there, rather than running with the variable unresolved', async () => {

@@ -65,12 +65,12 @@ export function runRoutes({ app, opts, token, runs, discovery, log }: Shared): v
        */
       if (changes) invalidateCapabilities(target.id);
 
-      const tests = resolved.value.check?.(receipt);
+      const checks = resolved.value.check?.(receipt);
       // The run has happened; failing to remember it must not hide its result.
-      await remember(receipt, origin, tests);
+      await remember(receipt, origin, checks?.tests);
       const [read] = instead !== undefined && receipt.exitCode === 0 ? documentsIn(receipt.display.stdout) : [];
       return reply.code(200).send({
-        ...shaped(receipt), ...(tests !== undefined && { tests }),
+        ...shaped(receipt), ...checks,
         ...(read !== undefined && { editing: { kind: read.kind, name: read.name, namespace: read.namespace } }),
       });
     } finally {

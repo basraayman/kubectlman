@@ -1,33 +1,46 @@
 /**
- * Checks on what a command did: its exit code, its output, a value in its JSON.
+ * Checks on what a command did: its exit code, its output, a value in its JSON. One of them takes
+ * such a value along, for `{{name}}` in the next command.
  *
- * They are data and not scripts, so a collection from somebody else can be read before it is run and
- * cannot do anything but compare.
+ * They are data and not scripts: a collection from somebody else can be read before it is run, and all
+ * that its checks can do is compare something, or give it a name.
  *
  * They look at the copy of the output that history keeps, with credentials taken out. A failed check
  * quotes what it found, and that sentence goes to the page, the CLI, the history and an assistant.
  */
 
 import vm from 'node:vm';
-import { parse as parseYaml } from 'yaml';
+import { isVariableName } from './command.js';
+import { forVariable, NO_DOCUMENT, readDocument, readPath, valuesAt } from './jsonpath.js';
 import type { Receipt } from './run.js';
 
 /** What a check can be about, and what it can say about each. The page draws its lists from this. */
 export const TEST_KINDS = {
   exit: { label: 'exit code', ops: ['is', 'is not', 'above', 'below'] },
-  output: { label: 'output', ops: ['contains', 'does not contain', 'matches', 'is', 'is not'] },
+  output: { label: 'output', ops: ['contains', 'does not contain', 'matches', 'is', 'is not', 'set as'] },
   errors: { label: 'errors', ops: ['contains', 'does not contain', 'matches', 'is', 'is not'] },
-  json: { label: 'JSON value', ops: ['is', 'is not', 'contains', 'does not contain', 'matches', 'above', 'below', 'exists', 'does not exist'] },
+  json: { label: 'JSON value', ops: ['is', 'is not', 'contains', 'does not contain', 'matches', 'above', 'below', 'exists', 'does not exist', 'set as'] },
   time: { label: 'time in ms', ops: ['below', 'above'] },
 } as const;
 
 type Of = keyof typeof TEST_KINDS;
 type Op = (typeof TEST_KINDS)[Of]['ops'][number];
 
-/** One check as it is saved. `path` is for `json` only; `value` is absent for the two about existing. */
+/** One check as it is saved. `path` is for `json` only; `value` is absent for the two about existing, and the name of the variable for `set as`. */
 export type Test = { of: Of; path?: string; op: Op; value?: string };
 
 export type TestResult = { name: string; ok: boolean; why?: string };
+
+/**
+ * What a result leaves for the next command, by the name of the variable. Null for what was not there:
+ * a command that uses it is not to run with the value from before, or with that of an environment.
+ */
+export type Kept = Record<string, string | null>;
+export type Checks = { tests: TestResult[]; kept?: Kept };
+
+/** What these are to keep, before they have: for whoever runs one command after another. */
+export const notYetKept = (tests: readonly Test[] = []): Kept =>
+  Object.fromEntries(tests.filter((t) => t.op === 'set as').map((t) => [t.value!, null]));
 
 /** What a check needs of a receipt. A command that streams has no output here: it is not kept. */
 export type Checked = Pick<Receipt, 'exitCode' | 'durationMs' | 'stream'> & Partial<Pick<Receipt, 'stdout' | 'stderr' | 'redaction'>>;
@@ -69,6 +82,10 @@ function parseTest(raw: unknown): Test | string {
     test.path = path.trim();
   }
   if (EXISTS.has(op)) return test;
+  if (op === 'set as') {
+    const name = typeof value === 'string' ? value.trim().replace(/^\{\{\s*(.*?)\s*\}\}$/, '$1') : '';
+    return isVariableName(name) ? { ...test, value: name } : ' needs a name for the variable, such as pod';
+  }
   // A person writes `value: 3` in the file and means the 3 that kubectl prints. Only `is` can be about nothing.
   if (!['string', 'number', 'boolean'].includes(typeof value) || String(value).length > MAX_TEXT
     || (value === '' && !op.startsWith('is'))) return ' needs a value';
@@ -81,57 +98,22 @@ function parseTest(raw: unknown): Test | string {
   return test;
 }
 
-/** One step of a path: a name, a position, every one of them, or the ones in which something is so. */
-type Step = string | number | { where?: Step[]; is?: string };
-
-/**
- * `.items[*].status.phase`, the part of kubectl's own jsonpath that picks a value. Its braces are
- * welcome, and so are both its ways to write a name with dots in it: `['a.b']` and `a\.b`. Of its
- * filters it knows the one that finds a condition: `[?(@.type=='Ready')]`.
- */
-function readPath(text: string): Step[] | null {
-  const rest = text.trim().replace(/^\{(.*)\}$/s, '$1').replace(/^\$/, '');
-  const step = /\.((?:\\.|[^.[\]\\])+)|\[(-?\d+)\]|\[(\*)\]|\[(?:'([^']+)'|"([^"]+)")\]|\[\?\(@([^=\s]+)\s*==\s*(?:'([^']*)'|"([^"]*)"|([\w.-]+))\)\]/y;
-  const steps: Step[] = [];
-  while (step.lastIndex < rest.length) {
-    const m = step.exec(rest);
-    if (m === null) return null;
-    if (m[6] !== undefined) {
-      const where = readPath(m[6]);
-      if (where === null) return null;
-      steps.push({ where, is: m[7] ?? m[8] ?? m[9]! });
-    } else if (m[3] !== undefined || m[1] === '*') steps.push({});
-    else if (m[2] !== undefined) steps.push(Number(m[2]));
-    else steps.push(m[4] ?? m[5] ?? m[1]!.replace(/\\(.)/g, '$1'));
-  }
-  return steps.length === 0 ? null : steps;
-}
-
-function valuesAt(from: unknown, steps: readonly Step[]): unknown[] {
-  let found = [from];
-  for (const step of steps) {
-    found = found.flatMap((v): unknown[] => {
-      if (typeof v !== 'object' || v === null) return [];
-      if (typeof step === 'object') {
-        const { where, is } = step;
-        return Object.values(v).filter((one) => where === undefined || valuesAt(one, where).some((x) => String(x) === is));
-      }
-      if (Array.isArray(v)) return typeof step === 'number' ? v.slice(step, step === -1 ? undefined : step + 1) : [];
-      return Object.hasOwn(v, step) ? [(v as Record<string, unknown>)[step]] : [];
-    });
-  }
-  return found.filter((v) => v !== null && v !== undefined);
-}
-
 /* ------------------------------------------------------------------ checking */
 
 /**
  * Every check, in order. A last one is added when none is about the exit code: without it, a command
  * that failed could pass because nobody thought of asking.
  */
-export function checkResult(tests: readonly Test[], ran: Checked, vars: Readonly<Record<string, string>> = {}): TestResult[] {
+export function checkResult(tests: readonly Test[], ran: Checked, vars: Readonly<Record<string, string>> = {}): Checks {
   const all = tests.some((t) => t.of === 'exit') ? tests : [...tests, { of: 'exit', op: 'is', value: '0' } as const];
-  return all.map((t) => {
+  const kept: Kept = {};
+  const results = all.map((t): TestResult => {
+    if (t.op === 'set as') {
+      const seen = lookAt(t, ran);
+      const it = 'why' in seen ? seen : forVariable(seen.values, t.path ?? TEST_KINDS[t.of].label);
+      kept[t.value!] = 'why' in it ? null : it.value;
+      return { name: nameOf(t), ok: !('why' in it), ...('why' in it && { why: it.why }) };
+    }
     const test: Test = {
       ...t,
       ...(t.value !== undefined && {
@@ -141,9 +123,11 @@ export function checkResult(tests: readonly Test[], ran: Checked, vars: Readonly
     const why = check(test, ran);
     return { name: nameOf(test), ok: why === undefined, ...(why !== undefined && { why }) };
   });
+  return { tests: results, ...(Object.keys(kept).length > 0 && { kept }) };
 }
 
 function nameOf({ of, path, op, value }: Test): string {
+  if (op === 'set as') return `${path ?? TEST_KINDS[of].label} set as {{${value!}}}`;
   const what = `${path ?? TEST_KINDS[of].label} ${NUMERIC.has(op) ? 'is ' : ''}${op}`;
   return value === undefined ? what : `${what} ${value === '' ? 'empty' : quote(value)}`;
 }
@@ -153,6 +137,19 @@ const quote = (v: unknown): string => {
   return text.length > 120 ? `${text.slice(0, 120)}…` : text;
 };
 
+/** What there is to look at: the output, or what is at the path in there. Or why there is nothing. */
+function lookAt({ of, path, op }: Test, ran: Checked): { values: unknown[] } | { why: string } {
+  const name = of === 'errors' ? 'stderr' : 'stdout';
+  const text = ran[name];
+  const so = op === 'set as' ? 'no variable is set from it' : 'it cannot be tested';
+  if (ran.stream !== undefined || text === undefined) return { why: `live output is not kept, so ${so}` };
+  if (ran.redaction?.[name].withheld !== undefined) return { why: `this output is hidden, so ${so}` };
+  if (op === 'set as' && ran.exitCode === null) return { why: 'it did not finish' };
+  if (of !== 'json') return { values: [text.trim()] };
+  const parsed = readDocument(text);
+  return parsed === undefined ? { why: NO_DOCUMENT } : { values: valuesAt(parsed, readPath(path!) ?? []) };
+}
+
 /** Undefined when it holds, and otherwise why it does not. */
 function check(test: Test, ran: Checked): string | undefined {
   if (test.of === 'exit') {
@@ -161,31 +158,16 @@ function check(test: Test, ran: Checked): string | undefined {
   }
   if (test.of === 'time') return compare(test, ran.durationMs);
 
-  const name = test.of === 'errors' ? 'stderr' : 'stdout';
-  const text = ran[name];
-  if (ran.stream !== undefined || text === undefined) return 'live output is not kept, so it cannot be tested';
-  if (ran.redaction?.[name].withheld !== undefined) return 'this output is hidden, so it cannot be tested';
-  if (test.of !== 'json') return compare(test, text.trim());
-
-  const parsed = readDocument(text);
-  if (parsed === undefined) return 'the output is not JSON or YAML; add -o json to the command';
-  const values = valuesAt(parsed, readPath(test.path!) ?? []);
+  const seen = lookAt(test, ran);
+  if ('why' in seen) return seen.why;
+  const { values } = seen;
+  if (test.of !== 'json') return compare(test, values[0]);
   if (test.op === 'does not exist') return values.length === 0 ? undefined : `it is ${quote(values[0])}`;
   if (values.length === 0) return `there is nothing at ${test.path!}`;
   if (test.op === 'exists') return undefined;
   const wrong = values.map((v) => [v, compare(test, v)] as const).filter(([, why]) => why !== undefined);
   if (wrong.length === 0) return undefined;
   return values.length === 1 ? wrong[0]![1] : `${wrong.length} of ${values.length} is not: ${quote(wrong[0]![0])}`;
-}
-
-function readDocument(text: string): object | undefined {
-  for (const read of [JSON.parse, parseYaml] as ((t: string) => unknown)[]) {
-    try {
-      const doc = read(text);
-      if (typeof doc === 'object' && doc !== null) return doc;
-    } catch { /* not that, then */ }
-  }
-  return undefined;
 }
 
 function compare({ op, value = '' }: Test, found: unknown): string | undefined {

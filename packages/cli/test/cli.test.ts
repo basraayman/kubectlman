@@ -501,6 +501,36 @@ describe('test', () => {
     ].join('\n'));
   });
 
+  it('takes a value from one command to the next', async () => {
+    const ran: string[] = [];
+    let pods = ['web-1'];
+    await serve(async (req) => {
+      ran.push(req.argv.join(' '));
+      return receipt({ argv: req.argv, stdout: JSON.stringify({ items: pods.map((name) => ({ metadata: { name } })) }) });
+    });
+    const keep = '  tests: [{ of: json, path: ".items[0].metadata.name", op: set as, value: pod }]\n';
+    await smoke(item('first pod', 'kubectl get pods -o json', keep) + item('its log', 'kubectl logs {{pod}} --tail=5'));
+    await save('environments', 'dev-1', 'schema: 1\nname: Dev\nvalues: { pod: web-9 }\n');
+    expect(await main(['test', 'smoke-1', '--env', 'Dev'], io())).toBe(0);
+    expect(ran).toEqual(['get pods -o json', 'logs web-1 --tail=5']);
+
+    // Without one, not the environment's instead: it would be the log of another pod.
+    [pods, out] = [[], ''];
+    expect(await main(['test', 'smoke-1', '--env', 'Dev'], io())).toBe(1);
+    expect(ran).toHaveLength(3);
+    expect(out).toContain('      .items[0].metadata.name set as {{pod}}: there is nothing at .items[0].metadata.name\n');
+    expect(out).toContain('FAIL  its log  not run: {{pod}} has no value, so nothing was run\n');
+  });
+
+  it('does not go on with a value from before when the command that gets it does not run', async () => {
+    const calls: any[] = [];
+    await serve(gated(calls));
+    const keep = '  tests: [{ of: output, op: set as, value: pod }]\n';
+    await smoke(item('first pod', 'kubectl get pods -o name', keep) + item('delete it', 'kubectl delete pod web-1 -o name', keep) + item('its log', 'kubectl logs {{pod}}'));
+    expect(await main(['test', 'smoke-1'], io())).toBe(1);
+    expect(out).toContain('FAIL  delete it  not run: it needs a yes\nFAIL  its log  not run: {{pod}} has no value, so nothing was run\n');
+  });
+
   it('keeps a folder and the folders in it together, as the sidebar does', async () => {
     const ran: string[] = [];
     await serve(answers(ran));

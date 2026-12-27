@@ -406,7 +406,7 @@ async function test(wanted: string | undefined, d: Deps & { token: string }): Pr
   }
   const file = await call('GET', `/v1/collections/${encodeURIComponent(chosen.id)}`);
   if (file.status !== 200) return unexpectedReply(file, err);
-  const commands: { id: string; name: string; folder: string; text: string; tests?: unknown[] }[] = file.body.collection.items
+  const commands: { id: string; name: string; folder: string; text: string; tests?: { op: string; value: string }[] }[] = file.body.collection.items
     .filter((i: { type: string }) => i.type === 'request')
     // As the sidebar has them: folders by name, and the order of the file within one. The slash counts
     // as the lowest character, or `web-old` would come between `web` and `web/checks`.
@@ -419,7 +419,11 @@ async function test(wanted: string | undefined, d: Deps & { token: string }): Pr
   }
 
   const count = { passed: 0, failed: 0, skipped: 0 };
+  /** What one command found for the next. Null for what it was to find and did not: see `Kept` in the engine's tests.ts. */
+  const kept: Record<string, string | null> = {};
   for (const c of commands) {
+    const vars = { ...kept };
+    for (const t of c.tests ?? []) if (t.op === 'set as') kept[t.value] = null;
     const name = c.folder === '' ? c.name : `${c.folder}/${c.name}`;
     const view = await call('POST', '/v1/command', { text: c.text });
     if (view.body.terminal === true || view.body.endless === true) {
@@ -428,7 +432,7 @@ async function test(wanted: string | undefined, d: Deps & { token: string }): Pr
       continue;
     }
     const send = (approval?: string) => call('POST', '/v1/run', {
-      text: c.text, cwd: io.cwd, tests: c.tests ?? [], origin: { collectionId: chosen.id, requestId: c.id },
+      text: c.text, vars, cwd: io.cwd, tests: c.tests ?? [], origin: { collectionId: chosen.id, requestId: c.id },
       ...(values.target !== undefined && { targetId: values.target }),
       ...(environment !== undefined && { environment }),
       ...(approval !== undefined && { approval }),
@@ -444,6 +448,7 @@ async function test(wanted: string | undefined, d: Deps & { token: string }): Pr
       say(`FAIL  ${name}  not run: ${r.status === 409 ? 'it needs a yes' : r.body.reason ?? r.body.error}`);
       continue;
     }
+    Object.assign(kept, r.body.kept);
     const tests: { name: string; ok: boolean; why?: string }[] = r.body.tests;
     const wrong = tests.filter((t) => !t.ok);
     count[wrong.length === 0 ? 'passed' : 'failed'] += 1;

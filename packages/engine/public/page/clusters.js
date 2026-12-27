@@ -3,6 +3,7 @@
 import { api, complaint, whyFailed } from './api.js';
 import { fNamespace, fromFields, setSync } from './command-bar.js';
 import { $, clear, el, oneTurn, refreshes, symbol } from './dom.js';
+import { dressVars } from './environments.js';
 import { announce, jot } from './log.js';
 import { openPrefs, pstate, savePrefs, showPane } from './prefs.js';
 import { heardOfSignIn, loadPlugins, readClusterAnew, renderSignIn, signInNeeded } from './signin.js';
@@ -166,6 +167,7 @@ export function selectTarget(id, remember = true) {
   // page learned about the last one carries over. The engine's own cache is keyed by target
   // too; this clears the page's copy so it asks again.
   if (!changed) return;
+  dressVars();
   readClusterAnew();
 }
 

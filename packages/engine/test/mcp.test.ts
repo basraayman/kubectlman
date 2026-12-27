@@ -519,6 +519,28 @@ describe('collections', () => {
     expect((await direct('GET', '/v1/runs')).runs[0].origin).toEqual({ collectionId: id, requestId: 'b', assistant: true });
   });
 
+  it('takes a value from one command to the next, for as long as it goes on', async () => {
+    let pods = ['web-1'];
+    answers = () => ({ stdout: JSON.stringify({ items: pods.map((name) => ({ metadata: { name } })) }) });
+    await openApp();
+    await direct('POST', '/v1/collections', { collection: { schema: 1, name: 'Chain', items: [
+      { type: 'request', id: 'a', name: 'first pod', text: 'get pods -o json', tests: [{ of: 'json', path: '.items[0].metadata.name', op: 'set as', value: 'pod' }] },
+      { type: 'request', id: 'b', name: 'its log', text: 'logs {{pod}} --tail=5' },
+    ] } });
+    const { call } = await connect();
+    expect(JSON.parse((await call('run_collection', { collection: 'Chain' })).text).summary).toEqual({ passed: 2, failed: 0, skipped: 0 });
+    expect(ran.at(-1)!.argv).toEqual(['logs', 'web-1', '--tail=5']);
+
+    pods = [];
+    const { summary, commands } = JSON.parse((await call('run_collection', { collection: 'Chain' })).text);
+    expect(summary).toEqual({ passed: 0, failed: 2, skipped: 0 });
+    expect(commands.map((c: any) => c.why)).toEqual([
+      ['.items[0].metadata.name set as {{pod}}: there is nothing at .items[0].metadata.name'],
+      ['not run: {{pod}} has no value, so nothing was run'],
+    ]);
+    expect(ran).toHaveLength(3);
+  });
+
   it('adds to a collection, starting one when there is none, and never replaces anything', async () => {
     await openApp();
     const { call } = await connect();
