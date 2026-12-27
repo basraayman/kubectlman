@@ -100,6 +100,20 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
     expect((await w.page.locator('#literal').boundingBox())!.width).toBeGreaterThan(480);
     expect(await w.page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(960);
   });
+
+  it('with room for the resource and the name, however long the flags are', async () => {
+    await open();
+    const long = `--field-selector=status.podIP=10.1.0.7,metadata.name=${'web-'.repeat(30)}1`;
+    for (const [width, height] of [[1280, 820], [960, 600]] as const) {
+      await w.page.setViewportSize({ width, height });
+      for (const more of ['-o wide', '-A', `-A ${long}`, `-A --sort-by=.metadata.creationTimestamp ${long}`, `-o custom-columns=${'NAME:.metadata.name,'.repeat(9)}X:.x`, '-o wide']) {
+        await w.type(`kubectl get pods web-1 ${more}`);
+        const at = await w.page.$$eval('#fKind, #fName, #fNamespace, #fOutput, .chip', (all) => all.map((n) => n.getBoundingClientRect()).map((r) => [r.width, r.right]));
+        expect([width, more, at.filter(([wide, right], i) => right! > width || (i < 2 && wide! < 80))]).toEqual([width, more, []]);
+        expect([width, more, at[3]![0]! < 260]).toEqual([width, more, true]);
+      }
+    }
+  });
 });
 
 describe.skipIf(!can)('a row of history', PAGE, () => {
