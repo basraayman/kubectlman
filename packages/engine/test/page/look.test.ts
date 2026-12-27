@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { shop } from '../shop.js';
+import { asked, nodes, shop } from '../shop.js';
 import { canOpenAPage, closeBrowser, clusterOf, launch, listOf, PAGE, podThatWaits, type LaunchOptions, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
@@ -21,6 +21,37 @@ const contrast = (selector: string): Promise<number> => w.page.$eval(selector, (
   const [a, b] = [light(read(getComputedStyle(node).color)), light(read(getComputedStyle(at!).backgroundColor))].sort((x, y) => y - x);
   return (a! + 0.05) / (b! + 0.05);
 });
+
+/** What is hard to read, of everything that's written in here: the contrast of its colour with the one that's most around it. */
+async function faint(within = 'body'): Promise<string[]> {
+  const shot = (await w.page.screenshot()).toString('base64');
+  return w.page.evaluate(async ([shot, within]) => {
+    const img = new Image(), c = document.createElement('canvas'), pen = c.getContext('2d', { willReadFrequently: true })!;
+    img.src = `data:image/png;base64,${shot}`;
+    await img.decode();
+    [c.width, c.height] = [img.naturalWidth, img.naturalHeight];
+    pen.drawImage(img, 0, 0);
+    const light = (rgb: number[]): number => { const [r, g, b] = rgb.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+    const all = document.createTreeWalker(document.querySelector(within!)!, NodeFilter.SHOW_TEXT), found: string[] = [];
+    while (all.nextNode()) {
+      const node = all.currentNode, at = node.parentElement!, words = node.textContent!.trim(), range = document.createRange();
+      if (words.length < 2 || at.closest(':disabled, option, script, style') || at.closest('label')?.control?.matches(':disabled')) continue;
+      range.selectNodeContents(node);
+      const { x, y, width, height } = range.getBoundingClientRect();
+      if (width < 2 || height < 2 || x < 0 || y < 0 || x + width > c.width || y + height > c.height) continue;
+      const counts = new Map<number, number>(), { data } = pen.getImageData(x, y, width, height);
+      for (let i = 0; i < data.length; i += 4) { const one = (data[i]! << 16) | (data[i + 1]! << 8) | data[i + 2]!; counts.set(one, (counts.get(one) ?? 0) + 1); }
+      const [most] = [...counts].sort((a, b) => b[1] - a[1])[0]!, behind = [most >> 16, (most >> 8) & 255, most & 255];
+      let seen = 1;
+      for (let one: Element | null = at; one; one = one.parentElement) seen *= Number(getComputedStyle(one).opacity);
+      const style = getComputedStyle(at), ink = (at instanceof SVGElement ? style.fill : style.color).match(/[\d.]+/g)!.map(Number);
+      const [a, b] = [light(ink.slice(0, 3).map((v, i) => v * seen + behind[i]! * (1 - seen))), light(behind)].sort((p, q) => q - p);
+      const is = (a! + 0.05) / (b! + 0.05);
+      if (is < 4.5) found.push(`${words} ${is.toFixed(2)}`);
+    }
+    return [...new Set(found)];
+  }, [shot, within]);
+}
 
 describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
   it.each(['light', 'dark'])('in the %s theme', async (appearance) => {
@@ -118,6 +149,33 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
 });
 
 describe.skipIf(!can)('a map', PAGE, () => {
+  it.each(['light', 'dark'])('can be read in the %s theme, in the window the app opens with', async (appearance) => {
+    await open({ contexts: [{ name: 'demo', namespace: 'shop' }], data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) }, rules: [{ match: '^get pods -A ', stdout: asked }, ...clusterOf([...shop, ...nodes])] });
+    await w.page.click('[aria-label="More for the namespace shop"]');
+    await w.page.click('.menu :text("Show as a map")');
+    await w.sees('#mapPaper', /checkout/);
+    const still = async () => { await w.page.mouse.move(700, 60); await w.page.waitForTimeout(300); }, zoom = async () => Number.parseInt((await w.page.textContent('#mapScale'))!);
+    for (const view of ['Traffic', 'Parts', 'Placement', 'Access']) {
+      await w.page.click(`#mapViews :text-is("${view}")`);
+      await w.sees('#mapPaper', /postgres/);
+      await still();
+      expect([view, await faint()]).toEqual([view, []]);
+      expect([view, await zoom() >= 60]).toEqual([view, true]);
+    }
+    await w.page.click('#mapLight');
+    await w.sees('#mapPick', /What the rules say/);
+    await still();
+    expect(await faint()).toEqual([]);
+    await w.page.click('#mapPaper [aria-label="from Deployment cart"]');
+    await w.sees('#mapBack', /Access/);
+    await still();
+    expect(await faint()).toEqual([]);
+    await w.page.click('#mapExport');
+    await w.page.click('#mapExportDialog label:has(:text-is("Markdown"))');
+    await w.sees('#exportPreview pre', /cart/);
+    expect(await faint('#mapExportDialog')).toEqual([]);
+  });
+
   it('has a row above it where nothing lies on top of something else, also in the smallest window', async () => {
     const name = 'arn:aws:eks:eu-west-1:123456789012:cluster/production-blue';
     await open({ viewport: { width: 960, height: 600 }, contexts: [{ name, namespace: 'shop' }], rules: clusterOf(shop) });
