@@ -90,7 +90,7 @@ function sharedBox(index, t, order) {
 function restOf(index, drawn) {
   const left = index.things.filter((t) => !drawn.has(t.id) && !['Outside', 'Door', 'Host'].includes(t.kind) && t.away !== 'namespace' && !(t.gone && t.kind === 'Service'));
   const groups = [
-    ['For everything here', (t) => t.all], ['Nothing here uses', (t) => t.is?.includes('nothing uses it')], ['For nobody here', (t) => t.is?.includes('is for nobody') || t.is?.includes('finds no pods')], ['On their own', () => true],
+    ['For everything here', (t) => t.all], ['Nothing here uses', (t) => t.is?.includes('nothing uses it')], ['For nobody here', (t) => t.is?.includes('is for nobody') || t.is?.includes('finds no pods')], ['Names for something outside', (t) => t.away === 'outside'], ['On their own', () => true],
   ];
   return groups.map(([words, is]) => {
     const mine = left.filter(is);

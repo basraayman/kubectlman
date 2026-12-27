@@ -236,4 +236,227 @@ describe.skipIf(!can)('a map', PAGE, () => {
     await w.page.click('.menu :text("List its pods")');
     await w.asked('get pods -n shop');
   });
+
+  it('puts what you click in the middle, with everything one step away from it', async () => {
+    await openShop();
+    await w.page.click('#mapPaper [data-id="Deployment/checkout"] text:text-is("checkout")');
+    await w.sees('#mapSaid', /^checkout gets what comes in for shop\.example\.com\/api\/checkout\./);
+    expect((await drawn('> svg > [data-id]')).sort()).toEqual([
+      'ConfigMap/prices', 'Deployment/checkout', 'HorizontalPodAutoscaler/checkout', 'Ingress/shop', 'NetworkPolicy/checkout-in', 'NetworkPolicy/metrics', 'NetworkPolicy/nobody-by-default',
+      'Pod/checkout-6c8f9-a', 'Pod/checkout-6c8f9-b', 'Pod/checkout-6c8f9-c', 'Pod/checkout-6c8f9-d', 'Pod/checkout-6c8f9-e', 'PodDisruptionBudget/checkout',
+      'Secret/db-login', 'Secret/payments-key', 'Service/checkout', 'Service/egress-proxy', 'Service/postgres', 'ServiceAccount/checkout',
+    ]);
+    expect(await drawn('[data-id="Secret/db-login"]')).toHaveLength(1);
+    // Its settings are used by others too, and those are named beside them.
+    expect(await w.page.textContent('#mapPaper [data-also="Secret/db-login"]')).toBe('cartreportpostgres');
+    // A neighbour goes to the middle in turn, and says what a change to it means.
+    await w.page.click('#mapPaper [data-id="Secret/db-login"] > text:text-is("db-login")');
+    await w.sees('#mapSaid', /^checkout, cart, postgres and report use it\.$/);
+    await w.sees('#mapPaper', /If you change it.*need a restart/s);
+    expect((await drawn('> svg > [data-id]')).sort()).toEqual(['CronJob/report', 'Deployment/cart', 'Deployment/checkout', 'Secret/db-login', 'StatefulSet/postgres']);
+    await w.page.click('#mapBack');
+    await w.sees('#mapSaid', /What stands out/);
+    expect(await drawn('[data-id="Outside"]')).toHaveLength(1);
+  });
+
+  it('shows in the middle what is the matter with it', async () => {
+    await openShop();
+    // From the row that says what stands out. The Service that doesn't find it is there, with what it looks for.
+    await w.page.click('#mapSaid :text("the Service search finds no pods")');
+    await w.sees('#mapSaid', /^The Service search looks for pods with app=search-api, and there are none\./);
+    expect((await drawn('> svg > [data-id]')).sort()).toEqual(['Deployment/search', 'Deployment/web', 'Service/search']);
+    await w.sees('#mapPaper', /has app=search(?!-)/);
+    await w.page.click('#mapPaper [data-id="Deployment/search"]');
+    await w.sees('#mapSaid', /^Nothing here gets to search\./);
+    expect(await drawn('> svg > [data-id="Service/search"]')).toHaveLength(1);
+    await w.page.click('#mapBack');
+    await w.page.click('#mapSaid :text("a pod of checkout")');
+    await w.page.hover('#mapPaper [data-id="Pod/checkout-6c8f9-e"] text:text-is("checkout-6c8f9-e")');
+    await w.sees('#mapSaid', /^checkout-6c8f9-e isn't ready: no node can take it/);
+    await w.page.click('#mapBack');
+    await w.page.click('#mapSaid :text("cart can\'t reach postgres")');
+    expect(await w.page.$$eval('#mapPaper .stop', (all) => all.map((n) => n.getAttribute('data-to')))).toEqual(['Service/postgres']);
+  });
+
+  it('shows the logs of what is in the middle, its manifest, and what else you can do with it', async () => {
+    const web = (written as Written[]).find((o) => o.kind === 'Deployment' && o.metadata.name === 'web');
+    await openShop({ ...ON_DEMO, rules: [{ match: '^get (-o yaml deployment web|deployments.apps/web) -n shop', stdout: JSON.stringify(web) }, ...clusterOf(shop)] });
+    await w.page.click('#mapPaper [data-id="Deployment/web"] text:text-is("web")');
+    await w.page.click('#mapActs :text("Show its logs")');
+    await w.asked('logs deployment/web -n shop');
+    // The map is still there, with the same thing in the middle.
+    await w.page.click('#tabStrip :text("Map of shop")');
+    await w.sees('#mapSaid', /^web gets what comes in/);
+    await w.page.click('#mapActs :text("Open its manifest")');
+    await expect.poll(() => w.page.isVisible('#pane-editor')).toBe(true);
+    await w.sees('#liveNote', /Deployment web in shop/);
+    await w.page.click('#tabStrip :text("Map of shop")');
+    await w.page.click('#mapActs .more');
+    await w.sees('.menu', /Describe.*Its pods.*Restart/s);
+    await w.page.click('.menu :text("Describe")');
+    await w.asked('describe deployment web -n shop');
+    await w.page.click('#tabStrip :text("Map of shop")');
+    await w.page.click('#mapActs .more');
+    await w.page.click('.menu :text("Its pods")');
+    await w.asked('get pods -n shop -l app=web');
+    // Outside is nothing that can be opened, and neither is an address.
+    await w.page.click('#tabStrip :text("Map of shop")');
+    await w.page.click('#mapBack');
+    await w.page.click('#mapPaper [data-id="Door/203.0.113.10"]');
+    await w.sees('#mapSaid', /^What comes in on 203\.0\.113\.10/);
+    expect(await w.page.$$eval('#mapActs button', (all) => all.length)).toBe(0);
+  });
+
+  it('opens the manifest in a collection, where there are no logs', async () => {
+    w = await launch({ data: { 'collections/shop-1.yaml': SHOP_FILE } });
+    await w.page.click('[data-collection="shop-1"] .collhead .more');
+    await w.page.click('.menu :text("Show as a map")');
+    await w.page.click('#mapPaper [data-id="Deployment/web"] text:text-is("web")');
+    await w.sees('#mapSaid', /^web gets what comes in/);
+    expect(await w.page.$$eval('#mapActs button', (all) => all.map((n) => n.textContent))).toEqual(['Open its manifest']);
+    await w.page.click('#mapActs :text("Open its manifest")');
+    await w.sees('#tabStrip .on', /web/);
+    await expect.poll(() => w.page.isVisible('#pane-editor')).toBe(true);
+    // There is no file of what it only names.
+    await w.page.click('#tabStrip :text("Map of Shop")');
+    await w.page.click('#mapBack');
+    await w.page.click('#mapViews :text-is("Parts")');
+    await w.page.click('#mapPaper [data-id="Secret/db-login"] text:text-is("db-login")');
+    await w.sees('#mapSaid', /use it/);
+    expect(await w.page.$$eval('#mapActs button', (all) => all.length)).toBe(0);
+  });
+
+  it('can have one pod in the middle, with everything that goes for what made it', async () => {
+    await openShop();
+    await w.page.click('#mapPaper [data-id="Deployment/cart"] text:text-is("cart")');
+    await w.page.click('#mapPaper [data-id="Pod/cart-6c8f9-b"] text:text-is("cart-6c8f9-b")');
+    await w.sees('#mapSaid', /^cart-6c8f9-b is ready, on worker-3\.$/);
+    expect((await drawn('> svg > [data-id]')).sort()).toEqual([
+      'ConfigMap/prices', 'Deployment/cart', 'Deployment/web', 'NetworkPolicy/cart-in', 'NetworkPolicy/metrics', 'NetworkPolicy/nobody-by-default', 'Pod/cart-6c8f9-b',
+      'Secret/db-login', 'Service/cart', 'Service/postgres', 'Service/redis',
+    ]);
+    await w.sees('#mapPaper', /makes it, and 1 more like it/);
+    // Its lines are the ones of cart, and they come out of the pod.
+    expect(await drawn('[data-from="Pod/cart-6c8f9-b"]')).toEqual(expect.arrayContaining(['Pod/cart-6c8f9-b>Service/redis', 'Pod/cart-6c8f9-b>Secret/db-login']));
+    await w.page.hover('#mapPaper [data-id="Secret/db-login"] text:text-is("db-login")');
+    await expect.poll(lit).toEqual(['Pod/cart-6c8f9-b', 'Secret/db-login']);
+    await w.page.click('#mapActs :text("Show its logs")');
+    await w.asked('logs pod/cart-6c8f9-b -n shop');
+  });
+
+  it('goes with the keyboard', async () => {
+    await openShop();
+    await w.page.focus('#mapLight');
+    await w.page.keyboard.press('Tab');
+    // Past what stands out, into the drawing, where the arrows go on from the first thing.
+    for (const _ of [1, 2, 3]) await w.page.keyboard.press('Tab');
+    const at = () => w.page.evaluate(() => document.activeElement?.getAttribute('data-id'));
+    expect(await at()).toBe('Outside');
+    await w.page.keyboard.press('ArrowRight');
+    expect(await at()).toBe('Door/203.0.113.10');
+    await w.sees('#mapSaid', /^What comes in on 203\.0\.113\.10 goes by the rules/);
+    await w.page.keyboard.press('ArrowDown');
+    await w.page.keyboard.press('ArrowDown');
+    expect(await at()).toBe('Deployment/web');
+    expect(await w.page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('Deployment web');
+    await w.page.keyboard.press('Enter');
+    await w.sees('#mapSaid', /^web gets what comes in/);
+    expect(await at()).toBe('Deployment/web');
+    await w.page.keyboard.press('Escape');
+    await w.sees('#mapBack', /Traffic/);
+    await expect.poll(() => w.page.isVisible('#mapBack')).toBe(false);
+    expect(await at()).toBe('Deployment/web');
+    // One stop: Tab leaves the drawing again.
+    await w.page.keyboard.press('Tab');
+    expect(await w.page.evaluate(() => document.activeElement?.id)).toBe('legendFold');
+  });
+
+  describe('what you highlight', () => {
+    const pick = (choice: string) => w.page.click(`#mapPick .mapopt:text-is("${choice}")`);
+    const open = async () => { await openShop(); await w.page.click('#mapLight'); };
+    const chips = () => w.page.$$eval('#mapSaid .picked', (all) => all.map((n) => n.textContent));
+    const pressed = () => w.page.$$eval('#mapPick [aria-pressed="true"]', (all) => all.map((n) => n.textContent));
+    const groups = () => w.page.$$eval('#mapPick section', (all) => all.map((n) => [n.querySelector('h4')!.textContent, ...[...n.querySelectorAll('.mapopt')].map((b) => b.textContent)]));
+
+    it('has everything there is to pick in a drawing, and nothing else', async () => {
+      await open();
+      const { width } = (await w.page.locator('#mapStage').boundingBox())!;
+      expect(await groups()).toEqual([
+        ['What runs', 'web', 'checkout', 'cart', 'search', 'egress-proxy', 'report', 'redis', 'postgres'],
+        ['Protocol and port', 'HTTP 80', 'HTTPS 443', 'TCP 443', 'HTTP 3128', 'TCP 5432', 'TCP 6379'],
+        ['What stands out', 'finds no pods', 'a rule blocks it', "a pod isn't ready"],
+      ]);
+      await w.page.click('#mapViews :text-is("Parts")');
+      expect((await groups()).map(([title]) => title)).toEqual(['What runs', 'Kind', 'What stands out']);
+      // It stands beside the drawing and not over it.
+      await w.page.click('#mapPick :text-is("Done")');
+      expect((await w.page.locator('#mapStage').boundingBox())!.width).toBeGreaterThan(width + 200);
+      expect(await w.page.isVisible('#mapPick')).toBe(false);
+    });
+
+    it('keeps everything lit that fits, also when you point at something else', async () => {
+      await open();
+      await pick('cart');
+      await expect.poll(lit).toEqual(['Deployment/cart', 'Deployment/redis', 'Deployment/web', 'StatefulSet/postgres']);
+      expect([await chips(), await pressed()]).toEqual([['cart×'], ['cart']]);
+      // Another one of the same group adds to it.
+      await pick('report');
+      expect(await lit()).toEqual(['CronJob/report', 'Deployment/cart', 'Deployment/redis', 'Deployment/web', 'StatefulSet/postgres']);
+      await w.page.hover('#mapPaper [data-id="Deployment/egress-proxy"] text:text-is("egress-proxy")');
+      await w.sees('#mapSaid', /^checkout is set up to call egress-proxy/);
+      expect(await lit()).toContain('Deployment/cart');
+      expect(await w.page.$$eval('#mapPaper .peek', (all) => all.map((n) => n.getAttribute('data-id')))).toContain('Deployment/egress-proxy');
+      // And it is what the row goes back to.
+      await w.page.mouse.move(700, 20);
+      await expect.poll(chips).toEqual(['cart×', 'report×']);
+    });
+
+    it('takes what fits every group, and leaves out what would leave nothing', async () => {
+      await open();
+      await pick('postgres');
+      const off = () => w.page.$$eval('#mapPick .mapopt:disabled', (all) => all.map((n) => n.textContent));
+      // Nothing gets to postgres over anything but its own port.
+      expect(await off()).toEqual(['HTTP 80', 'HTTPS 443', 'TCP 443', 'HTTP 3128', 'TCP 6379', 'finds no pods', "a pod isn't ready"]);
+      await pick('a rule blocks it');
+      await expect.poll(lit).toEqual(['Deployment/cart', 'StatefulSet/postgres']);
+      expect(await drawn('> svg > [data-from]:not(.back)')).toEqual(['Deployment/cart>Service/postgres']);
+      // One of them out again, with the × on its chip.
+      await w.page.click('#mapSaid .picked:has-text("a rule blocks it")');
+      expect([await chips(), await pressed()]).toEqual([['postgres×'], ['postgres']]);
+      expect(await lit()).toContain('CronJob/report');
+      await w.page.click('#mapSaid :text-is("Clear")');
+      await w.sees('#mapSaid', /What stands out/);
+      expect(await drawn('.back')).toEqual([]);
+      expect(await off()).toEqual([]);
+    });
+
+    it('takes everything on its way along, from outside to where it ends', async () => {
+      await open();
+      await pick('redis');
+      expect(await lit()).not.toContain('Outside');
+      await w.page.click('.mapwhole');
+      await expect.poll(lit).toEqual(['Deployment/cart', 'Deployment/redis', 'Deployment/web', 'Door/203.0.113.10', 'Ingress/shop', 'Outside']);
+      await w.sees('#mapSaid', /redis.*with everything on its way/);
+    });
+
+    it('goes along to the other view, and is still there with something else in the middle', async () => {
+      await open();
+      await pick('checkout');
+      await pick('HTTP 80');
+      await w.page.click('#mapPick :text-is("Done")');
+      expect(await chips()).toEqual(['checkout×', 'HTTP 80×']);
+      await w.page.click('#mapViews :text-is("Parts")');
+      // There are no ports to pick there, so that one waits until you're back.
+      expect(await chips()).toEqual(['checkout×']);
+      expect((await lit()).filter((id) => /^(Deployment|StatefulSet|CronJob)\//.test(id))).toEqual(['Deployment/checkout']);
+      await w.page.click('#mapPaper [data-id="Deployment/redis"] text:text-is("redis")');
+      await w.sees('#mapSaid', /^cart is set up to call redis/);
+      expect(await drawn('.back')).toEqual([]);
+      expect(await w.page.isVisible('#mapLight')).toBe(false);
+      await w.page.click('#mapBack');
+      expect(await chips()).toEqual(['checkout×']);
+      await w.page.click('#mapViews :text-is("Traffic")');
+      expect(await chips()).toEqual(['checkout×', 'HTTP 80×']);
+    });
+  });
 });

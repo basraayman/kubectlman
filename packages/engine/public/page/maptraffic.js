@@ -83,8 +83,11 @@ const strip = (s, r, x, y, wide) => know(thing(s.id, s.says,
   text(x + wide - 10, y + 18.5, stripWords(s, r), { size: 11, bold: Boolean(s.is), fill: s.is ? BAD : FAINT, end: true, max: wide - 48 - Math.min(wide * 0.6 - 30, mono(portsOf(s))) })),
 s.is ? { about: { who: [r.name], is: s.is } } : {});
 
+/** How a pod is, in the words of the legend. */
+export const PODS = { ready: 'ready', starting: 'on its way', stuck: "doesn't get ready", done: 'done' };
 /** `4 of 5 ready`, and whether that is as it should be. */
 export function readyOf({ pods, wants, kind }) {
+  if (kind === 'Pod') return { all: 1, words: PODS[pods[0].state], good: pods[0].state !== 'stuck' };
   const all = Math.max(pods.length, wants || 0), ready = pods.filter((p) => p.state === 'ready').length;
   return { all, words: `${ready} of ${all} ready`, good: ready === all || kind === 'CronJob' || kind === 'Job' };
 }

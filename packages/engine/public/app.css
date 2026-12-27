@@ -488,11 +488,13 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #pane-map { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 #mapUnread { flex: none; padding: .4rem .7rem; border-bottom: 1px solid var(--line); }
 .mapasks { margin-left: auto; color: var(--dim); font-size: 11.5px; }
+#mapActs { display: flex; align-items: center; gap: .4rem; }
+#mapActs:empty { display: none; }
 
-/* One row over the drawing, that says something about it. */
-.mapsaid { flex: none; display: flex; align-items: center; gap: .7rem; min-height: 2.75rem; padding: .3rem .9rem; border-bottom: 1px solid var(--line); background: var(--bg0); }
-#mapLight { flex: none; display: inline-flex; align-items: center; gap: .4rem; }
-#mapLight[hidden] { display: none; }
+/* One row over the drawing, that says something about it. As high as two lines, or the drawing would move when you point at something. */
+.mapsaid { flex: none; display: flex; align-items: center; gap: .7rem; min-height: 2.95rem; padding: .3rem .9rem; border-bottom: 1px solid var(--line); background: var(--bg0); }
+:is(#mapLight, #mapBack) { flex: none; display: inline-flex; align-items: center; gap: .4rem; }
+:is(#mapLight, #mapBack)[hidden] { display: none; }
 #mapLight[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
 #mapSaid { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; font-size: 12.5px; line-height: 1.4; }
 #mapSaid.pointing > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -530,13 +532,15 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #mapPaper > .hint { padding: .6rem .9rem; }
 #mapPaper .hit { fill: none; stroke: transparent; stroke-width: 14; }
 #mapPaper .maphead > rect:first-child { fill-opacity: .1; }
-#mapPaper [data-id] { cursor: pointer; }
+#mapPaper :is([data-id], [data-open]) { cursor: pointer; }
+#mapPaper [data-open]:hover text { fill: var(--accent); }
 #mapPaper [data-id]:focus { outline: none; }
 #mapPaper [data-id]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
 /* What has nothing to do with what is lit. A part of something that faded doesn't fade twice. */
 #mapPaper :is([data-id], [data-from]) { transition: opacity .12s; }
 #mapPaper .back:not(.peek) { opacity: .14; }
 #mapPaper .back:not(.peek) .back { opacity: 1; }
+#mapPaper > svg:has(.back) > text { opacity: .5; }
 #mapPaper [data-id] [data-id].hot > rect:first-child { stroke: var(--accent); stroke-width: 1.75; }
 #mapPaper .hot > path:first-child { stroke-width: 2.75; }
 /* Something goes along a line that you point at, the way a request goes, and not past where that is blocked. */
@@ -556,8 +560,8 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #mapZoom[hidden] { display: none; }
 #mapZoom button, #legendFold { padding: .3rem .7rem; color: var(--dim); font: inherit; font-size: 12px; cursor: pointer; }
 #mapZoom button { border: none; background: none; }
+#mapZoom #mapFit { border-left: 1px solid var(--line); }
 #mapZoom button:hover, #legendFold:hover { background: var(--bg2); color: var(--text); }
-#mapFit { border-left: 1px solid var(--line) !important; }
 #mapScale { min-width: 2.7rem; color: var(--faint); font-size: 11.5px; text-align: center; }
 #legendFold { left: 14px; }
 #legendFold::after { content: "▴" / ""; margin-left: .4rem; }

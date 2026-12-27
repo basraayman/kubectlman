@@ -103,9 +103,9 @@ export const symbolFor = (kind) => shape('svg', { viewBox: '0 0 14 14', class: '
 
 /** A square for a pod: full when it is ready, open while it is on its way, and open and red when it doesn't get there. */
 export function square(x, y, state, colour, size = 12) {
-  if (state === 'ready') return shape('rect', { x, y, width: size, height: size, rx: 3, fill: colour });
+  if (state === 'ready') return shape('rect', { x, y, width: size, height: size, rx: 3, fill: colour, 'data-pod': state });
   const [stroke, dash] = { stuck: ['var(--bad)', '2.5 2'], starting: [colour, '2.5 2'], done: ['var(--map-rest)'] }[state];
-  return shape('rect', { x: x + 0.75, y: y + 0.75, width: size - 1.5, height: size - 1.5, rx: 2.5, fill: 'var(--bg0)', stroke, 'stroke-width': 1.5, 'stroke-dasharray': dash });
+  return shape('rect', { x: x + 0.75, y: y + 0.75, width: size - 1.5, height: size - 1.5, rx: 2.5, fill: 'var(--bg0)', stroke, 'stroke-width': 1.5, 'stroke-dasharray': dash, 'data-pod': state });
 }
 
 /* ------------------------------------------------------------------ things and lines */
@@ -131,14 +131,22 @@ export const labelWidth = (words) => widthOf(words, LABEL) + 8;
 export const label = (x, y, words, fill = 'var(--dim)') => shape('g', {},
   shape('rect', { x, y: y - 8.5, width: labelWidth(words), height: 17, rx: 5, fill: 'var(--bg0)' }), text(x + 4, y + 4, words, { size: 11, bold: true, fill }));
 
-/** A curve that leaves and lands level, or upright with `down`. */
-export function curve([x1, y1], [x2, y2], down = false) {
+/**
+ * A curve that leaves and lands level, or upright with `down`.
+ * @param {number[]} from
+ * @param {number[]} to
+ */
+export function curve(from, to, down = false) {
+  const [[x1, y1], [x2, y2]] = [from, to];
   const reach = Math.max(18, Math.abs(down ? y2 - y1 : x2 - x1) / 2) * Math.sign(down ? y2 - y1 : x2 - x1);
   return down ? `C${x1} ${y1 + reach} ${x2} ${y2 - reach} ${x2} ${y2}` : `C${x1 + reach} ${y1} ${x2 - reach} ${y2} ${x2} ${y2}`;
 }
 
 /** How a line looks: a way in that was set up, a name in somebody's settings, or one that gets nowhere. */
 export const DASH = { calls: '1 5', blocked: '6 5' };
+
+/** Its tip is here, and it points right, or this many degrees on. */
+export const arrow = (tip, turn, fill) => shape('path', { d: 'M0 0l-9 -5v10z', transform: `translate(${tip.join(' ')})` + (turn ? ` rotate(${turn})` : ''), fill });
 
 /**
  * One line for these of the map, along the path `d`, which ends 7 short of `tip`. The arrow is there.
@@ -148,7 +156,7 @@ export function wire(of, d, { tip, turn = 0, stroke, dash = undefined, words = u
   const seconds = Math.min(2.4, Math.max(0.9, length / 130)).toFixed(2);
   const node = link(of, says,
     shape('path', { d, fill: 'none', stroke, 'stroke-width': 2, 'stroke-dasharray': dash, 'stroke-linecap': 'round' }),
-    shape('path', { d: 'M0 0l-9 -5v10z', transform: `translate(${tip.join(' ')})` + (turn ? ` rotate(${turn})` : ''), fill: stroke }),
+    arrow(tip, turn, stroke),
     shape('path', { d, class: 'hit' }),
     shape('circle', { r: 4.5, class: 'go', fill: stroke, style: `offset-path:path("${d}");animation-duration:${seconds}s` }),
     words, stopAt && stopSign(...stopAt));

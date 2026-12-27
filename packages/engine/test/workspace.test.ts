@@ -666,6 +666,15 @@ describe('the workspace routes', () => {
       expect(b.unread).toEqual([expect.stringMatching(/^redis isn't on this map, because it can't be read: /), expect.stringMatching(/^bomb isn't on this map/)]);
     });
 
+    it('says which of its files each thing is in', async () => {
+      const both = file(web!, `${stringify(web)}---\n${stringify(cart)}`);
+      const b = (await get(await kept([both, file(nowhere(redis!)), file(inside('b', cart!))]))).json();
+      const files = Object.fromEntries(b.things.filter((t: { item?: string }) => t.item).map((t: { id: string; item: string }) => [t.id, t.item]));
+      expect(files).toEqual({ 'Deployment/web': 'apps/v1/Deployment/shop/web', 'Deployment/cart': 'apps/v1/Deployment/shop/web', 'Deployment/redis': 'apps/v1/Deployment//redis' });
+      // It names more than there are files of.
+      expect(b.things.length).toBeGreaterThan(3);
+    });
+
     it('is of a collection there is', async () => {
       expect((await get('/v1/collections/nope/map')).statusCode).toBe(404);
       expect((await get('/v1/collections/..%2Fx/map')).statusCode).toBe(400);

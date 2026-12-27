@@ -5,6 +5,7 @@
 
 import { $, clear, el } from './dom.js';
 import { DASH, factsOf, shape, square, stopSign, symbolOf, text, widthOf } from './mapdraw.js';
+import { PODS } from './maptraffic.js';
 
 /** What to call a kind, and what it does, for somebody who never heard of it. */
 const KINDS = {
@@ -48,7 +49,6 @@ const LINES = {
   nobody: [line(BAD, DASH.calls), 'named, but nobody answers'],
   uses: [line(REST), "goes to what it uses, or to what it's for"],
 };
-const PODS = { ready: 'ready', starting: 'on its way', stuck: "doesn't get ready", done: 'done' };
 
 /**
  * Every group of the legend: what it's called, and `{ sign, words, more }` for each thing in it.
@@ -58,7 +58,7 @@ export function legendOf(index, svg) {
   const facts = [...svg.querySelectorAll('[data-id], [data-from]')].map(factsOf), things = facts.filter(({ id }) => id).map(({ id }) => index.thing(id));
   const kinds = [...new Set(things.map((t) => t.kind))], place = (kind) => (ORDER.indexOf(kind) + 1) || 99;
   const looks = new Set(facts.map(({ look }) => look)), speaks = facts.map(({ about }) => about?.over?.at(-1)).find(Boolean);
-  const runs = [...new Set(things.map((t) => index.behind(t.id)).filter(Boolean))], states = new Set(runs.flatMap((r) => r.pods.map((p) => p.state)));
+  const runs = [...new Set(things.map((t) => index.behind(t.id)).filter(Boolean))], states = new Set([...svg.querySelectorAll('[data-pod]')].map((n) => n.dataset.pod));
   const coloured = runs.filter((r) => index.colours.has(r.id)).sort((a, b) => index.colours.get(a.id) - index.colours.get(b.id));
   const known = (kind) => KINDS[kind] ?? [kind, 'Something that makes pods'];
   /** @type {[string, any[]][]} */

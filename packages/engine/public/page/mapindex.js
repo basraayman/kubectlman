@@ -14,8 +14,16 @@ export function names(list, max = 4) {
   return all.length < 2 ? all.join('') : all.slice(0, -1).join(', ') + ' and ' + all.at(-1);
 }
 
+const HOW_IT_IS = { ready: 'is ready', starting: "isn't ready yet", stuck: "isn't ready", done: 'is done' };
+const podOf = (p, of) => ({
+  id: 'Pod/' + p.name, kind: 'Pod', name: p.name, more: p.node ? 'on ' + p.node : 'on no node yet', pods: [p], of,
+  says: `${p.name} ${HOW_IT_IS[p.state]}${p.words ? ': ' + p.words : p.node ? ', on ' + p.node : ''}.`,
+});
+
 export function indexOf(answer) {
   const byId = new Map(answer.things.map((t) => [t.id, t]));
+  // You can look at one pod of something too. It has the lines of what it is `of`.
+  for (const { id, kind, pods } of answer.things) if (kind !== 'Pod') for (const p of pods || []) byId.set('Pod/' + p.name, podOf(p, id));
   const from = groupBy(answer.lines, (l) => l.from), to = groupBy(answer.lines, (l) => l.to);
   /** The lines that start at this one, and the ones that end there. */
   const out = (id, ...how) => (from.get(id) || []).filter((l) => how.includes(l.how));
@@ -30,7 +38,7 @@ export function indexOf(answer) {
     lost: (id) => services.filter((s) => s.lost && s.lost.meant === id),
     /** What runs behind this, if that is one thing. */
     behind(id) {
-      const all = byId.get(id)?.pods ? [id] : out(id, 'serves').map((l) => l.to);
+      const t = byId.get(id), all = t?.pods ? [t.of || id] : out(id, 'serves').map((l) => l.to);
       return all.length === 1 ? byId.get(all[0]) : undefined;
     },
     /** @type {Map<string, number>} */

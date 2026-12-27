@@ -37,6 +37,8 @@ export type Thing = {
   gone?: true;
   /** A rule for everything there is. */
   all?: true;
+  /** In a collection: which of its files this is in. */
+  item?: string;
 };
 export type Line = {
   from: string; to: string;

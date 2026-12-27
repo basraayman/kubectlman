@@ -80,7 +80,7 @@ function helmMenu(res, cell, namespace) {
 const flag = (name, value) => ({ name, value, enabled: true });
 
 /** What can be done with an object. `under` says what its row has under a heading, or nothing. */
-function objectMenu(res, object, under, button) {
+export function objectMenu(res, object, under, button) {
   const { resource: kind, name, namespace } = object;
   const can = CAN[builtIn(kind)] || [];
   const only = (what, ...item) => (can.includes(what) ? [item] : []);

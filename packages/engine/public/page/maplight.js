@@ -87,6 +87,8 @@ function withItsLines(svg, piece) {
     const { of } = factsOf(line);
     if (mine.id ? of.some((l) => ids.has(l.from) || ids.has(l.to)) : of === mine.of) lit.add(line);
   }
+  // One that goes to a Service goes along with the line from there.
+  for (const line of [...lit]) { const { along } = factsOf(line); if (along) lit.add(along); }
   return lit;
 }
 
@@ -112,8 +114,9 @@ export function fadedIn(sheet) {
 /* ------------------------------------------------------------------ on screen */
 
 /**
- * The drawing on screen: `{ svg, map, view, says, open }`. `says` is what the row says when there is nothing
- * else, instead of what stands out, and `open` puts a thing in the middle.
+ * The drawing on screen: `{ svg, map, view, says, open, at }`. `says` is what the row says when there is nothing
+ * else, instead of what stands out, `open` puts a thing in the middle, and `at` is the one to start at with the
+ * keyboard, instead of the first.
  */
 let sheet = null;
 /** What fades for what is picked, and the piece you point at. */
@@ -139,7 +142,7 @@ function point(piece, isSaid = true) {
   clearTimeout(leaving);
   over = piece;
   if (!piece) { paint(faded); rest(); return; }
-  const mine = withItsLines(sheet.svg, piece);
+  const mine = factsOf(piece).isAll ? new Set(sheet.svg.querySelectorAll(PIECES)) : withItsLines(sheet.svg, piece);
   paint(faded || restOf(sheet.svg, mine));
   if (faded) {
     for (let part = piece; part; part = part.parentNode.closest(PIECES)) part.classList.add('peek');
@@ -256,12 +259,12 @@ export function lightUp(next) {
   still = last;
   $('mapSaid').parentNode.hidden = !sheet;
   if (!sheet) { $('mapPick').hidden = true; return; }
-  const things = [...sheet.svg.querySelectorAll('[data-id]')];
-  for (const [i, thing] of things.entries()) {
+  const things = [...sheet.svg.querySelectorAll('[data-id]')], first = things.find((t) => t.dataset.id === sheet.at) ?? things[0];
+  for (const thing of things) {
     const { kind, name } = sheet.map.index.thing(thing.dataset.id);
     thing.setAttribute('role', thing.querySelector('[data-id]') ? 'group' : 'button');
     thing.setAttribute('aria-label', kind === name || kind === 'Outside' ? name : kind + ' ' + name);
-    thing.setAttribute('tabindex', i === 0 ? '0' : '-1');
+    thing.setAttribute('tabindex', thing === first ? '0' : '-1');
   }
   relight();
 }
@@ -280,8 +283,8 @@ paper.addEventListener('pointermove', (e) => {
 });
 $('mapStage').addEventListener('pointerleave', () => { if (over) leave(); });
 paper.addEventListener('click', (e) => {
-  const piece = !isDragged() && e.target.closest('[data-id]');
-  if (piece) sheet.open(piece.dataset.id);
+  const piece = !isDragged() && e.target.closest('[data-open], [data-id]');
+  if (piece) sheet.open(piece.dataset.open || piece.dataset.id);
 });
 
 // With the keyboard the drawing is one stop, and the arrows go through what is in it.

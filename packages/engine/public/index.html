@@ -278,9 +278,10 @@
     <!-- A map of a namespace or of a collection, as a drawing. map.js. -->
     <div class="pane" id="pane-map" hidden>
       <div class="unread" id="mapUnread" hidden></div>
-      <div class="tabs" id="mapViews"><span class="mapasks" id="mapAsks"></span></div>
+      <div class="tabs" id="mapViews"><span class="mapasks" id="mapAsks"></span><div class="acts" id="mapActs"></div></div>
       <!-- What you point at, what you picked to stay lit, or what stands out. maplight.js. -->
       <div class="mapsaid">
+        <button class="ghost" id="mapBack" title="Back to all of it (Esc)" hidden></button>
         <button class="ghost" id="mapLight" aria-expanded="false" aria-controls="mapPick" title="Pick what stays lit">Highlight</button>
         <div id="mapSaid" aria-live="polite"></div>
       </div>

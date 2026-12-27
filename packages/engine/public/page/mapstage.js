@@ -8,7 +8,7 @@ import { $ } from './dom.js';
 /** How far you can go, and how small it gets by itself: any smaller and nobody can read the names. */
 const SMALLEST = 0.15, BIGGEST = 4, READABLE = 0.5;
 /** A small drawing isn't blown up to fill a big window. And this much of it always stays in sight. */
-const FULL = 1.3, KEPT = 60;
+const FULL = 1.15, KEPT = 60;
 
 /** Where a drawing is. `isWhole` once somebody asked for all of it, however small that is. */
 export const newPlace = () => ({ scale: 1, x: 0, y: 0, isMoved: false, isWhole: false });

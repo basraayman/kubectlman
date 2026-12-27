@@ -12,13 +12,17 @@ import { makesPods } from './world.js';
  */
 export async function mapOfFiles(items: readonly Item[], wanted: unknown, now = Date.now()): Promise<MapAnswer & { namespaces: string[]; unread: string[] }> {
   const objects: Record<string, unknown>[] = [];
+  const fileOf = new Map<string, string>();
   const unread: string[] = [];
   for (const item of items) {
     if (item.type !== 'manifest') continue;
     // A collection can be megabytes, and somebody else can be waiting for an answer.
     await setImmediate();
     try {
-      objects.push(...objectsWritten(item.text));
+      for (const o of objectsWritten(item.text)) {
+        objects.push(o);
+        fileOf.set([textAt(o, 'metadata', 'namespace'), o.kind, textAt(o, 'metadata', 'name')].join('/'), item.id);
+      }
     } catch (e) {
       unread.push(`${item.name} isn't on this map, because it can't be read: ${(e as Error).message}`);
     }
@@ -30,5 +34,10 @@ export async function mapOfFiles(items: readonly Item[], wanted: unknown, now = 
   }
   const namespaces = [...runs.keys()].sort((a, b) => runs.get(b)! - runs.get(a)! || a.localeCompare(b));
   const namespace = isString(wanted) && namespaces.includes(wanted) ? wanted : namespaces[0] ?? '';
-  return { ...mapOf(objects, { namespace, live: false, now, read: [] }), namespaces, unread };
+  const map = mapOf(objects, { namespace, live: false, now, read: [] });
+  const things = map.things.map((t) => {
+    const item = fileOf.get(`${namespace}/${t.id}`) ?? fileOf.get(`/${t.id}`);
+    return item === undefined ? t : { ...t, item };
+  });
+  return { ...map, things, namespaces, unread };
 }

@@ -2,22 +2,26 @@
   A tab with a map: how what is in a namespace or in a collection belongs together, as a drawing.
 
   `tab.map` says what it is a map of, `{ targetId, namespace }` or `{ collectionId, name, namespace }`,
-  what was read, as `index`, or `why` nothing was, and how you look at it: which `view`, what is `lit`,
-  and where each drawing is on screen.
+  what was read, as `index`, or `why` nothing was, and how you look at it: which `view`, which thing is in
+  the `middle` instead, what stays lit, and where each drawing is on screen.
 */
 
 import { api, whyFailed } from './api.js';
 import { renderNamespaceList, renderTree, selectTarget } from './clusters.js';
-import { collUrl } from './collections.js';
+import { collUrl, openCollectionFile } from './collections.js';
 import { $, clear, el, refreshes } from './dom.js';
+import { openManifest } from './editor.js';
+import { drawAbout } from './mapabout.js';
 import { symbolFor } from './mapdraw.js';
 import { giveColours, indexOf } from './mapindex.js';
 import { paintLegend } from './maplegend.js';
 import { lightUp, newLight } from './maplight.js';
 import { drawParts } from './mapparts.js';
 import { newPlace, show } from './mapstage.js';
-import { drawTraffic, placesIn } from './maptraffic.js';
+import { drawTraffic, placesIn, readyOf } from './maptraffic.js';
+import { openMenu } from './menu.js';
 import { pstate, savePrefs } from './prefs.js';
+import { objectMenu } from './rowmenu.js';
 import { state } from './state.js';
 import { activate, openTab, renderTabs } from './tabs.js';
 import { when } from './words.js';
@@ -36,6 +40,8 @@ const VIEWS = {
     stands: ["a pod isn't ready", 'no Service finds it', "isn't there", 'used by several', 'nothing uses it', 'is for nobody'],
   },
 };
+/** With one thing in the middle there is nothing to pick: everything in it has to do with that one. */
+const AROUND = { picks: [], isFlow: false, stands: [] };
 const isOfCluster = (map) => map.collectionId === undefined;
 export const mapName = (map) => 'Map of ' + (isOfCluster(map) ? map.namespace : map.name);
 
@@ -44,7 +50,7 @@ export async function openMap(what) {
   const there = state.tabs.find(({ map }) => map && map.collectionId === what.collectionId && map.targetId === what.targetId
     && (what.namespace === undefined || map.namespace === what.namespace));
   if (there) { activate(there); await readMap(there); return; }
-  const map = { namespace: undefined, ...what, index: null, colours: undefined, why: '', view: 'Traffic', middle: null, light: newLight(), places: {}, asked: null, readAt: null };
+  const map = { namespace: undefined, ...what, index: null, colours: undefined, why: '', view: 'Traffic', middle: null, last: undefined, light: newLight(), places: {}, asked: null, readAt: null };
   await readMap(openTab({ map, pane: 'map', ...(what.targetId && { targetId: what.targetId }) }));
 }
 
@@ -72,7 +78,7 @@ async function readMap(tab) {
 
 /** Look at another place from now on. What was drawn is not of that one, so it goes. */
 function goTo(tab, place) {
-  Object.assign(tab.map, { ...place, index: null, why: '', middle: null, places: {} });
+  Object.assign(tab.map, { ...place, index: null, why: '', middle: null, last: undefined, places: {} });
 }
 
 /** A namespace was picked in the tree while a map is in front, so that is what somebody wants a map of. */
@@ -124,20 +130,70 @@ export function paintMap(tab) {
   clear(unread);
   for (const words of map.why ? [map.why] : index ? index.unread : []) unread.append(el('div', 'hint', words));
   unread.hidden = !unread.firstChild;
-  $('mapAsks').textContent = view.asks;
+  const middle = (map.middle && index?.thing(map.middle)) || null;
+  $('mapAsks').textContent = middle ? '' : view.asks;
   for (const b of $('mapViews').querySelectorAll('.tab')) b.classList.toggle('on', b.textContent === map.view);
+  paintActs(map, middle);
+  $('mapBack').hidden = !middle;
+  $('mapBack').textContent = '‹ ' + map.view;
   clear(stage);
-  const svg = index && view.draw(map), isDrawn = Boolean(svg) && svg.querySelector('[data-id]') !== null;
+  const svg = index && (middle ? drawAbout(index, middle.id, map.order) : view.draw(map)), isDrawn = Boolean(svg) && svg.querySelector('[data-id]') !== null;
   if (!isDrawn) stage.append(el('p', 'hint', map.why || (index && index.unread.length > 0) ? '' : index ? view.empty : 'Reading…'));
   else {
     svg.setAttribute('role', 'group');
-    svg.setAttribute('aria-label', map.view + ' of ' + (map.name || map.namespace));
+    svg.setAttribute('aria-label', middle ? 'What is around ' + middle.name : map.view + ' of ' + (map.name || map.namespace));
     stage.append(svg);
     paintLegend(index, svg);
   }
   paintFold(isDrawn);
-  show(isDrawn ? svg : null, map.places[map.view] ||= newPlace());
-  lightUp(isDrawn ? { svg, map, view, says: undefined, open: () => {} } : null);
+  show(isDrawn ? svg : null, map.places[middle ? middle.id : map.view] ||= newPlace());
+  lightUp(isDrawn ? { svg, map, view: middle ? AROUND : view, says: middle ? middle.says : undefined, open: (id) => putInMiddle(tab, id), at: map.last } : null);
+}
+
+/** Put this one in the middle, or go back with null. Whoever got here with the keyboard goes on from the same thing. */
+function putInMiddle(tab, id) {
+  const { map } = tab;
+  if (id === map.middle || id === 'Outside' || (id !== null && !map.index.thing(id))) return;
+  const isHere = $('pane-map').contains(document.activeElement);
+  map.last = id ?? map.middle;
+  map.middle = id;
+  paintMap(tab);
+  if (isHere) $('mapPaper').querySelector('[data-id][tabindex="0"]')?.focus({ preventScroll: true });
+}
+
+/* ------------------------------------------------------------------ what you can do with the one in the middle */
+
+/** What the cluster has under this name, the way kubectl wants it. Nothing for what is only a name in a map. */
+const objectOf = (map, t) => (t.gone || t.away || ['Outside', 'Door', 'Host'].includes(t.kind) ? null : { resource: t.kind.toLowerCase(), name: t.name, namespace: map.namespace });
+
+function paintActs(map, t) {
+  const box = $('mapActs');
+  clear(box);
+  const act = (words, run) => { const b = el('button', null, words); b.addEventListener('click', run); box.append(b); return b; };
+  if (!t) return;
+  if (!isOfCluster(map)) {
+    if (t.item) act('Open its manifest', () => openFileOf(map.collectionId, t.item));
+    return;
+  }
+  const object = objectOf(map, t);
+  if (!object) return;
+  const more = el('button', 'icon more', '⋯'), { words = '' } = t.pods ? readyOf(t) : {};
+  // The same things a row of a table has in its menu, and it is the same menu.
+  const all = objectMenu({ targetId: map.targetId }, object, (heading) => (heading === 'READY' ? words.replace(/ of (\d+) .*/, '/$1') : ''), more);
+  const [logs, edit] = ['Logs', 'Edit'].map((name) => all.find((item) => item && item[0] === name));
+  if (logs) act('Show its logs', logs[1]);
+  act('Open its manifest', edit[1]);
+  more.title = 'More';
+  more.setAttribute('aria-label', 'More for ' + t.name);
+  more.setAttribute('aria-haspopup', 'menu');
+  more.addEventListener('click', (e) => { e.stopPropagation(); openMenu(more, all.filter((item) => item !== logs && item !== edit)); });
+  box.append(more);
+}
+
+async function openFileOf(collectionId, id) {
+  const file = await openCollectionFile(collectionId);
+  const item = file && file.collection.items.find((one) => one.id === id);
+  if (item) openManifest(item, collectionId);
 }
 
 /** Whether the legend is there. That goes for every map, and for the next time too. */
@@ -154,9 +210,15 @@ $('legendFold').addEventListener('click', () => {
 
 for (const name of Object.keys(VIEWS)) {
   const tab = el('button', 'tab', name);
-  tab.addEventListener('click', () => { state.tab.map.view = name; paintMap(state.tab); });
+  tab.addEventListener('click', () => { Object.assign(state.tab.map, { view: name, middle: null, last: undefined }); paintMap(state.tab); });
   $('mapAsks').before(tab);
 }
 $('mapLight').prepend(symbolFor('light'));
+$('mapBack').addEventListener('click', () => putInMiddle(state.tab, null));
+document.addEventListener('keydown', (e) => {
+  const { tab } = state, { activeElement } = document;
+  if (e.key !== 'Escape' || e.defaultPrevented || !tab.map || !tab.map.middle || document.querySelector('dialog[open], .menu')) return;
+  if (activeElement === document.body || $('pane-map').contains(activeElement)) putInMiddle(tab, null);
+});
 refreshes($('mapRefresh'), () => readMap(state.tab));
 $('mapOf').addEventListener('change', (e) => { goTo(state.tab, { namespace: e.target.value }); readMap(state.tab); });
