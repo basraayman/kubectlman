@@ -180,11 +180,32 @@ function setSendMode() {
     : endless ? 'Run this and show its output as it arrives, until you stop it' : '';
 }
 
-export async function fromFields() {
+/** What waits for a pause in the typing, in a field or on the line. */
+let fieldTimer = 0;
+let literalTimer = 0;
+let touched = 0;
+/**
+ * Something is done in the fields or on the line. The last of that counts, wherever it was: what
+ * still waited is off, and an answer about anything before it comes too late.
+ */
+function touch() {
   clearTimeout(fieldTimer);
-  fieldTimer = 0;
-  if (binding) return;
+  clearTimeout(literalTimer);
+  fieldTimer = literalTimer = 0;
+  return ++touched;
+}
+
+/** The writing of the fields on the line that is under way, if one is. */
+let writing = null;
+export function fromFields() {
+  if (!binding) writing = writeFields();
+  return writing;
+}
+
+async function writeFields() {
+  const mine = touch();
   const r = await api('POST', '/v1/command', { structured: currentStructured(), rest: state.rest });
+  if (mine !== touched) return;
   if (r.status !== 200) {
     setSync('bad', (r.body && r.body.reason) || 'the fields cannot be rendered');
     return;
@@ -217,11 +238,10 @@ export function checkUnstored() {
 }
 literal.addEventListener('input', checkUnstored);
 
-let literalTimer = 0;
 export function fromLiteral() {
   if (binding) return;
+  touch();
   renderTabs();
-  clearTimeout(literalTimer);
   literalTimer = setTimeout(readNow, 130);
 }
 
@@ -233,18 +253,16 @@ const EMPTY_VIEW = {
 /** The reading under way, if one is. */
 let reading = null;
 export function readNow() {
-  clearTimeout(literalTimer);
-  literalTimer = 0;
   reading = readLiteral();
   return reading;
 }
 
 async function readLiteral() {
+  const mine = touch();
   const text = literal.value;
   if (text.trim() === '') { applyView(EMPTY_VIEW, true); return; }
   const r = await api('POST', '/v1/command', { text });
-  // The line has moved on, by typing or by another tab, and somebody else is reading it.
-  if (text !== literal.value) return;
+  if (mine !== touched) return;
   if (r.status !== 200) {
     setSync('bad', (r.body && r.body.reason) || 'the command line could not be read');
     return;
@@ -253,19 +271,19 @@ async function readLiteral() {
 }
 
 /** Typing in a field re-renders the line, but not once per keystroke. */
-let fieldTimer = 0;
 function fromFieldsSoon() {
-  clearTimeout(fieldTimer);
+  touch();
   fieldTimer = setTimeout(fromFields, 130);
 }
 
 /**
- * Finish what the pauses above were waiting for. Which route a command takes is the engine's
- * answer about the text, and Enter comes faster than that: `logs -f` went out as a command that
- * would end.
+ * Finish what the pauses above were waiting for, and what is under way. Which route a command takes
+ * is the engine's answer about the text, and Enter comes faster than that: `logs -f` went out as a
+ * command that would end.
  */
 export async function settle() {
-  if (fieldTimer) await fromFields();
+  if (fieldTimer) fromFields();
+  await writing;
   if (literalTimer) readNow();
   await reading;
 }

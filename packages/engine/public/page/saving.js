@@ -4,7 +4,7 @@ import { api, whyFailed } from './api.js';
 import {
   collUrl, loadCollections, openCollectionFile, openFolder, renderCollections, saveCollection,
 } from './collections.js';
-import { literal } from './command-bar.js';
+import { literal, settle } from './command-bar.js';
 import { $, clear } from './dom.js';
 import { renderRequestScope } from './history.js';
 import { announce } from './log.js';
@@ -45,6 +45,7 @@ export function forgetSaved(collectionId, itemId) {
 const commandName = (text) => text.trim().replace(/^kubectl\s+/, '').slice(0, 80);
 
 export async function addCurrentCommand(id) {
+  await settle();
   const text = literal.value.trim();
   if (text === '') return;
   const item = await addItem(id, { type: 'request', name: commandName(text), text, folder: '', tests: testsIn(state.tab.tests) }, 'this command');
@@ -91,7 +92,9 @@ function ownRequest(tab, collectionId, item) {
 
 /** Save the command in the bar: back where it came from, or somewhere new when `elsewhere`. */
 export async function saveRequest(elsewhere) {
-  const tab = state.tab;
+  const { tab } = state;
+  await settle();
+  if (tab !== state.tab) return false;
   const text = literal.value;
   const tests = testsIn(tab.tests);
   if (text.trim() === '') return false;
@@ -108,7 +111,7 @@ export async function saveRequest(elsewhere) {
   return made !== null;
 }
 // `kubectl apply -f -` on its own says nothing. What there is to keep is the manifest.
-$('saveRequest').addEventListener('click', () => (state.manifest ? saveManifest() : saveRequest()));
+$('saveRequest').addEventListener('click', async () => { await settle(); return state.manifest ? saveManifest() : saveRequest(); });
 
 /** Ask for a name and a collection, and put the item there. Null when somebody thought better of it. */
 export async function askAndAdd(title, suggested, itemNamed) {

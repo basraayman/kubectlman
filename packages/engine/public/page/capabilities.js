@@ -17,7 +17,7 @@
 import { api } from './api.js';
 import { clusterUrl } from './browse.js';
 import { targetName } from './clusters.js';
-import { fKind, fNamespace, fVerb, isHelm, literal, quietly, readNow } from './command-bar.js';
+import { fKind, fNamespace, fVerb, isHelm, literal, quietly, readNow, settle } from './command-bar.js';
 import { $, clear, el } from './dom.js';
 import { valueNow } from './environments.js';
 import { jot } from './log.js';
@@ -148,6 +148,7 @@ export async function loadCommands() {
   const r = await api('GET', '/v1/commands');
   if (r.status !== 200) return;
   state.commands = r.body.commands;
+  await settle();
   if (literal.value.trim() === '') setVerbOptions();
   else readNow();
 }

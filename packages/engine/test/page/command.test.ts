@@ -48,6 +48,84 @@ describe.skipIf(!can)('the command bar', PAGE, () => {
   const offered = (): Promise<string[]> => w.page.$$eval('#fVerb option', (os) => os.filter((o) => !(o as HTMLOptionElement).disabled).map((o) => (o as HTMLOptionElement).value));
   const line = (): Promise<string> => w.page.inputValue('#literal');
 
+  /** The first question about the fields takes this long to get to the engine, and the first about the line that long. */
+  const slowly = async (fields: number, line = 0): Promise<{ fields: number; line: number }> => {
+    const asked = { fields: 0, line: 0 };
+    await w.page.route('**/v1/command', async (r) => {
+      const about = r.request().postDataJSON().structured ? 'fields' : 'line';
+      if (++asked[about] === 1) await new Promise((go) => { setTimeout(go, about === 'fields' ? fields : line); });
+      await r.continue();
+    });
+    return asked;
+  };
+
+  it('has the last thing you filled in on the line, whichever answer comes last', async () => {
+    await open();
+    await w.type('kubectl get pods');
+    await w.quiet();
+    const asked = await slowly(900);
+    await w.page.fill('#fNamespace', 'shop');
+    await expect.poll(() => asked.fields).toBe(1);
+    await w.page.fill('#fNamespace', 'billing');
+    await expect.poll(() => w.page.inputValue('#literal')).toBe('kubectl get pods -n billing');
+    await w.quiet();
+    expect(await w.page.inputValue('#literal')).toBe('kubectl get pods -n billing');
+    expect(await w.page.inputValue('#fNamespace')).toBe('billing');
+  });
+
+  it('keeps the command you pick while the line is still being read', async () => {
+    await open();
+    await w.quiet();
+    const asked = await slowly(1800, 900);
+    await w.page.fill('#literal', 'kubectl drain node-1');
+    await expect.poll(() => asked.line).toBe(1);
+    await w.page.selectOption('#fVerb', 'describe');
+    await w.quiet();
+    expect(await w.page.inputValue('#literal')).toMatch(/^kubectl describe /);
+    expect(await w.page.inputValue('#fVerb')).toBe('describe');
+  });
+
+  it('keeps the command you pick right after typing, before the line was read at all', async () => {
+    await open();
+    await w.quiet();
+    await slowly(900);
+    await w.page.evaluate(() => {
+      const line = document.getElementById('literal') as HTMLInputElement;
+      line.value = 'kubectl drain node-1';
+      line.dispatchEvent(new Event('input'));
+      const verb = document.getElementById('fVerb') as HTMLSelectElement;
+      verb.value = 'describe';
+      verb.dispatchEvent(new Event('change'));
+    });
+    await w.quiet();
+    expect(await w.page.inputValue('#literal')).toMatch(/^kubectl describe /);
+    expect(await w.page.inputValue('#fVerb')).toBe('describe');
+  });
+
+  it('sends what is in the fields, also when that is not on the line yet', async () => {
+    await open();
+    await w.type('kubectl get pods');
+    await w.quiet();
+    const asked = await slowly(900);
+    await w.page.fill('#fNamespace', 'shop');
+    await expect.poll(() => asked.fields).toBe(1);
+    await w.send();
+    await w.asked('get pods -n shop');
+    expect(w.ran()).toEqual(['get pods -n shop']);
+  });
+
+  it('saves what is in the fields, also when that is not on the line yet', async () => {
+    await open();
+    await w.type('kubectl get pods');
+    await w.quiet();
+    const asked = await slowly(900);
+    await w.page.fill('#fNamespace', 'shop');
+    await expect.poll(() => asked.fields).toBe(1);
+    await w.page.click('#saveRequest');
+    await w.page.click('#saveOk');
+    await w.sees('.itemrow', /get pods -n shop/);
+  });
+
   it('offers every command in a new tab, before there is a resource', async () => {
     await open();
     await w.page.click('#newTab');
