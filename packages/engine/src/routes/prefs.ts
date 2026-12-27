@@ -61,7 +61,7 @@ export function prefsRoutes({ app, opts }: Shared): void {
       ...prefs.locations(),
       // Where the user's own files are. Null rather than absent when the service was started
       // without a workspace, so the pane says "nowhere" instead of showing a stale path.
-      collectionsDir: opts.workspace?.collectionsDir ?? null,
+      collections: await opts.workspace?.collections.status() ?? null,
       environmentsDir: opts.workspace?.environmentsDir ?? null,
       keep,
       maxKeep: MAX_KEEP,

@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../../engine/src/auth.js';
+import { createCollectionsFolder } from '../../engine/src/collectionsfolder.js';
 import { approvalToken, checkApproval } from '../../engine/src/gate.js';
 import { grantPlugin, pluginReport, readPluginGrants, revokePlugin } from '../../engine/src/grants.js';
 import { dataDir as engineDataDir } from '../../engine/src/paths.js';
@@ -51,7 +52,7 @@ async function serve(run: (req: any) => Promise<Receipt>, signInProgram?: () => 
   const token = await issueToken(tokenPath);
   app = createService({
     tokenPath, bindHost: '127.0.0.1',
-    workspace: { collectionsDir: path.join(tmp, 'collections'), environmentsDir: path.join(tmp, 'environments') },
+    workspace: { collections: createCollectionsFolder({ dir: tmp, own: path.join(tmp, 'collections'), home: tmp }), environmentsDir: path.join(tmp, 'environments') },
     run: {
       targets: () => [target], binaryFor: () => ({ choice: { kind: 'latest' as const }, binary: receipt().binary, reason: 'test' }), resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
       kubercPath: () => '/k', kubeconfigPaths: () => [], timeoutMs: 1000, run: run as any,

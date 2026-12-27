@@ -85,6 +85,9 @@ If you find a way around any of these, we want to know.
 - A kubeconfig decides which server your commands go to, and it can name a file on your disk to send
   there as a token. Only add one from somebody you trust.
 - Environment files are plain text. A token you put in one is a token on your disk.
+- If you share a folder of collections, anyone who can push to it can change a saved command, and you get
+  that with your next `git pull`. Nothing in a collection runs by itself, and a saved command gets the
+  same questions as one you type. One that only reads runs as soon as you hit Send, so look at it first.
 - Anyone who can read the token file can use the service, and approve commands, as you. That includes an
   assistant that you let run programs in a terminal.
 - The question about a change is shown by the assistant's own program. If you set that program up to

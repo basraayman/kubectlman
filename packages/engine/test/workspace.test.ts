@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
+import { createCollectionsFolder } from '../src/collectionsfolder.js';
 import { freeze, interpolate, InterpolationError } from '../src/command.js';
 import { collectionsDir, environmentsDir, historyDir } from '../src/paths.js';
 import { defaultPrefs, MAX_INGEST_CEILING, parsePrefs, readPrefs, writePrefs } from '../src/prefs.js';
@@ -358,6 +359,76 @@ describe('writing a collection', () => {
     expect(list.map((c) => c.name)).toEqual(['Incident runbook']);
   });
 
+  /** With git, a file nobody can read is a normal day: two people changed the same line. */
+  it('says which files it could not read, and why, as part of the page they are on', async () => {
+    const text = renderCollection(collection());
+    const files: Record<string, string> = {
+      'a-1.yaml': text,
+      'b-1.yaml': text.replace('name: Incident runbook\n', '<<<<<<< HEAD\nname: Runbook\n=======\nname: Incidents\n>>>>>>> origin/main\n'),
+      'c-1.yaml': text.replace('name: Incident runbook\n', ''),
+      'kustomization.yaml': 'resources:\n- web.yaml\n',
+      'My checks.yaml': text,
+      'notes.txt': 'x',
+      '._a-1.yaml': 'what a Mac leaves on a shared disk',
+    };
+    await fs.mkdir(dir());
+    for (const [file, body] of Object.entries(files)) await fs.writeFile(path.join(dir(), file), body);
+    await fs.mkdir(path.join(dir(), 'old.yaml'));
+    const { entries, unreadable, total } = await listCollections(dir());
+    expect(entries.map((c) => c.id)).toEqual(['a-1']);
+    expect(unreadable).toEqual([
+      { file: 'My checks.yaml', kind: 'bad-id', reason: expect.stringMatching(/rename it/) },
+      { file: 'b-1.yaml', kind: 'invalid', reason: expect.stringMatching(/merge conflict/) },
+      { file: 'c-1.yaml', kind: 'invalid', reason: 'a collection needs a name' },
+      { file: 'kustomization.yaml', kind: 'foreign', reason: expect.stringMatching(/this is not a collection/) },
+      { file: 'old.yaml', kind: 'foreign', reason: 'this is not a file' },
+    ]);
+    expect(total).toBe(6);
+    const second = await listCollections(dir(), { offset: 2, limit: 2 });
+    expect([second.entries.length, second.unreadable.map((f) => f.file)]).toEqual([0, ['b-1.yaml', 'c-1.yaml']]);
+    expect((await listCollections(dir(), { limit: 2, around: 'c-1' })).offset).toBe(2);
+  });
+
+  it('reads one that another program wrote, and says what is wrong with it when something is', async () => {
+    await fs.mkdir(dir());
+    await fs.writeFile(path.join(dir(), 'json.yaml'), '{"name":"From a script","schema":1,"items":[]}');
+    await fs.writeFile(path.join(dir(), 'wrong.yaml'), '{"name":"From a script","schema":1,"items":{}}');
+    const { entries, unreadable } = await listCollections(dir());
+    expect(entries.map((c) => c.name)).toEqual(['From a script']);
+    expect(unreadable).toEqual([{ file: 'wrong.yaml', kind: 'invalid', reason: 'items must be a list' }]);
+  });
+
+  /** Somebody else's repository can have a link to anything in it. This one has no end. */
+  it.skipIf(process.platform === 'win32')('never starts to read what is not a file', async () => {
+    await fs.mkdir(dir());
+    await fs.symlink('/dev/zero', path.join(dir(), 'endless.yaml'));
+    expect((await listCollections(dir())).unreadable).toEqual([{ file: 'endless.yaml', kind: 'foreign', reason: 'this is not a file' }]);
+    await expect(readCollection(dir(), 'endless')).rejects.toMatchObject({ kind: 'foreign' });
+  });
+
+  /** A folder of somebody's own is theirs: whoever could read what is in there before still can. */
+  it.skipIf(process.platform === 'win32')('leaves who may read a folder and the files in it as it was', async () => {
+    const mode = async (file: string): Promise<string> => ((await fs.stat(file)).mode & 0o777).toString(8);
+    const own = path.join(tmp, 'own');
+    const { id } = await createCollection(own, collection());
+    expect([await mode(own), await mode(path.join(own, `${id}.yaml`))]).toEqual(['700', '600']);
+
+    await fs.mkdir(dir());
+    await fs.chmod(dir(), 0o755);
+    const made = await createCollection(dir(), collection());
+    await importCollection(dir(), renderCollection(collection()), { id: 'sent' });
+    expect([await mode(dir()), await mode(path.join(dir(), `${made.id}.yaml`)), await mode(path.join(dir(), 'sent.yaml'))]).toEqual(['755', '644', '644']);
+    await fs.chmod(path.join(dir(), 'sent.yaml'), 0o664);
+    await writeCollection(dir(), 'sent', collection({ name: 'Renamed' }), (await readCollection(dir(), 'sent')).rev);
+    expect(await mode(path.join(dir(), 'sent.yaml'))).toBe('664');
+
+    // What an environment has in it is nobody else's business, whatever the folder says.
+    await fs.mkdir(envDir());
+    await fs.chmod(envDir(), 0o755);
+    const env = await createEnvironment(envDir(), { schema: 1, name: 'prod', values: { ns: 'shop' } });
+    expect(await mode(path.join(envDir(), `${env.id}.yaml`))).toBe('600');
+  });
+
   /**
    * The cap, reached on purpose. A listing parses every file it reads, so the number it will read
    * is bounded; what must not happen is a file vanishing from the answer without a word about it.
@@ -522,7 +593,7 @@ describe('the workspace routes', () => {
       bindHost: '127.0.0.1',
       run: runDeps(),
       historyDir: path.join(tmp, 'runs'),
-      workspace: { collectionsDir: dir(), environmentsDir: envDir() },
+      workspace: { collections: createCollectionsFolder({ dir: tmp, own: dir(), home: tmp }), environmentsDir: envDir() },
     });
     await app.listen({ host: '127.0.0.1', port: 0 });
   });
@@ -864,16 +935,79 @@ describe('the workspace routes', () => {
         write: () => undefined,
         locations: () => ({ dataDir: tmp, historyDir: path.join(tmp, 'runs'), binariesDir: tmp }),
       },
-      workspace: { collectionsDir: dir(), environmentsDir: envDir() },
+      workspace: { collections: createCollectionsFolder({ dir: tmp, own: dir(), home: tmp }), environmentsDir: envDir() },
     });
     await bare.listen({ host: '127.0.0.1', port: 0 });
     try {
       const r = await bare.inject({ method: 'GET', url: '/v1/storage', headers: auth(bare) });
-      expect(r.json().collectionsDir).toBe(dir());
+      expect(r.json().collections).toEqual({ folder: dir(), chosen: false, collections: 0, canChoose: false });
       expect(r.json().environmentsDir).toBe(envDir());
     } finally {
       await bare.close();
     }
+  });
+
+  describe('with the collections in a folder that somebody chose', () => {
+    let team: string;
+    const use = (folder: unknown) => post('/v1/collections-folder', { folder });
+    // Beside the data and not in it: the folder of the app itself is no choice.
+    beforeEach(async () => { team = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-team-')); });
+    afterEach(async () => { await fs.rm(team, { recursive: true, force: true }); });
+
+    it('reads and writes there, until it is the app’s own again', async () => {
+      const mine = (await post('/v1/collections', { name: 'Mine' })).json().id;
+      expect((await get('/v1/collections')).json()).not.toHaveProperty('folder');
+      expect((await use(team)).json()).toMatchObject({ folder: team, chosen: true, left: { folder: dir(), collections: 1 } });
+      expect((await get('/v1/collections')).json()).toMatchObject({ folder: team, collections: [], unreadable: [] });
+      const theirs = (await post('/v1/collections', { name: 'Theirs' })).json().id;
+      expect(await fs.readdir(team)).toEqual([`${theirs}.yaml`]);
+      expect((await get(`/v1/collections/${mine}`)).statusCode).toBe(404);
+      expect((await post('/v1/collections-folder/copy', {})).json()).toEqual({ copied: 1 });
+      expect((await get('/v1/collections')).json().collections.map((c: { name: string }) => c.name)).toEqual(['Mine', 'Theirs']);
+      expect((await get('/v1/search?q=theirs')).json().collections).toHaveLength(1);
+      expect((await use(null)).json()).toMatchObject({ folder: dir(), chosen: false });
+      expect((await get('/v1/collections')).json().collections.map((c: { name: string }) => c.name)).toEqual(['Mine']);
+    });
+
+    it('says no with the reason, and to what makes no sense', async () => {
+      for (const [folder, code, error, reason] of [
+        ['team', 400, 'bad-folder', /whole path/], [path.join(team, 'gone'), 400, 'bad-folder', /no such folder/], [tmp, 400, 'bad-folder', /its own files/],
+        [7, 400, 'bad-request', /folder/], [undefined, 400, 'bad-request', /folder/],
+      ] as const) {
+        const r = await use(folder);
+        expect([r.statusCode, r.json().error], String(folder)).toEqual([code, error]);
+        expect(r.json().reason, String(folder)).toMatch(reason);
+      }
+      expect((await post('/v1/collections-folder/choose', {})).statusCode).toBe(503);
+    });
+
+    it.skipIf(process.platform === 'win32')('says why when nothing can be saved in it', async () => {
+      const { id, rev } = await use(team).then(() => post('/v1/collections', { name: 'Theirs' })).then((r) => r.json());
+      await fs.chmod(team, 0o555);
+      try {
+        const put = await app.inject({ method: 'PUT', url: `/v1/collections/${id}`, headers: auth(), payload: { rev, collection: collection() } });
+        for (const r of [await post('/v1/collections', { name: 'New' }), put]) {
+          expect([r.statusCode, r.json()]).toEqual([500, { error: 'disk', reason: 'kubectlman is not allowed to change anything in this folder' }]);
+        }
+        expect((await get('/v1/collections')).json().collections).toHaveLength(1);
+      } finally {
+        await fs.chmod(team, 0o755);
+      }
+    });
+
+    it('stops when it is gone, instead of starting over somewhere else', async () => {
+      await use(team);
+      const { id, rev } = (await post('/v1/collections', { name: 'Theirs' })).json();
+      await fs.rm(team, { recursive: true });
+      const gone = { error: 'no-folder', reason: expect.stringMatching(/not there any more/), folder: team };
+      const put = await app.inject({ method: 'PUT', url: `/v1/collections/${id}`, headers: auth(), payload: { rev, collection: collection() } });
+      for (const r of [await get('/v1/collections'), await get(`/v1/collections/${id}`), await get('/v1/search?q=x'), await post('/v1/collections', { name: 'New' }),
+        await post('/v1/collections-folder/copy', {}), put]) {
+        expect([r.statusCode, r.json()]).toEqual([503, gone]);
+      }
+      expect(await fs.stat(team).catch(() => 'gone')).toBe('gone');
+      expect((await get('/v1/environments')).statusCode).toBe(200);
+    });
   });
 
   /* ---------------------------------------------------------------- history from a collection */
@@ -1189,12 +1323,12 @@ describe('importing a collection', () => {
     await expect(importCollection(dir(), 'schema: 3\nname: Newer\nitems: []\n'))
       .rejects.toMatchObject({ kind: 'invalid' });
     await expect(importCollection(dir(), 'name: No schema\nitems: []\n'))
-      .rejects.toMatchObject({ kind: 'invalid' });
+      .rejects.toMatchObject({ kind: 'foreign', message: expect.stringMatching(/no "schema: 1"/) });
     expect(await fs.readdir(dir()).catch(() => [])).toEqual([]);
   });
 
   it('refuses a file that is not YAML, without quoting the file back', async () => {
-    await expect(importCollection(dir(), '{[not yaml')).rejects.toMatchObject({ kind: 'invalid' });
+    await expect(importCollection(dir(), 'schema: 1\n{[not yaml')).rejects.toMatchObject({ kind: 'invalid', message: expect.not.stringMatching(/\[not/) });
     await expect(importCollection(dir(), '{[not yaml')).rejects.not.toThrow(/not yaml/);
   });
 

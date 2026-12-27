@@ -215,11 +215,12 @@ function startService(died: AbortController): UtilityProcess {
       ...(app.isPackaged && { KUBECTLMAN_LAUNCHER: JSON.stringify(launcher()) }),
     },
   });
-  // The one thing the service can ask of the window: which file somebody means. Its page has no way
-  // to ask, and what comes back is a path the person picked, which the service then judges.
+  // The one thing the service can ask of the window: which file or folder somebody means. Its page has no
+  // way to ask, and what comes back is a path the person picked, which the service then judges.
   child.on('message', (m: { ask?: unknown } | null) => {
-    if (m?.ask !== 'kubeconfig') return;
-    void chooseKubeconfig().then((chosen) => child.postMessage({ chosen }), () => child.postMessage({}));
+    const ask = m?.ask;
+    if (ask !== 'kubeconfig' && ask !== 'collections') return;
+    void choose(DIALOGS[ask]).then((chosen) => child.postMessage({ ask, chosen }), () => child.postMessage({ ask }));
   });
   child.stderr?.setEncoding('utf8');
   child.stderr?.on('data', (chunk: string) => {
@@ -234,11 +235,13 @@ function startService(died: AbortController): UtilityProcess {
   return child;
 }
 
-/** `~/.kube` is where they usually are, and it is hidden. */
-async function chooseKubeconfig(): Promise<string | undefined> {
-  const options: Electron.OpenDialogOptions = {
-    title: 'Add a kubeconfig', buttonLabel: 'Add', properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
-  };
+const DIALOGS: Record<'kubeconfig' | 'collections', Electron.OpenDialogOptions> = {
+  // `~/.kube` is where they usually are, and it is hidden.
+  kubeconfig: { title: 'Add a kubeconfig', buttonLabel: 'Add', properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'] },
+  collections: { title: 'A folder for your collections', buttonLabel: 'Use this folder', properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'] },
+};
+
+async function choose(options: Electron.OpenDialogOptions): Promise<string | undefined> {
   const { filePaths } = await (mainWindow === null ? dialog.showOpenDialog(options) : dialog.showOpenDialog(mainWindow, options));
   return filePaths[0];
 }

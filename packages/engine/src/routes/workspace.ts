@@ -1,6 +1,7 @@
 /** Collections and environments, each a file. */
 
 import type { FastifyReply } from 'fastify';
+import type { CollectionsFolder } from '../collectionsfolder.js';
 import { isRecord } from '../json.js';
 import { searchCollections } from '../search.js';
 import {
@@ -27,8 +28,17 @@ const STATUS: Readonly<Record<WorkspaceErrorKind, { code: number; error: string 
   'bad-id': { code: 400, error: 'bad-request' },
   'not-found': { code: 404, error: 'not-found' },
   invalid: { code: 422, error: 'unreadable-file' },
+  foreign: { code: 422, error: 'unreadable-file' },
   'too-large': { code: 413, error: 'too-large' },
   conflict: { code: 409, error: 'stale-revision' },
+  // Not a 410, which says that it is gone for good. A disk can be plugged in again.
+  'no-folder': { code: 503, error: 'no-folder' },
+};
+
+/** How a disk says no. That is rare in the app's own folder, but not in one that people share. */
+const NO_WRITING = 'kubectlman is not allowed to change anything in this folder';
+const DISK: Readonly<Record<string, string>> = {
+  EACCES: NO_WRITING, EPERM: NO_WRITING, EROFS: NO_WRITING, ENOSPC: 'the disk is full',
 };
 
 /**
@@ -71,7 +81,7 @@ export function workspaceRoutes({ app, opts }: Shared): void {
   /** Run `fn`, answering a `WorkspaceError` with its status. Anything else is still a 500. */
   async function workspaceReply<T>(
     reply: FastifyReply,
-    fn: (where: { collectionsDir: string; environmentsDir: string }) => Promise<T>,
+    fn: (where: NonNullable<Shared['opts']['workspace']>) => Promise<T>,
     success = 200,
   ): Promise<unknown> {
     const where = opts.workspace;
@@ -79,11 +89,19 @@ export function workspaceRoutes({ app, opts }: Shared): void {
     try {
       return reply.code(success).send(await fn(where));
     } catch (e) {
-      if (!(e instanceof WorkspaceError)) throw e;
+      if (!(e instanceof WorkspaceError)) {
+        const reason = DISK[String((e as NodeJS.ErrnoException).code)];
+        if (reason === undefined) throw e;
+        return reply.code(500).send({ error: 'disk', reason });
+      }
       const { code, error } = STATUS[e.kind];
-      return reply.code(code).send({ error, reason: e.message });
+      return reply.code(code).send({ error, reason: e.message, ...(e.folder !== undefined && { folder: e.folder }) });
     }
   }
+
+  /** The same for the collections, which can be in a folder that somebody chose. */
+  const collectionsReply = <T>(reply: FastifyReply, fn: (dir: string) => Promise<T>, success?: number): Promise<unknown> =>
+    workspaceReply(reply, async ({ collections }) => fn((await collections.find()).dir), success);
 
   /**
    * One page of what is saved, with a count per kind. Not the items: those can be megabytes.
@@ -93,14 +111,43 @@ export function workspaceRoutes({ app, opts }: Shared): void {
    * not as asked for.
    */
   app.get('/v1/collections', async (req, reply) =>
-    workspaceReply(reply, async (where) => {
-      const { entries, ...window } = await listCollections(where.collectionsDir, pageOf(req));
-      return { collections: entries, ...window };
+    workspaceReply(reply, async ({ collections }) => {
+      const { dir, chosen } = await collections.find();
+      const { entries, ...rest } = await listCollections(dir, pageOf(req));
+      return { collections: entries, ...rest, ...(chosen && { folder: dir }) };
     }));
+
+  /** What came of choosing a folder: why not, or where the collections are now. */
+  const answerFolder = async (reply: FastifyReply, folder: CollectionsFolder, got: { refused: string } | { cancelled: true } | undefined): Promise<FastifyReply> => {
+    if (got !== undefined && 'refused' in got) return reply.code(400).send({ error: 'bad-folder', reason: got.refused });
+    return reply.code(200).send(got ?? await folder.status());
+  };
+
+  /** Keep them in another folder from now on, or in the app's own again with `null`. No file is moved. */
+  app.post('/v1/collections-folder', async (req, reply) => {
+    const folder = opts.workspace?.collections;
+    if (folder === undefined) return reply.code(503).send({ error: 'workspace-not-configured' });
+    const wanted = isRecord(req.body) ? req.body.folder : undefined;
+    if (wanted !== null && typeof wanted !== 'string') {
+      return reply.code(400).send({ error: 'bad-request', reason: 'folder must be a path, or null for the one of the app itself' });
+    }
+    return answerFolder(reply, folder, await folder.use(wanted ?? undefined));
+  });
+
+  /** Opens the system's own dialog, so it answers when somebody has chosen, or has not. */
+  app.post('/v1/collections-folder/choose', async (_req, reply) => {
+    const folder = opts.workspace?.collections;
+    if (folder?.choose === undefined) return reply.code(503).send({ error: 'no-dialog', reason: 'only the desktop app can open a dialog' });
+    return answerFolder(reply, folder, await folder.choose());
+  });
+
+  /** Put what is in the app's own folder in the chosen one as well. Nothing there is overwritten. */
+  app.post('/v1/collections-folder/copy', async (_req, reply) =>
+    workspaceReply(reply, async ({ collections }) => ({ copied: await collections.copy() })));
 
   /** What has all the words of `?q=` in it, over every collection and not only the ones on a page. */
   app.get('/v1/search', async (req, reply) =>
-    workspaceReply(reply, (where) => searchCollections(where.collectionsDir, (req.query as { q?: unknown }).q)));
+    collectionsReply(reply, (dir) => searchCollections(dir, (req.query as { q?: unknown }).q)));
 
   /**
    * Create one. Either `{ name }` for an empty collection, or `{ collection }` for a whole one —
@@ -117,11 +164,11 @@ export function workspaceRoutes({ app, opts }: Shared): void {
       raw.collection ?? { schema: 1, name: raw.name, items: [] },
     );
     if ('error' in parsed) return reply.code(400).send({ error: 'bad-collection', reason: parsed.error });
-    return workspaceReply(reply, (where) => createCollection(where.collectionsDir, parsed.value), 201);
+    return collectionsReply(reply, (dir) => createCollection(dir, parsed.value), 201);
   });
 
   app.get('/v1/collections/:id', async (req, reply) =>
-    workspaceReply(reply, (where) => readCollection(where.collectionsDir, idOf(req))));
+    collectionsReply(reply, (dir) => readCollection(dir, idOf(req))));
 
   /**
    * Replace one. The body carries the `rev` the caller last read, and a stale one is refused with
@@ -135,13 +182,12 @@ export function workspaceRoutes({ app, opts }: Shared): void {
     }
     const parsed = parseCollection(raw.collection);
     if ('error' in parsed) return reply.code(400).send({ error: 'bad-collection', reason: parsed.error });
-    return workspaceReply(reply, (where) =>
-      writeCollection(where.collectionsDir, idOf(req), parsed.value, raw.rev as string));
+    return collectionsReply(reply, (dir) => writeCollection(dir, idOf(req), parsed.value, raw.rev as string));
   });
 
   app.delete('/v1/collections/:id', async (req, reply) =>
-    workspaceReply(reply, async (where) => {
-      const gone = await deleteCollection(where.collectionsDir, idOf(req));
+    collectionsReply(reply, async (dir) => {
+      const gone = await deleteCollection(dir, idOf(req));
       if (!gone) throw new WorkspaceError('not-found', 'no collection with that id');
       return { deleted: idOf(req) };
     }));
@@ -159,8 +205,8 @@ export function workspaceRoutes({ app, opts }: Shared): void {
    * into one of these files.
    */
   app.get('/v1/collections/:id/file', async (req, reply) =>
-    workspaceReply(reply, async (where) => {
-      const { id, bytes } = await readCollectionBytes(where.collectionsDir, idOf(req));
+    collectionsReply(reply, async (dir) => {
+      const { id, bytes } = await readCollectionBytes(dir, idOf(req));
       return reply
         .header('content-type', 'application/yaml; charset=utf-8')
         .header('content-disposition', `attachment; filename="${id}${COLLECTION_FILE_SUFFIX}"`)
@@ -193,11 +239,7 @@ export function workspaceRoutes({ app, opts }: Shared): void {
     }
     const text = raw.text;
     const id = raw.id;
-    return workspaceReply(
-      reply,
-      (where) => importCollection(where.collectionsDir, text, ...(typeof id === 'string' ? [{ id }] : [])),
-      201,
-    );
+    return collectionsReply(reply, (dir) => importCollection(dir, text, ...(typeof id === 'string' ? [{ id }] : [])), 201);
   });
 
   /**
@@ -233,7 +275,7 @@ export function workspaceRoutes({ app, opts }: Shared): void {
       ...(typeof raw.before === 'string' && { before: raw.before }),
     };
     const rev = raw.rev;
-    return workspaceReply(reply, (where) => moveItem(where.collectionsDir, idOf(req), rev, move));
+    return collectionsReply(reply, (dir) => moveItem(dir, idOf(req), rev, move));
   });
 
   /** The environments, by name and variable NAMES. Never the values: see `listEnvironments`. */

@@ -12,6 +12,7 @@ import { serveStdio, type StdioServerHandle } from '@modelcontextprotocol/server
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { issueToken } from '../src/auth.js';
+import { createCollectionsFolder } from '../src/collectionsfolder.js';
 import { checkApproval, classify, classifyForAssistant } from '../src/gate.js';
 import { connection } from '../src/connection.js';
 import { assistant, serveAssistant } from '../src/mcp.js';
@@ -78,7 +79,7 @@ async function openApp(targets = [TARGETS[0]!], more = {}): Promise<void> {
   await issueToken(tokenPath);
   app = createService({
     tokenPath, bindHost: '127.0.0.1', historyDir: path.join(dir, 'runs'),
-    workspace: { collectionsDir: path.join(dir, 'collections'), environmentsDir: path.join(dir, 'environments') },
+    workspace: { collections: createCollectionsFolder({ dir, own: path.join(dir, 'collections'), home: dir }), environmentsDir: path.join(dir, 'environments') },
     view: { targets: async () => ({ targets, warnings: [], refusedContexts: [], fileErrors: [], credentialPlugins: [], current: 'dev', ...more }) } as any,
     run: {
       targets: () => targets, resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
@@ -190,6 +191,20 @@ describe('what is there', () => {
     });
     expect(text).not.toContain('hunter2');
     expect(text).not.toContain('10.0.0.1');
+  });
+
+  it('does not say that there are no collections when the folder they are in is gone', async () => {
+    await openApp(TARGETS);
+    const team = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-mcp-team-'));
+    await direct('POST', '/v1/collections-folder', { folder: team });
+    await fs.rm(team, { recursive: true });
+    const { call } = await connect();
+    const overview = await call('overview');
+    expect(JSON.parse(overview.text)).toMatchObject({ clusters: [{}, {}], collections: expect.stringMatching(/not there any more/) });
+    const run = await call('run_collection', { collection: 'Checks', cluster: 'dev' });
+    expect([run.failed, run.text]).toEqual([true, expect.stringMatching(/not there any more/)]);
+    // Where it was has a user name in it, and that is not something an assistant gets without asking.
+    expect(overview.text + run.text).not.toContain(team);
   });
 
   it('says what the user calls a cluster where that is something else, and which sign-in it waits for', async () => {

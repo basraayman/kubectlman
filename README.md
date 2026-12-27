@@ -57,9 +57,9 @@ tried it on EKS or AKS yet, so reports are very welcome.
 
 - **Tabs:** in the desktop app, ⌘T opens one, ⌘W closes it and ⌘S saves it (Ctrl on Windows and
   Linux). A command keeps running while you work in another tab.
-- **Collections:** save commands and manifests, and export them for somebody else. Each collection is a
-  YAML file, so you can keep them in git. ⌘K (Ctrl+K) searches all of them, by name, by type or by
-  anything a manifest says.
+- **Collections:** save commands and manifests, and export them for somebody else. You can also keep them
+  in a git repository [with your team](#your-data). ⌘K (Ctrl+K) searches all of them, by name, by type or
+  by anything a manifest says.
 - **Tests:** say what a command should return, like `.status.readyReplicas` is 3, and every run tells you
   if it did. **Run all its commands** in a collection's menu checks the whole lot.
 - **Environments:** put `{{namespace}}` in a command and switch its value per environment.
@@ -126,10 +126,15 @@ The app keeps everything in one folder on your machine:
 
 Set `KUBECTLMAN_DATA` to an absolute path to put it somewhere else.
 
-`collections/` is made to be shared, but read a file before you send it: a manifest you copied from a
-cluster still has all its settings in it. Comments you add to a file by hand are gone once you save it
-from the app. `environments/` is plain text, so don't put passwords or tokens in there. `runs/` is your
-history, without Secrets or anything that looked like a credential.
+`collections/` has a YAML file for each collection. To share them with your team, choose a folder in a git
+repository under **Preferences > Storage & history**. From then on the app reads and saves them there.
+Pulling, committing and pushing is up to you. Read a file before you share it: a manifest you copied from
+a cluster still has all its settings in it. Comments you add to a file by hand are gone once you save it
+from the app.
+
+`environments/` stays on your own machine, so everyone on the team makes their own for the variables in
+those commands. It's plain text, so don't put passwords or tokens in there. `runs/` is your history,
+without Secrets or anything that looked like a credential.
 
 The app doesn't phone home. Besides your clusters, it contacts `dl.k8s.io` for the list of kubectl
 versions when you open Preferences, `get.helm.sh` when you download Helm, and GitHub when you check for a

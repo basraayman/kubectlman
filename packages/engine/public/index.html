@@ -72,6 +72,7 @@
           <button id="importCollection" title="Load a collection file somebody sent you">Import</button>
           <input type="file" id="importFile" accept=".yaml,.yml,application/yaml,text/yaml" hidden>
         </div>
+        <button id="collectionFolder" hidden></button>
         <div class="banner" id="collectionNote" hidden></div>
         <div id="collectionFound" hidden></div>
         <div id="collectionAll">
@@ -532,6 +533,16 @@
   </section>
 
   <section class="prefs-pane" id="ppane-storage" hidden>
+    <h3>Collections</h3>
+    <div id="prefCollections"></div>
+    <div class="prow">
+      <input class="fld" id="collectionsFolder" aria-label="Another folder for your collections" placeholder="~/git/team/collections" autocomplete="off" spellcheck="false">
+      <button class="mini go" id="useFolder">Use</button>
+      <button class="mini" id="chooseFolder" hidden>Choose a folder…</button>
+    </div>
+    <p class="hint">To share your collections, keep them in a folder of a git repository. kubectlman reads
+       and saves the files in it, and leaves pulling, committing and pushing to you. Your environments
+       don't move along, so the values in them don't end up in git.</p>
     <h3>Where your data lives</h3>
     <div id="prefPaths"></div>
     <h3>Run history</h3>

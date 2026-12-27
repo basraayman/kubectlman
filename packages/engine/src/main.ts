@@ -15,6 +15,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { issueToken } from './auth.js';
+import { createCollectionsFolder } from './collectionsfolder.js';
 import type { Launcher } from './connection.js';
 import {
   discoverBinaries, managedKuberc, pickBinary, resolvePath, type Binary, type ResolvedPath,
@@ -74,13 +75,19 @@ export function kubeconfigPaths(env: NodeJS.ProcessEnv = process.env, home = os.
  * The desktop app starts this as a child of its own, and shows a file dialog when asked. The page
  * can't ask it anything, on purpose, so the engine does. Undefined for anybody else's engine.
  */
-function dialogOfTheApp(): (() => Promise<string | undefined>) | undefined {
-  type Port = { postMessage(m: unknown): void; once(e: 'message', then: (m: { data?: { chosen?: unknown } }) => void): void };
+function dialogOfTheApp(): ((ask: 'kubeconfig' | 'collections') => Promise<string | undefined>) | undefined {
+  type Heard = (m: { data?: { ask?: unknown; chosen?: unknown } }) => void;
+  type Port = { postMessage(m: unknown): void; on(e: 'message', then: Heard): void; off(e: 'message', then: Heard): void };
   const { parentPort } = process as { parentPort?: Port };
   if (parentPort === undefined) return undefined;
-  return () => new Promise((resolve) => {
-    parentPort.once('message', ({ data }) => resolve(typeof data?.chosen === 'string' ? data.chosen : undefined));
-    parentPort.postMessage({ ask: 'kubeconfig' });
+  return (ask) => new Promise((resolve) => {
+    const heard: Heard = ({ data }) => {
+      if (data?.ask !== ask) return;
+      parentPort.off('message', heard);
+      resolve(typeof data.chosen === 'string' ? data.chosen : undefined);
+    };
+    parentPort.on('message', heard);
+    parentPort.postMessage({ ask });
   });
 }
 
@@ -109,8 +116,10 @@ async function main(): Promise<void> {
     selected = pickBinary(binaries);
   };
   const files = kubeconfigPaths();
-  const choose = dialogOfTheApp();
-  const kubeconfigs = createKubeconfigs({ dir, usual: files, home: os.homedir(), ...(choose && { choose }) });
+  const ask = dialogOfTheApp();
+  const home = os.homedir();
+  const kubeconfigs = createKubeconfigs({ dir, usual: files, home, ...(ask && { choose: () => ask('kubeconfig') }) });
+  const collections = createCollectionsFolder({ dir, own: collectionsDir(), home, ...(ask && { choose: () => ask('collections') }) });
 
   /**
    * The managed kuberc for one run: the credential plugin THIS target needs, and only if the user
@@ -249,11 +258,11 @@ async function main(): Promise<void> {
     prefs,
     historyDir: historyDir(),
     /*
-     * The user's saved work. Two directories, both under `dataDir()`: collections are made to be
-     * committed, so `git init` in that one picks up collections and no receipt, and environment
-     * values are kept out of it because they are the one thing here somebody pastes a token into.
+     * The user's saved work, in two directories: collections are made to be committed, so `git init`
+     * in that one picks up collections and no receipt, and environment values are kept out of it
+     * because they are the one thing here somebody pastes a token into.
      */
-    workspace: { collectionsDir: collectionsDir(), environmentsDir: environmentsDir() },
+    workspace: { collections, environmentsDir: environmentsDir() },
     /*
      * Always configured, even with no kubectl on the machine. `binaryFor` answers `undefined`
      * then and the route says so with a reason -- and it stops answering `undefined` the moment

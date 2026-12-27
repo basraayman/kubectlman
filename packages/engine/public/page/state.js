@@ -100,6 +100,11 @@ export const state = {
    * was started without a collection directory, which is a different thing from having none.
    */
   collections: [],
+  /** The files among them that could not be read, `{ file, reason }`, and the folder when somebody chose one. */
+  unreadable: [],
+  folder: undefined,
+  /** The last list as it came, to see whether another one is any different. */
+  listed: '',
   /**
    * Which slice of the collection directory is on screen, and how many files there are.
    *

@@ -145,6 +145,8 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
   const service = (method: string, url: string, body?: unknown) => ask(deps, method, url, body);
   const list = async (kind: 'collections' | 'environments'): Promise<any[]> => {
     const r = await service('GET', `/v1/${kind}${ALL}`);
+    // That the folder is gone is something else than that there is nothing in it.
+    if (r.body.error === 'no-folder') throw await refused(r);
     return r.status === 200 ? r.body[kind] : [];
   };
   const clusters = async (): Promise<string> => {
@@ -319,7 +321,12 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
       if (targets.status !== 200) throw await refused(targets);
       const plugins = await service('GET', '/v1/plugins');
       const waiting: { command: string; contexts: string[] }[] = (plugins.body.plugins ?? []).filter((p: { granted: boolean }) => !p.granted);
-      const [collections, environments] = [await list('collections'), await list('environments')];
+      const saved = await list('collections')
+        .then((all) => all.map(({ name, requests, manifests }) => ({ name, commands: requests, manifests })), (e: unknown) => {
+          if (e instanceof Problem) return e.message;
+          throw e;
+        });
+      const environments = await list('environments');
       return json({
         clusters: targets.body.targets.map((t: { id: string; context: string; namespace: string }) => {
           const needs = waiting.find((p) => p.contexts.includes(t.id));
@@ -332,7 +339,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
             ...(needs && { notYet: `the user has to allow the sign-in program ${needs.command} in kubectlman first` }),
           };
         }),
-        collections: collections.map(({ name, requests, manifests }) => ({ name, commands: requests, manifests })),
+        collections: saved,
         environments: environments.map(({ name, variables }) => ({ name, variables })),
       });
     });

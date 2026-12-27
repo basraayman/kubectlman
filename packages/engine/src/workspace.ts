@@ -137,6 +137,9 @@ export type CollectionSummary = {
   source?: Source;
 };
 
+/** A file in the folder that is not in the list, and what is wrong with it. */
+export type Unreadable = { file: string; kind: WorkspaceErrorKind; reason: string };
+
 /** Enough to fill the environment picker. Variable NAMES; never the values. */
 export type EnvironmentSummary = { id: string; rev: string; name: string; variables: string[] };
 
@@ -173,14 +176,16 @@ const MAX_FOLDER_DEPTH = 4;
 
 /* ------------------------------------------------------------------ errors */
 
-export type WorkspaceErrorKind = 'bad-id' | 'not-found' | 'invalid' | 'too-large' | 'conflict';
+/** `invalid` is one of this app's own that has something wrong with it, and `foreign` never was one. */
+export type WorkspaceErrorKind = 'bad-id' | 'not-found' | 'invalid' | 'foreign' | 'too-large' | 'conflict' | 'no-folder';
 
 /**
  * Carries a `kind` so a route maps it to a status without reading its message. The message is for
- * a person and may name a file; the kind is the contract.
+ * a person and may name a file; the kind is the contract. An assistant gets the message as well, so
+ * the `folder` that is gone is not in there: its path usually has the name of a user in it.
  */
 export class WorkspaceError extends Error {
-  constructor(readonly kind: WorkspaceErrorKind, message: string) {
+  constructor(readonly kind: WorkspaceErrorKind, message: string, readonly folder?: string) {
     super(message);
     this.name = 'WorkspaceError';
   }
@@ -474,14 +479,22 @@ function serialise<T>(file: string, fn: () => Promise<T>): Promise<T> {
   return mine;
 }
 
-async function ensureDir(dir: string): Promise<void> {
+/**
+ * Make the directory if there is none, for this user only, and say who may read a new file in it.
+ *
+ * One for collections can be a folder of somebody's own. Then it keeps its permissions, and whoever
+ * can read the folder can read a new file in it, as with any other program that saves one there. What
+ * is in an environment is nobody else's business, whatever the folder says.
+ *
+ * No `.gitignore` here, unlike `runs/`. That difference is the design: run history carries
+ * cluster output and is gitignored so it cannot be committed by accident, and a collection is
+ * made to be committed. Nothing in this directory is written for any other reason.
+ */
+async function ensureDir(dir: string, { shared }: { shared: boolean }): Promise<number> {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (shared) return (await fs.stat(dir)).mode & 0o666;
   await fs.chmod(dir, 0o700).catch(() => undefined);
-  /*
-   * No `.gitignore` here, unlike `runs/`. That difference is the design: run history carries
-   * cluster output and is gitignored so it cannot be committed by accident, and a collection is
-   * made to be committed. Nothing in this directory is written for any other reason.
-   */
+  return 0o600;
 }
 
 function fileFor(dir: string, id: string, suffix: string): string {
@@ -493,24 +506,26 @@ function fileFor(dir: string, id: string, suffix: string): string {
 
 /** Read one document's bytes, refusing a file too large to hold in memory rather than reading it. */
 async function readBytes(file: string, max: number): Promise<string> {
-  let size: number;
-  try {
-    size = (await fs.stat(file)).size;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new WorkspaceError('not-found', 'no such file');
-    throw e;
-  }
-  if (size > max) {
-    throw new WorkspaceError('too-large', `this file is ${String(size)} bytes; the limit is ${String(max)}`);
+  const stat = await fs.stat(file).catch((e: NodeJS.ErrnoException) => {
+    throw e.code === 'ENOENT' ? new WorkspaceError('not-found', 'no such file') : e;
+  });
+  // A repository can have a link in it to anything on this machine, and some of that never ends.
+  if (!stat.isFile()) throw new WorkspaceError('foreign', 'this is not a file');
+  if (stat.size > max) {
+    throw new WorkspaceError('too-large', `this file is ${String(stat.size)} bytes; the limit is ${String(max)}`);
   }
   return fs.readFile(file, 'utf8');
 }
 
-/** Replace a file: temp beside it, then rename. Never truncates the file that is already there. */
-async function replace(file: string, data: string): Promise<void> {
+/**
+ * Replace a file: temp beside it, then rename. Never truncates the file that is already there. Whoever
+ * could read a shared one still can.
+ */
+async function replace(file: string, data: string, { shared }: { shared: boolean }): Promise<void> {
   const tmp = `${file}.${randomBytes(3).toString('hex')}.tmp`;
   try {
     await fs.writeFile(tmp, data, { mode: 0o600 });
+    if (shared) await fs.chmod(tmp, (await fs.stat(file)).mode & 0o777);
     await fs.rename(tmp, file);
   } catch (e) {
     await fs.rm(tmp, { force: true }).catch(() => undefined);
@@ -519,40 +534,62 @@ async function replace(file: string, data: string): Promise<void> {
 }
 
 type Codec<T> = {
+  what: string;
   suffix: string;
   max: number;
+  /** Whether others can read it when they can read the folder it is in. */
+  shared: boolean;
   parse: (raw: unknown) => Parsed<T>;
   render: (value: T) => string;
 };
 
 const COLLECTION: Codec<Collection> = {
+  what: 'a collection',
   suffix: COLLECTION_FILE_SUFFIX,
   max: MAX_COLLECTION_BYTES,
+  shared: true,
   parse: parseCollection,
   render: renderCollection,
 };
 
 const ENVIRONMENT: Codec<Environment> = {
+  what: 'an environment',
   suffix: COLLECTION_FILE_SUFFIX,
   max: MAX_ENVIRONMENT_BYTES,
+  shared: false,
   parse: parseEnvironment,
   render: renderEnvironment,
 };
 
-async function readDoc<T>(dir: string, id: string, codec: Codec<T>): Promise<{ id: string; rev: string; value: T }> {
-  const bytes = await readBytes(fileFor(dir, id, codec.suffix), codec.max);
+/** What the text of a file says, or what is wrong with it. */
+function parseDoc<T>(bytes: string, codec: Codec<T>): T {
   let doc: unknown;
+  let ours: boolean;
+  let broken: string | undefined;
   try {
     doc = parseYaml(bytes);
+    ours = isRecord(doc) && doc.schema !== undefined;
   } catch {
     // Never the parser's own message: a YAML error carries a code frame of the source, which for
     // a file a user hand-edited is their own content quoted back at them in an error log.
-    throw new WorkspaceError('invalid', 'this file is not YAML this app can read');
+    broken = /^<{7} /m.test(bytes) ? 'git left a merge conflict in it, between <<<<<<< and >>>>>>>' : 'this file is not YAML this app can read';
+    // A manifest can have a `schema` too, but further in.
+    ours = /^schema\s*:/m.test(bytes);
   }
+  if (!ours) throw new WorkspaceError('foreign', `there is no "schema: 1" in it, so this is not ${codec.what}`);
+  if (broken !== undefined) throw new WorkspaceError('invalid', broken);
   const parsed = codec.parse(doc);
   if ('error' in parsed) throw new WorkspaceError('invalid', parsed.error);
-  return { id, rev: revOf(bytes), value: parsed.value };
+  return parsed.value;
 }
+
+async function readFileAs<T>(file: string, codec: Codec<T>): Promise<{ rev: string; bytes: string; value: T }> {
+  const bytes = await readBytes(file, codec.max);
+  return { rev: revOf(bytes), bytes, value: parseDoc(bytes, codec) };
+}
+
+const readDoc = <T>(dir: string, id: string, codec: Codec<T>): Promise<{ rev: string; bytes: string; value: T }> =>
+  readFileAs(fileFor(dir, id, codec.suffix), codec);
 
 async function writeDoc<T>(dir: string, id: string, value: T, rev: string, codec: Codec<T>): Promise<{ id: string; rev: string }> {
   const file = fileFor(dir, id, codec.suffix);
@@ -568,7 +605,7 @@ async function writeDoc<T>(dir: string, id: string, value: T, rev: string, codec
     if (Buffer.byteLength(data) > codec.max) {
       throw new WorkspaceError('too-large', `this would be ${String(Buffer.byteLength(data))} bytes; the limit is ${String(codec.max)}`);
     }
-    await replace(file, data);
+    await replace(file, data, codec);
     return { id, rev: revOf(data) };
   });
 }
@@ -593,7 +630,7 @@ const defaultNonce: Nonce = () => randomBytes(3).toString('hex');
 async function createDoc<T>(
   dir: string, stem: string, value: T, codec: Codec<T>, nonce: Nonce = defaultNonce,
 ): Promise<{ id: string; rev: string }> {
-  await ensureDir(dir);
+  const mode = await ensureDir(dir, codec);
   const data = codec.render(value);
   if (Buffer.byteLength(data) > codec.max) {
     throw new WorkspaceError('too-large', `this would be ${String(Buffer.byteLength(data))} bytes; the limit is ${String(codec.max)}`);
@@ -602,7 +639,7 @@ async function createDoc<T>(
     const id = `${stem}-${nonce()}`;
     if (!isWorkspaceId(id)) continue;
     try {
-      await fs.writeFile(path.join(dir, id + codec.suffix), data, { flag: 'wx', mode: 0o600 });
+      await fs.writeFile(path.join(dir, id + codec.suffix), data, { flag: 'wx', mode });
       return { id, rev: revOf(data) };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
@@ -612,22 +649,21 @@ async function createDoc<T>(
 }
 
 /**
- * Create a document under an id the caller named, which only the import path does.
+ * Create a file under an id the caller named, which only an import and a copy do.
  *
  * `fileFor` holds the id to `isWorkspaceId`, so it cannot name a file outside the directory, a
  * hidden one or a Win32 device; `wx` means it cannot overwrite one that is there. The refusal
  * NAMES the id, because the way forward for a person who re-imported a file they already have is
  * to import it again without one, and they have to be able to see which collection is in the way.
  */
-async function createDocAt<T>(dir: string, id: string, value: T, codec: Codec<T>): Promise<{ id: string; rev: string }> {
+async function createDocAt<T>(dir: string, id: string, data: string, codec: Codec<T>): Promise<{ id: string; rev: string }> {
   const file = fileFor(dir, id, codec.suffix);
-  const data = codec.render(value);
   if (Buffer.byteLength(data) > codec.max) {
     throw new WorkspaceError('too-large', `this would be ${String(Buffer.byteLength(data))} bytes; the limit is ${String(codec.max)}`);
   }
-  await ensureDir(dir);
+  const mode = await ensureDir(dir, codec);
   try {
-    await fs.writeFile(file, data, { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(file, data, { flag: 'wx', mode });
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') {
       throw new WorkspaceError('conflict', `a collection is already stored as ${id}`);
@@ -648,8 +684,11 @@ async function deleteDoc(dir: string, id: string, suffix: string): Promise<boole
   }
 }
 
-/** Every id the directory holds, in a stable order. A name this app would not open is not one. */
-async function idsIn(dir: string, suffix: string): Promise<string[]> {
+/**
+ * The name of every file of this kind in the directory, in a stable order. Not one that starts with a
+ * dot: a Mac leaves a `._name.yaml` beside each file on a disk that isn't its own.
+ */
+async function namesIn(dir: string, suffix: string): Promise<string[]> {
   let names: string[];
   try {
     names = await fs.readdir(dir);
@@ -658,11 +697,13 @@ async function idsIn(dir: string, suffix: string): Promise<string[]> {
     throw e;
   }
   return names
-    .filter((f) => f.endsWith(suffix))
+    .filter((f) => f.endsWith(suffix) && !f.startsWith('.'))
     .map((f) => f.slice(0, -suffix.length))
-    .filter(isWorkspaceId)
     .sort();
 }
+
+/** Every id the directory holds. A name this app would not open is not one. */
+const idsIn = async (dir: string, suffix: string): Promise<string[]> => (await namesIn(dir, suffix)).filter(isWorkspaceId);
 
 /**
  * One page of a listing: the entries read, the window they came from, and how many files the
@@ -704,14 +745,21 @@ const windowOf = (
  * `slugFor(name)` plus a nonce, so this is the name a collection was CREATED with, alphabetically;
  * renaming one does not move it in the list. Sorting by the current name would mean reading every file to place twenty of them,
  * which is the cost this replaced.
+ *
+ * A file that cannot be read has its place on the page too, with the reason. In a folder that people
+ * share with git, a collection with a merge conflict in it is a normal day, and one that is just not
+ * there looks like one that somebody deleted.
  */
-export async function listCollections(dir: string, page?: Page): Promise<Listing<CollectionSummary>> {
+export async function listCollections(dir: string, page?: Page): Promise<Listing<CollectionSummary> & { unreadable: Unreadable[] }> {
   const out: CollectionSummary[] = [];
-  const ids = await idsIn(dir, COLLECTION.suffix);
-  const { offset, limit } = windowOf(page, ids);
-  for (const id of ids.slice(offset, offset + limit)) {
+  const unreadable: Unreadable[] = [];
+  const names = await namesIn(dir, COLLECTION.suffix);
+  const { offset, limit } = windowOf(page, names);
+  for (const id of names.slice(offset, offset + limit)) {
+    const file = id + COLLECTION.suffix;
     try {
-      const { rev, value } = await readDoc(dir, id, COLLECTION);
+      const { rev, value } = await readFileAs(path.join(dir, file), COLLECTION);
+      if (!isWorkspaceId(id)) throw new WorkspaceError('bad-id', 'rename it: with letters, digits, - and _ only, and no more than 64 of them');
       const folders: string[] = [];
       for (const item of value.items) {
         if (item.folder !== '' && !folders.includes(item.folder)) folders.push(item.folder);
@@ -725,12 +773,12 @@ export async function listCollections(dir: string, page?: Page): Promise<Listing
         folders: folders.sort(),
         ...(value.source !== undefined && { source: value.source }),
       });
-    } catch {
-      // A torn, oversized or hand-broken file is left out of the list rather than blanking it.
-      // `GET /v1/collections/:id` on that id still answers with the reason.
+    } catch (e) {
+      const known = e instanceof WorkspaceError;
+      unreadable.push({ file, kind: known ? e.kind : 'invalid', reason: known ? e.message : 'this file could not be read' });
     }
   }
-  return { entries: out, total: ids.length, offset, limit };
+  return { entries: out, unreadable, total: names.length, offset, limit };
 }
 
 export async function readCollection(dir: string, id: string): Promise<StoredCollection> {
@@ -772,16 +820,21 @@ export const deleteCollection = (dir: string, id: string): Promise<boolean> => d
  * an ingest pulled out of a cluster, which is cluster data the user may not have read.
  */
 export async function readCollectionBytes(dir: string, id: string): Promise<{ id: string; rev: string; bytes: string }> {
-  const bytes = await readBytes(fileFor(dir, id, COLLECTION.suffix), COLLECTION.max);
-  let doc: unknown;
-  try {
-    doc = parseYaml(bytes);
-  } catch {
-    throw new WorkspaceError('invalid', 'this file is not YAML this app can read');
-  }
-  const parsed = COLLECTION.parse(doc);
-  if ('error' in parsed) throw new WorkspaceError('invalid', parsed.error);
-  return { id, rev: revOf(bytes), bytes };
+  const { rev, bytes } = await readDoc(dir, id, COLLECTION);
+  return { id, rev, bytes };
+}
+
+/** The collections in one folder that another one does not have. What cannot be read is not one. */
+export async function onlyIn(from: string, to: string): Promise<string[]> {
+  const there = new Set(await idsIn(to, COLLECTION.suffix));
+  const ids: string[] = [];
+  for await (const { id } of everyCollection(from)) if (!there.has(id)) ids.push(id);
+  return ids;
+}
+
+/** Put one of those in the other folder too, as the file it is. */
+export async function copyCollection(from: string, to: string, id: string): Promise<void> {
+  await createDocAt(to, id, (await readDoc(from, id, COLLECTION)).bytes, COLLECTION);
 }
 
 /** What an import landed, and whether the file had to be rewritten to land it. */
@@ -815,20 +868,10 @@ export async function importCollection(
       `this file is ${String(bytes.length)} bytes; a collection holds ${String(MAX_COLLECTION_BYTES)}`,
     );
   }
-  let doc: unknown;
-  try {
-    doc = parseYaml(bytes);
-  } catch {
-    // Never the parser's own message: it carries a code frame of the file, which for a document
-    // somebody sent is their content quoted back into this app's error log.
-    throw new WorkspaceError('invalid', 'this file is not YAML this app can read');
-  }
-  const parsed = COLLECTION.parse(doc);
-  if ('error' in parsed) throw new WorkspaceError('invalid', parsed.error);
-  const value = parsed.value;
+  const value = parseDoc(bytes, COLLECTION);
   const written = opts.id === undefined
     ? await createDoc(dir, slugFor(value.name), value, COLLECTION, nonce)
-    : await createDocAt(dir, opts.id, value, COLLECTION);
+    : await createDocAt(dir, opts.id, COLLECTION.render(value), COLLECTION);
   return {
     ...written,
     name: value.name,
@@ -895,22 +938,14 @@ export async function moveItem(
 ): Promise<{ id: string; rev: string; reapplied: boolean }> {
   const file = fileFor(dir, id, COLLECTION.suffix);
   return serialise(file, async () => {
-    const bytes = await readBytes(file, COLLECTION.max);
-    let doc: unknown;
-    try {
-      doc = parseYaml(bytes);
-    } catch {
-      throw new WorkspaceError('invalid', 'this file is not YAML this app can read');
-    }
-    const parsed = COLLECTION.parse(doc);
-    if ('error' in parsed) throw new WorkspaceError('invalid', parsed.error);
-    const next = { ...parsed.value, items: applyMove(parsed.value.items, move) };
+    const { rev: current, value } = await readFileAs(file, COLLECTION);
+    const next = { ...value, items: applyMove(value.items, move) };
     const data = COLLECTION.render(next);
     if (Buffer.byteLength(data) > COLLECTION.max) {
       throw new WorkspaceError('too-large', `this would be ${String(Buffer.byteLength(data))} bytes; the limit is ${String(COLLECTION.max)}`);
     }
-    await replace(file, data);
-    return { id, rev: revOf(data), reapplied: revOf(bytes) !== rev };
+    await replace(file, data, COLLECTION);
+    return { id, rev: revOf(data), reapplied: current !== rev };
   });
 }
 

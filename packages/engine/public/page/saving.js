@@ -67,7 +67,10 @@ export async function addItem(id, item, what, after) {
 
 /** Change one item in its file. Re-reads it first: another window may have written it since. */
 export async function changeItem(id, itemId, change, what) {
-  const file = await openCollectionFile(id, true);
+  const file = await openCollectionFile(id, true, () => {
+    announce('err', what + ' was not saved', 'Its collection is not there any more. Save again to put it somewhere.');
+    forgetSaved(id);
+  });
   if (!file) return false;
   if (!file.collection.items.some((i) => i.id === itemId)) {
     announce('err', what + ' was not saved', 'The item is no longer in ' + file.collection.name + '. Save again to put it somewhere.');

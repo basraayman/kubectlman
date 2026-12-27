@@ -13,8 +13,9 @@
 import { api, whyFailed } from './api.js';
 import { $, $$, banner, clear, commitOn, el } from './dom.js';
 import { openManifest } from './editor.js';
-import { announce } from './log.js';
+import { announce, jot } from './log.js';
 import { overflow } from './menu.js';
+import { openPrefs, showPane } from './prefs.js';
 import { openRunner } from './runner.js';
 import { addCurrentCommand, addItem, forgetSaved, loadRequest, removeCollection, renameItem } from './saving.js';
 import { searchCollections } from './search.js';
@@ -29,29 +30,56 @@ export async function loadCollections(onlyIfNew) {
   const { offset, limit, around } = state.page;
   const r = await api('GET', '/v1/collections?offset=' + offset + '&limit=' + limit
     + (around ? '&around=' + encodeURIComponent(around) : ''));
-  if (r.status === 503) { state.collections = null; renderCollections(); return; }
+  if (r.body.error === 'workspace-not-configured') { state.collections = null; renderCollections(); return; }
   if (r.status !== 200) {
-    banner($('collectionNote'), 'err', 'the collections could not be read', whyFailed(r));
-    announce('err', 'the collections could not be read', whyFailed(r));
+    const why = whyFailed(r) + (r.body.folder ? ': ' + r.body.folder : '');
+    banner($('collectionNote'), 'err', 'the collections could not be read', why);
+    if (r.body.error === 'no-folder') {
+      const other = el('button', 'ghost', 'Choose another folder');
+      other.addEventListener('click', chooseFolder);
+      $('collectionNote').append(other);
+    }
+    // Every look at this window reads them again.
+    jot('the collections could not be read', why, 'err');
     return;
   }
+  $('collectionNote').hidden = true;
+  // The revisions are in the list, so a file that changed shows here, and the copy of it is old.
+  const listed = JSON.stringify(r.body);
   if (onlyIfNew) {
-    // The revisions are in the list, so a file that changed shows here, and the copy of it is old.
-    if (JSON.stringify(state.collections) !== JSON.stringify(r.body.collections)) await reopenCollections();
+    if (listed !== state.listed) await reopenCollections();
     return;
   }
-  state.collections = r.body.collections || [];
+  state.listed = listed;
+  state.collections = r.body.collections;
+  state.unreadable = r.body.unreadable;
+  state.folder = r.body.folder;
   // What the engine ACTUALLY applied, not what was asked for: it clamps both, and a rail paging
   // against numbers it only thinks it sent would skip or repeat a collection at every step.
   state.page = { offset: r.body.offset, limit: r.body.limit, total: r.body.total };
   // A page past the end answers empty, which happens when the last collection on it was
   // deleted. Step back rather than showing nothing with files still on disk.
-  if (state.collections.length === 0 && state.page.offset > 0) {
+  if (filesShown() === 0 && state.page.offset > 0) {
     state.page.offset = Math.max(0, state.page.offset - state.page.limit);
     return loadCollections();
   }
-  $('collectionNote').hidden = true;
   renderCollections();
+}
+
+const filesShown = () => (state.collections || []).length + state.unreadable.length;
+
+const chooseFolder = () => { showPane('storage'); openPrefs(); };
+$('collectionFolder').addEventListener('click', chooseFolder);
+
+/** The end of a path, which is the part that says which one it is. */
+export const endOf = (folder) => folder.replace(/^.*[\\/](?=[^\\/]+[\\/][^\\/]+$)/, '');
+
+/** They are in another folder now. What is open in a tab is looked for in there once it is saved. */
+export async function otherFolder() {
+  state.expanded.clear();
+  state.open = {};
+  state.page.offset = 0;
+  await loadCollections();
 }
 
 /** Move to another page of the directory. The rail's open rows are per id, so they survive. */
@@ -72,7 +100,7 @@ async function turnPage(by) {
 function renderPager() {
   const pager = $('collectionPager');
   const { offset, limit, total } = state.page;
-  const shown = (state.collections || []).length;
+  const shown = filesShown();
   pager.hidden = state.collections === null || total <= shown;
   if (pager.hidden) return;
   $('collectionCount').textContent = shown === 0
@@ -82,10 +110,15 @@ function renderPager() {
   $('collectionNext').disabled = offset + limit >= total;
 }
 
-/** The whole file, cached per id so expanding one twice does not re-read it. */
-export async function openCollectionFile(id, force) {
+/** The whole file, cached per id so expanding one twice does not re-read it. `gone` is for who expects that. */
+export async function openCollectionFile(id, force, gone) {
   if (state.open[id] && !force) return state.open[id];
   const r = await api('GET', collUrl(id));
+  if (r.status === 404 && gone) {
+    delete state.open[id];
+    gone();
+    return null;
+  }
   if (r.status !== 200) {
     announce('err', 'the collection ' + id + ' could not be read', whyFailed(r));
     return null;
@@ -126,7 +159,13 @@ export function renderCollections() {
   const box = $('collectionTree');
   clear(box);
   $('findCollection').hidden = !state.page.total && $('findCollection').value === '';
-  if ((state.collections || []).length === 0) {
+  const at = $('collectionFolder');
+  at.hidden = state.folder === undefined;
+  if (!at.hidden) {
+    at.textContent = endOf(state.folder);
+    at.title = 'Your collections are in ' + state.folder + '. Click for another folder.';
+  }
+  if (filesShown() === 0) {
     const group = el('div', 'group');
     group.append(el('div', 'label', 'Examples'));
     for (const item of EXAMPLES) {
@@ -144,6 +183,11 @@ export function renderCollections() {
     return;
   }
   for (const c of state.collections) box.append(collectionGroup(c));
+  for (const { file, reason } of state.unreadable) {
+    const it = el('div', 'unread', file);
+    it.append(el('p', 'hint', reason));
+    box.append(it);
+  }
   renderPager();
   // A keyboard move rebuilds this subtree, so focus has to be put back on the grip that was
   // driving it or the next arrow key goes nowhere. Last, after every row exists.
@@ -500,6 +544,6 @@ $('collectionNext').addEventListener('click', () => turnPage(1));
 export async function reopenCollections() {
   for (const id of Object.keys(state.open)) if (!state.expanded.has(id)) delete state.open[id];
   await loadCollections();
-  for (const id of [...state.expanded]) await openCollectionFile(id, true);
+  for (const id of [...state.expanded]) await openCollectionFile(id, true, () => state.expanded.delete(id));
   renderCollections();
 }

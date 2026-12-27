@@ -4,6 +4,7 @@
  */
 
 import type { Binary, ResolvedPath } from './binaries.js';
+import type { CollectionsFolder } from './collectionsfolder.js';
 import type { Launcher } from './connection.js';
 import type { ReleaseList } from './download.js';
 import type { Grants } from './gate.js';
@@ -185,9 +186,9 @@ export interface ServiceOptions {
    * 503 — the same shape as `historyDir`, and for the same reason: a default here would be a
    * directory this module chose to write the user's files into.
    *
-   * Two directories rather than one because they are shared differently. A collection is made to
-   * be committed; an environment holds the values somebody pastes a token into. See
-   * `collectionsDir()` and `environmentsDir()`.
+   * Apart, because they are shared differently. A collection is made to be committed, and can be in a
+   * folder that somebody chose for that. An environment holds the values somebody pastes a token into,
+   * so it stays in `environmentsDir()`.
    */
-  workspace?: { collectionsDir: string; environmentsDir: string };
+  workspace?: { collections: CollectionsFolder; environmentsDir: string };
 }

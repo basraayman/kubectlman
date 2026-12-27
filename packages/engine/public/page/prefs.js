@@ -13,6 +13,7 @@
 import { api, whyFailed } from './api.js';
 import { updatePicked } from './browse.js';
 import { readTargets } from './clusters.js';
+import { endOf, otherFolder } from './collections.js';
 import { $, $$, clear, copies, el } from './dom.js';
 import { ed, monacoTheme } from './editor.js';
 import { loadHistory } from './history.js';
@@ -154,8 +155,8 @@ function renderStoragePane() {
     paths.append(el('p', 'hint', 'Loading…'));
     return;
   }
+  renderFolder(st.collections);
   for (const [label, value] of [['Application data', st.dataDir], ['Run history', st.historyDir],
-    ['Collections', st.collectionsDir || 'not enabled on this service'],
     ['Environments', st.environmentsDir || 'not enabled on this service'],
     ['Downloaded kubectl', st.binariesDir]]) {
     paths.append(prow(label, value));
@@ -166,6 +167,31 @@ function renderStoragePane() {
     ? (st.runs === 0 ? 'Nothing stored.' : st.runs + ' run(s) stored on this machine.')
     : 'History is not enabled on this service.';
   $('prefClear').disabled = !st.historyConfigured || st.runs === 0;
+}
+
+/** Which folder the collections are in, and what is still in the app's own when that is another one. */
+function renderFolder(it) {
+  const box = $('prefCollections');
+  clear(box);
+  if (it === null) { box.append(prow('Collections', 'not enabled on this service')); return; }
+  const some = (n) => n + (n === 1 ? ' collection' : ' collections');
+  const OWN = 'kubectlman\u2019s own folder';
+  const button = (words, title, click) => {
+    const b = el('button', 'mini', words);
+    b.title = title;
+    b.addEventListener('click', click);
+    return b;
+  };
+  const at = prow(!it.chosen ? OWN : it.folder ? endOf(it.folder) : 'Another folder', it.folder || undefined);
+  at.firstChild.append(el('span', 'sub' + (it.problem ? ' bad' : ''), it.problem || some(it.collections)));
+  if (it.chosen) at.append(button('Stop using it', 'Go back to ' + OWN + '. The files in this one stay.', () => changeFolder('', { folder: null })));
+  box.append(at);
+  if (it.left) {
+    const left = prow(some(it.left.collections) + (it.left.collections === 1 ? ' is' : ' are') + ' still in ' + OWN, it.left.folder);
+    left.append(button('Copy them here', 'They stay there too, and nothing in this folder is overwritten.', () => changeFolder('/copy', {})));
+    box.append(left);
+  }
+  $('chooseFolder').hidden = !it.canChoose;
 }
 
 export async function refreshPrefsPanes() {
@@ -237,23 +263,29 @@ async function renderKubeconfigs() {
   $('chooseKubeconfig').hidden = !r.body.canChoose;
 }
 
-/** Add one or take one out, and then everything that depended on which clusters there are. */
-async function changeKubeconfigs(what, body) {
+/** Change where something comes from, and read again what depends on it. Whether it was changed. */
+async function change(url, body, reread) {
   prefsStatus('');
-  const r = await api('POST', '/v1/kubeconfigs' + what, body);
+  const r = await api('POST', url, body);
   if (r.status !== 200) { prefsStatus(whyFailed(r), true); return false; }
   if (r.body.cancelled) return false;
-  await readTargets();
+  await reread();
   await refreshPrefsPanes();
   return true;
 }
+const changeKubeconfigs = (what, body) => change('/v1/kubeconfigs' + what, body, readTargets);
+const changeFolder = (what, body) => change('/v1/collections-folder' + what, body, otherFolder);
 
-async function addTyped() {
-  if (await changeKubeconfigs('', { file: $('kubeconfigPath').value })) $('kubeconfigPath').value = '';
+/** A field for a path, with a button beside it. What was typed stays when it is no good. */
+function typedPath(field, button, use) {
+  const go = async () => { if (await use(field.value)) field.value = ''; };
+  button.addEventListener('click', go);
+  field.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
 }
-$('addKubeconfig').addEventListener('click', addTyped);
-$('kubeconfigPath').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addTyped(); } });
+typedPath($('kubeconfigPath'), $('addKubeconfig'), (file) => changeKubeconfigs('', { file }));
+typedPath($('collectionsFolder'), $('useFolder'), (folder) => changeFolder('', { folder }));
 $('chooseKubeconfig').addEventListener('click', () => changeKubeconfigs('/choose', {}));
+$('chooseFolder').addEventListener('click', () => changeFolder('/choose', {}));
 
 $('openPrefs').addEventListener('click', openPrefs);
 $('binaryLine').addEventListener('click', openPrefs);
