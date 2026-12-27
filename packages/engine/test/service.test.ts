@@ -358,6 +358,25 @@ const ensureVendored = async (): Promise<void> => {
   return vendored;
 };
 
+/*
+ * What nobody says anything about, a browser may keep: a 410 for good, and other answers on its disk.
+ * They have the output of commands in them, and the values of an environment.
+ */
+it('tells a browser not to keep any answer', async () => {
+  await serve();
+  const nobody = (url: string) => app.inject({ method: 'GET', url, headers: { host: host() } });
+  const answers = {
+    page: await get('/'), code: await get('/page/boot.js'), targets: await get('/v1/targets'), runs: await get('/v1/runs'),
+    unknown: await get('/v1/nothing'), broken: await post('/v1/command', '{', { 'content-type': 'application/json' }),
+    challenge: await nobody('/'), unauthorized: await nobody('/v1/targets'),
+  };
+  expect(Object.entries(answers).map(([what, r]) => [what, r.statusCode, r.headers['cache-control']])).toEqual([
+    ['page', 200, 'no-store'], ['code', 200, 'no-store'], ['targets', 200, 'no-store'], ['runs', 503, 'no-store'],
+    ['unknown', 404, 'no-store'], ['broken', 400, 'no-store'],
+    ['challenge', 401, 'no-store'], ['unauthorized', 401, 'no-store'],
+  ]);
+});
+
 describe('the served page', () => {
   beforeAll(ensureVendored);
 

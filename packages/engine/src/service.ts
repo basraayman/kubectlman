@@ -64,6 +64,8 @@ export function createService(opts: ServiceOptions): FastifyInstance {
   const pathOf = (url: string | undefined): string => (url ?? '').split(/[?#]/)[0]!;
 
   app.addHook('onRequest', async (req, reply) => {
+    // Without this a browser keeps what it gets: some answers on its disk, and a 410 for good.
+    reply.header('cache-control', 'no-store');
     if (!bearerMatches(req.headers.authorization, token)) {
       /**
        * The ONE response in this service that a request without the bearer is answered with in

@@ -60,6 +60,8 @@ is everything the app adds:
   values of a Helm release, use pipes or open a shell.
 - **The desktop window has no special powers.** Its page can't reach Node or your files, can't leave the
   app's own address and can't open other windows.
+- **Your browser doesn't keep a copy.** If you run the app in a browser instead of its own window, every
+  answer tells that browser not to save it.
 
 If you find a way around any of these, we want to know.
 

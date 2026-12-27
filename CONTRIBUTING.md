@@ -122,7 +122,9 @@ could turn into a verb or a flag.
 different directory.
 
 **The page stores nothing in the browser and never puts output in as HTML.** Settings go in
-`prefs.json` through the engine. A test checks both. What a shell prints is drawn by xterm.js.
+`prefs.json` through the engine. A test checks both. What a shell prints is drawn by xterm.js. A browser
+also keeps answers by itself, so each one says `no-store`. If you write one with `reply.raw`, add that
+header yourself.
 
 **Docs change in the same commit as the behaviour.** [CLAUDE.md](CLAUDE.md) says which file is for
 what. Don't add new ones. If you learned something the hard way, put it in the commit message.
