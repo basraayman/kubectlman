@@ -60,6 +60,19 @@ describe.skipIf(!canRun)('why something is not ready', () => {
     expect(await lines()).toEqual([expect.stringContaining('web-3'), expect.stringContaining('Starting'), expect.stringContaining('web-4'), expect.stringContaining('Starting')]);
   });
 
+  it('is counted where you still see it when you move a wide table sideways', PAGE, async () => {
+    const node = 'gke-a-cluster-with-a-long-name-default-pool-4f1d8c0e-x7q2';
+    const wide = TABLE.split('\n').map((l, i) => (l === '' ? l : `${l.padEnd(56)}${i === 0 ? 'IP            NODE' : `10.12.0.20${i}   ${node}`}`)).join('\n');
+    w = await launch({ rules: [...PODS, { match: '^get pods -o wide$', stdout: wide }], viewport: { width: 960, height: 700 } });
+    await w.type('kubectl get pods -o wide');
+    await w.send();
+    await w.sees('#rows .ways', /1 stuck/);
+    const at = (): Promise<number> => w.page.$eval('#rows .ways button', (b) => Math.round(b.getBoundingClientRect().left - document.getElementById('rows')!.getBoundingClientRect().left));
+    const before = await at();
+    expect(await w.page.$eval('#rows', (n) => { n.scrollLeft = n.scrollWidth; return n.scrollLeft; })).toBeGreaterThan(100);
+    expect(await at()).toBe(before);
+  });
+
   /** What the page asked, for each question: `namespace/type/name`. */
   const questions = (): string[][] => {
     const all: string[][] = [];

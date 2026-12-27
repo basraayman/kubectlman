@@ -488,6 +488,8 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #rows .reason b { color: var(--warn); }
 #rows .reason :is(.stuck, .failed) b { color: var(--bad); }
 #rows .reason .ready b { color: var(--ok); }
+/* What sticks can't leave the box it is in, and that one is not as wide as a wide table. */
+#rows > div { display: contents; }
 #rows .ways { position: sticky; left: 0; display: flex; flex-wrap: wrap; gap: .5rem; padding: .5rem .7rem; max-width: 100cqi; }
 #rows .ways:empty { display: none; }
 #rows .ways .ghost { padding: .1rem .7rem; color: var(--warn); }

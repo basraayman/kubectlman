@@ -48,7 +48,11 @@ media.addEventListener('change', () => {
   if (pstate.prefs && pstate.prefs.appearance === 'system') applyTheme('system');
 });
 
-export function prefsStatus(text, bad) {
+let gone;
+/** What came of the last thing you did. `ms` is for what does not have to stay. */
+export function prefsStatus(text, bad, ms) {
+  clearTimeout(gone);
+  if (ms) gone = setTimeout(prefsStatus, ms);
   const n = $('prefsStatus');
   n.textContent = text || '';
   n.classList.toggle('bad', !!bad);
@@ -72,8 +76,7 @@ export async function savePrefs(next) {
   applyTheme(r.body.appearance);
   // The readout beside Ingest derives from the stored prefs, and a write can change it.
   updatePicked();
-  prefsStatus('saved');
-  setTimeout(() => prefsStatus(''), 1500);
+  prefsStatus('saved', false, 1500);
   return true;
 }
 

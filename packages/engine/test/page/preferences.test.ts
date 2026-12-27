@@ -255,6 +255,18 @@ describe.skipIf(!can)('kubeconfig files', PAGE, () => {
     expect(await w.page.isVisible('#chooseKubeconfig')).toBe(false);
   });
 
+  it('is still told what is wrong when an earlier "saved" is over', async () => {
+    await open();
+    await w.page.click('[data-ptab=appearance]');
+    await w.page.click('#ppane-appearance label:has-text("Dark")');
+    await w.sees('#prefsStatus', /^saved$/);
+    await w.page.click('[data-ptab=clusters]');
+    await add('~/nothing.conf');
+    await w.sees('#prefsStatus', /no such file/);
+    await w.page.waitForTimeout(1700);
+    expect(await w.page.textContent('#prefsStatus')).toMatch(/no such file/);
+  });
+
   it('offers to add one when there is no cluster at all', async () => {
     w = await launch({ contexts: [] });
     await w.sees('#tree', /No cluster/);
