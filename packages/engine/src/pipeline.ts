@@ -223,7 +223,7 @@ function comparesRelease(steps: readonly Step[], at: number, reason: string): bo
 /** What the whole line needs: the gate's answer for every kubectl in it, the other programs and the file. */
 export function weigh(p: Pipeline, grants: Grants, platform: NodeJS.Platform = process.platform, assistant = false): Classification {
   const asks: string[] = [];
-  let touchesSecrets = { stdout: false, stderr: false };
+  let touchesSecrets: Classification['touchesSecrets'] = { stdout: false, stderr: false };
   for (const [i, step] of p.steps.entries()) {
     if (isOurs(step)) {
       const c = isHelm(step) ? classifyHelm(step.argv, assistant) : (assistant ? classifyForAssistant : classify)(step.argv, grants, platform);
@@ -232,7 +232,7 @@ export function weigh(p: Pipeline, grants: Grants, platform: NodeJS.Platform = p
       if (isKubectl(step) && asksForTerminal(step.argv) && !(fed && takesInput(step.argv))) return { decision: 'reject', reason: NEEDS_TERMINAL, touchesSecrets: c.touchesSecrets };
       if (c.decision === 'confirm' && !comparesRelease(p.steps, i, c.reason)) asks.push(c.reason);
       // What an earlier one printed went into this one, and this one's own output is what is left.
-      touchesSecrets = { stdout: c.touchesSecrets.stdout, stderr: touchesSecrets.stderr || c.touchesSecrets.stderr };
+      touchesSecrets = { ...c.touchesSecrets, stderr: touchesSecrets.stderr || c.touchesSecrets.stderr };
     } else if (!onlyReads(step.name, step.argv, platform)) {
       asks.push(`it runs ${step.name} on this computer, which can do anything you can`);
       touchesSecrets = { stdout: true, stderr: true };

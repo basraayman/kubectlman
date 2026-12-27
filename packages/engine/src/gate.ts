@@ -39,8 +39,11 @@ import { namesOneFile } from './paths.js';
  *
  * True means "do not retain this stream": the runner passes it to `redactText` as
  * `secretContext`, which withholds the stream from the trace. It never means "do not show it".
+ *
+ * `bare` is there when stdout is only marked for its format: see `bareValueOutput`. It is for saying why,
+ * and what to use instead. It decides nothing.
  */
-export type SecretExposure = { readonly stdout: boolean; readonly stderr: boolean };
+export type SecretExposure = { readonly stdout: boolean; readonly stderr: boolean; readonly bare?: true };
 
 /** What the gate decided, before the exposure bits are attached. */
 type Decision =
@@ -835,10 +838,9 @@ function secretExposure(argv: readonly string[]): SecretExposure {
   const sub = verb === 'create' ? subcommandAfterVerb(argv, at.index) : 'none';
   const minting = sub === 'token' || (sub === 'unknown' && (fileFlag(argv) === undefined || argv.includes('token')));
   const kind = kindAfterVerb(argv, at.index);
-  const stdout = attaching
+  const holds = attaching
     || dumping
     || minting
-    || bareValueOutput(argv, verb)
     // The resource comes from a file or kustomization nobody read: `apply -f secret.yaml -o yaml`
     // echoes the Secret's data, and `-f` is the only argv signal there. `fileFlag` is verb-aware
     // because `-f` is not a filename on `logs` — it is `--follow`, and reading it as one withheld
@@ -861,7 +863,8 @@ function secretExposure(argv: readonly string[]): SecretExposure {
     || namesSecretLater(argv, at.index)
     // A word kubectl hands to the verb as a resource argument hides what is being read.
     || strandedPositional(argv, at.index);
-  return { stdout, stderr };
+  const bare = !holds && bareValueOutput(argv, verb);
+  return { stdout: holds || bare, stderr, ...(bare && { bare }) };
 }
 
 /**

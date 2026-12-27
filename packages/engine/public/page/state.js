@@ -158,6 +158,7 @@ export const EXAMPLES = [
 /** Plain words for `redaction.<stream>.withheld`. Not an empty box, and not a category code. */
 export const WITHHELD = {
   'secret-context': 'something from a Secret could be in it',
+  'bare-values': 'this format leaves out the names, so a password looks like any other value. -o json has the names',
   'oversize': 'there is too much of it to search for credentials',
   'unscannable': 'it looks like a document but could not be read, so it was not searched for credentials',
   // A stream's receipt. Not a failure of any kind: the output was shown as it arrived and never

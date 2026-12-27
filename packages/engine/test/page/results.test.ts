@@ -256,6 +256,14 @@ describe.skipIf(!can)('reading a result', PAGE, () => {
     expect(await w.page.evaluate(() => document.body.innerText)).not.toContain('aHVudGVyMg');
   });
 
+  it('says what to use instead of a format that leaves out the names', async () => {
+    await open({ rules: [{ match: '^get pods -o jsonpath', stdout: 'worker-1' }] });
+    await run('kubectl get pods -o jsonpath={.items[0].spec.nodeName}');
+    await w.sees('#stdoutNote', /This output is hidden.*-o json/);
+    await w.page.click('#stdoutNote >> text=Show');
+    await w.sees('#stdout', /^worker-1$/);
+  });
+
   it('says in words what is hidden', async () => {
     await open({ rules: [{ match: '^logs', stdout: 'ready\nconfig {password: hunter2}\n' }] });
     await run('kubectl logs web-1');

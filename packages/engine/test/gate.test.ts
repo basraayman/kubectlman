@@ -1053,7 +1053,11 @@ describe('touchesSecrets', () => {
       ['get', 'pods', '-o', 'jsonpath-file=/tmp/t'], ['get', 'pods', '-o', 'go-template-file=/tmp/t'],
       ['get', 'pods', '-A', '-o', 'jsonpath={.x}'],
       ['get', 'pods', '-o', 'a-format-nobody-has-met'],
-    ]) expect([argv.join(' '), stdout(argv)]).toEqual([argv.join(' '), true]);
+    ]) expect([argv.join(' '), touches(argv)]).toEqual([argv.join(' '), { stdout: true, stderr: false, bare: true }]);
+    // With another reason to hide it, that is the one to give: `-o json` would not help.
+    for (const argv of [['get', 'secret', 'db', '-o', 'jsonpath={.data}'], ['get', '-f', '/work/x.yaml', '-o', 'jsonpath={.x}'], ['create', 'token', 'web', '-o', 'jsonpath={.status}']]) {
+      expect([argv.join(' '), touches(argv)]).toEqual([argv.join(' '), { stdout: true, stderr: false }]);
+    }
     // The formats the redactor can reduce stay retained, glued spellings included: `-ojson`
     // holds a second `o`, and reading the format from the last one made it `n`.
     for (const argv of [

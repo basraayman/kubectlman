@@ -79,6 +79,8 @@ describe('checking a result', () => {
     expect(says({ of: 'output', op: 'is', value: '' }, hidden)).toBe('this output is hidden, so it cannot be tested');
     expect(says({ of: 'json', path: '.a', op: 'does not exist' }, hidden)).toBe('this output is hidden, so it cannot be tested');
     expect(says({ of: 'exit', op: 'is', value: '0' }, hidden)).toBe(true);
+    const bare = { stdout: '', redaction: { stdout: { redacted: [], withheld: 'bare-values' }, stderr: { redacted: [] } } };
+    expect(says({ of: 'output', op: 'is', value: 'web-1' }, bare)).toBe('this output is hidden, so it cannot be tested. Use -o json, and a JSON value');
     expect(says({ of: 'output', op: 'does not contain', value: 'x' }, { stream: { reason: 'completed' } })).toBe('live output is not kept, so it cannot be tested');
   });
 

@@ -676,6 +676,14 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
     expect(r.display.stdout).toBe(secretYaml);
   });
 
+  it('withholds values without their names, and says that it is the format', async () => {
+    const r = await run({ stdout: 'hunter2\n' }, { argv: ['get', 'pods', '-o', 'jsonpath={.items[0].spec.x}'] });
+    expect(r.redaction.stdout.withheld).toBe('bare-values');
+    expect(r.stdout).toMatch(/Use -o json/);
+    expect(JSON.stringify(storable(r))).not.toContain('hunter2');
+    expect(r.display.stdout).toBe('hunter2\n');
+  });
+
   it('reduces a Secret in a stream the gate did not have to withhold whole', async () => {
     // `get pods -o yaml` is not Secret context, so the structural reduction is what has to work.
     const r = await run({ stdout: secretYaml }, { argv: ['get', 'pods', '-o', 'yaml'] });
@@ -1293,6 +1301,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       await serve(PATHS);
       await fakeKubectl({ stdout: 'apiVersion: v1\nkind: Pod\nspec:\n  containers:\n  - image: x\n    name: one\n  - image: y\n    name: two\n' });
       expect((await post({ text: 'kubectl get pods -o yaml | grep image' })).json().stdout).toBe('  - image: x\n  - image: y\n');
+      expect((await post({ text: 'kubectl get pods -o jsonpath={.items} | grep image' })).json().redaction.stdout.withheld).toBe('bare-values');
     });
   });
 

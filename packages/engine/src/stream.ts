@@ -294,7 +294,7 @@ export async function startStream(
   const verbatim = req.output === 'verbatim';
 
   const redactors = {
-    stdout: createStreamRedactor({ literals, secretContext: decision.touchesSecrets.stdout, documentation }),
+    stdout: createStreamRedactor({ literals, secretContext: decision.touchesSecrets.stdout, bare: decision.touchesSecrets.bare === true, documentation }),
     stderr: createStreamRedactor({ literals, secretContext: decision.touchesSecrets.stderr }),
   };
   /** Per stream, because each one's marker says how much of IT came through. */

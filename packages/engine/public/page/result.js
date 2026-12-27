@@ -61,7 +61,7 @@ function textOf(res, name) {
   return hiddenIn(r, name).withheld ? '' : r[name];
 }
 
-const hiddenIn = (receipt, name) => (receipt.redaction && receipt.redaction[name]) || { redacted: [] };
+export const hiddenIn = (receipt, name) => (receipt.redaction && receipt.redaction[name]) || { redacted: [] };
 
 /**
  * The line above one stream when something in it looked like a credential. The bytes are one

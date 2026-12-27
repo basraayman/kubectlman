@@ -50,7 +50,7 @@ export const MAX_TEXT_BYTES = 4 * 1024 * 1024;
  * rather than in `run.ts` so that the four reasons a receipt can give are one list, and a page
  * rendering them has one place to read.
  */
-export type WithheldReason = 'secret-context' | 'oversize' | 'unscannable' | 'streamed';
+export type WithheldReason = 'secret-context' | 'bare-values' | 'oversize' | 'unscannable' | 'streamed';
 export type RedactTextResult = { text: string; redacted: string[]; withheld?: WithheldReason };
 
 type Obj = Record<string, unknown>;
@@ -511,6 +511,8 @@ export type RedactTextOptions = {
    * so context is the only thing that can protect it: the whole stream is withheld.
    */
   secretContext: boolean;
+  /** `secretContext` is only so because of the format (`bare` in the gate). It changes what is said, not what is kept. */
+  bare?: boolean;
   /**
    * The caller knows FROM THE ARGV that this stream is API schema documentation — `kubectl
    * explain`, whose argument is a resource type and never a live object — so the document
@@ -545,6 +547,8 @@ export type RedactTextOptions = {
   headerValue?: boolean;
 };
 
+const BARE_VALUES = '[redacted: this format leaves out the names, so a password looks like any other value. Use -o json or -o yaml]';
+
 /**
  * Redact a raw output stream. `literals` are exact strings to remove wherever they occur: pass
  * the credential helper paths from credentialHelperPaths.
@@ -552,6 +556,7 @@ export type RedactTextOptions = {
 function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextResult {
   // Secret context first: an over-cap stream from a command that reads Secrets must not carry the benign reason.
   if (opts.secretContext && input.length > 0) {
+    if (opts.bare) return { text: BARE_VALUES, redacted: ['bare-values'], withheld: 'bare-values' };
     return { text: '[redacted: output of a command that reads Secrets is not stored]', redacted: ['secret-context'], withheld: 'secret-context' };
   }
   const bytes = Buffer.byteLength(input, 'utf8');
@@ -710,8 +715,8 @@ export function createStreamRedactor(opts: RedactTextOptions): StreamRedactor {
       if (opts.secretContext) {
         if (chunk === '' || said) return '';
         said = true;
-        removed.add('secret-context');
-        return '[redacted: output of a command that reads Secrets is not streamed]\n';
+        removed.add(opts.bare ? 'bare-values' : 'secret-context');
+        return opts.bare ? `${BARE_VALUES}\n` : '[redacted: output of a command that reads Secrets is not streamed]\n';
       }
       carry += chunk;
       const cut = carry.lastIndexOf('\n');

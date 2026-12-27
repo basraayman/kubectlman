@@ -69,7 +69,8 @@ export type StreamRedaction = {
   /**
    * Set only when the stream was not retained at all. The three reasons are distinct because a
    * caller treats them differently: `oversize` means "too big to scan, and the bytes are in
-   * `display`"; `secret-context` means "this command reads Secrets, so nothing is kept";
+   * `display`"; `secret-context` means "this command reads Secrets, so nothing is kept"; `bare-values`
+   * means the same of a format that leaves out the names, and `-o json` would have been kept;
    * `unscannable` means "it looked like a document and could not be read".
    */
   withheld?: WithheldReason;
@@ -573,7 +574,7 @@ export function pipeFacts(pipe: Pipeline | undefined, child: { ran?: Ran[]; wrot
  * nothing here. And a line that is still in the cleaned text is one that was fine.
  */
 function redactFiltered(
-  text: string, source: string | undefined, opts: { literals: string[]; secretContext: boolean; description: boolean },
+  text: string, source: string | undefined, opts: { literals: string[]; secretContext: boolean; bare: boolean; description: boolean },
 ): ReturnType<typeof redactText> {
   if (opts.secretContext || text === '') return redactText(text, opts);
   const before = source === undefined
@@ -791,9 +792,10 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
     const after = copyTo === undefined ? undefined : await writtenAt(copyTo);
     const nothingArrived = copyTo !== undefined && child.exitCode === 0 && after !== 'folder' && after === before;
 
+    const { stdout: secretContext, bare = false } = decision.touchesSecrets;
     const out = pipe === undefined || isOurs(pipe.steps.at(-1)!)
-      ? redactText(child.stdout, { literals, secretContext: decision.touchesSecrets.stdout, documentation, description })
-      : redactFiltered(child.stdout, child.source, { literals, secretContext: decision.touchesSecrets.stdout || otherFiles, description });
+      ? redactText(child.stdout, { literals, secretContext, bare, documentation, description })
+      : redactFiltered(child.stdout, child.source, { literals, secretContext: secretContext || otherFiles, bare: bare && !otherFiles, description });
     const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
     const typed = pipe === undefined ? typedValues(argv, redactArgv(argv)) : typedIn(pipe);
     const signInFailure = session.signInFailure();

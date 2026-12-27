@@ -106,7 +106,7 @@ function cut(s: string): string {
   if (s.length <= MAX_OUTPUT) return s;
   const n = (x: number) => x.toLocaleString('en-US');
   return `${s.slice(0, MAX_OUTPUT)}\n[These are the first ${n(MAX_OUTPUT)} of ${n(s.length)} characters.`
-    + ' Ask for less: one name or namespace, -l, --tail, or -o jsonpath.]';
+    + ' Ask for less: one name or namespace, -l or --tail.]';
 }
 
 /** One finished run. Field by field, so that what is only for the user's own screen stays there. */

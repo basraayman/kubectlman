@@ -143,7 +143,8 @@ function lookAt({ of, path, op }: Test, ran: Checked): { values: unknown[] } | {
   const text = ran[name];
   const so = op === 'set as' ? 'no variable is set from it' : 'it cannot be tested';
   if (ran.stream !== undefined || text === undefined) return { why: `live output is not kept, so ${so}` };
-  if (ran.redaction?.[name].withheld !== undefined) return { why: `this output is hidden, so ${so}` };
+  const { withheld } = ran.redaction?.[name] ?? {};
+  if (withheld !== undefined) return { why: `this output is hidden, so ${so}${withheld === 'bare-values' ? '. Use -o json, and a JSON value' : ''}` };
   if (op === 'set as' && ran.exitCode === null) return { why: 'it did not finish' };
   if (of !== 'json') return { values: [text.trim()] };
   const parsed = readDocument(text);

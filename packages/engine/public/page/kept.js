@@ -11,6 +11,7 @@ import { $, clear, copyText, el } from './dom.js';
 import { dressVars } from './environments.js';
 import { announce } from './log.js';
 import { openMenu } from './menu.js';
+import { hiddenIn } from './result.js';
 import { state } from './state.js';
 import { renderTabs } from './tabs.js';
 import { setsVariable, paintTests } from './tests.js';
@@ -57,7 +58,10 @@ function paintKept() {
 async function toKeep(what, res) {
   const no = (why) => { announce('err', 'that cannot be a variable', why); return null; };
   // Nothing here can tell which of the words on the screen were the hidden ones.
-  if (res.raw) return no('hidden values are on the screen. Press Hide first');
+  if (res.raw) {
+    return no(hiddenIn(res.receipt, 'stdout').withheld === 'bare-values'
+      ? 'this output is hidden. Use -o json, and right-click the value' : 'hidden values are on the screen. Press Hide first');
+  }
   const r = await api('POST', '/v1/to-keep', what);
   return r.status === 200 ? r.body : no(whyFailed(r));
 }

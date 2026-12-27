@@ -274,6 +274,13 @@ describe('fix round 1', () => {
 });
 
 describe('withheld reason', () => {
+  it('says that it is only the format, and what to use instead', () => {
+    const r = rt('hunter2', { secretContext: true, bare: true });
+    expect(r).toMatchObject({ withheld: 'bare-values', redacted: ['bare-values'] });
+    expect(r.text).toMatch(/^\[redacted: .*Use -o json or -o yaml\]$/);
+    // It says why, and never decides whether.
+    expect(rt('hunter2', { bare: true }).text).toBe('hunter2');
+  });
   it('distinguishes oversize from secret-context, and neither is set for ordinary output', () => {
     const big = rt('x '.repeat(MAX_TEXT_BYTES) + KEY);
     expect(big).toMatchObject({ withheld: 'oversize', redacted: ['oversize'] });

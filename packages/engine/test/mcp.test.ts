@@ -300,6 +300,8 @@ describe('reading', () => {
     const { text } = await (await connect()).call('kubectl_read', { command: 'get pods -A -o json' });
     expect(text.length).toBeLessThan(60_000);
     expect(text).toMatch(/first 50,000 of 200,000 characters/);
+    // It would get nothing of that.
+    expect(text).not.toContain('jsonpath');
   });
 
   it('wants to know which cluster when there are several', async () => {

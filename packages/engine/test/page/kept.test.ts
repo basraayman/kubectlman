@@ -202,6 +202,15 @@ describe.skipIf(!can)('a value for the next command', PAGE, () => {
     await menuItem('Set as variable…').click();
     await w.sees('#footSays', /cannot be a variable — hidden values are on the screen/i);
     expect(await w.page.isVisible('#keepDialog')).toBe(false);
+    // Without anything hidden there would be nothing left to select.
+    w.rules([{ match: '^get pods -o jsonpath', stdout: 'worker-1' }]);
+    await w.type('kubectl get pods -o jsonpath={.items[0].spec.nodeName}');
+    await w.send();
+    await w.page.click('#stdoutNote button:has-text("Show")');
+    await w.sees('#stdout', /^worker-1$/);
+    await rightClick('#stdout', 'worker-1');
+    await menuItem('Set as variable…').click();
+    await w.sees('#footSays', /cannot be a variable — this output is hidden\. Use -o json, and right-click the value/);
   });
 
   it('is in the list of environments, where you can drop it', async () => {
