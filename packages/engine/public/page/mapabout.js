@@ -21,6 +21,7 @@ const small = (words) => widthOf(words, { size: 11 }), mono = (words, size) => w
 export function howOf(line, t = undefined, isHere = false) {
   const as = line.as || '';
   if (line.how === 'route') return (isHere ? 'sends ' : 'gets ') + (as || '/') + (isHere ? ' here' : '');
+  if (line.how === 'runs') return as;
   if (line.how === 'call') return line.is === 'a rule blocks it' ? 'a rule keeps it out' : line.is ? 'nobody answers' : (as || 'something in its settings') + ' names it';
   if (line.how !== 'uses') return t.pods ? t.kind : t.more || t.kind;
   if (line.is) return "isn't there";
@@ -83,7 +84,7 @@ function seenFrom(index, { id, of = id }) {
 /** The drawing with this one in the middle. */
 export function drawAbout(index, id, order) {
   const t = index.thing(id), me = t.of || id, isRun = Boolean(t.pods), colour = index.behind(id) ? index.colourOf(id) : REST;
-  const { out, into } = seenFrom(index, t), heads = [], wires = [], things = [];
+  const { out, into } = seenFrom(index, t), heads = [], wires = [], things = [], ends = [];
 
   // What leads here, by way of its Services when it has any.
   const own = isRun ? into(id, 'serves').map((l) => ({ t: index.thing(l.from), of: [l], how: 'port ' + (index.thing(l.from).ports || []).join(', '), says: l.says, is: undefined })) : [];
@@ -91,7 +92,7 @@ export function drawAbout(index, id, order) {
   const via = [...own, ...lost], doors = new Set([id, ...via.map((v) => v.t.id)]);
   const leads = itemsOf(index, [...doors].flatMap((one) => into(one, 'comes', 'route', 'call', ...(isRun ? [] : ['uses', 'serves']))).filter((l) => l.from !== id), 'from');
   // What it needs, or where it goes. A Service that finds nobody goes to who it was probably meant for.
-  const needs = itemsOf(index, ['uses', 'comes', 'route', 'serves', 'rule', 'call'].flatMap((how) => out(id, how)).filter((l) => !doors.has(l.to)), 'to');
+  const needs = itemsOf(index, ['uses', 'comes', 'route', 'serves', 'rule', 'call', 'runs'].flatMap((how) => out(id, how)).filter((l) => !doors.has(l.to)), 'to');
   if (t.lost?.meant) needs.push({ t: index.thing(t.lost.meant), of: undefined, how: 'has ' + t.lost.have, words: '', is: 'finds no pods', says: index.thing(t.lost.meant).says });
   const rules = [...into(id, 'rule').map((l) => ({ t: index.thing(l.from), of: [l], title: index.thing(l.from).more, how: l.from.split('/')[0], says: l.says })),
     ...(isRun ? index.things.filter((r) => r.all).map((r) => ({ t: r, of: undefined, how: 'for everything here' })) : [])];
@@ -99,7 +100,7 @@ export function drawAbout(index, id, order) {
   const also = new Map(isRun ? needs.filter((n) => n.of?.some((l) => l.how === 'uses' || l.how === 'call')).map((n) => [n, others(index, order, n.t, me)]) : []);
 
   // How big the middle is, and where every column starts.
-  const { words, good } = isRun ? readyOf(t) : { words: '', good: true }, row = isRun ? squaresWide(t.pods.length) : 0, kind = t.kind === 'Host' ? 'outside the cluster' : isRun && t.more ? `${t.kind}, ${t.more}` : t.kind;
+  const { words, good } = isRun ? readyOf(t) : { words: '', good: true }, row = isRun ? squaresWide(t.pods.length) : 0, kind = t.kind === 'Host' ? 'outside the cluster' : (isRun || t.kind === 'Node') && t.more ? `${t.kind}, ${t.more}` : t.kind;
   const midWide = Math.ceil(Math.min(340, Math.max(190, 62 + mono(t.name, 18), 62 + widthOf(kind, { size: 12 }), row > 0 ? 68 + row + widthOf(words, { size: 12, weight: 600 }) : 0))), midHigh = row > 0 ? 104 : 74;
   const said = (items) => Math.max(0, ...items.map((i) => (i.words ? labelWidth(i.words) + 8 : 0)));
   const leadWide = leads.length > 0 ? wideOf(leads) : isRun || isUsed(t) ? 150 : 0, viaWide = via.length > 0 ? wideOf(via) : 0;
@@ -111,7 +112,7 @@ export function drawAbout(index, id, order) {
   const ruleWide = rules.length > 0 ? wideOf(someRules) : 0, above = across(someRules.length, ruleWide);
   const top = EDGE + (rules.length > 0 ? HEAD + HIGH + above.room : 0), tall = Math.max(midHigh, meansHigh, ...[leads, via, needs].map((all) => tallOf(all.length) + HEAD));
   const mid = top + tall / 2 + (tall > midHigh ? HEAD / 2 : 0), startOf = (n) => mid - tallOf(n) / 2;
-  const head = (x, y, says) => heads.push(text(x, y, says, { bold: true, fill: DIM }));
+  const head = (x, y, says) => { heads.push(text(x, y, says, { bold: true, fill: DIM })); ends.push(x + widthOf(says, { size: 12, weight: 600 })); };
   /** @type {(y: number, i: number, n: number, room: number) => number} */
   const spread = (y, i, n, room) => y + (i - (n - 1) / 2) * Math.min(12, room / Math.max(1, n));
 
@@ -153,7 +154,7 @@ export function drawAbout(index, id, order) {
       wires.push(know(wire(n.of, d, {
         tip: [needAt, y], stroke: n.is ? BAD : n.of[0].how === 'uses' ? colour : index.behind(n.t.id) ? index.colourOf(n.t.id) : REST, dash: isBlocked ? DASH.blocked : isCall || n.is ? DASH.calls : undefined, says: n.says,
         words: n.words && label(needAt - 14 - labelWidth(n.words), y, n.words, n.is ? BAD : undefined), stopAt: isBlocked ? sign : undefined,
-      }), { look: isBlocked ? 'blocked' : n.is ? 'nobody' : isCall ? 'call' : 'uses' }));
+      }), { look: isBlocked ? 'blocked' : n.is ? 'nobody' : isCall ? 'call' : n.of[0].how === 'runs' ? 'runs' : 'uses' }));
     }
     const node = besides(index, n, needAt, y - HIGH / 2, needWide, n.of ? undefined : join(d, BAD, { dash: DASH.blocked, tip: [needAt, y], stopAt: sign }));
     right = Math.max(right, needAt + needWide);
@@ -173,7 +174,7 @@ export function drawAbout(index, id, order) {
     things.push(node);
   }
   if (needs.length > 0) {
-    head(needAt, startOf(needs.length) - 12, isRun ? 'What it needs' : t.lost ? 'Who it was probably meant for' : t.kind === 'Service' || out(id, 'rule').length > 0 ? "What it's for" : 'Where it goes');
+    head(needAt, startOf(needs.length) - 12, isRun ? 'What it needs' : t.kind === 'Node' ? 'What runs on it' : t.lost ? 'Who it was probably meant for' : t.kind === 'Service' || out(id, 'rule').length > 0 ? "What it's for" : 'Where it goes');
     if (also.size > 0) head(needAt + needWide + 14, startOf(needs.length) - 12, 'Who else needs that');
   }
   if (means.length > 0) {
@@ -213,6 +214,6 @@ export function drawAbout(index, id, order) {
     right = Math.max(right, x + wide);
     bottom = y + HIGH;
   }
-  const [width, height] = [right + EDGE, bottom + EDGE].map(Math.ceil);
+  const [width, height] = [Math.max(right, ...ends) + EDGE, bottom + EDGE].map(Math.ceil);
   return shape('svg', { viewBox: `0 0 ${width} ${height}`, width, height }, heads, wires, things);
 }

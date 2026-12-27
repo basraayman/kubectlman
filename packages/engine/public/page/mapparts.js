@@ -13,7 +13,7 @@ const DIM = 'var(--dim)', FAINT = 'var(--faint)', BAD = 'var(--bad)', WARN = 'va
 const EDGE = 24, HEAD = 52, CHIP = 26, STEP = 32, BAND = 50, BETWEEN = 8;
 /** How wide the chips of a band may get before they go on on the next line: ways in, its own things, rules. */
 /** @type {[string, number][]} */
-const COLUMNS = [['Way in', 200], ['Settings and storage of its own', 320], ['Rules for it', 340]];
+const COLUMNS = [['Way in', 240], ['Settings and storage of its own', 320], ['Rules for it', 340]];
 
 /** What to call each kind when you pick what stays lit. */
 export const KIND_WORDS = {
@@ -23,15 +23,15 @@ export const KIND_WORDS = {
 const kindOf = (t) => (KIND_WORDS[t.kind] ? [KIND_WORDS[t.kind]] : []);
 const mono = (words, size = 12, weight = 400) => widthOf(words, { size, weight, mono: true }), small = (words) => widthOf(words, { size: 11 });
 
-/** Something small that belongs to one of them: a symbol, a name, and in a word how it is used. */
+/** Something small that belongs to one of them: a symbol, a name, and in a word how it is used. When there isn't room for both, that word gets at least a third of it. */
 function chip(t, says, words, how = '', { bad = false, warn = false, who = undefined, most = 400 } = {}) {
-  const extra = how === '' ? 0 : small(how) + 7, wide = Math.min(most, 41 + mono(words) + extra), ink = bad ? BAD : warn ? WARN : undefined;
+  const room = most - 48, beside = Math.ceil(Math.min(small(how), Math.max(room / 3, room - mono(words)))), extra = how === '' ? 0 : beside + 7, wide = Math.min(most, 41 + mono(words) + extra), ink = bad ? BAD : warn ? WARN : undefined;
   return {
     id: t.id, wide,
     /** The same in words. Without the symbol it takes the kind to know what a name is of. */
     said: (words === t.name ? t.kind + ' ' : '') + words + (how === '' ? '' : ` (${how})`),
     draw: (x, y) => know(thing(t.id, says, box(x, y, wide, CHIP, { r: 6, stroke: ink, fill: bad ? 'var(--map-bad-bg)' : undefined }), symbolOf(t.kind, x + 9, y + 6.5, { stroke: ink, size: 13 }),
-      text(x + 30, y + 17, words, { mono: true, max: wide - 40 - extra }), how !== '' && text(x + wide - 10, y + 17, how, { size: 11, fill: bad ? BAD : FAINT, end: true })),
+      text(x + 30, y + 17, words, { mono: true, both: true, max: wide - 40 - extra }), how !== '' && text(x + wide - 10, y + 17, how, { size: 11, fill: bad ? BAD : FAINT, end: true, max: beside })),
     { about: { who: who && [who], kind: kindOf(t), is: t.is } }),
   };
 }
@@ -53,17 +53,17 @@ const HOW = { env: 'at the start', file: 'as files', image: 'for its image' };
 
 /** What is only for this one, in the three groups of a band. */
 function ownOf(index, r, isShared) {
-  const mine = { who: r.name };
+  const [ways, needs, limits] = COLUMNS.map(([, most]) => ({ who: r.name, most }));
   const isOwn = (l, id) => !isShared(id);
-  const services = index.own(r.id).map((s) => chip(s, s.says, [s.name === r.name ? '' : s.name, (s.ports || []).join(', ')].filter(Boolean).join(' ') || s.name, s.is ? 'no such port' : '', { ...mine, bad: Boolean(s.is), most: 240 }));
-  const lost = index.lost(r.id).map((s) => chip(s, s.says, s.name, "doesn't find it", { ...mine, bad: true, most: 240 }));
-  const entries = [...new Set(index.own(r.id).flatMap((s) => index.into(s.id, 'route')).map((l) => l.from))].filter((id) => !isShared(id)).map(index.thing).map((t) => chip(t, t.says, t.more, '', { ...mine, most: 240 }));
+  const services = index.own(r.id).map((s) => chip(s, s.says, [s.name === r.name ? '' : s.name, (s.ports || []).join(', ')].filter(Boolean).join(' ') || s.name, s.is ? 'no such port' : '', { ...ways, bad: Boolean(s.is) }));
+  const lost = index.lost(r.id).map((s) => chip(s, s.says, s.name, "doesn't find it", { ...ways, bad: true }));
+  const entries = [...new Set(index.own(r.id).flatMap((s) => index.into(s.id, 'route')).map((l) => l.from))].filter((id) => !isShared(id)).map(index.thing).map((t) => chip(t, t.says, t.more, '', ways));
   const uses = index.out(r.id, 'uses').filter((l) => isOwn(l, l.to) && l.by !== 'account').map((l) => {
     const t = index.thing(l.to);
-    return chip(t, l.says, t.name, l.is ? "isn't there" : HOW[l.by] ?? t.more ?? '', { ...mine, bad: Boolean(l.is) });
+    return chip(t, l.says, t.name, l.is ? "isn't there" : HOW[l.by] ?? t.more ?? '', { ...needs, bad: Boolean(l.is) });
   });
-  const rules = index.into(r.id, 'rule').filter((l) => isOwn(l, l.from)).map((l) => { const t = index.thing(l.from); return chip(t, l.says, t.more || t.name, '', mine); });
-  const account = index.out(r.id, 'uses').filter((l) => isOwn(l, l.to) && l.by === 'account').map((l) => chip(index.thing(l.to), l.says, index.thing(l.to).name, '', mine));
+  const rules = index.into(r.id, 'rule').filter((l) => isOwn(l, l.from)).map((l) => { const t = index.thing(l.from); return chip(t, l.says, t.more || t.name, '', limits); });
+  const account = index.out(r.id, 'uses').filter((l) => isOwn(l, l.to) && l.by === 'account').map((l) => chip(index.thing(l.to), l.says, index.thing(l.to).name, '', limits));
   return [[...services, ...lost, ...entries], uses, [...rules, ...account]];
 }
 

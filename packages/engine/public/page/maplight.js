@@ -11,10 +11,11 @@ import { $, clear, el } from './dom.js';
 import { factsOf, homesIn, symbolFor } from './mapdraw.js';
 import { groupBy } from './maplayout.js';
 import { KIND_WORDS } from './mapparts.js';
+import { whereOf } from './mapplacement.js';
 import { isDragged, reveal } from './mapstage.js';
 
 const PIECES = '[data-id], [data-from]';
-const GROUPS = { who: 'What runs', kind: 'Kind', over: 'Protocol and port', is: 'What stands out' };
+const GROUPS = { who: 'What runs', where: 'Where', kind: 'Kind', over: 'Protocol and port', is: 'What stands out' };
 /** What to say when the same thing is the matter with this many. */
 const MANY = {
   'finds no pods': (n) => n + ' Services find no pods',
@@ -29,16 +30,21 @@ const MANY = {
   'is for nobody': (n) => n + ' are for nobody here',
   'open for nothing': (n) => n + ' are open for nothing',
   'no rule guards it': (n) => 'no rule guards ' + n + ' of them',
+  'a pod waits': (n) => n + ' of them wait for a node',
+  'a node has trouble': (n) => n + ' nodes have trouble',
+  'a node takes no new pods': (n) => n + ' nodes take no new pods',
+  'rather elsewhere': (n) => n + ' of them would rather be elsewhere',
+  'all on one node': (n) => n + ' of them are all on one node',
 };
 
 /** What somebody picked to stay lit, by group, and whether that goes for everything on its way too. */
-export const newLight = () => ({ who: new Set(), kind: new Set(), over: new Set(), is: new Set(), isWhole: false, isOpen: false });
+export const newLight = () => ({ who: new Set(), where: new Set(), kind: new Set(), over: new Set(), is: new Set(), isWhole: false, isOpen: false });
 
 /* ------------------------------------------------------------------ which pieces belong together */
 
 /** What there is to pick from in a drawing, `[group, choices]`, in the order somebody would look for it. */
 function choicesIn({ svg, map, view }) {
-  const there = { who: new Set(), kind: new Set(), over: new Set(), is: new Set() };
+  const there = { who: new Set(), where: new Set(), kind: new Set(), over: new Set(), is: new Set() }, nodes = map.index.placement?.nodes || [];
   for (const piece of svg.querySelectorAll(PIECES)) {
     const { about = {} } = factsOf(piece);
     for (const group of view.picks) for (const choice of about[group] || []) there[group].add(choice);
@@ -46,6 +52,7 @@ function choicesIn({ svg, map, view }) {
   const port = (words) => Number((/\d+$/.exec(words) || ['0'])[0]);
   const all = {
     who: [...map.order.map((id) => map.index.thing(id).name), ...there.who], kind: Object.values(KIND_WORDS), is: view.stands,
+    where: [...nodes.flatMap((n) => whereOf(n).slice(0, -1)), ...nodes.map((n) => n.name)],
     over: [...there.over].sort((a, b) => port(a) - port(b) || a.localeCompare(b)),
   };
   return view.picks.map((group) => [group, [...new Set(all[group])].filter((choice) => there[group].has(choice))]).filter(([, list]) => list.length > 0);

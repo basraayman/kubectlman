@@ -354,13 +354,18 @@ describe('why a node does not take a pod', () => {
 });
 
 describe('what would help one that waits', () => {
-  const help = (objects: Json[], load?: string): string | undefined => placed(objects, load).waits[0]!.help;
+  const help = (objects: Json[], load?: string | null): string | undefined => placed(objects, load).waits[0]!.help;
 
   it('names what keeps it off a node by itself, and not what only helps together with something else', () => {
     const api = (made: Parameters<typeof deployment>[1] = {}): Json[] => on([undefined], 'api', { cpu: '500m', memory: '64Mi', ...made });
     expect(help([...api(), node('a')], full(['a', '1900m']))).toBe('One more node or asking for less CPU.');
     expect(help([...api({ cpu: '5' }), node('a')], full())).toBe('Asking for less CPU.');
     expect(help([...api({ memory: '7Gi' }), node('a')], full(['a', '1']))).toBe('One more node or asking for less memory.');
+    // How full it is doesn't matter when it is too small, so nobody has to know.
+    expect(help([...api({ cpu: '5' }), node('a')], null)).toBe('Asking for less CPU.');
+    // Always in the same words, and what is enough for one node is enough.
+    expect(help([...api({ cpu: '1', memory: '8Gi' }), node('a')], full(['a', '1500m']))).toBe('Asking for less CPU and memory.');
+    expect(help([...api({ cpu: '5', memory: '1Gi' }), node('a'), node('b', undefined, { allocatable: { memory: '512Mi' } })], full())).toBe('Asking for less CPU.');
     expect(help([...api(), node('a', undefined, { taints: [{ key: 'dedicated', value: 'x', effect: 'NoSchedule' }] })], full())).toBe('A toleration for dedicated=x.');
     expect(help([...api(), node('a', undefined, { spec: { unschedulable: true } })], full())).toBe('One more node or letting a take new pods again.');
     expect(help([...api({ pod: { nodeSelector: { disk: 'ssd' } } }), node('a'), node('b')], full())).toBe('The label disk=ssd on a node.');
@@ -498,6 +503,12 @@ describe('what is about where it runs', () => {
     expect(map([...on(['b'], 'api', { pod: rather('podAffinity', HOST, 'redis') }), deployment('redis', { replicas: 0 }), ...where]).notes.filter((n) => n.is === 'rather elsewhere')).toEqual([]);
     const even = spread(ZONE, { whenUnsatisfiable: 'ScheduleAnyway' });
     expect([notes(even, ['a', 'b']), notes(even, ['a', 'c']), notes(spread(ZONE), ['a', 'b'])]).toEqual([['Deployment/api: api would rather be spread over the zones'], [], []]);
+  });
+
+  it('counts a node once when more than one pod of a DaemonSet waits', () => {
+    // Normally each of them is tied to a node. Whoever made these didn't do that.
+    const agent = workload('DaemonSet', 'agent', { cpu: '3' }), p = placed([agent, ...podsOf(agent, [undefined, undefined]), node('a'), node('b')]);
+    expect(p.waits.map(({ says, why }) => [says, why.map((w) => w.node)])).toEqual([['No node takes them: both are too small.', ['Node/a', 'Node/b']]]);
   });
 
   it('knows that a DaemonSet has one on every node that takes it, and why one of those is missing', () => {

@@ -188,7 +188,9 @@ export function placementOf(world: World, printed: string | undefined): { placem
     const could = isEverywhere ? [] : refused.filter((n) => n.against.every((a) => !a.stays));
     const needs = needsOf(pod.spec), isApart = rulesFor(pod.spec, 'podAntiAffinity', true).some((term) => textAt(term, 'topologyKey') === HOST && isHere(term) && isThis(term, pod.labels, pod.labels));
     const each = isApart ? 1 : Math.max(1, Math.min(wait, ...['cpu', 'memory'].map((what) => (needs[what] ? Math.floor((could[0]?.node.has[what] ?? 0) / needs[what]) : wait))));
-    const alone = unique(refused.flatMap(({ against: [first, ...more] }) => (more.length === 0 ? first?.help ?? [] : []))).filter((help) => could.length === 0 || !help.startsWith('one more node'));
+    const alone = unique(refused.flatMap(({ against: [first, ...more] }) => (more.length === 0 ? first?.help ?? [] : []))).filter((help) => could.length === 0 || !help.startsWith('one more node'))
+      // What is enough for one node is enough.
+      .filter((help, _, others) => help !== 'asking for less CPU and memory' || !others.some((other) => /^asking for less (CPU|memory)$/.test(other)));
     const parts = [
       ...(could.length === 0 ? [] : [`${some(Math.ceil(wait / each), 'one more node', 'more nodes')}${could.length < refused.length ? ` like ${could[0]!.node.name}` : ''}`]),
       ...(isEverywhere || has === 0 || has >= wants ? [] : [`${some(has, '1 pod', 'pods')} instead of ${String(wants)}`]), ...alone,
@@ -204,7 +206,8 @@ export function placementOf(world: World, printed: string | undefined): { placem
     const pod = podBy.get(podName);
     // Each pod of a DaemonSet is for a node of its own, and the others have nothing to do with it.
     const looked = (kind === 'DaemonSet' ? wait.flatMap((p) => podBy.get(p.name) ?? []) : [pod]).filter(isRefused);
-    const refused = looked.flatMap((p) => { const no = against(r, p); return known.filter((n) => kind !== 'DaemonSet' || isAsked(n, p.spec)).map((node): Refused => ({ node, against: no.get(node.name)! })); });
+    const byNode = new Map(looked.flatMap((p) => { const no = against(r, p); return known.filter((n) => kind !== 'DaemonSet' || isAsked(n, p.spec)).map((node) => [node, no.get(node.name)!] as const); }));
+    const refused = [...byNode].map(([node, it]): Refused => ({ node, against: it }));
     const why = refused.filter((n) => n.against.length > 0), isAll = why.length > 0 && why.length === refused.length;
     const [it, bad, whyNot] = [wait.length === 1 ? 'it' : 'them', state === 'stuck', isAll ? sayWhyNot(why) : ''];
 

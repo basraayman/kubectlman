@@ -159,8 +159,9 @@ function boxesOf(index) {
   };
   const doors = index.things.filter((t) => t.kind === 'Door');
   const entries = index.things.filter((t) => t.kind !== 'Outside' && t.kind !== 'Door' && (index.into(t.id, 'comes').length > 0 || index.out(t.id, 'route').length > 0) && t.kind !== 'Service');
-  const first = (index.thing('Outside') ? 1 : 0) + (doors.length > 0 ? 1 : 0) + (entries.length > 0 ? 1 : 0);
-  if (index.thing('Outside')) put('Outside', outside(index.thing('Outside')), undefined, 0);
+  // Access knows about outside too, also when nothing comes in.
+  const world = index.things.find((t) => t.kind === 'Outside'), first = (world ? 1 : 0) + (doors.length > 0 ? 1 : 0) + (entries.length > 0 ? 1 : 0);
+  if (world) put('Outside', outside(world), undefined, 0);
   for (const t of doors) put(t.id, plain(t, t.more || 'front door', { bad: Boolean(t.is) }), undefined, 1);
   for (const t of entries) put(t.id, entry(index, t), undefined, first - 1);
 

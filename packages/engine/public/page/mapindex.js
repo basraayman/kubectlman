@@ -26,7 +26,12 @@ export function indexOf(answer) {
   for (const { id, kind, pods } of answer.things) if (kind !== 'Pod') for (const p of pods || []) byId.set('Pod/' + p.name, podOf(p, id));
   // The rules can be about somebody who isn't in the map: another namespace, or several that are one there.
   for (const { id, name, of } of answer.access ? [...answer.access.from, ...answer.access.to] : []) if (!byId.has(id)) byId.set(id, { id, kind: of ? 'Several' : id === 'Outside' ? id : 'Namespace', name });
-  const from = groupBy(answer.lines, (l) => l.from), to = groupBy(answer.lines, (l) => l.to);
+  // And at a node, with a line to everything that runs on it.
+  const lines = [...answer.lines, ...(answer.placement?.nodes || []).flatMap(({ id, name, zone, says, on }) => {
+    byId.set(id, { id, kind: 'Node', name, more: zone && 'zone ' + zone, says });
+    return on.map(({ id: to, pods }) => ({ from: id, to, how: 'runs', as: pods.length === 1 ? pods[0] : pods.length + ' pods', says: `${names(pods)} ${pods.length === 1 ? 'runs' : 'run'} on ${name}.` }));
+  })];
+  const from = groupBy(lines, (l) => l.from), to = groupBy(lines, (l) => l.to);
   /** The lines that start at this one, and the ones that end there. */
   const out = (id, ...how) => (from.get(id) || []).filter((l) => how.includes(l.how));
   const into = (id, ...how) => (to.get(id) || []).filter((l) => how.includes(l.how));

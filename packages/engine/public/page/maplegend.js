@@ -5,13 +5,15 @@
 
 import { $, clear, el } from './dom.js';
 import { boxFor } from './mapaccess.js';
-import { DASH, factsOf, shape, square, stopSign, symbolOf, text, widthOf } from './mapdraw.js';
+import { box as frame, DASH, factsOf, shape, square, stopSign, symbolOf, text, widthOf } from './mapdraw.js';
+import { markOf, share, stripes } from './mapplacement.js';
 import { PODS } from './maptraffic.js';
 
 /** What to call a kind, and what it does, for somebody who never heard of it. */
 const KINDS = {
   Outside: ['Outside', 'Everybody and everything outside the cluster'],
   Namespace: ['Namespace', 'A part of the cluster with names of its own'],
+  Node: ['Node', 'A computer that pods run on'],
   Door: ['Front door', 'Where it comes in: an address, a load balancer, or a port on every node'],
   Ingress: ['Ingress', 'Says which path of which address goes where'],
   HTTPRoute: ['HTTPRoute', 'Says which path of which address goes where'],
@@ -51,9 +53,22 @@ const LINES = {
   blocked: [line(BAD, DASH.blocked, true), 'named, but a rule blocks it'],
   nobody: [line(BAD, DASH.calls), 'named, but nobody answers'],
   uses: [line(REST), "goes to what it uses, or to what it's for"],
+  runs: [line(REST), 'runs on it'],
+  refuses: [line(BAD, DASH.blocked), "doesn't take it"],
 };
 /** And how a box in a grid can. */
 const BOXES = { needed: ['allowed and needed'], open: ['allowed, but nothing seems to need it'], blocked: ['needed, but blocked'], shut: ['closed', "No rule allows it, or there is no way there"] };
+/**
+ * How a node looks, and what is on it: how wide, `draw(x, y, stroke)` with the colour that has in the drawing, and the words.
+ * @type {Record<string, [number, (x: number, y: number, stroke?: string) => any, string]>}
+ */
+const LOOKS = {
+  share: [30, (x, y) => share(x, y + 3, 30, 0.6, 8), 'how much of it is asked for'],
+  only: [24, (x, y) => [frame(x + 1, y + 1, 22, 12, { r: 4 }), stripes(x + 2, y + 2, 20, 10, 6)], 'only for some pods'],
+  way: [24, (x, y, stroke) => frame(x + 1, y + 1, 22, 12, { r: 4, stroke }), 'in the way'],
+  waits: [24, (x, y, stroke) => frame(x + 1, y + 1, 22, 12, { r: 4, stroke, dash: '4 3' }), 'waits for a node'],
+};
+const RULES = { kept: 'holds', rather: 'would rather be elsewhere', broken: 'keeps a pod waiting' };
 const sample = (is) => ({ wide: 24, draw: (x, y) => [boxFor(is, x + 1, y + 1, 22, 12), is === 'blocked' && symbolOf('no', x + 7.5, y + 2.5, { stroke: BAD, size: 9 })] });
 
 /**
@@ -66,6 +81,7 @@ export function legendOf(index, svg) {
   const looks = new Set(facts.map(({ look }) => look)), isBox = ({ look }) => Boolean(look?.startsWith('box '));
   const speaks = facts.filter((f) => !isBox(f)).map(({ about }) => about?.over?.at(-1)).find(Boolean), port = facts.filter(isBox).flatMap(({ about }) => about.over).find((words) => /^TCP \d+$/.test(words));
   const runs = [...new Set(things.map((t) => index.behind(t.id)).filter(Boolean))], states = new Set(all('[data-pod]').map((n) => n.dataset.pod));
+  const marks = new Map(all('[data-look]').map((n) => [n.dataset.look, n]));
   const coloured = runs.filter((r) => index.colours.has(r.id)).sort((a, b) => index.colours.get(a.id) - index.colours.get(b.id));
   const known = (kind) => KINDS[kind] ?? [kind, 'Something that makes pods'];
   /** @type {[string, any[]][]} */
@@ -75,14 +91,16 @@ export function legendOf(index, svg) {
     ['Colours', coloured.map((r) => ({ sign: pod('ready', index.colourOf(r.id)), words: r.name }))
       .concat(coloured.length > 0 && coloured.length < runs.length ? [{ sign: pod('ready', REST), words: 'all the others' }] : [])],
     ['Lines', Object.entries(LINES).filter(([look]) => looks.has(look)).map(([, [sign, words]]) => ({ sign, words })).concat(speaks ? [{ sign: written(speaks), words: 'protocol and port' }] : [])],
-    ['Boxes', [...Object.entries(BOXES).filter(([is]) => looks.has('box ' + is)).map(([is, [words, more]]) => ({ sign: sample(is), words, more })), ...(port ? [{ sign: written(port.slice(4)), words: 'the TCP port' }] : [])]],
+    ['Boxes', [...Object.entries(BOXES).filter(([is]) => looks.has('box ' + is)).map(([is, [words, more]]) => ({ sign: sample(is), words, more })), ...(port ? [{ sign: written(port.slice(4)), words: 'the TCP port' }] : []),
+      ...Object.entries(LOOKS).filter(([look]) => marks.has(look)).map(([look, [wide, draw, words]]) => ({ sign: { wide, draw: (x, y) => draw(x, y, marks.get(look).getAttribute('stroke')) }, words }))]],
+    ['Rules', Object.entries(RULES).filter(([look]) => marks.has(look)).map(([look, words]) => ({ sign: { wide: 16, draw: (x, y) => markOf(look, x + 1, y) }, words }))],
   ];
   return groups.filter(([, items]) => items.length > 0);
 }
 
 /** What a map can't know, in a few words. Kubernetes writes down who may talk to whom, and not who does. */
-export const honest = (index, svg) => "Drawn from what's set up. Nobody measured the traffic"
-  + (svg.querySelector('.stop') || index.things.some((t) => t.kind === 'NetworkPolicy') ? ", and a rule only counts if the cluster's network keeps to it." : '.');
+export const honest = (index, svg) => (svg.querySelector('[data-kind="Node"]') ? svg.querySelector('[data-look="share"]') ? "How full a node is goes by what pods ask for, because that's what Kubernetes goes by. Nobody measured what they use." : 'This is where everything runs now.' : "Drawn from what's set up. Nobody measured the traffic"
+  + (svg.querySelector('.stop') || index.things.some((t) => t.kind === 'NetworkPolicy') ? ", and a rule only counts if the cluster's network keeps to it." : '.'));
 
 /** Under the drawing. */
 export function paintLegend(index, svg) {

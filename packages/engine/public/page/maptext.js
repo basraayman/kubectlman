@@ -8,6 +8,7 @@ import { gridOf, leadOf, portsOf } from './mapaccess.js';
 import { factsOf, homesIn } from './mapdraw.js';
 import { names } from './mapindex.js';
 import { partsOf } from './mapparts.js';
+import { whyOf } from './mapplacement.js';
 
 /** What a thing is called and what it is, the way the drawing says it. */
 function wordsFor(t) {
@@ -21,10 +22,10 @@ function wordsFor(t) {
 const quoted = (...words) => '"' + words.map((w) => w.replace(/\s+/g, ' ').replace(/[^\p{L}\p{N} ./,()=+@_'-]/gu, (c) => `#${c.codePointAt(0)};`)).join('<br>') + '"';
 
 /** For each kind of line how it starts, when there are words on it, and how it ends. */
-const ARROWS = { way: ['--', '-->'], uses: ['--', '-->'], call: ['-.', '.->'], blocked: ['-.', '.-x'], nobody: ['-.', '.-x'] };
+const ARROWS = { way: ['--', '-->'], uses: ['--', '-->'], runs: ['--', '-->'], call: ['-.', '.->'], blocked: ['-.', '.-x'], nobody: ['-.', '.-x'] };
 const WHY = { blocked: 'a rule blocks it', nobody: 'nobody answers' };
 const MEANS = {
-  way: 'Solid lines are the way in.', uses: "Solid lines go to what something uses, or to what it's for.", call: 'Dotted lines go to what is named in its settings.',
+  way: 'Solid lines are the way in.', uses: "Solid lines go to what something uses, or to what it's for.", runs: 'Solid lines go to what runs there.', call: 'Dotted lines go to what is named in its settings.',
   blocked: 'A cross means that nothing gets through.', nobody: 'A cross means that nothing gets through.',
 };
 
@@ -93,6 +94,26 @@ export function gridText({ svg, map: { index, order } }, faded) {
     means: Object.entries(means).filter(([is]) => marks.has(is)).map(([, words]) => words).join(' '),
   };
 }
+
+/** Where everything runs: a row for each node, the rules for where, and why something waits. What faded isn't in it. */
+export function placeText({ svg, map: { index } }, faded) {
+  const out = new Set(faded), bright = (/** @type {ParentNode} */ from, selector) => [...from.querySelectorAll(selector)].filter((n) => !out.has(n)), nodes = new Map(index.placement.nodes.map((n) => [n.id, n]));
+  const drawn = bright(svg, '[data-id^="Node/"]').map((n) => ({ node: nodes.get(n.dataset.id), on: bright(n, '[data-id]').map((one) => one.dataset.id) }));
+  const known = [{ head: 'Zone', of: ({ zone }) => plain(zone ?? '') }, { head: 'CPU', of: ({ cpu }) => percent(cpu) }, { head: 'Memory', of: ({ memory }) => percent(memory) }].filter(({ of }) => drawn.some(({ node }) => of(node) !== ''));
+  const table = (heads, rows) => [row(heads), row(Array(heads.length).fill('---')), ...rows.map(row)].join('\n');
+  const runsOn = ({ node, on }) => on.map((id) => { const { pods } = node.on.find((one) => one.id === id); return plain(index.thing(id).name) + (pods.length > 1 ? ` (${pods.length})` : ''); }).join(', ');
+  const rules = bright(svg, '[data-id]').map((n) => factsOf(n).rule).filter(Boolean), waits = bright(svg, '[data-id]').map((n) => factsOf(n).waits).filter(Boolean);
+  const more = [...svg.children].filter((n) => n.tagName === 'text' && n.textContent.startsWith('And ')).map((n) => plain(n.textContent));
+  return {
+    text: [
+      ...(drawn.length > 0 ? [table(['Node', ...known.map(({ head }) => head), 'What runs on it'], drawn.map((d) => [`**${plain(d.node.name)}**` + [d.node.off, d.node.only].filter(Boolean).map((words) => '<br>' + plain(words)).join(''), ...known.map(({ of }) => of(d.node)), runsOn(d)]))] : []), ...more,
+      ...(waits.length > 0 ? [waits.map((wait) => `- **${wait.pods.length === 1 ? 'A pod' : wait.pods.length + ' pods'} of ${plain(index.thing(wait.id).name)} ${wait.pods.length === 1 ? 'waits' : 'wait'} for a node.** ${plain(whyOf(wait))}`).join('\n')] : []),
+      ...(rules.length > 0 ? [table(['What runs', 'Rule for where'], rules.map(({ name, words }) => [`**${plain(name)}**`, plain(words)]))] : []),
+    ].join('\n\n'),
+    means: '',
+  };
+}
+const percent = (part) => (part === undefined ? '' : Math.round(part * 100) + '%');
 
 /** The parts: a row for each one that runs, and under it what belongs to none of them. */
 export function tableOf({ map: { index, order } }, faded) {

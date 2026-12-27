@@ -192,7 +192,7 @@ export function createFit({ of, runners, where: { namespace } }: World, nodes: r
       const short = small.length > 0 ? small : full;
       if (short.length === 0) return asked !== undefined && (asked.pods ?? 0) >= (has.pods ?? Infinity) ? { words: 'can take no more pods', says: `It has ${String(asked.pods)} pods already, and can take no more.`, stays: false } : undefined;
       const [is, wants] = sayAmounts(short, [small.length > 0 ? has : left!, needs]);
-      const less = names([...new Set([...small, ...full])].map((what) => (what === 'cpu' ? 'CPU' : 'memory')));
+      const less = names(usual.filter((what) => small.includes(what) || full.includes(what)).map((what) => (what === 'cpu' ? 'CPU' : 'memory')));
       return { words: small.length > 0 ? 'is too small' : 'is too full', says: `It has ${is} ${small.length > 0 ? 'in all' : 'left'}, and ${who} asks for ${wants}.`, help: `asking for less ${less}`, stays: small.length > 0 };
     };
     return [...others.map((what): Test => ({ has }) => {

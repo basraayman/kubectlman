@@ -19,8 +19,9 @@ import { giveColours, indexOf } from './mapindex.js';
 import { paintLegend } from './maplegend.js';
 import { lightUp, newLight } from './maplight.js';
 import { drawParts } from './mapparts.js';
+import { drawPlacement } from './mapplacement.js';
 import { newPlace, show } from './mapstage.js';
-import { flowOf, gridText, tableOf } from './maptext.js';
+import { flowOf, gridText, placeText, tableOf } from './maptext.js';
 import { drawTraffic, placesIn, readyOf } from './maptraffic.js';
 import { openMenu } from './menu.js';
 import { pstate, savePrefs } from './prefs.js';
@@ -33,7 +34,8 @@ import { when } from './words.js';
 /**
  * The ways to look at it. `asks` is the question it answers, `picks` what you can highlight by, with `groups`
  * to call those something else, `stands` what can stand out in it, in the order to pick from, and `asText` what
- * it is in a README. In one that `isFlow` you can follow the lines. `lacks` says why there can't be one.
+ * it is in a README. In one that `isFlow` you can follow the lines, and one with `hasNodes` takes a look at all of
+ * the cluster. `lacks` says why there can't be one.
  */
 const VIEWS = {
   Traffic: {
@@ -43,6 +45,11 @@ const VIEWS = {
   Parts: {
     draw: (map) => drawParts(map.index, map.order), asks: 'What belongs together, and what do they share?', empty: 'There is nothing here.', picks: ['who', 'kind', 'is'], isFlow: false, asText: tableOf,
     stands: ["a pod isn't ready", 'no Service finds it', "isn't there", 'used by several', 'nothing uses it', 'is for nobody'],
+  },
+  Placement: {
+    draw: (map) => drawPlacement(map.index, map.order), asks: 'Where does it run, and why not there?', empty: 'Nothing runs here.', picks: ['who', 'where', 'is'], isFlow: false, asText: placeText, hasNodes: true,
+    stands: ['a pod waits', 'a node has trouble', 'a node takes no new pods', 'rather elsewhere', 'all on one node'],
+    lacks: (index, map) => (!index.placement && map.asked ? 'Reading…' : ''),
   },
   Access: {
     draw: (map, open) => drawAccess(map.index, map.order, open), asks: 'Who may talk to whom?', empty: 'Nothing runs here.', picks: ['who', 'over', 'is'], groups: { who: 'Who', is: 'What the rules say' }, isFlow: false, asText: gridText,
@@ -71,7 +78,7 @@ async function readMap(tab) {
   map.waits = need ? `Nothing to draw yet. This cluster needs ${need.command} to sign you in.` : 'Reading…';
   paintMap(tab);
   if (need) return;
-  const r = isMine ? await api('POST', '/v1/targets/' + encodeURIComponent(map.targetId) + '/map', { namespace: map.namespace })
+  const r = isMine ? await api('POST', '/v1/targets/' + encodeURIComponent(map.targetId) + '/map', { namespace: map.namespace, ...(VIEWS[map.view].hasNodes && { nodes: true }) })
     : await api('GET', collUrl(map.collectionId) + '/map' + (map.namespace ? '?namespace=' + encodeURIComponent(map.namespace) : ''));
   // Somebody can have picked another one while this was read.
   if (map.asked !== asked) return;
@@ -155,14 +162,18 @@ export function paintMap(tab) {
   unread.hidden = !unread.firstChild;
   const sheet = index && sheetOf(map, true), middle = sheet?.middle;
   $('mapAsks').textContent = middle ? '' : view.asks;
-  for (const b of $('mapViews').querySelectorAll('.tab')) b.classList.toggle('on', b.textContent === map.view);
+  for (const b of $('mapViews').querySelectorAll('.tab')) {
+    b.classList.toggle('on', b.textContent === map.view);
+    // Files aren't on a node.
+    b.hidden = Boolean(VIEWS[b.textContent].hasNodes) && !isOfCluster(map);
+  }
   paintActs(map, middle);
   $('mapBack').hidden = !middle;
   $('mapBack').textContent = '‹ ' + map.view;
   clear(stage);
   const svg = sheet?.svg, isDrawn = Boolean(svg) && svg.querySelector('[data-id]') !== null;
   $('mapExport').disabled = !isDrawn;
-  if (!isDrawn) stage.append(el('p', 'hint', (index && view.lacks?.(index)) || (why.length > 0 ? '' : index ? view.empty : map.waits)));
+  if (!isDrawn) stage.append(el('p', 'hint', (index && view.lacks?.(index, map)) || (why.length > 0 ? '' : index ? view.empty : map.waits)));
   else {
     svg.setAttribute('role', 'group');
     svg.setAttribute('aria-label', middle ? 'What is around ' + middle.name : map.view + ' of ' + (map.name || map.namespace));
@@ -203,7 +214,7 @@ export function exportMap() {
 /* ------------------------------------------------------------------ what you can do with the one in the middle */
 
 /** What the cluster has under this name, the way kubectl wants it. Nothing for what is only a name in a map. */
-const objectOf = (map, t) => (t.gone || t.away || ['Outside', 'Door', 'Host'].includes(t.kind) ? null : { resource: t.kind.toLowerCase(), name: t.name, namespace: map.namespace });
+const objectOf = (map, t) => (t.gone || t.away || ['Outside', 'Door', 'Host'].includes(t.kind) ? null : { resource: t.kind.toLowerCase(), name: t.name, ...(t.kind !== 'Node' && { namespace: map.namespace }) });
 
 function paintActs(map, t) {
   const box = $('mapActs');
@@ -255,7 +266,11 @@ $('legendFold').addEventListener('click', () => {
 
 for (const name of Object.keys(VIEWS)) {
   const tab = el('button', 'tab', name);
-  tab.addEventListener('click', () => { Object.assign(state.tab.map, { view: name, middle: null, last: undefined }); paintMap(state.tab); });
+  tab.addEventListener('click', () => {
+    const { map } = state.tab;
+    Object.assign(map, { view: name, middle: null, last: undefined });
+    if (VIEWS[name].hasNodes && !map.index?.placement) readMap(state.tab); else paintMap(state.tab);
+  });
   $('mapAsks').before(tab);
 }
 $('mapLight').prepend(symbolFor('light'));
