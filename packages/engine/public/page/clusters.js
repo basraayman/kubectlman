@@ -56,6 +56,13 @@ export const targetName = (id) => state.names[id] || id;
 /** The clusters whose namespaces are being asked for. */
 const askingNamespaces = new Set();
 
+/** The namespace of this cluster that the command is about. There is none for all of them at once, or when a manifest says it. */
+function namespaceOn(t) {
+  if (t.id !== state.targetId || !state.where) return null;
+  if (state.where.kind === 'named') return state.where.name;
+  return state.where.kind === 'unset' ? t.namespace : null;
+}
+
 export function renderTree() {
   const tree = $('tree');
   // Drawn again while its namespaces are read, which must not take the keyboard away from it.
@@ -97,16 +104,15 @@ export function renderTree() {
     group.append(row);
     group.append(el('div', 'server', t.server));
     const known = state.namespaces[t.id] || [t.namespace];
+    const marked = namespaceOn(t);
     for (const ns of known) {
-      const here = t.id === state.targetId && ns === (fNamespace.value.trim() || t.namespace);
-      const leaf = el('button', 'node child' + (here ? ' on' : ''));
+      const leaf = el('button', 'node child' + (ns === marked ? ' on' : ''));
       leaf.append(el('span', null, ns));
       if (ns === t.namespace) leaf.append(el('span', 'kind', 'default'));
       leaf.addEventListener('click', () => {
         selectTarget(t.id);
         if (!fNamespace.disabled) { fNamespace.value = ns; fromFields(); }
         else { setSync('warn', 'the command line is not modelled by the fields; set -n there'); }
-        renderTree();
       });
       group.append(leaf);
     }

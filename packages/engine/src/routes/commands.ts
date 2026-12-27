@@ -1,12 +1,13 @@
 /** The command bar: what it offers, and a command as fields and as text. Nothing here runs one. */
 
 import {
-  findVariables, freeze, locateCommandName, locateVerb, parseCommand, ParseError, readsManifest, renderCommand,
-  runsUntilStopped, splitLine, stillNeeds, streamsOutput, withKubectl, wordsIn, type Flag, type Parsed, type Structured,
+  findVariables, freeze, locateCommandName, locateVerb, namespaceOf, parseCommand, ParseError, readsManifest, renderCommand,
+  runsUntilStopped, splitLine, stillNeeds, streamsOutput, withKubectl, wordsIn, type Flag, type NamespaceScope, type Parsed,
+  type Structured,
 } from '../command.js';
 import { commandList } from '../commands.js';
 import { asksForTerminal } from '../gate.js';
-import { classifyHelm, HELM_COMMANDS, helmNeeds, readHelm, readsValues } from '../helm.js';
+import { classifyHelm, HELM_COMMANDS, helmNamespace, helmNeeds, readHelm, readsValues } from '../helm.js';
 import { isRecord, isString } from '../json.js';
 import { pathAt, pieceOf } from '../jsonpath.js';
 import { TEST_KINDS } from '../tests.js';
@@ -46,6 +47,8 @@ type CommandView = {
   rest?: string;
   /** Whether it reads a manifest from standard input, which has to come with it then. */
   manifest: boolean;
+  /** The namespace it is about. Left out when a manifest says it, one object at a time. */
+  namespace?: NamespaceScope;
   /** Whether somebody has to stop it. Such a command has no place in a collection that is run from top to bottom. */
   endless: boolean;
   /** Whether it wants a terminal with somebody at it, so the page has to bring one: see `asksForTerminal`. */
@@ -100,7 +103,8 @@ function viewOf(as: string): CommandView {
     const word = `helm ${helm}`;
     return {
       text: as, parsed, variables, argv: words, verb: { kind: 'verb', index: 0, word }, dispatched: { kind: 'name', index: 0, word },
-      streams: others.some(streamsOutput), manifest: !fed && readsValues(words), endless: others.some(runsUntilStopped), terminal: false,
+      streams: others.some(streamsOutput), manifest: !fed && readsValues(words), namespace: helmNamespace(words),
+      endless: others.some(runsUntilStopped), terminal: false,
       ...(rest !== '' && { rest }), ...(needs !== undefined && { needs }),
     };
   }
@@ -112,6 +116,8 @@ function viewOf(as: string): CommandView {
   const name = locateCommandName(words);
   const located = name.kind === 'name' ? locateVerb(words, words[name.index]) : locateVerb(words);
   const needs = stillNeeds(words);
+  const manifest = !fed && readsManifest(words);
+  const namespace = namespaceOf(words);
   return {
     text: as,
     parsed,
@@ -129,7 +135,8 @@ function viewOf(as: string): CommandView {
         ? { kind: 'name', index: name.index, word: words[name.index]! }
         : { kind: 'none' },
     streams: [words, ...others].some(streamsOutput),
-    manifest: !fed && readsManifest(words),
+    manifest,
+    ...(!(manifest && namespace.kind === 'unset') && { namespace }),
     endless: [words, ...others].some(runsUntilStopped),
     terminal: pipes === '' && !fed && asksForTerminal(words),
     ...(rest !== '' && { rest }),

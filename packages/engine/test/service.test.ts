@@ -247,6 +247,16 @@ describe('POST /v1/command', () => {
     expect(freeze(body.text)).toEqual(body.argv);
   });
 
+  it('says which namespace a command is about, and leaves it out when a manifest does', async () => {
+    await serve();
+    for (const [text, namespace] of [
+      ['kubectl get pods -n shop', { kind: 'named', name: 'shop' }], ['kubectl logs -f web -nshop', { kind: 'named', name: 'shop' }],
+      ['helm upgrade web x/y -n shop', { kind: 'named', name: 'shop' }], ['kubectl get pods', { kind: 'unset' }], ['', { kind: 'unset' }],
+      ['kubectl get pods -A', { kind: 'all' }], ['helm list -A', { kind: 'all' }],
+      ['kubectl apply -f -', undefined], ['kubectl apply -n shop -f -', { kind: 'named', name: 'shop' }], ['helm upgrade web x/y -f -', { kind: 'unset' }],
+    ] as const) expect([text, (await post('/v1/command', { text })).json().namespace]).toEqual([text, namespace]);
+  });
+
   it('says why a line has no field view, and names the word kubectl would dispatch on', async () => {
     await serve();
     const res = await post('/v1/command', { text: 'kubectl --force events delete --all' });

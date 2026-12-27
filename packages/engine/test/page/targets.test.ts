@@ -57,6 +57,28 @@ describe.skipIf(!can)('the namespaces of a cluster', PAGE, () => {
   });
 });
 
+describe.skipIf(!can)('the namespace that is marked in the tree', PAGE, () => {
+  it('is the one the command is about, whatever the command is', async () => {
+    w = await launch({ rules: [{ match: '^get ns -o name', stdout: 'namespace/default\nnamespace/kube-system\nnamespace/shop\n' }] });
+    await w.page.click('.nsread');
+    await w.sees('#tree', /shop/);
+    const marked = (): Promise<(string | null)[]> => w.page.$$eval('#tree .child.on', (all) => all.map((n) => n.firstChild!.textContent));
+    for (const [command, names] of [
+      ['kubectl get pods -n shop', ['shop']], ['kubectl get pods', ['default']], ['helm list -n shop', ['shop']],
+      ['kubectl logs web -n kube-system', ['kube-system']], ['kubectl get pods -A', []], ['helm list', ['default']],
+      ['kubectl apply -f -', []], ['kubectl get pods -n kube-system', ['kube-system']], ['kubectl get pods -n {{where}}', []],
+    ] as const) {
+      await w.type(command);
+      await expect.poll(async () => [command, ...await marked()]).toEqual([command, ...names]);
+    }
+    await w.page.fill('#fNamespace', 'shop');
+    await expect.poll(marked).toEqual(['shop']);
+    await w.page.click('#tree .child:has-text("default")');
+    await expect.poll(marked).toEqual(['default']);
+    await expect.poll(() => w.page.inputValue('#literal')).toBe('kubectl get pods -n default');
+  });
+});
+
 describe.skipIf(!can)('which cluster a command goes to', PAGE, () => {
   it('starts on the context kubectl would use, not on the first in the file', async () => {
     await open({ contexts: [{ name: 'production' }, { name: 'dev' }], current: 'dev' });

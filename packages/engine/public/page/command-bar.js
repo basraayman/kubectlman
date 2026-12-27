@@ -104,6 +104,9 @@ function applyView(view, fields) {
   fieldsRow.classList.toggle('off', !state.structured);
   for (const f of FIELDS) f.disabled = f !== fVerb && !state.structured;
   state.manifest = view.manifest === true;
+  const marked = JSON.stringify(state.where);
+  state.where = view.namespace;
+  if (JSON.stringify(state.where) !== marked) renderTree();
 
   if (state.structured) {
     const s = view.parsed.value;
@@ -150,7 +153,6 @@ function applyView(view, fields) {
   }
   if (!state.structured || state.helm) { /* nothing to ask a cluster about */ } else if (fields && before !== state.structured + ' ' + fKind.value + ' ' + fNamespace.value) {
     refreshCapabilities();
-    renderTree();
   } else if (fields) describeSelectedVerb(state.caps[capsKey(fKind.value.trim())] || null);
   renderVars(view.variables);
   state.rest = view.rest || '';
@@ -225,7 +227,7 @@ export function fromLiteral() {
 
 /** What an empty line is: fields to fill in, and nothing to run. */
 const EMPTY_VIEW = {
-  parsed: { kind: 'structured', value: { verb: 'get', flags: [] } }, dispatched: { kind: 'none' }, variables: [],
+  parsed: { kind: 'structured', value: { verb: 'get', flags: [] } }, dispatched: { kind: 'none' }, variables: [], namespace: { kind: 'unset' },
 };
 
 /** The reading under way, if one is. */

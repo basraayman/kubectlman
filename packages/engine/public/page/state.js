@@ -56,6 +56,8 @@ export const state = {
   commands: [],
   /** Whether the command on the line reads a manifest, which is then what is in the editor. */
   manifest: false,
+  /** The namespace that command is about, as the engine reads it: `named`, `all` or `unset`. Undefined when a manifest says it. */
+  where: { kind: 'unset' },
   /** The cluster a command goes to. Null means none is picked, and nothing is sent until one is. */
   targetId: null,
   /** What to call each target on screen, and the context kubectl would use. Both the engine's. */
