@@ -42,15 +42,15 @@ export function paintProblems() {
   for (const d of list) {
     const row = el('button', 'problem ' + d.severity);
     row.append(el('span', 'pline', 'line ' + String(state.tab.model.getPositionAt(d.start).lineNumber)), el('span', 'pmsg', d.message));
-    row.addEventListener('click', () => goTo(d.start));
+    row.addEventListener('click', () => goTo(state.tab.model.getPositionAt(d.start)));
     box.append(row);
   }
 }
 
-async function goTo(start) {
+/** Put the cursor there, in the manifest in front. */
+export async function goTo(at) {
   showTab('editor');
   await openEditor();
-  const at = ed.editor.getModel().getPositionAt(start);
   ed.editor.revealPositionInCenter(at);
   ed.editor.setPosition(at);
   ed.editor.focus();

@@ -1,5 +1,6 @@
 /** The runs that are kept. */
 
+import { wordsIn } from '../search.js';
 import { clearRuns, DEFAULT_LIST, listRuns, readRun, type RunFilter } from '../store.js';
 import { isItemId, isWorkspaceId } from '../workspace.js';
 import { shaped } from './run.js';
@@ -13,10 +14,12 @@ export function historyRoutes({ app, opts }: Shared): void {
    * a collection shows its own history without a receipt ever being written into one. An id that
    * is not an id is a 400 rather than an empty list: "no runs" and "you asked wrongly" are
    * different answers and a page can act on each.
+   *
+   * `?q=` leaves the runs that have all of its words, and the answer says which words those were.
    */
   app.get('/v1/runs', async (req, reply) => {
     if (opts.historyDir === undefined) return reply.code(503).send({ error: 'history-not-configured' });
-    const query = req.query as { limit?: string; collection?: string; request?: string };
+    const query = req.query as { limit?: string; collection?: string; request?: string; q?: unknown };
     const raw = Number(query.limit);
     const limit = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_LIST;
     const where: RunFilter = {};
@@ -32,7 +35,8 @@ export function historyRoutes({ app, opts }: Shared): void {
       }
       where.requestId = query.request;
     }
-    return reply.code(200).send({ runs: await listRuns(opts.historyDir, limit, where) });
+    if (query.q !== undefined) where.words = wordsIn(query.q);
+    return reply.code(200).send({ runs: await listRuns(opts.historyDir, limit, where), ...(where.words && { words: where.words }) });
   });
 
   /**

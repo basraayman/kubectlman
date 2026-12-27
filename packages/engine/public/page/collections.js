@@ -17,6 +17,7 @@ import { announce } from './log.js';
 import { overflow } from './menu.js';
 import { openRunner } from './runner.js';
 import { addCurrentCommand, addItem, forgetSaved, loadRequest, removeCollection, renameItem } from './saving.js';
+import { searchCollections } from './search.js';
 import { EXAMPLES, state } from './state.js';
 import { openTab } from './tabs.js';
 import { exportCollection } from './transfer.js';
@@ -24,6 +25,7 @@ import { exportCollection } from './transfer.js';
 export const collUrl = (id) => '/v1/collections/' + encodeURIComponent(id);
 
 export async function loadCollections(onlyIfNew) {
+  searchCollections();
   const { offset, limit, around } = state.page;
   const r = await api('GET', '/v1/collections?offset=' + offset + '&limit=' + limit
     + (around ? '&around=' + encodeURIComponent(around) : ''));
@@ -123,6 +125,7 @@ export async function saveCollection(id, collection, what) {
 export function renderCollections() {
   const box = $('collectionTree');
   clear(box);
+  $('findCollection').hidden = !state.page.total && $('findCollection').value === '';
   if ((state.collections || []).length === 0) {
     const group = el('div', 'group');
     group.append(el('div', 'label', 'Examples'));
@@ -161,6 +164,7 @@ const cssEscape = (v) => (window.CSS && CSS.escape ? CSS.escape(v) : String(v).r
 
 function collectionGroup(summary) {
   const group = el('div', 'group');
+  group.dataset.collection = summary.id;
   const row = el('div', 'row collhead');
   const open = state.expanded.has(summary.id);
   const arrow = el('button', 'icon', open ? '▾' : '▸');
@@ -192,6 +196,9 @@ function collectionGroup(summary) {
   if (open) group.append(itemsOf(summary.id));
   return group;
 }
+
+/** A collection in the tree, when it is on the page of it that is on screen. */
+export const inTree = (id) => $$('#collectionTree > .group').find((g) => g.dataset.collection === id);
 
 async function toggleCollection(id) {
   if (state.expanded.has(id)) state.expanded.delete(id);
@@ -289,6 +296,21 @@ function folderGroup(id, file, folder, startsOpen) {
   return group;
 }
 
+/** An ingest files by namespace and type. In those folders all the room is for the name. */
+export const isFiled = (item) => (item.folder || '').startsWith((item.namespace || 'cluster-wide') + '/');
+
+/** Whether this item is what the tab in front holds. */
+function isInFront(id, itemId) {
+  const { request, editing } = state.tab;
+  return Boolean((request && request.collectionId === id && request.requestId === itemId)
+    || (editing && editing.collectionId === id && editing.itemId === itemId));
+}
+
+/** Mark the item in the tab in front, which is another one now. */
+export function markOpenItem() {
+  for (const b of $$('#collectionTree .itemrow > .leaf')) b.classList.toggle('on', isInFront(b.dataset.collection, b.dataset.item));
+}
+
 function itemRow(id, file, item) {
   const row = el('div', 'row itemrow');
   /*
@@ -302,10 +324,10 @@ function itemRow(id, file, item) {
   grip.setAttribute('aria-describedby', 'moveHint');
   grip.title = 'Drag to move. Or focus and use the arrow keys.';
   grip.addEventListener('keydown', (e) => stepItem(e, id, item));
-  const b = el('button', 'node leaf');
+  const b = el('button', 'node leaf' + (isInFront(id, item.id) ? ' on' : ''));
+  Object.assign(b.dataset, { collection: id, item: item.id });
   if (item.type === 'manifest') {
-    // An ingest files by namespace and type. In those folders all the room is for the name.
-    const filed = (item.folder || '').startsWith((item.namespace || 'cluster-wide') + '/');
+    const filed = isFiled(item);
     if (!filed) b.append(el('span', 'kind', item.kind));
     b.append(el('span', null, item.namespace && !filed ? item.namespace + '/' + item.name : item.name));
     b.title = item.apiVersion + ' ' + item.kind + ' ' + item.name + (item.namespace ? ' in ' + item.namespace : '')

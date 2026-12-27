@@ -41,7 +41,7 @@ export function menuTemplate(platform: NodeJS.Platform, name: string, press: (ch
     {
       label: 'View',
       submenu: [
-        inPage('Problems and Log', { key: 'J' }), line,
+        inPage('Search', { key: 'K' }), inPage('Problems and Log', { key: 'J' }), line,
         { role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, line,
         { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, line, { role: 'togglefullscreen' },
       ],

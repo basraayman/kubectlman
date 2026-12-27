@@ -17,6 +17,8 @@ export function howItEnded(run) {
   return (run.tests ? testCount(run).failed === 0 : run.exitCode === 0) ? '' : 'failed';
 }
 
+export const foundNothing = (where, words) => where + ' has ' + (words.length > 1 ? 'all of these words' : 'that') + ' in it.';
+
 /** From a run, which has each answer, or its line in History, which has the numbers. */
 export const testCount = ({ tests }) => (Array.isArray(tests)
   ? { passed: tests.filter((t) => t.ok).length, failed: tests.filter((t) => !t.ok).length } : tests);

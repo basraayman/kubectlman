@@ -289,7 +289,7 @@ h2 > .icon.refresh { min-width: 24px; padding: 0; margin-right: -.35rem; }
  * an opaque background of its own, or the rows pass behind it, and padding that matches the tree's
  * so the rows do not appear to slide out from under a floating element.
  */
-.tree > .clusterbar, .tree > .pick {
+.tree > .clusterbar {
   position: sticky; top: 0; z-index: 2;
   background: var(--bg1);
   padding-bottom: .35rem;
@@ -312,6 +312,12 @@ h2 > .icon.refresh { min-width: 24px; padding: 0; margin-right: -.35rem; }
 .node.child { padding-left: 1.3rem; color: var(--dim); }
 .node.child.on { color: var(--text); font-weight: 600; }
 .node.leaf { padding-left: 1.3rem; }
+/* What a search found: its name, what it is, and the line it is in when that is not in its name. */
+.node.hit { flex-direction: column; align-items: stretch; gap: 0; }
+.hit > span { overflow: hidden; text-overflow: ellipsis; }
+.hit-about { color: var(--faint); font-size: 11px; }
+.hit-line { color: var(--dim); font: 11px/1.5 var(--mono); }
+mark { background: none; color: var(--accent); font-weight: 600; }
 .server { padding: 0 .3rem .25rem 1.3rem; color: var(--faint); font-size: 11px;
           font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .group { margin-bottom: .35rem; }
@@ -852,11 +858,11 @@ input.unstored-field { outline: 1px solid var(--bad); }
 }
 .varname { flex: 2; font-family: var(--mono); font-size: 11px; }
 .varvalue { flex: 3; }
-#historyScope { align-items: center; gap: .35rem; color: var(--dim); margin-bottom: .3rem; cursor: pointer; }
+#historyScope { align-items: center; gap: .35rem; color: var(--dim); cursor: pointer; }
 
 /* ------------------------------------------------------------------ the cluster browser */
 
-.clusterbar { display: flex; gap: .4rem; margin-bottom: .4rem; }
+.clusterbar { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .4rem; }
 /*
   `1 1 auto`, not `1`. `flex: 1` is `1 1 0%`, which gives every button an equal share whatever its
   label: at a 180px rail that clipped "New collection" to "New collec…" while "Import" sat in the
@@ -870,9 +876,8 @@ input.unstored-field { outline: 1px solid var(--bad); }
   its placeholder, its only label, unreadable. A basis of its own keeps it readable and leaves
   the buttons enough to hold their labels.
 */
-#fBrowseNamespace { flex: 1 1 100%; }
+#fBrowseNamespace, .clusterbar [type="search"] { flex: 1 1 100%; }
 /* The limit readout is a sentence, not a button label: let it have the bar's second line. */
-#cluster .clusterbar { flex-wrap: wrap; }
 #ingestLimitHint { flex: 1 0 100%; color: var(--faint); font-size: 11px; line-height: 1.3; }
 #cluster .group-head { display: flex; align-items: center; gap: .35rem; }
 #cluster .group-head .node { flex: 1; min-width: 0; }

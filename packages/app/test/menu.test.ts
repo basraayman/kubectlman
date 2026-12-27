@@ -17,6 +17,7 @@ describe.each(['darwin', 'win32', 'linux'] as const)('the menu on %s', (platform
     ['Save', 'CmdOrCtrl+S', { key: 'S' }],
     ['Save As…', 'CmdOrCtrl+Shift+S', { key: 'S', shift: true }],
     ['Preferences…', 'CmdOrCtrl+,', { key: ',' }],
+    ['Search', 'CmdOrCtrl+K', { key: 'K' }],
     ['Problems and Log', 'CmdOrCtrl+J', { key: 'J' }],
   ])('%s presses its key in the page', (label, accelerator, chord) => {
     pressed.length = 0;

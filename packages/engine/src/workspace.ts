@@ -750,6 +750,14 @@ export async function readCollection(dir: string, id: string): Promise<StoredCol
   return { id, rev, collection: value };
 }
 
+/** All of them, one after the other. A file that cannot be read is not one, as in the listing. */
+export async function* everyCollection(dir: string): AsyncGenerator<StoredCollection> {
+  for (const id of await idsIn(dir, COLLECTION.suffix)) {
+    const read = await readCollection(dir, id).catch(() => undefined);
+    if (read !== undefined) yield read;
+  }
+}
+
 export const writeCollection = (dir: string, id: string, c: Collection, rev: string): Promise<{ id: string; rev: string }> =>
   writeDoc(dir, id, c, rev, COLLECTION);
 

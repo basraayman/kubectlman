@@ -1,6 +1,7 @@
 /** The request tabs along the top, and the panes of the one in front. */
 
 import { selectTarget } from './clusters.js';
+import { markOpenItem } from './collections.js';
 import { checkUnstored, literal, readNow } from './command-bar.js';
 import { $, $$, clear, el } from './dom.js';
 import { ed, openEditor } from './editor.js';
@@ -48,6 +49,7 @@ export function renderTabs() {
     box.append(name, shut);
     strip.append(box);
   }
+  markOpenItem();
   const save = $('saveRequest');
   save.disabled = literal.value.trim() === '' || (state.tab.request !== null && !requestChanged(state.tab));
   const [editor] = $$('[data-tab="editor"]');

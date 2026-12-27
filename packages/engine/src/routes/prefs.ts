@@ -3,7 +3,7 @@
 import { connection } from '../connection.js';
 import { isRecord } from '../json.js';
 import { effectiveIngestLimit, parsePrefs } from '../prefs.js';
-import { listRuns, MAX_KEEP, MAX_LIST } from '../store.js';
+import { listRuns, MAX_KEEP } from '../store.js';
 import type { Shared } from './shared.js';
 
 export function prefsRoutes({ app, opts }: Shared): void {
@@ -65,7 +65,7 @@ export function prefsRoutes({ app, opts }: Shared): void {
       environmentsDir: opts.workspace?.environmentsDir ?? null,
       keep,
       maxKeep: MAX_KEEP,
-      runs: opts.historyDir === undefined ? null : (await listRuns(opts.historyDir, MAX_LIST)).length,
+      runs: opts.historyDir === undefined ? null : (await listRuns(opts.historyDir, MAX_KEEP)).length,
       historyConfigured: opts.historyDir !== undefined,
     });
   });

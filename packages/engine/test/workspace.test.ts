@@ -533,6 +533,17 @@ describe('the workspace routes', () => {
   const get = (url: string): Promise<{ statusCode: number; json: () => any }> =>
     app.inject({ method: 'GET', url, headers: auth() });
 
+  it('searches the collections', async () => {
+    const collection = { schema: 1, name: 'Runbook', items: [{ type: 'request', name: 'web logs', text: 'kubectl logs web' }, { type: 'request', name: 'nodes', text: 'kubectl get nodes' }] };
+    const { id } = (await post('/v1/collections', { collection })).json();
+    const found = await get('/v1/search?q=LOGS%20web');
+    expect(found.statusCode).toBe(200);
+    expect(found.json()).toMatchObject({ words: ['logs', 'web'], total: 1, collections: [{ id, name: 'Runbook', items: [{ name: 'web logs' }] }] });
+    // Asked twice, it arrives as a list. That is not a search for nothing, nor a crash.
+    expect((await get('/v1/search')).json()).toEqual({ words: [], total: 0, collections: [] });
+    expect((await get('/v1/search?q=web&q=logs')).statusCode).toBe(200);
+  });
+
   it('creates, lists, reads, updates and deletes a collection', async () => {
     const made = await post('/v1/collections', { name: 'Runbook' });
     expect(made.statusCode).toBe(201);
@@ -610,6 +621,7 @@ describe('the workspace routes', () => {
 
   it('requires the bearer like every other route', async () => {
     expect((await app.inject({ method: 'GET', url: '/v1/collections', headers: { host: host() } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: '/v1/search?q=x', headers: { host: host() } })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/v1/collections', headers: { host: host() }, payload: { name: 'x' } })).statusCode).toBe(401);
   });
 

@@ -58,7 +58,8 @@ tried it on EKS or AKS yet, so reports are very welcome.
 - **Tabs:** in the desktop app, ⌘T opens one, ⌘W closes it and ⌘S saves it (Ctrl on Windows and
   Linux). A command keeps running while you work in another tab.
 - **Collections:** save commands and manifests, and export them for somebody else. Each collection is a
-  YAML file, so you can keep them in git.
+  YAML file, so you can keep them in git. ⌘K (Ctrl+K) searches all of them, by name, by type or by
+  anything a manifest says.
 - **Tests:** say what a command should return, like `.status.readyReplicas` is 3, and every run tells you
   if it did. **Run all its commands** in a collection's menu checks the whole lot.
 - **Environments:** put `{{namespace}}` in a command and switch its value per environment.
@@ -77,7 +78,7 @@ tried it on EKS or AKS yet, so reports are very welcome.
   `get -w` and `port-forward` run until you hit Stop, for an hour at most. A forwarded port gets a button
   that opens it in your browser.
 - **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl
-  made. Live output and shells aren't kept.
+  made. You can search it by command or cluster. Live output and shells aren't kept.
 - **Problems and Log:** ⌘J (Ctrl+J) opens them at the bottom of the window. Problems has what's wrong with
   your manifest, and a click takes you to the line. The Log has every command that ran, also the ones from
   the app itself and your assistant, and why something didn't work. **Copy** gives you the text for an

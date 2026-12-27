@@ -8,8 +8,9 @@ import { issueToken } from '../src/auth.js';
 import { historyDir } from '../src/paths.js';
 import type { Receipt } from '../src/run.js';
 import type { RunDeps } from '../src/options.js';
+import { wordsIn } from '../src/search.js';
 import { createService } from '../src/service.js';
-import { appendRun, clearRuns, listRuns, MAX_KEEP, MAX_LIST, readRun } from '../src/store.js';
+import { appendRun, clearRuns, listRuns, MAX_KEEP, readRun } from '../src/store.js';
 
 const DIRTY = 'hunter2-the-childs-own-bytes';
 
@@ -121,7 +122,18 @@ describe('run history store', () => {
     expect(await listRuns(dir, 0)).toHaveLength(0);
     expect(await listRuns(dir, 6)).toHaveLength(5);
     expect(await listRuns(path.join(tmp, 'nothing-here'), 5)).toEqual([]);
-    expect(MAX_LIST).toBe(200);
+  });
+
+  it('finds a run by its command and its cluster, however many came after it', async () => {
+    const dir = path.join(tmp, 'runs');
+    const stage = { id: 'gke_acme_europe-west4_stage', context: 'gke_acme_europe-west4_stage', namespace: 'default', server: 'https://example.invalid' };
+    await appendRun(dir, receipt({ command: 'kubectl delete pod Web-1 -n shop', target: stage }), new Date(1_700_000_000_000));
+    for (let i = 1; i <= 60; i++) await appendRun(dir, receipt(), new Date(1_700_000_000_000 + i));
+    const found = async (q: string): Promise<string[]> => (await listRuns(dir, 10, { words: wordsIn(q) })).map((r) => r.command);
+    expect(await found('web DELETE')).toEqual(['kubectl delete pod Web-1 -n shop']);
+    expect(await found('stage')).toEqual(['kubectl delete pod Web-1 -n shop']);
+    expect(await found('shop prod')).toEqual([]);
+    expect(await found('pods prod')).toHaveLength(10);
   });
 
   it('keeps only the newest MAX_KEEP runs, deleting the rest on write', async () => {
@@ -132,6 +144,8 @@ describe('run history store', () => {
     const files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
     expect(files).toHaveLength(MAX_KEEP);
     expect((await fs.readdir(dir)).filter((f) => f.endsWith('.summary'))).toHaveLength(MAX_KEEP);
+    // All that is kept can be listed, or the count in Preferences stops somewhere on the way.
+    expect(await listRuns(dir, 10_000)).toHaveLength(MAX_KEEP);
     const names = files.sort();
     expect(names[0]!.startsWith(String(1_700_000_000_000 + 3))).toBe(true); // oldest three gone
     expect(await fs.readdir(dir)).toContain('.gitignore');
@@ -256,6 +270,8 @@ describe('history routes', () => {
     expect((await get(`/v1/runs/${body.runs[0]!.id}`)).statusCode).toBe(200);
     expect((await get('/v1/runs/..%2Ftoken')).statusCode).toBe(404);
     expect(((await get('/v1/runs?limit=1')).json() as { runs: unknown[] }).runs).toHaveLength(1);
+    expect((await get('/v1/runs?q=PODS%20prod')).json()).toMatchObject({ words: ['pods', 'prod'], runs: [{ command: 'kubectl get pods' }] });
+    expect((await get('/v1/runs?q=nodes')).json()).toEqual({ words: ['nodes'], runs: [] });
   });
 
   it('answers 503 when no history directory is configured', async () => {

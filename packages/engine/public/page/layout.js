@@ -43,6 +43,18 @@ export function showRail(which) {
 for (const t of $$('.railtab')) {
   t.addEventListener('click', () => showRail(t.dataset.rail));
 }
+// Postman's key for its search. On a Mac Ctrl+K stays what it is in every text field: it deletes to the end of the line.
+document.addEventListener('keydown', (e) => {
+  const held = /Mac/.test(navigator.platform) ? e.metaKey : e.ctrlKey;
+  if (e.key.toLowerCase() !== 'k' || !held || e.altKey || e.shiftKey) return;
+  // Also when there is nothing to do: see the keys of the tabs.
+  e.preventDefault();
+  if (document.querySelector('dialog[open]')) return;
+  if ($('history').hidden) showRail('collections');
+  const field = $($('history').hidden ? 'findCollection' : 'findRun');
+  field.focus();
+  field.select();
+});
 
 /**
   The three dividers. Sizes live in `prefs.json`, through `PUT /v1/prefs`, and in no browser-side

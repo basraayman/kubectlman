@@ -36,6 +36,36 @@ export function commitOn(input, save) {
   input.addEventListener('blur', () => { if (input.value !== was) save(input.value.trim()); });
 }
 
+/** A text in pieces, with these words marked in it. For `append`. */
+export const marked = (text, words) => (words.length === 0 ? [text] : text
+  .split(new RegExp('(' + words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'i'))
+  .map((part, i) => (i % 2 ? el('mark', null, part) : part)));
+
+/**
+ * A search field above a list of buttons. `look` fills the list, a moment after the last key. Enter opens
+ * the first one, and the arrows go through them.
+ */
+export function searches(field, list, look) {
+  let soon;
+  field.addEventListener('input', () => { clearTimeout(soon); soon = setTimeout(look, field.value === '' ? 0 : 150); });
+  field.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    clearTimeout(soon);
+    await look();
+    const first = list.querySelector('button');
+    if (first && field.value.trim() !== '') first.click();
+  });
+  for (const n of [field, list]) {
+    n.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const stops = [field, ...list.querySelectorAll('button')];
+      const next = stops[stops.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1)];
+      if (next) { e.preventDefault(); next.focus(); }
+    });
+  }
+}
+
 /** Make a button copy what `read` answers, and say that it did. */
 export function copies(button, read) {
   button.addEventListener('click', () => {

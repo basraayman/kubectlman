@@ -17,6 +17,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { storable, type Receipt } from './run.js';
+import { missingIn } from './search.js';
 import type { StreamRecord } from './stream.js';
 import type { TestResult } from './tests.js';
 
@@ -76,11 +77,9 @@ export const outcomeOf = (r: Pick<Receipt, 'exitCode' | 'timedOut' | 'cancelled'
 /** What a stored file holds: the storable receipt plus when it was recorded. */
 export type StoredRun = Omit<Receipt, 'display'> & { id: string; at: string; origin?: RunOrigin; tests?: TestResult[] };
 
-/** Hard ceiling on one listing, whatever a caller asks for. */
-export const MAX_LIST = 200;
-export const DEFAULT_LIST = 50;
-/** Runs kept on disk. Older ones are deleted on write; 500 is days of use and a few MB. */
+/** Runs kept on disk, and so the most there are to list. Older ones are deleted on write; 500 is days of use and a few MB. */
 export const MAX_KEEP = 500;
+export const DEFAULT_LIST = 50;
 
 /** `<UTC millisecond timestamp>-<random>`: sorts by time, and cannot name a path. */
 const ID = /^\d{13}-[0-9a-f]{8}$/;
@@ -219,20 +218,22 @@ const isSummary = (v: unknown, id: string): v is RunSummary => {
 };
 
 /**
- * Which runs a listing is about: all of them, or the ones one saved request produced.
+ * Which runs a listing is about: all of them, or the ones one saved request produced, or the ones with
+ * all of these words in their command and the name of their cluster.
  *
  * This is how history is navigable from a collection WITHOUT history moving into one. The receipt
  * stays in `runs/`, gitignored, with its output and its env; the collection stays a file somebody
  * can commit; and the only thing that crosses between them is an id.
  */
-export type RunFilter = { collectionId?: string; requestId?: string };
+export type RunFilter = { collectionId?: string; requestId?: string; words?: readonly string[] };
 
 const matches = (s: RunSummary, where: RunFilter): boolean =>
   (where.collectionId === undefined || s.origin?.collectionId === where.collectionId)
-  && (where.requestId === undefined || s.origin?.requestId === where.requestId);
+  && (where.requestId === undefined || s.origin?.requestId === where.requestId)
+  && missingIn(`${s.command} ${s.targetId}`, where.words ?? []).length === 0;
 
 export async function listRuns(dir: string, limit: number, where: RunFilter = {}): Promise<RunSummary[]> {
-  const n = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 0), MAX_LIST) : DEFAULT_LIST;
+  const n = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 0), MAX_KEEP) : DEFAULT_LIST;
   if (n === 0) return [];
   let names: string[];
   try {

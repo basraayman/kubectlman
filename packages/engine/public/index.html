@@ -60,6 +60,8 @@
       </h2>
       <div class="tree" id="collections">
         <div class="row clusterbar">
+          <input type="search" id="findCollection" class="fld" placeholder="Search" aria-label="Search your collections"
+                 spellcheck="false" autocomplete="off" title="A name, a type or anything it says (⌘K or Ctrl+K)" hidden>
           <!-- "New", not "New collection": the heading above this bar already says Collections,
                and the full label clipped to "New collec…" at a 180px rail. -->
           <button id="newCollection" title="Create an empty collection">New</button>
@@ -71,13 +73,16 @@
           <input type="file" id="importFile" accept=".yaml,.yml,application/yaml,text/yaml" hidden>
         </div>
         <div class="banner" id="collectionNote" hidden></div>
-        <div id="collectionTree"></div>
-        <!-- Which page of the collection directory is on screen. Drawing the rail parses every
-             file it lists, so the page is taken in the listing and this is what moves it. -->
-        <div class="pager" id="collectionPager" hidden>
-          <button class="mini" id="collectionPrev" title="The previous page">&#x2039;</button>
-          <span class="pagecount" id="collectionCount"></span>
-          <button class="mini" id="collectionNext" title="The next page">&#x203a;</button>
+        <div id="collectionFound" hidden></div>
+        <div id="collectionAll">
+          <div id="collectionTree"></div>
+          <!-- Which page of the collection directory is on screen. Drawing the rail parses every
+               file it lists, so the page is taken in the listing and this is what moves it. -->
+          <div class="pager" id="collectionPager" hidden>
+            <button class="mini" id="collectionPrev" title="The previous page">&#x2039;</button>
+            <span class="pagecount" id="collectionCount"></span>
+            <button class="mini" id="collectionNext" title="The next page">&#x203a;</button>
+          </div>
         </div>
       </div>
       <!-- Named sets of values for the {{name}} in a request. Their own files, outside the
@@ -108,10 +113,14 @@
         <div id="clusterTypes"></div>
       </div>
       <div class="tree" id="history" hidden>
-        <label class="row pick" id="historyScope" hidden>
-          <input type="checkbox" id="historyThisRequest">
-          <span>this request only</span>
-        </label>
+        <div class="row clusterbar">
+          <input type="search" id="findRun" class="fld" placeholder="Search" aria-label="Search your history"
+                 spellcheck="false" autocomplete="off" title="A part of the command or of the cluster (⌘K or Ctrl+K)" hidden>
+          <label class="row pick" id="historyScope" hidden>
+            <input type="checkbox" id="historyThisRequest">
+            <span>this request only</span>
+          </label>
+        </div>
         <div id="historyList"></div>
       </div>
       <!-- Named by the grip on every item row, so a screen reader says what the arrow keys do

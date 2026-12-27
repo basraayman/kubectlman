@@ -2,6 +2,7 @@
 
 import type { FastifyReply } from 'fastify';
 import { isRecord } from '../json.js';
+import { searchCollections } from '../search.js';
 import {
   COLLECTION_FILE_SUFFIX, createCollection, createEnvironment, DEFAULT_PAGE, deleteCollection, deleteEnvironment,
   importCollection, isFolderLabel, isItemId, isWorkspaceId, listCollections, listEnvironments, MAX_COLLECTION_BYTES,
@@ -96,6 +97,10 @@ export function workspaceRoutes({ app, opts }: Shared): void {
       const { entries, ...window } = await listCollections(where.collectionsDir, pageOf(req));
       return { collections: entries, ...window };
     }));
+
+  /** What has all the words of `?q=` in it, over every collection and not only the ones on a page. */
+  app.get('/v1/search', async (req, reply) =>
+    workspaceReply(reply, (where) => searchCollections(where.collectionsDir, (req.query as { q?: unknown }).q)));
 
   /**
    * Create one. Either `{ name }` for an empty collection, or `{ collection }` for a whole one —
