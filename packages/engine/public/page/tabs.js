@@ -8,7 +8,7 @@ import { ed, openEditor } from './editor.js';
 import { closeEnhance } from './enhance.js';
 import { renderRequestScope } from './history.js';
 import { maySaveFirst, paintLive, saveLive, saveManifest } from './manifest.js';
-import { mapName, paintMap } from './map.js';
+import { exportMap, mapName, paintMap } from './map.js';
 import { paintProblems } from './problems.js';
 import { paintTab } from './result.js';
 import { paintRunner, stopRunner } from './runner.js';
@@ -159,7 +159,8 @@ document.addEventListener('keydown', (e) => {
   // Taken even when there is nothing to do: the desktop menu presses any it sees go unused again.
   e.preventDefault();
   if (document.querySelector('dialog[open]')) return;
-  if (key === 's' && state.tab.live && state.tab.pane === 'editor') saveLive();
+  if (key === 's' && state.tab.map) exportMap();
+  else if (key === 's' && state.tab.live && state.tab.pane === 'editor') saveLive();
   else if (key === 's') (state.tab.pane === 'editor' ? saveManifest : saveRequest)(e.shiftKey);
   else if (key === 't') newTab();
   else closeTab(state.tab);

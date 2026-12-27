@@ -444,6 +444,38 @@
   </form>
 </dialog>
 
+<!-- A map as a file. What it shows is the file itself. mapexport.js. -->
+<dialog id="mapExportDialog">
+  <h2>Export this drawing</h2>
+  <div class="mapexport">
+    <div>
+      <h3>As</h3>
+      <label class="mapchoice"><input type="radio" name="mapFormat" value="svg" checked><span><b>SVG</b>
+        <small>Sharp at any size. For a website, a wiki or a document.</small></span></label>
+      <label class="mapchoice"><input type="radio" name="mapFormat" value="png"><span><b>PNG</b>
+        <small>A picture. For slides, Word and chat.</small></span></label>
+      <label class="mapchoice"><input type="radio" name="mapFormat" value="md"><span><b>Markdown</b>
+        <small>Text that GitHub and GitLab draw themselves. Fits in a README.</small></span></label>
+      <h3>Look</h3>
+      <div class="radios">
+        <label><input type="radio" name="mapLook" value="light"><span>Light</span></label>
+        <label><input type="radio" name="mapLook" value="dark"><span>Dark</span></label>
+      </div>
+      <h3>With</h3>
+      <label class="mapchoice"><input type="checkbox" id="exportTitle" checked><span>The title above it</span></label>
+      <label class="mapchoice"><input type="checkbox" id="exportLegend" checked><span>The legend below it</span></label>
+      <label class="mapchoice" id="exportLitRow"><input type="checkbox" id="exportLit" checked><span>What you highlighted</span></label>
+    </div>
+    <div id="exportPreview"></div>
+  </div>
+  <div class="dialog-actions">
+    <p id="exportWhy" role="alert"></p>
+    <button id="exportCancel" class="ghost">Cancel</button>
+    <button id="exportCopy" class="ghost" hidden>Copy</button>
+    <button id="exportSave" class="send">Save…</button>
+  </div>
+</dialog>
+
 <!-- Names a value out of a result, for the next command. -->
 <dialog id="keepDialog">
   <form method="dialog" id="keepForm">

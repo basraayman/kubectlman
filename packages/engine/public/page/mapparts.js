@@ -27,7 +27,10 @@ const mono = (words, size = 12, weight = 400) => widthOf(words, { size, weight, 
 function chip(t, says, words, how = '', { bad = false, warn = false, who = undefined, most = 400 } = {}) {
   const extra = how === '' ? 0 : small(how) + 7, wide = Math.min(most, 41 + mono(words) + extra), ink = bad ? BAD : warn ? WARN : undefined;
   return {
-    wide, draw: (x, y) => know(thing(t.id, says, box(x, y, wide, CHIP, { r: 6, stroke: ink, fill: bad ? 'var(--map-bad-bg)' : undefined }), symbolOf(t.kind, x + 9, y + 6.5, { stroke: ink, size: 13 }),
+    id: t.id, wide,
+    /** The same in words. Without the symbol it takes the kind to know what a name is of. */
+    said: (words === t.name ? t.kind + ' ' : '') + words + (how === '' ? '' : ` (${how})`),
+    draw: (x, y) => know(thing(t.id, says, box(x, y, wide, CHIP, { r: 6, stroke: ink, fill: bad ? 'var(--map-bad-bg)' : undefined }), symbolOf(t.kind, x + 9, y + 6.5, { stroke: ink, size: 13 }),
       text(x + 30, y + 17, words, { mono: true, max: wide - 40 - extra }), how !== '' && text(x + wide - 10, y + 17, how, { size: 11, fill: bad ? BAD : FAINT, end: true })),
     { about: { who: who && [who], kind: kindOf(t), is: t.is } }),
   };
@@ -76,7 +79,7 @@ function sharedBox(index, t, order) {
   const wide = Math.ceil(Math.min(320, Math.max(190, 46 + mono(t.name, 13, 600), 46 + small(sub), ...users.map((u) => 50 + mono(u.r.name, 11, 600) + (u.how ? mono(u.how, 11) + 8 : 0)), ...certificates.map((l) => 120 + mono(index.thing(l.to).name, 11)))));
   const rowAt = (i) => top + i * row;
   return {
-    t, isFrom, users, high, wide: wide, middleOf: (i) => rowAt(i) + row / 2,
+    t, isFrom, users, ids: [t.id, ...certificates.map((l) => l.to)], high, wide, middleOf: (i) => rowAt(i) + row / 2,
     draw: (x, y, w) => know(thing(t.id, t.says, box(x, y, w, high), symbolOf(t.kind, x + 12, y + 12), text(x + 34, y + 23, t.name, { size: 13, bold: true, mono: true, max: w - 44 }), text(x + 34, y + 39, sub, { size: 11, fill: FAINT, max: w - 44 }),
       users.map(({ r, all, how }, i) => know(link(all, all.map((l) => l.says).join(' '), shape('rect', { x: x + 4, y: y + rowAt(i), width: w - 8, height: row, fill: 'transparent' }),
         shape('rect', { x: x + 13, y: y + rowAt(i) + 6, width: 9, height: 9, rx: 2.5, fill: index.colourOf(r.id) }), text(x + 29, y + rowAt(i) + 14.5, r.name, { size: 11, bold: true, mono: true, max: how ? w * 0.6 - 29 : w - 39 }),
@@ -99,9 +102,8 @@ function restOf(index, drawn) {
   }).filter(([, chips]) => chips.length > 0);
 }
 
-/** The drawing, with what runs in this order. */
-export function drawParts(index, order) {
-  const runs = order.map(index.thing), drawn = new Set(order);
+/** What there is of each: the bands in this order, what stands beside them, and what is left. */
+export function partsOf(index, order) {
   /** What more than one of them uses, or is for. */
   const isShared = (() => {
     const users = new Map(), add = (id, r) => { if (r) users.set(id, (users.get(id) || new Set()).add(r.id)); };
@@ -112,7 +114,15 @@ export function drawParts(index, order) {
     }
     return (id) => (users.get(id)?.size ?? 0) > 1;
   })();
-  const bands = runs.map((r) => ({ r, groups: ownOf(index, r, isShared) }));
+  const bands = order.map(index.thing).map((r) => ({ r, groups: ownOf(index, r, isShared) }));
+  const boxes = index.things.filter((t) => isShared(t.id)).map((t) => sharedBox(index, t, order)).filter((b) => b.users.length > 0);
+  const drawn = new Set([...order, ...bands.flatMap((b) => b.groups.flat().map((c) => c.id)), ...boxes.flatMap((b) => b.ids)]);
+  return { bands, boxes, rest: restOf(index, drawn) };
+}
+
+/** The drawing, with what runs in this order. */
+export function drawParts(index, order) {
+  const { bands, boxes: shared, rest } = partsOf(index, order), runs = bands.map((b) => b.r);
   const wide = COLUMNS.map(([words, most], i) => { const need = Math.max(...bands.map((b) => Math.min(most, allIn(b.groups[i])))); return need > 0 ? Math.max(need, widthOf(words, { size: 12, weight: 600 })) : 0; });
   const names = Math.min(260, Math.max(96, ...runs.map((r) => mono(r.name, 13.5, 600)), ...runs.map((r) => squaresWide(r.pods.length) + 50), ...runs.map((r) => (r.pods.length === 0 && r.more ? small(r.more) : 0))));
   const starts = [EDGE + 38 + names + 26];
@@ -131,22 +141,21 @@ export function drawParts(index, order) {
     const { r, top, high } = b, colour = index.colourOf(r.id), { words, good, all } = readyOf(r), row = squaresWide(r.pods.length), low = r.pods.length > 0 ? (good ? '' : words.replace(' ready', '')) : r.more || (index.live ? all === 0 ? '' : 'no pods' : r.wants === undefined ? '' : `asks for ${r.wants} pod${r.wants === 1 ? '' : 's'}`);
     const bad = !good && index.live;
     return know(thing(r.id, r.says,
-      know(shape('g', { class: 'maphead' }, box(EDGE, top, right - EDGE, high, { fill: colour, stroke: 'none' }), shape('rect', { x: EDGE, y: top, width: 5, height: high, rx: 2.5, fill: colour }), symbolOf(r.kind, EDGE + 15, top + 8),
+      know(shape('g', { class: 'maphead' }, shape('rect', { x: EDGE, y: top, width: right - EDGE, height: high, rx: 8, fill: colour, 'fill-opacity': 0.1 }), shape('rect', { x: EDGE, y: top, width: 5, height: high, rx: 2.5, fill: colour }), symbolOf(r.kind, EDGE + 15, top + 8),
         text(EDGE + 36, top + 20, r.name, { size: 13.5, bold: true, mono: true, max: names }), squares(EDGE + 36, top + 28, r.pods, colour), low !== '' && text(EDGE + 36 + (row > 0 ? row + 5 : 0), top + 38, low, { size: 11, bold: bad, fill: bad ? BAD : FAINT, max: names - row })), {}),
-      b.flows.map((f, i) => f.placed.map(([c, x, dy]) => { const n = c.draw(starts[i] + x, top + (high - (f.rows * STEP - 6)) / 2 + dy); drawn.add(n.getAttribute('data-id')); return n; }))),
+      b.flows.map((f, i) => f.placed.map(([c, x, dy]) => c.draw(starts[i] + x, top + (high - (f.rows * STEP - 6)) / 2 + dy)))),
     { about: { who: [r.name], is: r.is } });
   };
   const things = bands.map(node);
 
   // Beside them, each as close as it can be to who uses it.
   const nrOf = (id) => order.indexOf(id), middle = (id) => { const b = bands[nrOf(id)]; return b.top + b.high / 2; };
-  const boxes = index.things.filter((t) => isShared(t.id)).map((t) => sharedBox(index, t, order)).filter((b) => b.users.length > 0)
-    .map((b) => ({ ...b, want: b.users.reduce((sum, u) => sum + middle(u.r.id), 0) / b.users.length })).sort((a, b) => a.want - b.want);
+  const boxes = shared.map((b) => ({ ...b, want: b.users.reduce((sum, u) => sum + middle(u.r.id), 0) / b.users.length })).sort((a, b) => a.want - b.want);
   const tops = stack(boxes.map((b) => ({ want: b.want - b.high / 2, height: b.high + 20, weight: b.users.length })));
   const lift = Math.max(0, HEAD - (tops[0] ?? HEAD)), side = right + 90, beside = Math.max(0, ...boxes.map((b) => b.wide));
   boxes.forEach((b, i) => { b.top = Math.round(tops[i] + lift); });
   for (let i = boxes.length - 1, free = Math.max(under, HEAD + boxes.reduce((sum, b) => sum + b.high + 20, -20)); i >= 0; i--) { boxes[i].top = Math.min(boxes[i].top, free - boxes[i].high); free = boxes[i].top - 20; }
-  for (const b of boxes) { const n = b.draw(side, b.top, beside); things.push(n); for (const one of [n, ...n.querySelectorAll('[data-id]')]) drawn.add(one.getAttribute('data-id')); }
+  for (const b of boxes) things.push(b.draw(side, b.top, beside));
 
   const ends = groupBy(boxes.flatMap((b) => b.users.map((u, i) => ({ b, u, y: b.top + b.middleOf(i) }))), (e) => e.u.r.id);
   const wires = [...ends].flatMap(([id, all]) => {
@@ -160,7 +169,7 @@ export function drawParts(index, order) {
 
   const heads = [text(EDGE + 15, HEAD - 18, 'What runs', { bold: true, fill: DIM }), ...COLUMNS.map(([words], i) => wide[i] > 0 && text(starts[i], HEAD - 18, words, { bold: true, fill: DIM })), boxes.length > 0 && text(side, HEAD - 18, 'Used by several', { bold: true, fill: DIM })];
   let bottom = Math.max(under, ...boxes.map((b) => b.top + b.high));
-  const full = Math.max(boxes.length > 0 ? side + beside : right, 700), rest = restOf(index, drawn);
+  const full = Math.max(boxes.length > 0 ? side + beside : right, 700);
   if (rest.length > 0) bottom = Math.max(under, boxes.some((b) => b.top + b.high > under + 20) ? bottom : 0) + 22;
   // Next to each other as far as they fit, because there is often only one of each.
   let [from, tall] = [EDGE + 15, 0];

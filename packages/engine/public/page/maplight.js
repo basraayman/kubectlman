@@ -8,7 +8,7 @@
 */
 
 import { $, clear, el } from './dom.js';
-import { factsOf, symbolFor } from './mapdraw.js';
+import { factsOf, homesIn, symbolFor } from './mapdraw.js';
 import { groupBy } from './maplayout.js';
 import { KIND_WORDS } from './mapparts.js';
 import { isDragged, reveal } from './mapstage.js';
@@ -62,11 +62,7 @@ function fitting({ svg, map, view }, picked, isWhole = view.isFlow && map.light.
 
 /** Add every line on the way to these, from where it comes in, and on the way from them, to where it ends. */
 function follow(svg, lit) {
-  const homes = new Map(), wires = [];
-  for (const top of svg.children) {
-    if (top.dataset.from) wires.push(top);
-    else for (const part of [top, ...top.querySelectorAll('[data-id]')]) homes.set(part.dataset.id, top);
-  }
+  const homes = homesIn(svg), wires = [...svg.children].filter((top) => top.dataset.from);
   const start = [...lit].map(factsOf);
   for (const [near, far] of [['to', 'from'], ['from', 'to']]) {
     const next = start.map(({ id, of }) => homes.get(id || of[0][far])), seen = new Set();

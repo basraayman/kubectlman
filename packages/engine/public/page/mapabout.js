@@ -18,7 +18,7 @@ const isUsed = (t) => ['ConfigMap', 'Secret', 'PersistentVolumeClaim', 'ServiceA
 const small = (words) => widthOf(words, { size: 11 }), mono = (words, size) => widthOf(words, { size, weight: 600, mono: true });
 
 /** What a line is for, in the few words under the name of what is at the other end. `isHere` when it ends in the middle. */
-function howOf(line, t, isHere) {
+export function howOf(line, t = undefined, isHere = false) {
   const as = line.as || '';
   if (line.how === 'route') return (isHere ? 'sends ' : 'gets ') + (as || '/') + (isHere ? ' here' : '');
   if (line.how === 'call') return line.is === 'a rule blocks it' ? 'a rule keeps it out' : line.is ? 'nobody answers' : (as || 'something in its settings') + ' names it';

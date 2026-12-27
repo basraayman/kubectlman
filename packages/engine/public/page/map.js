@@ -7,17 +7,19 @@
 */
 
 import { api, whyFailed } from './api.js';
-import { renderNamespaceList, renderTree, selectTarget } from './clusters.js';
+import { renderNamespaceList, renderTree, selectTarget, targetName } from './clusters.js';
 import { collUrl, openCollectionFile } from './collections.js';
 import { $, clear, el, refreshes } from './dom.js';
 import { openManifest } from './editor.js';
 import { drawAbout } from './mapabout.js';
 import { symbolFor } from './mapdraw.js';
+import { openExport } from './mapexport.js';
 import { giveColours, indexOf } from './mapindex.js';
 import { paintLegend } from './maplegend.js';
 import { lightUp, newLight } from './maplight.js';
 import { drawParts } from './mapparts.js';
 import { newPlace, show } from './mapstage.js';
+import { flowOf, tableOf } from './maptext.js';
 import { drawTraffic, placesIn, readyOf } from './maptraffic.js';
 import { openMenu } from './menu.js';
 import { pstate, savePrefs } from './prefs.js';
@@ -27,21 +29,22 @@ import { activate, openTab, renderTabs } from './tabs.js';
 import { when } from './words.js';
 
 /**
- * The ways to look at it. `asks` is the question it answers, `picks` what you can highlight by, and `stands`
- * what can stand out in it, in the order to pick from. In one that `isFlow` you can follow the lines.
+ * The ways to look at it. `asks` is the question it answers, `picks` what you can highlight by, `stands` what
+ * can stand out in it, in the order to pick from, and `asText` what it is in a README. In one that `isFlow` you
+ * can follow the lines.
  */
 const VIEWS = {
   Traffic: {
-    draw: (map) => drawTraffic(map.index), asks: 'How does a request get in, and where does it stop?', empty: 'Nothing runs here.', picks: ['who', 'over', 'is'], isFlow: true,
+    draw: (map) => drawTraffic(map.index), asks: 'How does a request get in, and where does it stop?', empty: 'Nothing runs here.', picks: ['who', 'over', 'is'], isFlow: true, asText: flowOf,
     stands: ['finds no pods', 'a rule blocks it', "isn't there", "a port isn't there", "a pod isn't ready", 'no address'],
   },
   Parts: {
-    draw: (map) => drawParts(map.index, map.order), asks: 'What belongs together, and what do they share?', empty: 'There is nothing here.', picks: ['who', 'kind', 'is'], isFlow: false,
+    draw: (map) => drawParts(map.index, map.order), asks: 'What belongs together, and what do they share?', empty: 'There is nothing here.', picks: ['who', 'kind', 'is'], isFlow: false, asText: tableOf,
     stands: ["a pod isn't ready", 'no Service finds it', "isn't there", 'used by several', 'nothing uses it', 'is for nobody'],
   },
 };
 /** With one thing in the middle there is nothing to pick: everything in it has to do with that one. */
-const AROUND = { picks: [], isFlow: false, stands: [] };
+const AROUND = { draw: (map) => drawAbout(map.index, map.middle, map.order), picks: [], isFlow: false, stands: [], asText: flowOf };
 const isOfCluster = (map) => map.collectionId === undefined;
 export const mapName = (map) => 'Map of ' + (isOfCluster(map) ? map.namespace : map.name);
 
@@ -120,6 +123,12 @@ function paintHeader(map) {
   $('mapRead').textContent = !index ? '' : count + (of ? ', read ' + (isNew ? 'just now' : 'at ' + when(map.readAt)) : ', out of your own files');
 }
 
+/** What there is to see of a map now, drawn: `{ svg, map, view, middle }`. */
+function sheetOf(map) {
+  const middle = (map.middle && map.index.thing(map.middle)) || null, view = middle ? AROUND : VIEWS[map.view];
+  return { svg: view.draw(map), map, view, middle };
+}
+
 /** The tab in front, when it has a map. */
 export function paintMap(tab) {
   if (tab !== state.tab || !tab.map) return;
@@ -130,14 +139,15 @@ export function paintMap(tab) {
   clear(unread);
   for (const words of map.why ? [map.why] : index ? index.unread : []) unread.append(el('div', 'hint', words));
   unread.hidden = !unread.firstChild;
-  const middle = (map.middle && index?.thing(map.middle)) || null;
+  const sheet = index && sheetOf(map), middle = sheet?.middle;
   $('mapAsks').textContent = middle ? '' : view.asks;
   for (const b of $('mapViews').querySelectorAll('.tab')) b.classList.toggle('on', b.textContent === map.view);
   paintActs(map, middle);
   $('mapBack').hidden = !middle;
   $('mapBack').textContent = '‹ ' + map.view;
   clear(stage);
-  const svg = index && (middle ? drawAbout(index, middle.id, map.order) : view.draw(map)), isDrawn = Boolean(svg) && svg.querySelector('[data-id]') !== null;
+  const svg = sheet?.svg, isDrawn = Boolean(svg) && svg.querySelector('[data-id]') !== null;
+  $('mapExport').disabled = !isDrawn;
   if (!isDrawn) stage.append(el('p', 'hint', map.why || (index && index.unread.length > 0) ? '' : index ? view.empty : 'Reading…'));
   else {
     svg.setAttribute('role', 'group');
@@ -147,7 +157,7 @@ export function paintMap(tab) {
   }
   paintFold(isDrawn);
   show(isDrawn ? svg : null, map.places[middle ? middle.id : map.view] ||= newPlace());
-  lightUp(isDrawn ? { svg, map, view: middle ? AROUND : view, says: middle ? middle.says : undefined, open: (id) => putInMiddle(tab, id), at: map.last } : null);
+  lightUp(isDrawn ? { ...sheet, says: middle ? middle.says : undefined, open: (id) => putInMiddle(tab, id), at: map.last } : null);
 }
 
 /** Put this one in the middle, or go back with null. Whoever got here with the keyboard goes on from the same thing. */
@@ -159,6 +169,19 @@ function putInMiddle(tab, id) {
   map.middle = id;
   paintMap(tab);
   if (isHere) $('mapPaper').querySelector('[data-id][tabindex="0"]')?.focus({ preventScroll: true });
+}
+
+/** This drawing as a file. It says when it was made, because a document gets older than you think. */
+export function exportMap() {
+  const { map } = state.tab;
+  if ($('mapExport').disabled) return;
+  const { middle } = sheetOf(map), spaces = map.index.namespaces, isMine = isOfCluster(map);
+  const place = isMine ? 'namespace ' + map.namespace + ' on ' + targetName(map.targetId) : 'collection ' + map.name + (spaces.length > 1 ? ', namespace ' + map.namespace : '');
+  openExport({
+    draw: () => sheetOf(map), title: middle ? middle.name : VIEWS[map.view].asks,
+    sub: `${middle ? middle.kind : map.view} · ${place} · ${(map.readAt || new Date()).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`,
+    name: (isMine ? map.namespace : map.collectionId) + '-' + (middle ? middle.name : map.view.toLowerCase()),
+  });
 }
 
 /* ------------------------------------------------------------------ what you can do with the one in the middle */
@@ -220,5 +243,6 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.defaultPrevented || !tab.map || !tab.map.middle || document.querySelector('dialog[open], .menu')) return;
   if (activeElement === document.body || $('pane-map').contains(activeElement)) putInMiddle(tab, null);
 });
+$('mapExport').addEventListener('click', exportMap);
 refreshes($('mapRefresh'), () => readMap(state.tab));
 $('mapOf').addEventListener('change', (e) => { goTo(state.tab, { namespace: e.target.value }); readMap(state.tab); });

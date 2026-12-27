@@ -531,7 +531,6 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #mapPaper > svg { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: visible; font-family: var(--sans); }
 #mapPaper > .hint { padding: .6rem .9rem; }
 #mapPaper .hit { fill: none; stroke: transparent; stroke-width: 14; }
-#mapPaper .maphead > rect:first-child { fill-opacity: .1; }
 #mapPaper :is([data-id], [data-open]) { cursor: pointer; }
 #mapPaper [data-open]:hover text { fill: var(--accent); }
 #mapPaper [data-id]:focus { outline: none; }
@@ -577,6 +576,23 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .maplegend svg { flex: none; font-family: var(--sans); }
 .maplegend p { margin: 0; color: var(--faint); }
 .mapsym { flex: none; width: 14px; height: 14px; }
+
+/* A map as a file: what you can pick, and next to that what you get. */
+#mapExportDialog { width: min(66rem, calc(100vw - 4rem)); max-width: none; }
+#mapExportDialog h2 { color: var(--text); }
+#mapExportDialog h3 { margin: .9rem 0 .2rem; color: var(--faint); font-size: 11.5px; font-weight: 600; }
+.mapexport { display: grid; grid-template-columns: 15.5rem 1fr; gap: 1.2rem; }
+.mapexport > div:first-child > h3:first-child { margin-top: 0; }
+.mapexport input { accent-color: var(--accent); }
+.mapexport .radios:has(:disabled) { opacity: .45; }
+.mapchoice { display: flex; align-items: baseline; gap: .5rem; padding: .22rem 0; cursor: pointer; }
+.mapchoice[hidden] { display: none; }
+.mapchoice b { font-weight: 600; }
+.mapchoice small { display: block; color: var(--dim); font-size: 11.5px; line-height: 1.4; }
+#exportPreview { height: min(34rem, calc(100vh - 14rem)); overflow: auto; display: grid; place-items: center; padding: .8rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg2); }
+#exportWhy { margin: .45rem auto 0 0; color: var(--bad); }
+#exportPreview img { max-width: 100%; max-height: 100%; border-radius: 6px; box-shadow: var(--lift); }
+#exportPreview pre { align-self: start; justify-self: stretch; margin: 0; font-size: 11.5px; line-height: 1.5; user-select: text; }
 
 #rows { padding: 0; }
 #rows table { border-collapse: collapse; font-family: var(--mono); font-size: 12px; width: 100%; }

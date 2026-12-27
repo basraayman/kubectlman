@@ -124,6 +124,13 @@ export const thing = (id, says, ...kids) => know(shape('g', { 'data-id': id }, .
 /** What stands for these lines of the map, which all go the same way. More than one piece can be of the same ones. */
 export const link = (of, says, ...kids) => know(shape('g', { 'data-from': of[0].from, 'data-to': of[0].to }, ...kids), { of, says });
 
+/** For every thing in a drawing, also one in another: the piece it is in that stands on its own. */
+export function homesIn(svg) {
+  const homes = new Map();
+  for (const top of svg.children) if (top.dataset.id) for (const part of [top, ...top.querySelectorAll('[data-id]')]) homes.set(part.dataset.id, top);
+  return homes;
+}
+
 const LABEL = { size: 11, weight: BOLD };
 /** How much room the words on a line take. */
 export const labelWidth = (words) => widthOf(words, LABEL) + 8;
