@@ -7,7 +7,7 @@ import { isRecord } from '../json.js';
 import { redactWords } from '../trace.js';
 import { hasPods, why, type KubeEvent, type KubeObject, type Why } from '../why.js';
 import { keyOf, known, objectsIn, readObjectRefs, readObjects, type ObjectRef, type Place, type Ref } from './objects.js';
-import type { Shared } from './shared.js';
+import { clusterFor, type Shared } from './shared.js';
 
 /** How many programs this has running at a time. Each asks a cluster that somebody else uses as well. */
 const AT_ONCE = 4;
@@ -28,21 +28,17 @@ function inTurn(places: number) {
   };
 }
 
-export function rowRoutes({ app, opts, discovery, signIns }: Shared): void {
+export function rowRoutes(shared: Shared): void {
+  const { app, discovery, signIns } = shared;
   const { catalogueFor, discoveryRead, openReusableSession } = discovery;
 
   /** The objects that are asked about and what to ask with, or undefined with the answer already sent. */
   async function asked(req: FastifyRequest, reply: FastifyReply, objects: unknown) {
-    const deps = opts.run;
-    if (deps === undefined) return void reply.code(503).send({ error: 'runs-not-configured' });
-    const { id } = req.params as { id: string };
-    const target = (await deps.targets()).find((t) => t.id === id);
-    if (target === undefined) return void reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-    const refs = readObjectRefs(objects, target.namespace);
+    const cluster = await clusterFor(shared, (req.params as { id: string }).id, reply);
+    if (cluster === undefined) return undefined;
+    const refs = readObjectRefs(objects, cluster.target.namespace);
     if ('error' in refs) return void reply.code(400).send({ error: 'bad-request', reason: refs.error });
-    const { binary, unmet, reason } = await deps.binaryFor(target);
-    if (binary === undefined) return void reply.code(503).send({ error: 'no-kubectl', unmet, reason });
-    return { deps, target, binary, refs: refs.value };
+    return { ...cluster, refs: refs.value };
   }
 
   /**

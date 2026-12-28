@@ -9,7 +9,7 @@ import { names, severalOf } from '../map/words.js';
 import { signInTrouble } from '../proxy.js';
 import { NAMESPACE } from './clusters.js';
 import { readObjects, readTypes } from './objects.js';
-import type { Shared } from './shared.js';
+import { clusterFor, type Shared } from './shared.js';
 
 /**
  * What a map is made from. Each of these is one command and they run at the same time, because kubectl asks
@@ -24,7 +24,8 @@ const READ: readonly (readonly string[])[] = [
 /** These aren't on a map. They only say more about what is. */
 const ASIDE = ['events', 'namespaces'];
 
-export function mapRoutes({ app, opts, discovery, signIns }: Shared): void {
+export function mapRoutes(shared: Shared): void {
+  const { app, discovery, signIns } = shared;
   const { discoveryRead, openReusableSession, snapshotFor } = discovery;
 
   /**
@@ -39,15 +40,12 @@ export function mapRoutes({ app, opts, discovery, signIns }: Shared): void {
    *   503 runs are not configured, or there is no kubectl to ask with
    */
   app.post('/v1/targets/:id/map', async (req, reply) => {
-    const deps = opts.run;
-    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const { id } = req.params as { id: string };
-    const target = (await deps.targets()).find((t) => t.id === id);
-    if (target === undefined) return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
+    const cluster = await clusterFor(shared, id, reply);
+    if (cluster === undefined) return reply;
+    const { deps, target, binary } = cluster;
     const { namespace = target.namespace, nodes: isWhere, origin } = isRecord(req.body) ? req.body : {}, assistant = at(origin, 'assistant') === true;
     if (!isString(namespace) || !NAMESPACE.test(namespace)) return reply.code(400).send({ error: 'bad-namespace', reason: 'that is not a name a namespace can have' });
-    const { binary, unmet, reason } = await deps.binaryFor(target);
-    if (binary === undefined) return reply.code(503).send({ error: 'no-kubectl', unmet, reason });
 
     signIns.wanted(id);
     const { catalogue, permissions, notes, signIn } = await snapshotFor(deps, target, binary, namespace, false, assistant);

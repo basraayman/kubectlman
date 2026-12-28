@@ -14,7 +14,7 @@ import { forWhom, readOrigin, whereOf } from '../resolve.js';
 import { RefusedError, type Receipt } from '../run.js';
 import { schemaForKind, type SchemaDocumentRef, type SchemaSet } from '../schema.js';
 import { NAMESPACE } from './clusters.js';
-import { MANIFEST_BODY, type Shared } from './shared.js';
+import { clusterFor, MANIFEST_BODY, type Shared } from './shared.js';
 
 /** How long `kubectl apply --dry-run=server` gets. A webhook can be slow; a hung one must not be. */
 const DRY_RUN_TIMEOUT_MS = 30_000;
@@ -202,7 +202,8 @@ const REPLACE_DRY_RUN_ACTION: ManifestAction = Object.freeze({
 const applying = (text: string, argv: readonly string[] = APPLY_ACTION.argv): string[] =>
   (argv[0] === 'apply' && tooBigToApply(text) ? ['apply', '--server-side', ...argv.slice(1)] : [...argv]);
 
-export function manifestRoutes({ app, opts, token, discovery, runs, log }: Shared): void {
+export function manifestRoutes(shared: Shared): void {
+  const { app, token, discovery, runs, log } = shared;
   const { capabilityCache, invalidateCapabilities, liveNamesFor, schemaIndexCache, schemasFor, sessionRequest, snapshotFor } = discovery;
   const { remember } = runs;
 
@@ -255,17 +256,9 @@ export function manifestRoutes({ app, opts, token, discovery, runs, log }: Share
     /** Takes the offset as an ARGUMENT: a value tier with no cursor is not expressible. */
     let resolveLive: ((at: number) => Promise<void>) | undefined;
     if (targetId !== undefined) {
-      const deps = opts.run;
-      if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
-      const target = (await deps.targets()).find((t) => t.id === targetId);
-      if (target === undefined) {
-        return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-      }
-      const selection = await deps.binaryFor(target);
-      if (selection.binary === undefined) {
-        return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
-      }
-      const binary = selection.binary;
+      const cluster = await clusterFor(shared, targetId, reply);
+      if (cluster === undefined) return reply;
+      const { deps, target, binary } = cluster;
       // Only the group-versions THIS text names, deduplicated. One request per group-version.
       const wanted = [...new Set(documentsIn(text).map((d) => d.apiVersion).filter((v) => v !== ''))];
       sets = await schemasFor(deps, target, binary, wanted, notes, refresh === true);
@@ -390,26 +383,17 @@ export function manifestRoutes({ app, opts, token, discovery, runs, log }: Share
     const notes: string[] = [];
     let sets = new Map<string, SchemaSet>();
     if (targetId !== undefined) {
-      const deps = opts.run;
-      if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
-      const target = (await deps.targets()).find((t) => t.id === targetId);
-      if (target === undefined) {
-        return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-      }
-      const selection = await deps.binaryFor(target);
-      if (selection.binary === undefined) {
-        return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
-      }
+      const cluster = await clusterFor(shared, targetId, reply);
+      if (cluster === undefined) return reply;
+      const { deps, target, binary } = cluster;
       const wanted = [...new Set(documentsIn(text).map((d) => d.apiVersion).filter((v) => v !== ''))];
-      sets = await schemasFor(deps, target, selection.binary, wanted, notes, refresh === true);
+      sets = await schemasFor(deps, target, binary, wanted, notes, refresh === true);
     }
     const answer = enhance(text, { apply: chosen.value, resolve: resolverOver(sets, targetId !== undefined) });
     return reply.code(200).send({ ...answer, notes: [...notes, ...answer.notes], local: targetId === undefined });
   });
 
   const manifestRoute = (action: ManifestAction) => async (req: FastifyRequest, reply: FastifyReply) => {
-    const deps = opts.run;
-    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const raw: unknown = req.body;
     if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
     const { text, approval } = raw;
@@ -426,19 +410,16 @@ export function manifestRoutes({ app, opts, token, discovery, runs, log }: Share
     const origin = readOrigin(raw.origin);
     if ('error' in origin) return reply.code(400).send({ error: 'bad-request', reason: origin.error });
     const id = (req.params as { id: string }).id;
-    const target = (await deps.targets()).find((t) => t.id === id);
-    if (target === undefined) return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-    const selection = await deps.binaryFor(target);
-    if (selection.binary === undefined) {
-      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
-    }
+    const cluster = await clusterFor(shared, id, reply);
+    if (cluster === undefined) return reply;
+    const { deps, target, binary, selection } = cluster;
 
     const argv = applying(text, action.argv);
     const writes = !argv.includes('--dry-run=server');
     let receipt: Receipt;
     try {
       receipt = await log.run(deps, forWhom(origin.value), {
-        ...await sessionRequest(deps, target, selection.binary, false),
+        ...await sessionRequest(deps, target, binary, false),
         argv,
         selection,
         secret: token,

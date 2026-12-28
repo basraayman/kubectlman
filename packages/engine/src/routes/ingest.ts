@@ -12,7 +12,7 @@ import { defaultPrefs, effectiveIngestLimit } from '../prefs.js';
 import { NAMESPACE } from './clusters.js';
 import { readTransforms, resolverOver } from './manifest.js';
 import { readObjectRefs, readObjects, TYPE_SPELLING, type LiveObject, type Ref } from './objects.js';
-import type { Shared } from './shared.js';
+import { clusterFor, type Shared } from './shared.js';
 
 /** How many object names one inventory read will model, and how many types it will ask about. */
 const MAX_INVENTORY_TYPES = 20;
@@ -82,7 +82,8 @@ const asManifest = (object: LiveObject): PulledObject => ({
   text: stringifyYaml(object, { indent: 2, indentSeq: false, lineWidth: 0 }),
 });
 
-export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
+export function ingestRoutes(shared: Shared): void {
+  const { app, opts, signIns, discovery } = shared;
   const { discoveryRead, openReusableSession, schemasFor, snapshotFor } = discovery;
 
   /**
@@ -102,18 +103,15 @@ export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
    *   503 runs are not configured, or there is no kubectl to ask with
    */
   app.post('/v1/targets/:id/inventory', async (req, reply) => {
-    const deps = opts.run;
-    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const raw: unknown = req.body;
     if (raw !== undefined && raw !== null && !isRecord(raw)) {
       return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
     }
     const body = isRecord(raw) ? raw : {};
     const id = (req.params as { id: string }).id;
-    const target = (await deps.targets()).find((t) => t.id === id);
-    if (target === undefined) {
-      return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-    }
+    const cluster = await clusterFor(shared, id, reply);
+    if (cluster === undefined) return reply;
+    const { deps, target, binary } = cluster;
     const namespace = body.namespace === undefined ? target.namespace : body.namespace;
     if (typeof namespace !== 'string' || !NAMESPACE.test(namespace)) {
       return reply.code(400).send({
@@ -123,11 +121,6 @@ export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
     }
     const asked = readTypeList(body.types);
     if ('error' in asked) return reply.code(400).send({ error: 'bad-request', reason: asked.error });
-    const selection = await deps.binaryFor(target);
-    if (selection.binary === undefined) {
-      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
-    }
-    const binary = selection.binary;
     signIns.wanted(id);
     const snapshot = await snapshotFor(deps, target, binary, namespace, body.refresh === true);
     const browsable = inventoryTypes(snapshot.catalogue, snapshot.permissions);
@@ -229,25 +222,16 @@ export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
    *   503 runs are not configured, or there is no kubectl to ask with
    */
   app.post('/v1/targets/:id/ingest', async (req, reply) => {
-    const deps = opts.run;
-    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const raw: unknown = req.body;
     if (!isRecord(raw)) return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
     const id = (req.params as { id: string }).id;
-    const targets = await deps.targets();
-    const target = targets.find((t) => t.id === id);
-    if (target === undefined) {
-      return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-    }
+    const cluster = await clusterFor(shared, id, reply);
+    if (cluster === undefined) return reply;
+    const { deps, target, binary } = cluster;
     const wanted = readObjectRefs(raw.objects, target.namespace);
     if ('error' in wanted) return reply.code(400).send({ error: 'bad-request', reason: wanted.error });
     const chosen = readTransforms(raw.apply ?? ['strip', 'empty']);
     if ('error' in chosen) return reply.code(400).send({ error: 'bad-request', reason: chosen.error });
-    const selection = await deps.binaryFor(target);
-    if (selection.binary === undefined) {
-      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
-    }
-    const binary = selection.binary;
     const notes: string[] = [];
     signIns.wanted(id);
 
@@ -328,7 +312,7 @@ export function ingestRoutes({ app, opts, signIns, discovery }: Shared): void {
     });
 
     return reply.code(200).send({
-      name: `${displayNames(targets)[id]!} · ${localStamp(new Date())}`,
+      name: `${displayNames(await deps.targets())[id]!} · ${localStamp(new Date())}`,
       source: {
         targetId: id,
         context: target.context,

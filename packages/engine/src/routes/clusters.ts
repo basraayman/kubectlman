@@ -5,7 +5,7 @@ import { capabilityKey } from '../discovery.js';
 import { isRecord } from '../json.js';
 import { RefusedError, type Receipt } from '../run.js';
 import { checkSkew } from '../skew.js';
-import type { Shared } from './shared.js';
+import { clusterFor, type Shared } from './shared.js';
 
 /** How long `POST /v1/targets/:id/skew` gives `kubectl version`. */
 const SKEW_TIMEOUT_MS = 15_000;
@@ -34,7 +34,8 @@ function serverGitVersion(stdout: string): string | undefined {
  */
 export const NAMESPACE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 
-export function clusterRoutes({ app, opts, signIns, token, discovery, log }: Shared): void {
+export function clusterRoutes(shared: Shared): void {
+  const { app, signIns, token, discovery, log } = shared;
   const { capabilityCache, sessionRequest, snapshotFor, subresourcesFor } = discovery;
 
   /**
@@ -57,21 +58,15 @@ export function clusterRoutes({ app, opts, signIns, token, discovery, log }: Sha
    * The page's `api()` only sets the header when there is a body, so it is already correct.
    */
   app.post('/v1/targets/:id/skew', async (req, reply) => {
-    const deps = opts.run;
-    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const id = (req.params as { id: string }).id;
-    const target = (await deps.targets()).find((t) => t.id === id);
-    if (target === undefined) return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-
-    const selection = await deps.binaryFor(target);
-    if (selection.binary === undefined) {
-      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
-    }
+    const cluster = await clusterFor(shared, id, reply);
+    if (cluster === undefined) return reply;
+    const { deps, target, binary, selection } = cluster;
     const argv = ['version', '-o', 'json'];
     let receipt: Receipt;
     try {
       receipt = await log.run(deps, 'app', {
-        ...await sessionRequest(deps, target, selection.binary),
+        ...await sessionRequest(deps, target, binary),
         argv,
         selection,
         secret: token,
@@ -90,11 +85,11 @@ export function clusterRoutes({ app, opts, signIns, token, discovery, log }: Sha
      * json` carries no credential: it is the client's build info and the server's build info.
      */
     const server = serverGitVersion(receipt.display.stdout);
-    const verdict = server === undefined ? undefined : checkSkew(selection.binary.version, server);
+    const verdict = server === undefined ? undefined : checkSkew(binary.version, server);
     return reply.code(200).send({
       targetId: id,
-      client: selection.binary.version,
-      binary: selection.binary.path,
+      client: binary.version,
+      binary: binary.path,
       selection,
       verdict: verdict ?? null,
       ...(server === undefined && {
@@ -124,18 +119,15 @@ export function clusterRoutes({ app, opts, signIns, token, discovery, log }: Sha
    * in any spelling kubectl accepts, to get its capabilities), and `refresh` to bypass the cache.
    */
   app.post('/v1/targets/:id/capabilities', async (req, reply) => {
-    const deps = opts.run;
-    if (deps === undefined) return reply.code(503).send({ error: 'runs-not-configured' });
     const raw: unknown = req.body;
     if (raw !== undefined && raw !== null && !isRecord(raw)) {
       return reply.code(400).send({ error: 'bad-request', reason: 'the body must be a JSON object' });
     }
     const body = isRecord(raw) ? raw : {};
     const id = (req.params as { id: string }).id;
-    const target = (await deps.targets()).find((t) => t.id === id);
-    if (target === undefined) {
-      return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-    }
+    const cluster = await clusterFor(shared, id, reply);
+    if (cluster === undefined) return reply;
+    const { deps, target, binary } = cluster;
 
     const namespace = body.namespace === undefined ? target.namespace : body.namespace;
     if (typeof namespace !== 'string' || !NAMESPACE.test(namespace)) {
@@ -148,14 +140,9 @@ export function clusterRoutes({ app, opts, signIns, token, discovery, log }: Sha
       return reply.code(400).send({ error: 'bad-request', reason: 'type must be a string' });
     }
 
-    const selection = await deps.binaryFor(target);
-    if (selection.binary === undefined) {
-      return reply.code(503).send({ error: 'no-kubectl', unmet: selection.unmet, reason: selection.reason });
-    }
-
     if (body.refresh === true) signIns.wanted(id);
     const held = capabilityCache.get(capabilityKey(id, namespace));
-    const snapshot = await snapshotFor(deps, target, selection.binary, namespace, body.refresh === true);
+    const snapshot = await snapshotFor(deps, target, binary, namespace, body.refresh === true);
     const cached = snapshot === held;
 
     const wanted = typeof body.type === 'string' ? body.type : undefined;
@@ -167,13 +154,13 @@ export function clusterRoutes({ app, opts, signIns, token, discovery, log }: Sha
     const notes = [...snapshot.notes];
     const subresources = type === undefined
       ? undefined
-      : await subresourcesFor(deps, target, selection.binary, type, notes);
+      : await subresourcesFor(deps, target, binary, type, notes);
 
     return reply.code(200).send({
       targetId: id,
       namespace,
-      client: selection.binary.version,
-      binary: selection.binary.path,
+      client: binary.version,
+      binary: binary.path,
       types: snapshot.catalogue.types,
       groups: snapshot.catalogue.groups,
       advertisedGroups: snapshot.advertised,
