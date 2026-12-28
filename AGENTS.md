@@ -97,8 +97,8 @@ publish `fix/review`:
   passed alone. Slow rounds (CONTRIBUTING.md, "green here and red on GitHub") haven't run since.
 - Break the commits about environments, an unreachable cluster, Enter and leaving on purpose, and see that a
   test notices. That was started and has no result yet.
-- See the desktop app ask "Lose what is open here?" with a port forward open, on a reload and on closing.
-  Nobody has seen it yet.
+- The desktop app asks "Lose what is open here?" with a port forward open, on a reload and on closing the
+  window, and **Stay** works for both. **Go on** works for a reload. To check: that it also closes the window.
 
 ### Found in the review of 0.10.1
 
