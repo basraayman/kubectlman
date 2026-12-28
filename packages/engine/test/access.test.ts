@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Access, Cell, End } from '../src/map/access.js';
 import { mapOf, type MapAnswer } from '../src/map/map.js';
 import { NOW, cronJob, deployment, from, ingress, letsIn, plain, podSpec, podsOf, policy, service, shop, space, workload, written, type Json } from './shop.js';
+import { work } from './work.js';
 
 const NAME = 'kubernetes.io/metadata.name';
 const like = (labels: Json): Json => ({ podSelector: { matchLabels: labels } });
@@ -559,10 +560,7 @@ describe('a big namespace', () => {
   it('is there in no time, with a rule for each', () => {
     const rules = many.filter((o) => o.kind === 'Deployment').map((o, i) => letsIn(`in-${i}`, (o.metadata as { name: string }).name, from(`job-${(i + 1) % 30}`), 8080));
     const lots = Array.from({ length: 300 }, (_, i) => { const d = deployment(`w-${i}`, { port: 8080, env: { NEXT: `http://w-${(i * 7) % 300}` } }); return [d, service(`w-${i}`, 80, 8080), letsIn(`w-${i}-in`, `w-${i}`, from(`w-${i + 1}`), 8080)]; }).flat();
-    const start = performance.now();
-    access([...many, ...rules]);
-    access(lots);
-    expect(performance.now() - start).toBeLessThan(2500);
+    expect(work(() => { access([...many, ...rules]); access(lots); })).toBeLessThan(2500);
   });
 });
 

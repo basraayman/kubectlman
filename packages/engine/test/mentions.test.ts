@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { placesIn, settingsOf, type Here } from '../src/map/mentions.js';
+import { work } from './work.js';
 
 const here: Here = { namespace: 'shop', services: new Set(['cart', 'redis', 'postgres', 'kafka', 'web']), spaces: new Set(['shop', 'identity', 'dev']) };
 /** What the value of a setting names. */
@@ -87,9 +88,8 @@ describe('what a file names', () => {
   });
 
   it('is found without delay in a megabyte without an end', () => {
-    const start = performance.now();
-    for (const text of ['a'.repeat(1e6), 'a.'.repeat(5e5), 'http:'.repeat(2e5), '://'.repeat(3e5), 'a@'.repeat(5e5), `http://${'a@'.repeat(5e5)}`, 'http://a,'.repeat(1e5)]) inFile(text);
-    expect(performance.now() - start).toBeLessThan(2000);
+    const texts = ['a'.repeat(1e6), 'a.'.repeat(5e5), 'http:'.repeat(2e5), '://'.repeat(3e5), 'a@'.repeat(5e5), `http://${'a@'.repeat(5e5)}`, 'http://a,'.repeat(1e5)];
+    expect(work(() => texts.forEach((text) => inFile(text)))).toBeLessThan(2000);
   });
 });
 

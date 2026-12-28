@@ -3,6 +3,7 @@ import { mapOf, type MapAnswer } from '../src/map/map.js';
 import {
   NOW, autoscaler, budget, claim, crashing, cronJob, deployment, from, ingress, letsIn, plain, podsOf, policy, service, shop, space, workload, written, type Json,
 } from './shop.js';
+import { work } from './work.js';
 
 const map = (objects: Json[], more: Partial<Parameters<typeof mapOf>[1]> = {}): MapAnswer => mapOf(objects, { namespace: 'shop', live: true, now: NOW, read: ['Service', 'Pod'], ...more });
 const files = (objects: Json[]): MapAnswer => map(objects, { live: false });
@@ -722,9 +723,8 @@ describe('a map', () => {
   it('is there in no time for a namespace with hundreds in it', () => {
     const big = Array.from({ length: 300 }, (_, i) => [...up(`app-${i}`, { env: { A: `http://app-${(i * 7) % 300}`, B: `app-${(i * 13) % 300}:80` }, from: ['conf'], files: { '/c': { configMap: 'conf' } } }), letsIn(`in-${i}`, `app-${i}`, from(`app-${(i * 3) % 300}`), 8080)]).flat();
     const conf = plain('ConfigMap', 'conf', { data: { big: 'some words that say nothing, and http://app-7 as well\n'.repeat(5000) } });
-    const start = performance.now();
-    const m = map([...big, conf]);
-    expect(m.lines.filter((l) => l.how === 'call').length).toBeGreaterThan(500);
-    expect(performance.now() - start).toBeLessThan(2500);
+    let m: MapAnswer | undefined;
+    expect(work(() => { m = map([...big, conf]); })).toBeLessThan(2500);
+    expect(m!.lines.filter((l) => l.how === 'call').length).toBeGreaterThan(500);
   });
 });

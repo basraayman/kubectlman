@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { arrange, bestColumns, columnsOf, stack } from '../public/page/maplayout.js';
+import { work } from './work.js';
 
 type Line = { from: string; to: string; leaves?: number; lands?: number };
 /** `a>b` is a line from one to the other. */
@@ -190,10 +191,9 @@ describe('a drawing', () => {
   it('is the same every time, and there in no time for hundreds', () => {
     const ids = Array.from({ length: 300 }, (_, i) => `s${String(i)}`);
     const all = ids.flatMap((id, i) => [7, 31, 64].filter((k) => (i * k) % 5 < 2).map((k) => ({ from: id, to: `s${String((i * k + 11) % 300)}` }))).filter((l) => l.from !== l.to);
-    const started = performance.now();
-    const once = arrange(boxes(ids.join(' ')), all);
-    expect(performance.now() - started).toBeLessThan(2000);
-    expect([...arrange(boxes(ids.join(' ')), all).tops]).toEqual([...once.tops]);
+    let once: ReturnType<typeof arrange> | undefined;
+    expect(work(() => { once = arrange(boxes(ids.join(' ')), all); })).toBeLessThan(2000);
+    expect([...arrange(boxes(ids.join(' ')), all).tops]).toEqual([...once!.tops]);
     expect(clashes(ids.join(' '), all)).toEqual([]);
   });
 
