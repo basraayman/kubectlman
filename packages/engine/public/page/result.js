@@ -10,7 +10,7 @@ import { announce } from './log.js';
 import { isLog, startLog } from './loglines.js';
 import { paintMapButton } from './maprows.js';
 import { pstate, savePrefs } from './prefs.js';
-import { paintStatus, send } from './send.js';
+import { go, paintStatus, send } from './send.js';
 import { HIDDEN, state, WITHHELD } from './state.js';
 import { paintTable, tableOf, textIn } from './table.js';
 import { openTab, renderTabs, showTab } from './tabs.js';
@@ -34,12 +34,13 @@ import { programOf, wentInto, when } from './words.js';
  *   tests, tested    how its tests went, from the engine, and the tests that were sent
  *   term             the terminal it runs in, for a command that asked for one: see `openTerminal`
  *   table, why       its rows, see `tableOf`, and by their names what those that aren't ready wait for
+ *   sent, ended      what to send to have it again, but for a change, and when it was over
  *   sorted           by which column each of its tables is in order: `{ name, down }`
  *   watch            while its table goes on, and after that: see `startWatch`
  *   tab, filter      the tab it belongs to, and what its filter box holds
  */
 export const blank = (command, targetId, tab = state.tab) => ({
-  tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, receipt: null, facts: null, note: null,
+  tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, sent: null, ended: null, receipt: null, facts: null, note: null,
   shape: null, status: { text: '', ok: null }, running: null, live: null, forwards: [], term: null, table: null, why: null,
   sorted: [], watch: null, tests: null, tested: [],
 });
@@ -50,9 +51,20 @@ export function paintHead(res) {
   const line = $('ranLine');
   clear(line);
   line.append(el('span', 'rancmd', res.command));
-  const where = [res.targetId ? 'on ' + targetName(res.targetId) : '', res.at ? when(res.at) : ''].filter(Boolean).join(' · ');
+  const read = res.at ? 'from History, ' + when(res.at) : res.ended ? when(res.ended) : '';
+  const where = [res.targetId ? 'on ' + targetName(res.targetId) : '', read].filter(Boolean).join(' · ');
   if (where) line.append(' ', el('span', 'ranon', where));
+  if (res.sent && res.ended < state.changedAt.get(res.targetId)) line.append(' ', el('span', 'ranon stale', '· something changed on this cluster since'));
+  $('again').hidden = !res.sent || res.running !== null;
 }
+
+/** Something was changed on this cluster from here. What was read before that can be out of date. */
+export function changedOn(targetId) {
+  state.changedAt.set(targetId, Date.now());
+  if (state.tab.result) paintHead(state.tab.result);
+}
+
+$('again').addEventListener('click', () => go(state.tab.result.sent));
 
 /** What one stream of this result says, or '' when it was kept back. */
 function textOf(res, name) {
@@ -254,7 +266,7 @@ export function show(res) {
   const before = res.tab.result;
   if (before !== res) shutTerminal(before);
   const same = (command) => command.replace(/ -w$/, '');
-  if (before && same(before.command) === same(res.command)) res.sorted = before.sorted;
+  if (before && same(before.command) === same(res.command)) Object.assign(res, { sorted: before.sorted, filter: before.filter });
   res.tab.result = res;
   // Somebody who sent it from its tests is waiting for what they say.
   if (res.tab.pane !== 'tests') res.tab.pane = 'response';

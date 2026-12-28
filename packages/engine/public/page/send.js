@@ -11,7 +11,7 @@ import { loadHistory } from './history.js';
 import { takeKept, varsOf } from './kept.js';
 import { openLive } from './manifest.js';
 import { fact, showReceipt } from './receipt.js';
-import { blank, onScreen, paint, show } from './result.js';
+import { blank, changedOn, onScreen, paint, show } from './result.js';
 import { askSignIn, heardOfSignIn, signInNeeded } from './signin.js';
 import { state } from './state.js';
 import { startFollow } from './streams.js';
@@ -25,8 +25,10 @@ import { notThere, notUndone } from './words.js';
  * The old output used to stay until the new arrived, so for as long as a slow command ran the
  * page showed one command's result under another's name.
  */
-export function beginRun(doing, { tab, body }) {
+export function beginRun(doing, sent) {
+  const { tab, body } = sent;
   const res = blank(body.text, body.targetId ?? null, tab);
+  res.sent = sent;
   const since = performance.now();
   // `note` is said instead of `doing` until this moment.
   const run = { since, id: null, doing, note: '', until: 0 };
@@ -49,6 +51,7 @@ export function endRun(res) {
   if (!res.running) return;
   clearInterval(res.running.tick);
   res.running = null;
+  res.ended = Date.now();
   res.live = null;
   $('stopFollow').disabled = false;
   paint(res);
@@ -120,6 +123,8 @@ export async function go(sent, approval, reveal = false) {
   res.running.id = body.runId;
   addTests(body, res);
   const r = await api('POST', sent.dispatched === 'edit' ? '/v1/edit' : '/v1/run', body);
+  if (mayChange && !reveal) res.sent = null;
+  if (res.sent === null && r.status === 200) changedOn(res.targetId);
   endRun(res);
 
   if (r.status === 200) {

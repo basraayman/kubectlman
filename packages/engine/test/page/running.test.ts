@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Workbench } from './harness.js';
+import { canOpenAPage, closeBrowser, launch, PAGE, type LaunchOptions, type Rule, type Workbench } from './harness.js';
 
 const can = await canOpenAPage();
 let w: Workbench;
@@ -106,6 +106,49 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     await w.sees('#stdoutNote', words);
     // What kubectl itself said about it stays there.
     await w.sees('#stderr', /InternalError/);
+  });
+
+  it('says when it was read, and that something has changed since, and reads it again as it was', async () => {
+    const pods = (...names: string[]): Rule => ({ match: '^get pods', stdout: ['NAME    READY   STATUS    RESTARTS   AGE', ...names.map((n) => `${n}   1/1     Running   0          4d`), ''].join('\n') });
+    const gone: Rule = { match: '^delete pod', stdout: 'pod "web-1" deleted\n' };
+    await open({ rules: [pods('web-1', 'web-2'), gone] });
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#ranLine', /get pods on dev · \d+:\d\d( [AP]M)?$/);
+    await w.page.fill('#filter', 'web');
+    await w.page.click('#rows .rowname:has-text("web-1")');
+    await w.page.click('.menu >> text=Delete');
+    await w.sees('#confirmTitle', /Delete/);
+    await w.page.click('#confirmRun');
+    await w.sees('#stdout', /deleted/);
+    // What just changed it is not out of date itself, and is not something to do twice.
+    expect(await w.page.textContent('#ranLine')).not.toMatch(/changed/);
+    expect(await w.page.isVisible('#again')).toBe(false);
+    w.rules([pods('web-2'), gone]);
+    await w.page.click('.reqtab .reqname >> nth=0');
+    await w.sees('#ranLine', /something changed on this cluster since$/);
+    await w.page.fill('#literal', 'kubectl get something else');
+    await w.page.click('#again');
+    await expect.poll(() => w.page.$$eval('#rows .rowname', (all) => all.map((e) => e.textContent))).toEqual(['web-2']);
+    await w.sees('#ranLine', /get pods on dev · \d+:\d\d( [AP]M)?$/);
+    expect(await w.page.inputValue('#filter')).toBe('web');
+    expect(await w.page.inputValue('#literal')).toBe('kubectl get something else');
+  });
+
+  it('has that for what it followed too, and never offers to do a change again', async () => {
+    await open({ rules: [{ match: '^logs', stdout: 'hello\n' }, { match: '^drain', stdout: 'node/a drained\n' }] });
+    await w.type('kubectl logs -f web-1');
+    await w.send();
+    await w.sees('#ranLine', /logs -f web-1 on dev · \d+:\d\d( [AP]M)?$/);
+    await w.page.click('#again');
+    await expect.poll(() => w.ran()).toEqual(['logs -f web-1', 'logs -f web-1']);
+    await w.sees('#ranLine', / · \d+:\d\d( [AP]M)?$/);
+    await w.type('kubectl drain a');
+    await w.send();
+    await w.page.click('#confirmRun');
+    await w.sees('#stdout', /drained/);
+    await w.sees('#ranLine', /drain a on dev · \d+:\d\d( [AP]M)?$/);
+    expect(await w.page.isVisible('#again')).toBe(false);
   });
 
   it('says a stopped change may still be happening', async () => {

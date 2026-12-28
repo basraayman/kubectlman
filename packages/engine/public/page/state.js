@@ -133,6 +133,8 @@ export const state = {
   /** What was kept from results, by the name of the variable: `{ value, command, targetId }`. See kept.js. */
   kept: new Map(),
   /** The environment files the Env tab has opened for editing, keyed by id. */
+  /** When something was last changed from here, by the cluster it was on. */
+  changedAt: new Map(),
   envOpen: {},
   /** What was typed in an environment and not saved yet: `{ rev, pairs }`, by its id. */
   envDrafts: {},

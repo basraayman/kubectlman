@@ -28,7 +28,7 @@ import { loadHistory } from './history.js';
 import { takeKept } from './kept.js';
 import { addToLog, log } from './loglines.js';
 import { showStreamReceipt } from './receipt.js';
-import { onScreen, paint, paintHead, paintOutput } from './result.js';
+import { changedOn, onScreen, paint, paintHead, paintOutput } from './result.js';
 import { beginRun, endRun, setStatus, showFailure, stopRun } from './send.js';
 import { heardOfSignIn } from './signin.js';
 import { state } from './state.js';
@@ -74,8 +74,10 @@ export async function startFollow(sent, approval) {
     return;
   }
 
+  if (mayChange) res.sent = null;
   res.live = { id: null };
   const ended = await readFrames(answer, res);
+  if (mayChange) changedOn(res.targetId);
   if (mayChange && ended && ended.reason !== 'completed') { res.note = notUndone(null); paint(res); }
 }
 

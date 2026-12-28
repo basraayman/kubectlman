@@ -136,7 +136,7 @@ describe.skipIf(!canRun)('why something is not ready', () => {
     await w.sees('#rows', /not found/);
     await w.page.click('.railtabs >> text=History');
     await w.page.click('#history .node.hist');
-    await w.sees('#ranLine', /kubectl get pods.*·/);
+    await w.sees('#ranLine', /kubectl get pods on dev · from History, \d/);
     expect(await lines()).toHaveLength(4);
     expect(asked).toHaveLength(1);
   });
@@ -220,7 +220,7 @@ describe.skipIf(!canRun)('sorting a table', () => {
     }
   });
 
-  it('takes the line that says why along, keeps the filter, and is still there when the same is sent again', PAGE, async () => {
+  it('takes the line that says why along, and is still there when the same is sent again, like the filter', PAGE, async () => {
     w = await launch({ rules: PODS });
     await w.type('kubectl get pods');
     await w.send();
@@ -232,14 +232,15 @@ describe.skipIf(!canRun)('sorting a table', () => {
     await w.page.fill('#filter', 'starting');
     expect(await lines()).toEqual(down.slice(0, 4));
     await w.send();
-    await w.asked('get pods');
-    await expect.poll(lines).toEqual(down);
-    // Of another command it is not.
+    await expect.poll(() => w.ran().filter((c) => c === 'get pods').length).toBe(2);
+    await expect.poll(lines).toEqual(down.slice(0, 4));
+    // Of another command they are not.
     await w.type('kubectl get pods -n shop');
     await w.send();
     await w.sees('#ranLine', /-n shop/);
     await w.sees('#rows', /web-1/);
     expect((await lines())[0]).toContain('web-1');
+    expect(await w.page.inputValue('#filter')).toBe('');
   });
 
   it('is for each of its tables when there are more', PAGE, async () => {

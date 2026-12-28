@@ -9,7 +9,7 @@ import { ed, fill, manifestBody } from './editor.js';
 import { loadHistory } from './history.js';
 import { announce } from './log.js';
 import { showReceipt } from './receipt.js';
-import { blank } from './result.js';
+import { blank, changedOn } from './result.js';
 import { askAndAdd, changeItem, saveRequest } from './saving.js';
 import { setStatus, showFailure } from './send.js';
 import { state } from './state.js';
@@ -65,6 +65,7 @@ export async function applyManifest(sent, approval) {
     if (r.status === 409) { openConfirm(r.body, 'apply', sent); return; }
     const res = blank('', targetId, tab);
     if (r.status !== 200) { showFailure(r, res); return; }
+    changedOn(targetId);
     showReceipt(r.body, res);
     renderNamespaceList();
     // As after any other command: see `send`.
@@ -129,6 +130,7 @@ export async function saveLive() {
       tab.saved = tab.model.getValue();
       if (view) ed.editor.restoreViewState(view);
     }
+    changedOn(tab.live.targetId);
     say('', 'Saved to ' + targetName(tab.live.targetId), 'This is the object as it is there now.');
     renderTabs();
     return true;

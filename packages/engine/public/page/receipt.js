@@ -10,6 +10,7 @@ export function showReceipt(receipt, res = blank('', null)) {
   res.command = receipt.display ? receipt.display.command : receipt.command;
   res.targetId = receipt.target.id;
   res.at = receipt.at || null;
+  res.ended = res.ended || (res.at ? null : Date.now());
   res.shape = receipt.shape || null;
   res.tests = receipt.tests || null;
   const after = took(receipt.durationMs);

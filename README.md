@@ -66,7 +66,8 @@ ports, see its pods, find it on [the map](#user-content-open%2dthe-map), scale i
 If something isn't ready, the line under it says whether it's **starting** or **stuck**, and on what: an
 image that isn't there, a node that's still being added, a ConfigMap somebody forgot.
 
-Click a heading to sort by it. **Watch**, above the table, keeps it up to date until you hit Stop.
+Click a heading to sort by it. Above the table you see when it was read, and whether you've changed
+something on that cluster since. The round arrow reads it again. **Watch** keeps it up to date until you hit Stop.
 
 In the desktop app, ⌘T opens a tab, ⌘W closes it and ⌘S saves it (Ctrl on Windows and Linux). A command
 keeps running while you work in another tab.

@@ -98,8 +98,6 @@ Bugs:
 - Reload (Cmd+R, `packages/app/src/menu.ts`), closing the window and quitting throw away all tabs and stop
   shells and port forwards without asking. `beforeunload` in `manifest.js` only looks at unsaved text. Tabs
   should also come back after a restart, like in Postman.
-- A result never says when it was read. Delete a pod from its menu, go back, and the table still has it as
-  Running (`paintHead` in `result.js`). It needs a time, a mark when it's out of date, and a way to refresh.
 - A Traffic map saved as Markdown leaves out Services, ports and how many pods are ready (`flowOf` in
   `maptext.js`).
 - Wrong words: the question for `get --raw /api/v1/namespaces/x/...` names the namespace "default". Without a
@@ -124,8 +122,7 @@ Use and looks, what's most in the way first:
 - **New** makes a collection without asking for its name. The command line isn't in a fixed-width font. Some
   targets are small: the fold arrow, the grip, the `...` and the x of a tab.
 
-These get in the way of the four features most: the time on a result, red that only means wrong, choosing a
-container, the Log, and where a page like "what needs attention" lives when tabs multiply and get lost.
+These get in the way of the four features most: red that only means wrong, choosing a container, the Log, and where a page like "what needs attention" lives when tabs multiply and get lost.
 
 ### Four features, in this order
 
