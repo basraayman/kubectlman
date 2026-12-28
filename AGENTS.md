@@ -91,6 +91,15 @@ branch. The owner has pictures of blue names, red only for what's wrong, a table
 Log that begins with your own commands. The local branch `look` has the prototype, without tests. After a
 yes: finish it, then the first of the four features.
 
+Paused by the owner on 28 December 2026. Both branches are only on the owner's computer. Before asking to
+publish `fix/review`:
+- Tests, build and smoke test passed on it, apart from one test that ran out of time on a busy computer and
+  passed alone. Slow rounds (CONTRIBUTING.md, "green here and red on GitHub") haven't run since.
+- Break the commits about environments, an unreachable cluster, Enter and leaving on purpose, and see that a
+  test notices. That was started and has no result yet.
+- See the desktop app ask "Lose what is open here?" with a port forward open, on a reload and on closing.
+  Nobody has seen it yet.
+
 ### Found in the review of 0.10.1
 
 Seen in the packaged app by a reviewer. See it happen yourself before you fix it. The page's files are in
@@ -139,12 +148,24 @@ The owner chose these and has seen drawings of them.
    when there's no limit. It needs the metrics server in the cluster. Without one the table stays as it
    is, and says why.
 
+What the review of the code says to know first:
+- `readTypes` gives nothing for a type whose JSON is over 8 MB, only a note. With thousands of pods the map has
+  none, and 1 and 4 would have the same. Ask only for the fields you need.
+- For 1 and 2, move reading a namespace out of `routes/map.ts`. For 1, use `matches` from `map/reach.ts`
+  and not a kubectl for each Deployment.
+- For 2, `compareManifests` has the namespace in its key, so two names for a namespace never match.
+- For 3, `loglines.js` has one log for the whole page, and `--prefix` breaks how it groups stack traces.
+- For 4, amounts are read and written in `map/nodes.ts` and `map/fit.ts`. Move that out.
+
 ### GitHub builds take too long
 
 Four changes on `fix/review` should take a release from 33 minutes to about 11, and never ran on GitHub: the
 Mac there runs three of the page tests' files, Linux does the tests in two halves, a release skips the tests
 when `main` passed them on that commit, and the page tests start an engine that is one file. Look at the first
 run on `main` and at the first release after it. If a release tests again anyway, its job `tested` says why.
+
+Still possible, one or two minutes of a release: a lower compression for the Mac's zip, and none when
+uploading to the workflow (`compression-level: 0`), because the installers are compressed already.
 
 ### Waiting for the owner
 
@@ -164,6 +185,9 @@ run on `main` and at the first release after it. If a release tests again anyway
 
 ### Small things that were noticed
 
+- A log you follow is never cut off: at 300,000 lines the page takes 1.2 GB.
+- Opened from the Finder, the app waits for the login shell before it shows anything, so a slow `.zshrc`
+  makes it start that much later (`packages/engine/src/main.ts`).
 - With two tabs open, their titles are shortened although there's room.
 - Only one folder of collections at a time. A folder without any says "0 collections", and doesn't mention
   that it doesn't look in subfolders. Files ending in `.yml` aren't read.
