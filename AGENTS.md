@@ -85,10 +85,55 @@ would also fit in another project's README, leave it out.
 
 ### Being worked on
 
-**Two reviews of 0.10.1, before the new features.** One looks for bugs and at looks, feel and usability, by
-using the packaged app. The other looks at the code and at how long the GitHub builds take. What they find
-and what isn't solved yet comes in this list. Next step: check each finding, fix the real ones, then start
-on the first feature below. If there's nothing from them here, do them again.
+**What the reviews of 0.10.1 found, before the new features.** On the branch `fix/review`, not pushed. One
+finding isn't in this file yet, because it's about safety: ask the owner. It goes first. After that the list
+below, from the top. A review of the code and the GitHub builds is still running. Next step: fix the first
+one, with tests.
+
+### Found in the review of 0.10.1
+
+Seen in the packaged app by a reviewer. See it happen yourself before you fix it. The page's files are in
+`packages/engine/public/page/`.
+
+Bugs:
+- A new environment says "Reading..." until you fold and unfold it, so you can't add a variable
+  (`environments.js`, the new row is expanded but its file is never opened).
+- Variables you typed in an environment vanish when you then rename it or press refresh. They live in
+  `draft` in `environments.js`, and don't count as unsaved work.
+- Reload (Cmd+R, `packages/app/src/menu.ts`), closing the window and quitting throw away all tabs and stop
+  shells and port forwards without asking. `beforeunload` in `manifest.js` only looks at unsaved text. Tabs
+  should also come back after a restart, like in Postman.
+- A result never says when it was read. Delete a pod from its menu, go back, and the table still has it as
+  Running (`paintHead` in `result.js`). It needs a time, a mark when it's out of date, and a way to refresh.
+- A cluster that refuses the connection gives "Error from server (InternalError)" and raw log lines. One that
+  never answers says that values are hidden because of "the program that signs you in", also when there's no
+  such program: `packages/engine/src/trace.ts` gives everything it takes out that same label.
+- A Traffic map saved as Markdown leaves out Services, ports and how many pods are ready (`flowOf` in
+  `maptext.js`).
+- Wrong words: the question for `get --raw /api/v1/namespaces/x/...` names the namespace "default". Without a
+  cluster it says "name one of the 0 targets". Applying text that isn't YAML asks as if it could work.
+  Preferences says "saved" when it opens. The README says history has nothing that looks like a credential,
+  and SECURITY.md says rightly that it can.
+
+Use and looks, what's most in the way first:
+- Enter does nothing in the resource, name, namespace and variable boxes, though the README says "Hit Enter".
+- **Logs** of a pod that waits for an init container gives an error, and you can't choose a container in the
+  menu (`rowmenu.js`). `logs deploy/web` shows one of its pods, and only a line under "errors" says so.
+- Every click in a row's menu opens another tab, also for the same command twice (`place` in `rowmenu.js`).
+- The first row of a table starts at 45% of the height, and at 960x600 with the Log open there's no row.
+- A name you can click is nearly the red of an error, in light and in dark. On the map, "on its way" is as red
+  as "broken". Red should only mean that something is wrong.
+- The output stays hidden after you said yes to the command, even `secret/two created`.
+- The Log is mostly the app's own commands, four after each of yours.
+- In the sidebar a cluster can't be folded though it has a triangle, a long context name wraps over seven
+  lines, and the picker says "default" while your command is about another namespace.
+- Browse has a "Select all" for each of some 45 types. "Ingest" isn't a word people know. The editor has two
+  Saves, and both **Send** and **Apply to the cluster**.
+- **New** makes a collection without asking for its name. The command line isn't in a fixed-width font. Some
+  targets are small: the fold arrow, the grip, the `...` and the x of a tab.
+
+These get in the way of the four features most: the time on a result, red that only means wrong, choosing a
+container, the Log, and where a page like "what needs attention" lives when tabs multiply and get lost.
 
 ### Four features, in this order
 
