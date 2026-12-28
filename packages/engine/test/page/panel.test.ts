@@ -95,6 +95,9 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     expect(await w.page.innerText('#logAbout')).toMatch(/^kubectlman \d+\.\d+\.\d+\S* on \w+ \w+, /);
     expect(await line(/get pods$|get pods dev/)).toMatch(/^\d\d:\d\d:\d\d you kubectl get pods dev \d+(\.\d)? m?s$/);
     expect(await line(/get pods -n shop/)).toMatch(/assistant kubectl get pods -n shop dev/);
+    // What the app asked by itself is there for who wants it.
+    expect((await lines()).join('\n')).not.toContain('api-resources');
+    await w.page.selectOption('#logShow', { label: 'Everything, also what the app asked' });
     expect(await line(/api-resources/)).toMatch(/ app kubectl api-resources/);
     const deletes = (await lines()).filter((l) => l.includes('delete pod gone'));
     expect(deletes).toEqual([
@@ -121,6 +124,7 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     await w.sees('#runStatus', /exit 0/);
     await w.page.click('#footLog');
     expect(await line(/you kubectl get pods/)).not.toMatch(/this is old/);
+    await w.page.selectOption('#logShow', { label: 'Everything, also what the app asked' });
     await expect.poll(() => line(/raw \/apis /)).toMatch(/exit 1 · \d+ ms$/);
     await w.page.click('#log summary:has-text("kubectl get pods")');
     await expect.poll(() => line(/you kubectl get pods/)).toMatch(/Warning: this is old/);
@@ -135,15 +139,13 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     await w.sees('#runStatus', /exit 1/);
     await w.page.click('#footLog');
     await w.quiet();
-    const all = (await lines()).length;
-    await w.page.selectOption('#logShow', { label: 'Without the app’s own commands' });
     expect((await lines()).map((l) => l.replace(/^\S+ /, '')).sort()).toEqual([
       expect.stringMatching(/^not everything about dev/), expect.stringMatching(/^you kubectl get nodes/), expect.stringMatching(/^you kubectl get pods/),
     ]);
     await w.page.selectOption('#logShow', { label: 'What went wrong' });
     expect((await lines()).filter((l) => l.includes(' you '))).toEqual([expect.stringMatching(/get nodes/)]);
-    await w.page.selectOption('#logShow', { label: 'Everything' });
-    expect(await lines()).toHaveLength(all);
+    await w.page.selectOption('#logShow', { label: 'Everything, also what the app asked' });
+    expect((await lines()).length).toBeGreaterThan(3);
     await w.page.fill('#logFilter', 'FOR YOU');
     expect(await lines()).toEqual([expect.stringMatching(/no nodes for you/)]);
     // Also for what comes in while it is on.

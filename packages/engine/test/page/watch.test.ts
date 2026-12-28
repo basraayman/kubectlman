@@ -125,10 +125,10 @@ describe.skipIf(!canRun)('a table that is kept up to date', PAGE, () => {
     w.rules([say('ImagePullBackOff', 'Back-off pulling image: a: not found'), WATCH]);
     w.says('MODIFIED   web-2   0/1     ImagePullBackOff   0          9s');
     await show(['web-1 | 1/1 | Running | 0', 'web-2 | 0/1 | ImagePullBackOff | 0', 'Stuck cannot get the image nginx:9: not found']);
-    expect(await w.page.$$eval('#rows .ways button', (all) => all.map((b) => b.textContent))).toEqual(['1 stuck']);
+    expect(await w.page.$$eval('#ways button', (all) => all.map((b) => b.textContent))).toEqual(['1 stuck']);
     w.says('MODIFIED   web-2   1/1     Running            0          20s');
     await show(['web-1 | 1/1 | Running | 0', 'web-2 | 1/1 | Running | 0']);
-    expect(await w.page.$$('#rows .ways button')).toHaveLength(0);
+    expect(await w.page.$$('#ways button')).toHaveLength(0);
   });
 
   it('lets the ages go on, until it is stopped', async () => {

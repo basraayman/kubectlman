@@ -169,6 +169,7 @@ document.addEventListener('keydown', (e) => {
 export function showTab(name) {
   state.tab.pane = name;
   for (const t of $$('[data-tab]')) t.classList.toggle('on', t.dataset.tab === name);
+  $('ways').hidden = name !== 'response';
   for (const pane of ['response', 'tests', 'editor', 'receipt', 'runner', 'map']) $('pane-' + pane).hidden = pane !== name;
   // Lazily, on the first visit: Monaco is 3.9 MB and most sessions never open this tab.
   if (name === 'editor') openEditor();

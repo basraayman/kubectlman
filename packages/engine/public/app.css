@@ -19,6 +19,7 @@
   --ok: #4caf7d;
   --warn: #e3b341;
   --bad: #ef5d5d;
+  --link: #74b4f5;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans: ui-sans-serif, -apple-system, Segoe UI, system-ui, sans-serif;
   /* Text on the accent or on red. The orange and the red here are bright, so dark text is what reads on them. */
@@ -68,6 +69,7 @@
   --ok: #14683d;
   --warn: #8a5a00;
   --bad: #b03024;
+  --link: #1d5fae;
   --sel-text: #ffffff;
   --rest: 0 1px 1px rgba(16, 22, 32, .1);
   --lift: 0 2px 3px rgba(16, 22, 32, .12), 0 4px 10px rgba(16, 22, 32, .1);
@@ -197,7 +199,7 @@ body {
 .brand { font-weight: 700; letter-spacing: .02em; color: var(--accent); }
 .brand .sub { color: var(--faint); font-weight: 400; margin-left: .45rem; letter-spacing: .14em;
                text-transform: uppercase; font-size: 11px; }
-.sync.quiet { visibility: hidden; }
+.sync.quiet { display: none; }
 .binary { background: none; border: none; cursor: pointer; padding: .2rem .4rem; color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden;
           text-overflow: ellipsis; }
 .binary:hover { color: var(--text); }
@@ -321,7 +323,11 @@ h2 > .icon.refresh { min-width: 24px; padding: 0; margin-right: -.35rem; }
 .node.on { background: var(--bg3); color: var(--text); box-shadow: inset 2px 0 var(--accent); }
 /* A cluster's name is never cut: two names that differ only at the end would read as one. */
 .node.ctx { white-space: normal; }
+.group.folded > :not(.ctxrow) { display: none; }
+.fold { flex: none; background: none; border: none; color: var(--faint); font: inherit; padding: .2rem 0 .2rem .3rem; width: 1.3rem; text-align: left; cursor: pointer; }
+.fold:hover { color: var(--text); }
 .node .ctxname { overflow-wrap: anywhere; min-width: 0; }
+.ctxrow .node.ctx { padding-left: 0; }
 .node .tw { color: var(--faint); width: .8em; flex: none; }
 .node .kind { color: var(--faint); font-size: 11px; margin-left: auto; padding-left: .4rem; }
 .node.child { padding-left: 1.3rem; color: var(--dim); }
@@ -389,10 +395,10 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 
 /* What the cluster says is possible here. One line, two halves: what this resource is and how
    RBAC stands, then why the selected verb is or is not available. */
-.caps { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem;
-        margin: 0 0 .35rem .2rem; font-size: 11px; color: var(--dim); }
+.caps {
+        font-size: 11px; color: var(--dim); }
 .caps.warn .capwhat { color: var(--warn); }
-.caps .capwhat { font-weight: 600; }
+.caps .capwhat { font-weight: 600; margin-right: .3rem; }
 .caps .capwhy { color: var(--dim); }
 /* A verb RBAC refuses is shown and not selectable: hiding it would leave "why can't I delete
    this" unanswered, and offering it would send the user into a 403. */
@@ -402,7 +408,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .cmd:focus { outline: none; border-color: var(--accent); }
 .env { flex: 0 1 13rem; padding: .15rem .35rem; text-overflow: ellipsis; }
 .row.context { margin: .3rem 0 .35rem .2rem; }
-.row.context .sync { flex: 1 1 0; min-width: 0; }
+.row.context .said { flex: 1 1 0; min-width: 0; }
 .send {
   flex: none; background: var(--accent); color: var(--sel-text); border: none; border-radius: 5px;
   padding: .4rem 1.1rem; font: inherit; font-weight: 600; cursor: pointer;
@@ -469,7 +475,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 .testres { font-size: 12px; }
 
 /* A tab that runs a whole collection has no command of its own: only where it runs, and with what. */
-.work.collection .bar > :not(.context, .signin), .work.collection .sync, .work.collection .tabs { display: none; }
+.work.collection .bar > :not(.context, .signin), .work.collection .said, .work.collection .tabs { display: none; }
 
 #pane-runner .panehead { gap: .8rem; }
 .runrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; padding: .35rem 0; border-top: 1px solid var(--line); }
@@ -483,7 +489,7 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 /* ------------------------------------------------------------------ a map */
 
 /* It has no command either: what it is a map of, on which cluster, and what you can do with it. */
-.work.mapped :is(.bar > :not(.context, .signin), .sync, #envPick, .affix:has(+ #envPick)), .work.mapped > .tabs,
+.work.mapped :is(.bar > :not(.context, .signin), .said, #envPick, .affix:has(+ #envPick)), .work.mapped > .tabs,
 .work:not(.mapped) .ofmap, .work.mapped.offiles :is(#targetPick, .affix:has(+ #targetPick)) { display: none; }
 .work.mapped .context { gap: .5rem; margin: 0 0 .15rem; }
 #mapFile { font-weight: 600; }
@@ -609,13 +615,14 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #rows { padding: 0; }
 #rows table { border-collapse: collapse; font-family: var(--mono); font-size: 12px; width: 100%; }
 #rows th { position: sticky; top: 0; background: var(--bg2); color: var(--dim); font-weight: 600;
-           text-align: left; padding: .3rem .7rem; white-space: nowrap; }
-#rows th button { background: none; border: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+           text-align: left; padding: 0; white-space: nowrap; }
+/* All of the heading takes the click, and the arrow says that it does. */
+#rows th button { display: block; width: 100%; text-align: left; background: none; border: none; padding: .3rem .7rem; font: inherit; color: inherit; cursor: pointer; }
 #rows th button:hover, #rows [aria-sort] button { color: var(--text); }
 /* Its place is always there, or the columns would jump. */
-#rows th button::after { content: "▲" / ""; margin-left: .35rem; font-size: 8px; vertical-align: 1px; opacity: 0; }
-#rows th button:hover::after { opacity: .4; }
-#rows [aria-sort] button::after { opacity: 1; }
+#rows th button::after { content: "↕\FE0E" / ""; display: inline-block; width: 1em; margin-left: .3rem; opacity: .6; }
+#rows th button:hover::after { opacity: 1; }
+#rows [aria-sort] button::after { content: "▲" / ""; font-size: 8px; vertical-align: 1px; color: var(--accent); opacity: 1; }
 #rows [aria-sort="descending"] button::after { content: "▼" / ""; }
 #rows td { vertical-align: top; padding: .16rem .7rem; white-space: nowrap; border-top: 1px solid var(--line); }
 #rows td.long { white-space: normal; overflow-wrap: anywhere; min-width: 20rem; }
@@ -635,12 +642,13 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #rows .reason .ready b { color: var(--ok); }
 /* What sticks can't leave the box it is in, and that one is not as wide as a wide table. */
 #rows > div { display: contents; }
-#rows .ways { position: sticky; left: 0; display: flex; flex-wrap: wrap; gap: .5rem; padding: .5rem .7rem; max-width: 100cqi; }
-#rows .ways:empty { display: none; }
-#rows .ways .ghost { padding: .1rem .7rem; color: var(--warn); }
-#rows .ways :is(.stuck, .failed) { color: var(--bad); }
-#rows .ways [aria-pressed="true"] { background: var(--bg3); border-color: currentColor; }
-.rowname { background: none; border: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
+.ways:has(~ .runstatus) { margin-left: auto; }
+.waysof { display: flex; gap: .4rem; }
+.ways .ghost { padding: .1rem .7rem; color: var(--warn); }
+.ways :is(.stuck, .failed) { color: var(--bad); }
+.ways + .runstatus { margin-left: .6rem; }
+.ways [aria-pressed="true"] { background: var(--bg3); border-color: currentColor; }
+.rowname { background: none; border: none; padding: 0; font: inherit; color: var(--link); cursor: pointer; }
 .rowname:hover, .rowname:focus-visible { text-decoration: underline; }
 :is(.rowname, #mapIt)[aria-busy="true"] { opacity: .5; animation: asks .6s ease-in-out infinite alternate; }
 @keyframes asks { from { opacity: 1; } }

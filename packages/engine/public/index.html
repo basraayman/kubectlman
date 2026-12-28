@@ -157,7 +157,15 @@
       </div>
 
       <div class="row context">
-        <div class="sync" id="sync"><span class="arrows">⇅</span><span id="syncText"></span></div>
+        <div class="said">
+          <div class="sync" id="sync"><span class="arrows">⇅</span><span id="syncText"></span></div>
+          <!-- What the cluster says you can do here. Filled from POST /v1/targets/:id/capabilities;
+               every word in it is server-derived and reaches the DOM as text. -->
+          <div class="caps" id="caps" hidden>
+            <span class="capwhat" id="capWhat"></span>
+            <span class="capwhy" id="capWhy"></span>
+          </div>
+        </div>
         <!-- Of a tab with a map: what it is a map of. The cluster after it is the picker every tab uses. -->
         <span class="affix ofmap">Map of</span>
         <b class="ofmap" id="mapFile"></b>
@@ -169,13 +177,6 @@
         <span class="ofmap" id="mapRead"></span>
         <button class="ghost ofmap" id="mapRefresh">Refresh</button>
         <button class="ghost ofmap" id="mapExport">Export…</button>
-      </div>
-
-      <!-- What the cluster says you can do here. Filled from POST /v1/targets/:id/capabilities;
-           every word in it is server-derived and reaches the DOM as text. -->
-      <div class="caps" id="caps" hidden>
-        <span class="capwhat" id="capWhat"></span>
-        <span class="capwhy" id="capWhy"></span>
       </div>
 
       <div class="row literal">
@@ -213,6 +214,7 @@
       <button class="tab" data-tab="tests">Tests</button>
       <button class="tab" data-tab="editor">Editor</button>
       <button class="tab" data-tab="receipt">Receipt</button>
+      <span class="ways" id="ways" role="group" aria-label="What is not ready"></span>
       <span class="runstatus" id="runStatus"></span>
     </nav>
 
@@ -367,8 +369,8 @@
           <input id="logFilter" class="fld" placeholder="filter" spellcheck="false" autocomplete="off"
                  aria-label="Show only the lines that contain this">
           <select id="logShow" class="env" aria-label="Which lines to show">
-            <option value="">Everything</option>
-            <option value="yours">Without the app’s own commands</option>
+            <option value="yours">What you ran</option>
+            <option value="">Everything, also what the app asked</option>
             <option value="bad">What went wrong</option>
           </select>
           <button id="logCopy" class="ghost" title="Copy these lines">Copy</button>

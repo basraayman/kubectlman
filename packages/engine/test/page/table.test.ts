@@ -10,7 +10,7 @@ afterAll(closeBrowser);
 
 /** Every line of the table that shows, as somebody reads it. */
 const lines = (): Promise<string[]> => w.page.$$eval('#rows tbody tr:not([hidden])', (all) => all.map((tr) => [...tr.children].map((td) => (td as HTMLElement).innerText.trim()).join(' | ')));
-const buttons = (): Promise<string[]> => w.page.$$eval('#rows .ways button', (all) => all.map((b) => b.textContent ?? ''));
+const buttons = (): Promise<string[]> => w.page.$$eval('#ways button', (all) => all.map((b) => b.textContent ?? ''));
 
 const TABLE = [
   'NAME    READY   STATUS              RESTARTS   AGE',
@@ -60,14 +60,29 @@ describe.skipIf(!canRun)('why something is not ready', () => {
     expect(await lines()).toEqual([expect.stringContaining('web-3'), expect.stringContaining('Starting'), expect.stringContaining('web-4'), expect.stringContaining('Starting')]);
   });
 
+  it('is counted for the answer in front, and only where that is', PAGE, async () => {
+    w = await launch({ rules: PODS });
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#ways', /1 stuck/);
+    await w.page.click('[data-tab="receipt"]');
+    expect(await w.page.isVisible('#ways')).toBe(false);
+    await w.page.click('[data-tab="response"]');
+    expect(await w.page.isVisible('#ways')).toBe(true);
+    await w.page.click('#newTab');
+    expect(await buttons()).toEqual([]);
+    await w.page.click('.reqtab .reqname >> nth=0');
+    expect(await buttons()).toEqual(['1 stuck', '2 starting']);
+  });
+
   it('is counted where you still see it when you move a wide table sideways', PAGE, async () => {
     const node = 'gke-a-cluster-with-a-long-name-default-pool-4f1d8c0e-x7q2';
     const wide = TABLE.split('\n').map((l, i) => (l === '' ? l : `${l.padEnd(56)}${i === 0 ? 'IP            NODE' : `10.12.0.20${i}   ${node}`}`)).join('\n');
     w = await launch({ rules: [...PODS, { match: '^get pods -o wide$', stdout: wide }], viewport: { width: 960, height: 700 } });
     await w.type('kubectl get pods -o wide');
     await w.send();
-    await w.sees('#rows .ways', /1 stuck/);
-    const at = (): Promise<number> => w.page.$eval('#rows .ways button', (b) => Math.round(b.getBoundingClientRect().left - document.getElementById('rows')!.getBoundingClientRect().left));
+    await w.sees('#ways', /1 stuck/);
+    const at = (): Promise<number> => w.page.$eval('#ways button', (b) => Math.round(b.getBoundingClientRect().left - document.getElementById('rows')!.getBoundingClientRect().left));
     const before = await at();
     expect(await w.page.$eval('#rows', (n) => { n.scrollLeft = n.scrollWidth; return n.scrollLeft; })).toBeGreaterThan(100);
     expect(await at()).toBe(before);
@@ -190,6 +205,20 @@ describe.skipIf(!canRun)('sorting a table', () => {
     await w.page.keyboard.press('Enter');
     expect(await column('AGE')).toEqual(['1m', '2m', '3m']);
     expect(await sorted()).toEqual([null, 'ascending']);
+  });
+
+  it('shows that you can, before you point at it, and takes a click anywhere in the heading', PAGE, async () => {
+    await open('NAME     AGE\nweb-9    1m\napi      2m\n');
+    await w.page.mouse.move(5, 5);
+    const arrow = (nth: number) => w.page.$$eval('#rows th button', (all, i) => { const { content, opacity } = getComputedStyle(all[i]!, '::after'); return [content.split(' ')[0], Number(opacity) >= 0.5]; }, nth);
+    const idle = await arrow(0);
+    expect(idle).toEqual([expect.stringContaining('↕'), true]);
+    const box = (await w.page.locator('#rows th').first().boundingBox())!;
+    await w.page.mouse.click(box.x + box.width - 3, box.y + box.height - 3);
+    expect(await sorted()).toEqual(['ascending', null]);
+    expect(await arrow(0)).toEqual([expect.stringContaining('▲'), true]);
+    expect(await arrow(1)).toEqual(idle);
+    expect(await w.page.getAttribute('#rows th button >> nth=1', 'title')).toBe('Sort by age');
   });
 
   it('knows what the values mean, and puts what has none at the end', PAGE, async () => {

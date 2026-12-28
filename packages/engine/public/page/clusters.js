@@ -89,24 +89,31 @@ export function renderTree() {
   }
   for (const t of state.targets) {
     const group = el('div', 'group');
+    const isFolded = state.folded.has(t.id);
+    group.classList.toggle('folded', isFolded);
+    const fold = el('button', 'fold', isFolded ? '▸' : '▾');
+    fold.setAttribute('aria-expanded', String(!isFolded));
+    fold.setAttribute('aria-label', 'Namespaces of ' + targetName(t.id));
+    fold.addEventListener('click', () => { if (isFolded) state.folded.delete(t.id); else state.folded.add(t.id); renderTree(); $('tree').querySelectorAll('.fold')[state.targets.indexOf(t)].focus(); });
     const ctx = el('button', 'node ctx' + (t.id === state.targetId ? ' on' : ''));
     ctx.title = t.context;
-    ctx.append(el('span', 'tw', '▾'));
     ctx.append(el('span', 'ctxname', targetName(t.id)));
     ctx.addEventListener('click', () => selectTarget(t.id));
-    const read = el('button', 'icon refresh nsread', 'namespaces');
+    const read = el('button', 'icon refresh nsread');
     read.append(symbol('refresh'));
     read.title = 'Refresh the namespaces of ' + targetName(t.id);
+    read.setAttribute('aria-label', read.title);
     read.dataset.namespacesOf = t.id;
     read.setAttribute('aria-busy', String(askingNamespaces.has(t.id)));
     read.addEventListener('click', async () => {
       askingNamespaces.add(t.id);
+      state.folded.delete(t.id);
       selectTarget(t.id);
       renderTree();
       try { await Promise.all([listNamespaces(t), oneTurn()]); } finally { askingNamespaces.delete(t.id); renderTree(); }
     });
     const row = el('div', 'ctxrow' + (t.id === state.targetId ? ' on' : ''));
-    row.append(ctx, read);
+    row.append(fold, ctx, read);
     group.append(row);
     group.append(el('div', 'server', t.server));
     const known = state.namespaces[t.id] || [t.namespace];

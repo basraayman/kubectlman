@@ -23,6 +23,21 @@ describe.skipIf(!can)('the namespaces of a cluster', PAGE, () => {
     expect(await w.page.textContent('#ranLine')).toMatch(/get pods/);
   });
 
+  it('can be folded away, and stay so while the list is made again', async () => {
+    w = await launch({ contexts: [{ name: 'dev', namespace: 'shop' }, { name: 'prod', namespace: 'live' }], current: 'dev' });
+    const seen = () => w.page.$$eval('#tree .child', (all) => all.filter((n) => n.checkVisibility()).map((n) => n.querySelector('span')!.textContent));
+    await expect.poll(seen).toEqual(['shop', 'live']);
+    await w.page.click('#tree .fold >> nth=0');
+    expect(await seen()).toEqual(['live']);
+    expect(await w.page.$$eval('#tree .fold', (all) => all.map((n) => [n.getAttribute('aria-expanded'), n.getAttribute('aria-label')]))).toEqual([['false', 'Namespaces of dev'], ['true', 'Namespaces of prod']]);
+    // Which cluster you use has nothing to do with it.
+    await w.page.click('#tree .ctx >> nth=1');
+    expect(await seen()).toEqual(['live']);
+    // Reading them is asking to see them.
+    await w.page.click('.nsread >> nth=0');
+    await expect.poll(seen).toContain('kube-system');
+  });
+
   it('can be asked for from the keyboard, and say that they are being read', async () => {
     w = await launch({ rules: [{ match: '^get ns -o name', stdout: 'namespace/shop\n', delayMs: 1200 }] });
     await w.page.focus('.nsread');

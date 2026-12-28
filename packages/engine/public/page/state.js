@@ -139,6 +139,8 @@ export const state = {
   /** What was typed in an environment and not saved yet: `{ rev, pairs }`, by its id. */
   envDrafts: {},
   envExpanded: new Set(),
+  /** The clusters whose namespaces are folded away. */
+  folded: new Set(),
   /** The `{{names}}` the last parse found, so the environment can refill the row. */
   variables: [],
   /** The inventory the rail is showing, and which object names are ticked for ingest. */

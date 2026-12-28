@@ -143,11 +143,11 @@ export function drawParts(index, order) {
   columns.forEach((column, i) => { let y = HEAD; for (const b of column) { Object.assign(b, { left: i * step, top: y }); y += b.high + BETWEEN; } });
 
   const node = (b) => {
-    const { r, left, top, high } = b, colour = index.colourOf(r.id), { words, good, all } = readyOf(r), row = squaresWide(r.pods.length), low = r.pods.length > 0 ? (good ? '' : words.replace(' ready', '')) : r.more || (index.live ? all === 0 ? '' : 'no pods' : r.wants === undefined ? '' : `asks for ${r.wants} pod${r.wants === 1 ? '' : 's'}`);
+    const { r, left, top, high } = b, colour = index.colourOf(r.id), { words, good, all, ink } = readyOf(r), row = squaresWide(r.pods.length), low = r.pods.length > 0 ? (good ? '' : words.replace(' ready', '')) : r.more || (index.live ? all === 0 ? '' : 'no pods' : r.wants === undefined ? '' : `asks for ${r.wants} pod${r.wants === 1 ? '' : 's'}`);
     const bad = !good && index.live;
     return know(thing(r.id, r.says,
       know(shape('g', { class: 'maphead' }, shape('rect', { x: left + EDGE, y: top, width: right - EDGE, height: high, rx: 8, fill: colour, 'fill-opacity': 0.1 }), shape('rect', { x: left + EDGE, y: top, width: 5, height: high, rx: 2.5, fill: colour }), symbolOf(r.kind, left + EDGE + 15, top + 8),
-        text(left + EDGE + 36, top + 20, r.name, { size: 13.5, bold: true, mono: true, max: names }), squares(left + EDGE + 36, top + 28, r.pods, colour), low !== '' && text(left + EDGE + 36 + (row > 0 ? row + 5 : 0), top + 38, low, { size: 11, bold: bad, fill: bad ? BAD : FAINT, max: names - row })), {}),
+        text(left + EDGE + 36, top + 20, r.name, { size: 13.5, bold: true, mono: true, max: names }), squares(left + EDGE + 36, top + 28, r.pods, colour), low !== '' && text(left + EDGE + 36 + (row > 0 ? row + 5 : 0), top + 38, low, { size: 11, bold: bad, fill: bad ? ink : FAINT, max: names - row })), {}),
       b.flows.map((f, i) => f.placed.map(([c, x, dy]) => c.draw(left + starts[i] + x, top + (high - (f.rows * STEP - 6)) / 2 + dy)))),
     { about: { who: [r.name], is: r.is } });
   };

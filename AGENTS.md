@@ -87,14 +87,11 @@ would also fit in another project's README, leave it out.
 
 **What the reviews of 0.10.1 found, before the new features.** On the branch `fix/review`, not pushed. One
 finding isn't in this file, because it's about safety: ask the owner. Its fix is the first commit on that
-branch. The owner has pictures of blue names, red only for what's wrong, a table that starts higher and a
-Log that begins with your own commands. The local branch `look` has the prototype, without tests. After a
-yes: finish it, then the first of the four features.
+branch, which is only on the owner's computer. The owner liked the new look, so that is in it too. After it is
+published: the first of the four features.
 
-Paused by the owner on 28 December 2026. Both branches are only on the owner's computer. Before asking to
-publish `fix/review`:
-- Tests, build and smoke test passed on it, apart from one test that ran out of time on a busy computer and
-  passed alone. Slow rounds (CONTRIBUTING.md, "green here and red on GitHub") haven't run since.
+Before asking to publish `fix/review`:
+- Run the slow rounds (CONTRIBUTING.md, "green here and red on GitHub").
 - Break the commits about environments, an unreachable cluster, Enter and leaving on purpose, and see that a
   test notices. That was started and has no result yet.
 - The desktop app asks "Lose what is open here?" with a port forward open, on a reload and on closing the
@@ -111,19 +108,15 @@ Bugs:
 
 Use and looks, what's most in the way first:
 - `logs deploy/web` shows one of its pods, and only a line under "errors" says so.
-- The first row of a table starts at 45% of the height, and at 960x600 with the Log open there's no row.
-- A name you can click is nearly the red of an error, in light and in dark. On the map, "on its way" is as red
-  as "broken". Red should only mean that something is wrong.
 - The output stays hidden after you said yes to the command, even `secret/two created`.
-- The Log is mostly the app's own commands, four after each of yours.
-- In the sidebar a cluster can't be folded though it has a triangle, a long context name wraps over seven
-  lines, and the picker says "default" while your command is about another namespace.
+- In the sidebar a long context name still wraps over several lines, and folded clusters are open again after
+  a restart. The picker says "default" while your command is about another namespace.
 - Browse has a "Select all" for each of some 45 types. "Ingest" isn't a word people know. The editor has two
   Saves, and both **Send** and **Apply to the cluster**.
 - **New** makes a collection without asking for its name. The command line isn't in a fixed-width font. Some
   targets are small: the fold arrow, the grip, the `...` and the x of a tab.
 
-These get in the way of the four features most: red that only means wrong, the Log, and where a page like "what needs attention" lives when tabs multiply and get lost.
+One of these gets in the way of the four features: tabs that get lost, for a page like "what needs attention".
 
 ### Four features, in this order
 

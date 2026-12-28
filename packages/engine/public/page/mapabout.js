@@ -129,7 +129,7 @@ export function drawAbout(index, id, order) {
   const also = new Map(isRun && !needSide.isMany ? needs.filter((n) => n.of?.some((l) => l.how === 'uses' || l.how === 'call')).map((n) => [n, others(index, order, n.t, me)]) : []);
 
   // How big the middle is, and where every column starts.
-  const { words, good } = isRun ? readyOf(t) : { words: '', good: true }, row = isRun ? squaresWide(t.pods.length) : 0, kind = t.kind === 'Host' ? t.more || 'outside the cluster' : (isRun || t.kind === 'Node') && t.more ? `${t.kind}, ${t.more}` : t.kind;
+  const { words, good, ink } = isRun ? readyOf(t) : { words: '', good: true, ink: BAD }, row = isRun ? squaresWide(t.pods.length) : 0, kind = t.kind === 'Host' ? t.more || 'outside the cluster' : (isRun || t.kind === 'Node') && t.more ? `${t.kind}, ${t.more}` : t.kind;
   const midWide = Math.ceil(Math.min(340, Math.max(190, 62 + mono(t.name, 18), 62 + widthOf(kind, { size: 12 }), row > 0 ? 68 + row + widthOf(words, { size: 12, weight: 600 }) : 0))), midHigh = row > 0 ? 104 : 74;
   const said = (bundles) => Math.max(0, ...bundles.map(({ of }) => (wordsOf(of) ? labelWidth(wordsOf(of)) + 8 : 0)));
   const leadWide = leads.length > 0 ? leadSide.wide : isRun || isUsed(t) ? 150 : 0, viaWide = viaSide.wide;
@@ -155,7 +155,7 @@ export function drawAbout(index, id, order) {
   const middle = know(thing(id, t.says, box(midAt, mid - midHigh / 2, midWide, midHigh, { r: 12 }), shape('rect', { x: midAt, y: mid - midHigh / 2, width: midWide, height: midHigh, rx: 12, fill: t.is && !isRun && t.lost ? BAD : colour, 'fill-opacity': 0.1, stroke: t.lost ? BAD : colour, 'stroke-width': 2.5 }),
     symbolOf(signOf(t), midAt + 18, mid - midHigh / 2 + 17, { stroke: DIM, size: 18 }), text(midAt + 46, mid - midHigh / 2 + 32, t.name, { size: 18, bold: true, mono: true, max: midWide - 60 }),
     text(midAt + 46, mid - midHigh / 2 + 52, kind, { fill: DIM, max: midWide - 58 }),
-    row > 0 && [squares(midAt + 46, mid + midHigh / 2 - 32, t.pods, colour), index.live && text(midAt + 46 + row + 6, mid + midHigh / 2 - 21.5, words, { bold: !good, fill: good ? DIM : BAD })]), { isAll: true });
+    row > 0 && [squares(midAt + 46, mid + midHigh / 2 - 32, t.pods, colour), index.live && text(midAt + 46 + row + 6, mid + midHigh / 2 - 21.5, words, { bold: !good, fill: good ? DIM : ink })]), { isAll: true });
   things.push(middle);
   /** Everything on one side, `x` from the left, and in a frame when there are many. */
   const put = (side, x) => {

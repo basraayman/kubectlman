@@ -129,6 +129,7 @@ export function paintTab() {
   $('filter').value = res ? res.filter : '';
   if (res) paint(res);
   else {
+    clear($('ways'));
     for (const id of ['resultHead', 'rows', 'viewer', 'stdout', 'terminal', 'stderrPart', 'stdoutNote', 'stderrNote']) $(id).hidden = true;
     $('nothing').hidden = false;
     $('nothing').textContent = 'Send a command, and what kubectl answers appears here.';
@@ -180,6 +181,7 @@ export function paintOutput(res) {
   $('stdout').hidden = text === '' || Boolean(table);
   paintTerminal(res);
   if (table) paintTable(res, want); else clear($('rows'));
+  $('ways').replaceChildren(...(table ? [table.ways] : []));
   // Not for one from History: that is about then, and the cluster only knows about now.
   if (table && !res.watch && res.why === null && res.at === null) askWhy(res);
   if (document_) showDocument(res, text); else if (viewer !== null) viewer.getModel().setValue('');

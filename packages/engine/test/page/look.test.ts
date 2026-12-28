@@ -123,6 +123,18 @@ describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
     }
   });
 
+  it('with most of the window for the answer, also in a small one with the Log open', async () => {
+    w = await launch({ viewport: { width: 960, height: 600 } });
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#rows', /web-2/);
+    await w.page.click('#footLog');
+    const bottom = (selector: string) => w.page.$eval(selector, (n) => Math.round(n.getBoundingClientRect().bottom));
+    expect(await bottom('#rows tbody tr:nth-child(2)')).toBeLessThan(await bottom('#rows'));
+    await w.page.setViewportSize({ width: 1280, height: 820 });
+    expect(await w.page.$eval('#rows tbody tr', (n) => n.getBoundingClientRect().top / innerHeight)).toBeLessThan(0.38);
+  });
+
   it('with Send in the window at its smallest, and room to type', async () => {
     await open({ viewport: { width: 960, height: 600 }, contexts: [{ name: 'arn:aws:eks:eu-west-1:123456789012:cluster/production-blue' }] });
     for (const id of ['#send', '#targetPick', '#envPick', '#literal']) {

@@ -106,11 +106,11 @@ function strip(s, r, x, y, wide) {
 
 /** How a pod is, in the words of the legend. */
 export const PODS = { ready: 'ready', starting: 'on its way', stuck: "doesn't get ready", done: 'done' };
-/** `4 of 5 ready`, and whether that is as it should be. */
+/** `4 of 5 ready`, whether that is as it should be, and otherwise in which colour: red isn't for what is on its way. */
 export function readyOf({ pods, wants, kind }) {
-  if (kind === 'Pod') return { all: 1, words: PODS[pods[0].state], good: pods[0].state !== 'stuck' };
+  if (kind === 'Pod') return { all: 1, words: PODS[pods[0].state], good: pods[0].state !== 'stuck', ink: BAD };
   const all = Math.max(pods.length, wants || 0), ready = pods.filter((p) => p.state === 'ready').length;
-  return { all, words: `${ready} of ${all} ready`, good: ready === all || kind === 'CronJob' || kind === 'Job' };
+  return { all, words: `${ready} of ${all} ready`, good: ready === all || kind === 'CronJob' || kind === 'Job', ink: pods.some((p) => p.state === 'stuck') || pods.length < all ? BAD : 'var(--warn)' };
 }
 /** How big the square of a pod is, how far apart they are, and how many are in a row. */
 const sizeOf = (n) => (n > 5 ? { size: 7, step: 9.4, fit: 8 } : { size: 12, step: 15, fit: 5 });
@@ -134,7 +134,7 @@ function keptOut(index, r) {
 /** What runs, under the Services that are only for it. */
 function card(index, r) {
   const services = index.own(r.id), calls = new Set(index.out(r.id, 'call').map((l) => l.to)).size, colour = index.colourOf(r.id), isListed = index.out(r.id, 'uses').some((l) => index.thing(l.to).list);
-  const top = services.length * STRIP, high = top + Math.max(BODY, calls * 18 + 10), { words, good, all } = readyOf(r), row = squaresWide(r.pods.length);
+  const top = services.length * STRIP, high = top + Math.max(BODY, calls * 18 + 10), { words, good, all, ink } = readyOf(r), row = squaresWide(r.pods.length);
   const isTimed = r.kind === 'CronJob' || r.kind === 'Job' || (r.pods.length === 0 && r.wants === undefined);
   const low = isTimed ? r.more || '' : !index.live ? `asks for ${r.wants} pod${r.wants === 1 ? '' : 's'}` : all === 0 ? 'no pods' : words, bad = !good && index.live;
   const wide = wideFor(45 + mono(r.name, 14, 600), 26 + row + 8 + widthOf(low, { size: 11, weight: bad ? 600 : 400 }), ...services.map((s) => 50 + Math.min(PORTS, mono(portsFor(s))) + stripRoom(s, r)));
@@ -147,7 +147,7 @@ function card(index, r) {
       shape('rect', { x, y: y + (top || 8), width: 4, height: high - top - (top > 0 ? 8 : 16), fill: colour }),
       symbolOf(r.kind, x + 13, y + top + 11), text(x + 34, y + top + 23, r.name, { size: 14, bold: true, mono: true, max: w - 44 }), text(x + 34, y + top + 39, r.kind, { size: 11, fill: FAINT }),
       squares(x + 14, y + top + 49, r.pods, colour),
-      text(row > 0 ? x + w - 10 : x + 14, y + top + 59, low, { size: 11, bold: bad, fill: bad ? BAD : FAINT, end: row > 0, max: w - 26 - row }),
+      text(row > 0 ? x + w - 10 : x + 14, y + top + 59, low, { size: 11, bold: bad, fill: bad ? ink : FAINT, end: row > 0, max: w - 26 - row }),
       remark.map((line, i) => text(x + 2, y + high + 17 + i * 15, line, { size: 11.5, fill: BAD }))), { about: { who: [r.name], is: [...(r.is || []), ...(isListed ? [LISTED] : [])] } }),
   };
 }

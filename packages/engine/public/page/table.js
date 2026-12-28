@@ -85,10 +85,9 @@ export function tableOf(res, text) {
 }
 
 export function emptyTable(text) {
-  const table = { text, node: el('div'), ways: el('div', 'ways'), counted: '', blocks: [] };
+  const table = { text, node: el('div'), ways: el('span', 'waysof'), counted: '', blocks: [] };
   table.ways.setAttribute('role', 'group');
   table.ways.setAttribute('aria-label', 'What is not ready');
-  table.node.append(table.ways);
   table.node.addEventListener('animationend', (e) => e.target.classList.remove('changed'));
   return table;
 }
@@ -146,6 +145,7 @@ export function fillRow({ columns, nameAt }, row, cells) {
 function headOf(res, nth, name) {
   const th = el('th');
   const button = el('button', null, name);
+  button.title = 'Sort by ' + name.toLowerCase();
   button.addEventListener('click', () => {
     const { sorted } = res;
     const was = sorted[nth] && sorted[nth].name === name ? sorted[nth] : null;
@@ -179,7 +179,7 @@ function putInOrder(res) {
 /** The worst first. One that is ready by now is not one of them. */
 const WAYS = ['failed', 'stuck', 'waiting', 'starting', 'stopping'];
 
-/** Put the table of a result on the screen, with what is known of why its rows wait, and as far as that matches. */
+/** Put the table of a result on the screen, and how many of its rows wait beside the exit code, with what is known of why its rows wait, and as far as that matches. */
 export function paintTable(res, want) {
   const { node, blocks } = res.table;
   const box = $('rows');

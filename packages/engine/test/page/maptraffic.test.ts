@@ -20,6 +20,17 @@ const words = (within = '') => w.page.$$eval(`#mapPaper ${within} text`, (all) =
 const scale = async () => Number((await w.page.textContent('#mapScale'))!.replace('%', ''));
 
 describe.skipIf(!can)('the traffic in a namespace', PAGE, () => {
+  it('keeps red for what is stuck, and not for what is on its way', async () => {
+    const scheduled = { type: 'PodScheduled', status: 'True', lastTransitionTime: new Date().toISOString() };
+    const waits = (reason: string): Json => ({ phase: 'Pending', conditions: [scheduled], containerStatuses: [{ name: 'it', ready: false, restartCount: 0, state: { waiting: { reason } } }] });
+    const one = (name: string, status?: Json): Json[] => { const d = deployment(name); return [d, ...podsOf(d, ['n'], status)]; };
+    await openWith([...one('fine'), ...one('new', waits('ContainerCreating')), ...one('lost', waits('ImagePullBackOff'))], 'Traffic', WINDOW);
+    const inks = () => w.page.$$eval('#mapPaper text', (all) => all.map((n) => [n.textContent, n.getAttribute('fill')]).filter(([t]) => t === '0 of 1 ready' || t === '0 of 1').map(([, fill]) => fill).sort());
+    expect(await inks()).toEqual(['var(--bad)', 'var(--warn)']);
+    await w.page.click('#mapViews :text-is("Parts")');
+    await expect.poll(inks).toEqual(['var(--bad)', 'var(--warn)']);
+  });
+
   it('says where an address is that is not in the namespace', async () => {
     const on = (name: string, ip: string, env: Record<string, string>): Json[] => { const d = deployment(name, { env, pod: { hostNetwork: true } }); return [d, ...podsOf(d, ['n'], { hostIP: ip, podIP: ip, podIPs: [{ ip }] })]; };
     const shut = policy('stay', undefined, { policyTypes: ['Egress'] }), signs = (id: string) => w.page.$$eval(`#mapPaper [data-id="${id}"] [data-kind]`, (all) => all.map((n) => n.getAttribute('data-kind')));
