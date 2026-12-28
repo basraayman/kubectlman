@@ -1,6 +1,6 @@
 # Builds the downloadable artifacts on all three platforms and attaches them to a GitHub release.
 #
-# It is deliberately separate from ci.yml, which runs on every push and must stay fast. This runs
+# It is deliberately separate from ci.yml, which runs on every branch and must stay fast. This runs
 # on a tag, or by hand from the Actions tab — and a hand run builds and uploads the artifacts
 # WITHOUT making a release, which is how a change to this file gets tested before a tag exists.
 # The `release` job's own `if:` is what enforces that.
@@ -54,8 +54,8 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
-      # A release built from a tree whose tests fail is worse than a release two minutes later.
-      # ci.yml runs on this push too; this leg does not depend on reading another workflow's result.
+      # A release built from a tree whose tests fail is worse than a release two minutes later, and
+      # ci.yml doesn't run on a tag.
       - run: npm run typecheck
       - run: npm test
 
