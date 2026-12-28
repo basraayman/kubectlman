@@ -245,7 +245,7 @@ export function assistant(deps: AssistantDeps): McpServerFactory {
     if (asked?.about === key && asked.until > now() && said !== undefined) {
       if (said.action === 'accept' && said.content?.approve === true) {
         noes = 0;
-        return send(approvalToken(r.body.argv, r.token));
+        return send(approvalToken(r.body.approve, r.token));
       }
       noes += 1;
       if (noes >= MAX_NOES) { noes = 0; quietUntil = now() + QUIET_MS; }

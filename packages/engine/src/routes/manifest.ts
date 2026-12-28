@@ -449,7 +449,7 @@ export function manifestRoutes({ app, opts, token, discovery, runs, log }: Share
           // The warning goes WITH the 409, which is the moment a person is asked. It is not a
           // field anybody can turn off, and there is no second route that skips it.
           ? reply.code(409).send({
-            error: e.kind, reason: e.reason, argv: [...e.argv], where: whereOf(target, namespaceOf(e.argv), text), warning: manifestWarning(e.argv, text),
+            error: e.kind, reason: e.reason, argv: [...e.argv], approve: [...e.approve], where: whereOf(target, namespaceOf(e.argv), text), warning: manifestWarning(e.argv, text),
           })
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }

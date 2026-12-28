@@ -20,25 +20,19 @@ import { howItEnded } from './words.js';
   Cluster validation. The one thing in this tab that touches a live cluster, and the engine
   treats it as the write-shaped command it is: the first request is REFUSED with a 409 carrying
   the engine's own warning, which this renders in the confirmation dialog before anything runs.
-  The approval is an HMAC over exactly those words, computed here, for this launch only -- so
+  The approval is about exactly that cluster and that text, computed here, for this launch only -- so
   there is nothing to remember and nothing to switch off, and the gate asks again every time.
 */
-export async function dryRun(approval) {
-  const { tab } = state;
-  if (!ed.editor || state.targetId === null) return;
+export async function dryRun(sent, approval) {
+  const { tab, targetId, body } = sent;
   if (tab.result && tab.result.running) { setStatus('still running: stop it first, or wait.', null); return; }
   const btn = $('dryRun');
   btn.disabled = true;
   try {
-    const url = tab.live
-      ? '/v1/targets/' + encodeURIComponent(tab.live.targetId) + '/manifest/replace-dry-run'
-      : '/v1/targets/' + encodeURIComponent(state.targetId) + '/manifest/dry-run';
-    const r = await api('POST', url, {
-      text: ed.editor.getModel().getValue(),
-      ...(approval ? { approval } : {}),
-    });
-    if (r.status === 409) { openConfirm(r.body, 'dry-run', tab); return; }
-    const res = blank('', state.targetId, tab);
+    const url = '/v1/targets/' + encodeURIComponent(targetId) + (tab.live ? '/manifest/replace-dry-run' : '/manifest/dry-run');
+    const r = await api('POST', url, { ...body, ...(approval && { approval }) });
+    if (r.status === 409) { openConfirm(r.body, 'dry-run', sent); return; }
+    const res = blank('', targetId, tab);
     if (r.status !== 200) { showFailure(r, res); return; }
     showReceipt(r.body, res);
     renderNamespaceList();
@@ -46,27 +40,30 @@ export async function dryRun(approval) {
     btn.disabled = false;
   }
 }
-$('dryRun').addEventListener('click', () => dryRun());
+$('dryRun').addEventListener('click', () => { const sent = inEditor(); if (sent) dryRun(sent); });
+
+/** The text in the editor and the cluster it is for, as they are now. A live object goes back where it came from. */
+function inEditor() {
+  const { tab, targetId } = state;
+  if (!ed.editor || targetId === null) return null;
+  return { tab, targetId: tab.live ? tab.live.targetId : targetId, body: { text: ed.editor.getModel().getValue() } };
+}
 
 /**
   Apply the editor's text to the cluster. Its own route, not a flag on the dry-run one, and the
-  gate asks before it runs: `apply` is a confirm-first verb and the approval is an HMAC over the
-  exact argv, so a confirmation given to a dry run cannot be replayed into a write.
+  gate asks before it runs: `apply` is a confirm-first verb and the approval names the exact
+  command, so a confirmation given to a dry run cannot be replayed into a write.
 */
-export async function applyManifest(approval) {
-  const { tab } = state;
-  if (!ed.editor || state.targetId === null) return;
+export async function applyManifest(sent, approval) {
+  const { tab, targetId, body } = sent;
   if (tab.result && tab.result.running) { setStatus('still running: stop it first, or wait.', null); return; }
   const btn = $('applyManifest');
   btn.disabled = true;
   try {
-    const url = '/v1/targets/' + encodeURIComponent(state.targetId) + '/manifest/apply';
-    const r = await api('POST', url, {
-      text: ed.editor.getModel().getValue(),
-      ...(approval ? { approval } : {}),
-    });
-    if (r.status === 409) { openConfirm(r.body, 'apply', tab); return; }
-    const res = blank('', state.targetId, tab);
+    const url = '/v1/targets/' + encodeURIComponent(targetId) + '/manifest/apply';
+    const r = await api('POST', url, { ...body, ...(approval && { approval }) });
+    if (r.status === 409) { openConfirm(r.body, 'apply', sent); return; }
+    const res = blank('', targetId, tab);
     if (r.status !== 200) { showFailure(r, res); return; }
     showReceipt(r.body, res);
     renderNamespaceList();
@@ -77,7 +74,7 @@ export async function applyManifest(approval) {
     btn.disabled = false;
   }
 }
-$('applyManifest').addEventListener('click', () => applyManifest());
+$('applyManifest').addEventListener('click', () => { const sent = inEditor(); if (sent) applyManifest(sent); });
 
 /*
   kubectl edit. The engine reads the object, this editor stands in for vi, and `replace` puts it

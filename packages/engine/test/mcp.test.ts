@@ -17,7 +17,7 @@ import { checkApproval, classify, classifyForAssistant } from '../src/gate.js';
 import { connection } from '../src/connection.js';
 import { assistant, serveAssistant } from '../src/mcp.js';
 import { approvalWords, weigh } from '../src/pipeline.js';
-import { RefusedError, type Receipt } from '../src/run.js';
+import { RefusedError, whatIsAsked, type Receipt } from '../src/run.js';
 import { createService } from '../src/service.js';
 import { deployment, podsOf, service, shop, written, type Json } from './shop.js';
 
@@ -54,8 +54,8 @@ async function kubectl(req: any): Promise<Receipt> {
   const gate = req.pipe ? weigh(req.pipe, req.grants, process.platform, req.assistant) : (req.assistant ? classifyForAssistant : classify)(req.argv, req.grants);
   const words = req.pipe ? approvalWords(req.pipe) : req.argv;
   if (gate.decision === 'reject') throw new RefusedError('rejected', gate.reason, words);
-  if (gate.decision === 'confirm' && !checkApproval(words, req.approval ?? '', req.secret)) {
-    throw new RefusedError('confirmation-required', gate.reason, words);
+  if (gate.decision === 'confirm' && !checkApproval(whatIsAsked(req), req.approval ?? '', req.secret)) {
+    throw new RefusedError('confirmation-required', gate.reason, words, whatIsAsked(req));
   }
   ran.push({ argv: req.argv, target: req.target.id, ...(req.stdin !== undefined && { stdin: req.stdin }) });
   const a = answers(req.argv);

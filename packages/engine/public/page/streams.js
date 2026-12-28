@@ -21,15 +21,14 @@
 */
 
 import { eachFrame, token } from './api.js';
-import { literal } from './command-bar.js';
 import { openConfirm } from './confirm.js';
 import { $ } from './dom.js';
 import { loadHistory } from './history.js';
-import { takeKept, varsOf } from './kept.js';
+import { takeKept } from './kept.js';
 import { addToLog, log } from './loglines.js';
 import { showStreamReceipt } from './receipt.js';
 import { onScreen, paint, paintHead, paintOutput } from './result.js';
-import { beginRun, endRun, originOf, setStatus, showFailure, stopRun } from './send.js';
+import { beginRun, endRun, setStatus, showFailure, stopRun } from './send.js';
 import { heardOfSignIn } from './signin.js';
 import { state } from './state.js';
 import { connectTerminal, disconnectTerminal, openTerminal, screenOf, shutTerminal } from './terminal.js';
@@ -37,26 +36,20 @@ import { addTests } from './tests.js';
 import { addLines, startWatch } from './watch.js';
 import { ENDED, howItEnded, missingProgram, notUndone, testsSaid, took } from './words.js';
 
-export async function startFollow(approval, manifest) {
-  const { tab } = state;
+export async function startFollow(sent, approval) {
   // Before the request and not after it answers: in between, a second click would start a second
   // stream against the same page.
-  const res = beginRun(!state.endless ? 'running' : { 'port-forward': 'forwarding', get: 'watching' }[state.dispatched] || 'following');
+  const res = beginRun(!sent.endless ? 'running' : { 'port-forward': 'forwarding', get: 'watching' }[sent.dispatched] || 'following', sent);
   res.running.id = crypto.randomUUID();
-  const mayChange = approval !== undefined && !state.endless;
+  const mayChange = approval !== undefined && !sent.endless;
   // As kubectl wrote it: this is the user's own screen, and nothing of a stream is stored. It
   // has to be asked for, because the route answers a caller that says nothing with a redacted one.
-  const body = { text: literal.value, vars: varsOf(tab), output: 'verbatim', changes: true, runId: res.running.id };
-  if (state.targetId !== null) body.targetId = state.targetId;
-  if (state.environmentId !== null) body.environment = state.environmentId;
-  if (tab.request !== null) body.origin = originOf(tab);
+  const body = { ...sent.body, output: 'verbatim', changes: true, runId: res.running.id, ...(approval && { approval }) };
   addTests(body, res);
-  if (manifest !== null) body.manifest = manifest;
-  if (approval) body.approval = approval;
 
   let answer;
   try {
-    if (state.terminal) body.terminal = await openTerminal(res);
+    if (sent.terminal) body.terminal = await openTerminal(res);
     answer = await fetch('/v1/stream', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json' },
@@ -75,7 +68,7 @@ export async function startFollow(approval, manifest) {
     endRun(res);
     shutTerminal(res);
     paint(res);
-    if (answer.status === 409) openConfirm(parsed, 'run', tab);
+    if (answer.status === 409) openConfirm(parsed, 'run', sent);
     else showFailure({ status: answer.status, body: parsed }, res);
     return;
   }

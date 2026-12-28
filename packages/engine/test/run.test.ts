@@ -20,7 +20,7 @@ import type { Target } from '../src/kubeconfig.js';
 import { sha256Hex } from '../src/verify.js';
 import { defaultPrefs, type Prefs } from '../src/prefs.js';
 import type { Child } from '../src/pty.js';
-import { RefusedError, runCommand, storable, type Receipt, type RunRequest } from '../src/run.js';
+import { RefusedError, runCommand, storable, whatIsAsked, type Receipt, type RunRequest } from '../src/run.js';
 import type { PrefsDeps, RunDeps } from '../src/options.js';
 import { createService } from '../src/service.js';
 import { asked as askedByAll, node, nodes, plain, podsOf, shop, workload } from './shop.js';
@@ -54,6 +54,10 @@ vi.mock('node:child_process', async (importOriginal) => {
 const PW = 'aHVudGVyMg==';
 const SECRET = '9f'.repeat(32);
 const target: Target = { id: 'prod', context: 'prod-ctx', namespace: 'default', server: 'https://example.invalid' };
+
+/** A yes to this command on that cluster, with what goes into it. */
+const yesTo = (argv: string[], key: string = SECRET, stdin?: string): string =>
+  approvalToken(whatIsAsked({ argv, target, ...(stdin !== undefined && { stdin }) }), key);
 
 let dir: string;
 let upstream: http.Server;
@@ -313,7 +317,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     // discovered ~/.kube/kuberc, whose aliases rewrite the very argv the gate classified — and
     // handed both words to the program inside the container.
     const argv = ['exec', 'web-1', '--', 'printenv'];
-    const r = await run({ stdout: 'ok\n' }, { argv, approval: approvalToken(argv, SECRET), timeoutMs: 5000 });
+    const r = await run({ stdout: 'ok\n' }, { argv, approval: yesTo(argv), timeoutMs: 5000 });
     expect(r.argv).toEqual(['exec', '--request-timeout=5s', `--kuberc=${kubercPath}`, 'web-1', '--', 'printenv']);
     const [ran] = await ranWith();
     expect(ran!.argv).toEqual(r.argv);
@@ -331,7 +335,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
   it('puts its flags after a plugin’s own words, so the plugin’s $1 is still its argument', async () => {
     const argv = ['view-secret', 'db'];
     const r = await run({ stdout: 'ok\n' }, {
-      argv, grants: { plugins: ['view-secret'] }, approval: approvalToken(argv, SECRET), timeoutMs: 5000,
+      argv, grants: { plugins: ['view-secret'] }, approval: yesTo(argv), timeoutMs: 5000,
     });
     expect(r.argv).toEqual(['view-secret', 'db', '--request-timeout=5s', `--kuberc=${kubercPath}`]);
     const [ran] = await ranWith();
@@ -345,7 +349,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     // reads a DIRECTORY of that name, while `diff --request-timeout=notaduration -k` reports
     // `flag needs an argument: 'k' in -k` — kubectl's own error about the user's own words.
     const argv = ['exec', 'web-1', '-c', '--', 'sh'];
-    const r = await run({ stdout: 'ok\n' }, { argv, approval: approvalToken(argv, SECRET), timeoutMs: 5000 });
+    const r = await run({ stdout: 'ok\n' }, { argv, approval: yesTo(argv), timeoutMs: 5000 });
     expect(r.argv).toEqual(['exec', '--request-timeout=5s', `--kuberc=${kubercPath}`, 'web-1', '-c', '--', 'sh']);
     // Neither app flag is the word after a flag that takes a value.
     expect(r.argv[r.argv.indexOf('-c') + 1]).not.toMatch(/^--(request-timeout|kuberc)=/);
@@ -417,19 +421,19 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
 
   it('runs after a matching approval token', async () => {
     const argv = ['delete', 'ns', 'prod'];
-    const r = await run({ stdout: 'namespace "prod" deleted\n' }, { argv, approval: approvalToken(argv, SECRET) });
+    const r = await run({ stdout: 'namespace "prod" deleted\n' }, { argv, approval: yesTo(argv) });
     expect(r.exitCode).toBe(0);
     expect(r.display.stdout).toContain('deleted');
   });
 
   it('treats a malformed approval, or a secret too short to be a launch token, as a denial', async () => {
     const argv = ['delete', 'ns', 'prod'];
-    const good = approvalToken(argv, SECRET);
+    const good = yesTo(argv);
     const cases: Partial<RunRequest>[] = [
       { argv, approval: '' },
       { argv, approval: 'not-a-token' },
       { argv, approval: good.slice(0, -1) },
-      { argv, approval: approvalToken(['delete', 'ns', 'staging'], SECRET) },
+      { argv, approval: yesTo(['delete', 'ns', 'staging']) },
       { argv, approval: undefined as unknown as string },
       { argv, approval: 42 as unknown as string },
       // A launch secret this short cannot be one, and checkApproval throws on it: a thrown
@@ -560,14 +564,14 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     // here does. The stand-in prints the plan's output whatever the argv, so the command's own
     // result is not what is checked: the flags the proxy child was started with are.
     const argv = ['exec', 'pod', '--', 'echo', 'hi'];
-    await run({ stdout: 'hi\n' }, { argv, approval: approvalToken(argv, SECRET) });
+    await run({ stdout: 'hi\n' }, { argv, approval: yesTo(argv) });
     expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths')))
       .toEqual(['--reject-paths=^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run']);
   });
 
   it('opens exec, and only exec, for a cp, which copies by running tar in the container', async () => {
     const argv = ['cp', 'pod:/tmp/a', '/tmp/a'];
-    await run({}, { argv, approval: approvalToken(argv, SECRET) });
+    await run({}, { argv, approval: yesTo(argv) });
     expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/attach,^/api/.*/nodes/.*/proxy/run']);
   });
 
@@ -575,7 +579,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
   it('says so when a cp that ended well brought nothing', async () => {
     const to = path.join(dir, 'copy.txt');
     const cp = async (plan: Plan, argv = ['cp', 'pod:/tmp/a', to]) =>
-      (await run(plan, { argv, approval: approvalToken(argv, SECRET) })).nothingArrived;
+      (await run(plan, { argv, approval: yesTo(argv) })).nothingArrived;
     expect(await cp({})).toBe(true);
     expect(await cp({ writes: to })).toBeUndefined();
     // The one from before is still there, which is not the same as a new one.
@@ -590,13 +594,13 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
 
   it('refuses a command that asks for a terminal before anything is started, approved or not', async () => {
     const argv = ['exec', '-it', 'pod', '--', 'sh'];
-    await expect(run({}, { argv, approval: approvalToken(argv, SECRET) })).rejects.toThrow(/needs a terminal/);
+    await expect(run({}, { argv, approval: yesTo(argv) })).rejects.toThrow(/needs a terminal/);
     expect(spawnCalls.filter((c) => (c.args as string[])[0] === 'proxy')).toEqual([]);
   });
 
   it('opens attach, and only attach, for a plain attach', async () => {
     const argv = ['attach', 'pod'];
-    await run({}, { argv, approval: approvalToken(argv, SECRET) });
+    await run({}, { argv, approval: yesTo(argv) });
     expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual(['--reject-paths=^/api/.*/pods/.*/exec,^/api/.*/nodes/.*/proxy/run']);
   });
 
@@ -614,7 +618,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     [['delete', 'pod', 'cp']],
     [['port-forward', 'pod/exec', '8080:80']],
   ])('does not open it for %j', async (argv) => {
-    await run({}, { argv, approval: approvalToken(argv, SECRET) });
+    await run({}, { argv, approval: yesTo(argv) });
     expect(proxySpawnArgs().filter((a) => a.startsWith('--reject-paths'))).toEqual([]);
   });
 
@@ -627,7 +631,7 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
 
   it('shows a command that re-freezes to exactly the argv it ran', async () => {
     const argv = ['get', 'secret', 'db', '-o', 'jsonpath={.data.password}'];
-    const r = await run({ stdout: 'x\n' }, { argv, approval: approvalToken(argv, SECRET) });
+    const r = await run({ stdout: 'x\n' }, { argv, approval: yesTo(argv) });
     expect(freeze(r.command)).toEqual(argv);
     expect(r.command).toBe("kubectl get secret db -o 'jsonpath={.data.password}'");
   });
@@ -669,7 +673,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
   const secretYaml = `apiVersion: v1\nkind: Secret\nmetadata:\n  name: db\n  namespace: default\ntype: Opaque\ndata:\n  password: ${PW}\n`;
 
   it('withholds the stream of a command that reads Secrets, and still hands the caller the bytes', async () => {
-    const r = await run({ stdout: secretYaml }, { argv: ['get', 'secret', 'db', '-o', 'yaml'], approval: approvalToken(['get', 'secret', 'db', '-o', 'yaml'], SECRET) });
+    const r = await run({ stdout: secretYaml }, { argv: ['get', 'secret', 'db', '-o', 'yaml'], approval: yesTo(['get', 'secret', 'db', '-o', 'yaml']) });
     // Stored and sent onward: the marker and the reason, never the bytes.
     expect(r.stdout).not.toContain(PW);
     expect(r.redaction.stdout.withheld).toBe('secret-context');
@@ -705,7 +709,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
     const unscannable = await run({ stdout: 'kind: ConfigMap\ndata:\n  a: "1"\n  a: "2"\n' }, { argv: ['get', 'pods'] });
     expect(unscannable.redaction.stdout.withheld).toBe('unscannable');
 
-    const secret = await run({ stdout: secretYaml }, { argv: ['get', 'secrets'], approval: approvalToken(['get', 'secrets'], SECRET) });
+    const secret = await run({ stdout: secretYaml }, { argv: ['get', 'secrets'], approval: yesTo(['get', 'secrets']) });
     expect(secret.redaction.stdout.withheld).toBe('secret-context');
 
     expect(new Set([over, unscannable, secret].map((r) => r.redaction.stdout.withheld)).size).toBe(3);
@@ -763,7 +767,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
       ['explain', 'pods', '-o', 'go-template={{.}}'],
       ['explain', '-f', '/abs/secret.yaml'],
     ]) {
-      const r = await run({ stdout: secretList }, { argv, approval: approvalToken(argv, SECRET) });
+      const r = await run({ stdout: secretList }, { argv, approval: yesTo(argv) });
       expect([argv.join(' '), r.stdout.includes(PW)]).toEqual([argv.join(' '), false]);
       expect([argv.join(' '), r.redaction.stdout.withheld]).toEqual([argv.join(' '), 'secret-context']);
       // The user's own screen still gets the bytes: this is a retention boundary, not a filter.
@@ -811,7 +815,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
       '',
     ].join('\n');
     const argv = ['diff', '-f', '/work/secret.yaml'];
-    const r = await run({ stdout: diff }, { argv, approval: approvalToken(argv, SECRET) });
+    const r = await run({ stdout: diff }, { argv, approval: yesTo(argv) });
     expect(r.redaction.stdout.withheld).toBeUndefined();
     expect(r.stdout).not.toContain(PW);
     expect(r.stdout).not.toContain('bmV3cGFzcw==');
@@ -822,7 +826,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
 
   it('still withholds a diff whose own flags make it bare values', async () => {
     const argv = ['diff', '-f', '/work/secret.yaml', '-o', 'jsonpath={.data.password}'];
-    const r = await run({ stdout: PW }, { argv, approval: approvalToken(argv, SECRET) });
+    const r = await run({ stdout: PW }, { argv, approval: yesTo(argv) });
     expect(r.redaction.stdout.withheld).toBe('secret-context');
     expect(r.stdout).not.toContain(PW);
   });
@@ -831,7 +835,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
     // A JWT short enough or single-case enough to slip the opaque-token rule.
     const jwt = 'eyjhbgcioijsuzi1niisimtpzci6imtleji';
     const argv = ['create', 'token', 'builder'];
-    const r = await run({ stdout: `${jwt}\n` }, { argv, approval: approvalToken(argv, SECRET) });
+    const r = await run({ stdout: `${jwt}\n` }, { argv, approval: yesTo(argv) });
     expect(r.redaction.stdout.withheld).toBe('secret-context');
     expect(r.stdout).not.toContain(jwt);
     expect(r.display.stdout).toContain(jwt);
@@ -846,7 +850,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
 
   it('remembers a credential the user typed as a key and a marker, and still runs the real one', async () => {
     const argv = ['create', 'secret', 'generic', 'db', '--from-literal=password=hunter2', '--from-literal', 'user=admin'];
-    const r = await run({ stdout: 'secret/db created\n' }, { argv, approval: approvalToken(argv, SECRET) });
+    const r = await run({ stdout: 'secret/db created\n' }, { argv, approval: yesTo(argv) });
 
     // Stored and sent onward: the keys readable, the values gone.
     expect(r.argv).toContain('--from-literal=password=[redacted]');
@@ -873,7 +877,7 @@ describe.skipIf(process.platform === 'win32')('what the receipt retains', () => 
     const r = await run({ stdout: 'secret/reg created\n' }, {
       argv,
       command: "kubectl create secret docker-registry reg --docker-server=registry.example.com --docker-password='hunter2'",
-      approval: approvalToken(argv, SECRET),
+      approval: yesTo(argv),
     });
     expect(r.command).not.toContain('hunter2');
     expect(r.command).toContain('--docker-server=registry.example.com');
@@ -1228,7 +1232,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     const yes = async (body: { text: string } & Record<string, unknown>) => {
       const asked = await post(body);
       expect([body.text, asked.statusCode]).toEqual([body.text, 409]);
-      return { asked: asked.json(), r: await post({ ...body, approval: approvalToken(asked.json().argv, token) }) };
+      return { asked: asked.json(), r: await post({ ...body, approval: approvalToken(asked.json().approve, token) }) };
     };
 
     it('runs every program of it, and says how each ended', async () => {
@@ -1248,7 +1252,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect(asked).toMatchObject({ command: expect.stringContaining('> '), reason: expect.stringMatching(/makes the file .*out\.txt/), where: { targetId: target.id } });
       expect(r.json()).toMatchObject({ exitCode: 0, display: { stdout: '' }, wrote: { bytes: 24 } });
       expect(await fs.readFile(out(), 'utf8')).toContain('web-1');
-      const again = await post({ ...body, approval: approvalToken(asked.argv, token) });
+      const again = await post({ ...body, approval: approvalToken(asked.approve, token) });
       expect([again.statusCode, again.json().reason]).toEqual([409, expect.stringMatching(/replaces the file/)]);
     });
 
@@ -1341,7 +1345,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         act: 'uninstall', command: 'helm uninstall web -n shop', reason: expect.stringMatching(/helm uninstall/), where: { namespaces: ['shop'], from: 'command' },
       }]);
       expect(await ranWith()).toEqual([]);
-      const r = await post({ text: 'helm uninstall web -n shop', approval: approvalToken(asked.json().argv, token) });
+      const r = await post({ text: 'helm uninstall web -n shop', approval: approvalToken(asked.json().approve, token) });
       expect(r.json()).toMatchObject({ exitCode: 0, argv: ['uninstall', 'web', '-n', 'shop'] });
       expect((await post({ text: 'helm get values web' })).json()).toMatchObject({ act: 'look', where: { namespaces: ['default'], from: 'context' } });
       expect((await post({ text: 'helm uninstall web > /dev/null' })).json().act).toBeUndefined();
@@ -1371,7 +1375,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
 
     it('keeps no value in the history that was typed or printed', async () => {
       await serveHelm({ stdout: 'USER-SUPPLIED VALUES:\nauth:\n  pw: hunter2hunter2\n', calls: ['/api/v1/typed'] });
-      const yes = async (text: string) => post({ text, approval: approvalToken((await post({ text })).json().argv, token) });
+      const yes = async (text: string) => post({ text, approval: approvalToken((await post({ text })).json().approve, token) });
       const values = (await yes('helm get values web')).json();
       expect([values.display.stdout.includes('hunter2'), values.stdout.includes('hunter2')]).toEqual([true, false]);
       const { display, ...kept } = (await yes('helm upgrade web x/y --set auth.pw=hunter2hunter2')).json();
@@ -1488,7 +1492,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const asked = await post(body);
       expect(asked.statusCode).toBe(409);
       expect(asked.json().where).toMatchObject({ namespaces: ['shop'], from: 'manifest', objects: [{ kind: 'Pod', name: 'web' }] });
-      const r = await post({ ...body, approval: approvalToken(asked.json().argv, token) });
+      const r = await post({ ...body, approval: approvalToken(asked.json().approve, token) });
       expect([r.statusCode, r.json().stdinBytes]).toEqual([200, POD.length]);
       expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe(POD);
     });
@@ -1521,7 +1525,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const body = { text: `echo 'kind: Pod' | kubectl create -f -` };
       const asked = await post(body);
       expect(asked.statusCode).toBe(409);
-      expect((await post({ ...body, approval: approvalToken(asked.json().argv, token) })).json().exitCode).toBe(0);
+      expect((await post({ ...body, approval: approvalToken(asked.json().approve, token) })).json().exitCode).toBe(0);
       expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe('kind: Pod\n');
       expect((await post({ ...body, manifest: POD })).statusCode).toBe(400);
       const both = await post({ text: 'kubectl create -f - | wc -l', manifest: POD });
@@ -1623,7 +1627,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const text = 'kubectl delete pod web-1';
       await app.inject({
         method: 'POST', url: '/v1/run', headers: { host: host(), authorization: `Bearer ${token}` },
-        payload: { text, vars: {}, targetId: target.id, approval: approvalToken(freeze(text), token) },
+        payload: { text, vars: {}, targetId: target.id, approval: yesTo(freeze(text), token) },
       });
       await fs.writeFile(path.join(dir, 'go'), '');
       expect((await old).json().subresources).toEqual(['exec', 'log']);
@@ -1860,7 +1864,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         const url = `/v1/targets/${target.id}/manifest/${action}`;
         const go = (payload: object) => app.inject({ method: 'POST', url, headers: { host: host(), authorization: `Bearer ${token}` }, payload });
         const body = { text: 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  resourceVersion: "1"\n' };
-        expect((await go({ ...body, approval: approvalToken((await go(body)).json().argv, token) })).statusCode).toBe(200);
+        expect((await go({ ...body, approval: approvalToken((await go(body)).json().approve, token) })).statusCode).toBe(200);
       };
       for (const [action, cached] of [['dry-run', true], ['apply', false], ['replace-dry-run', true], ['replace', false]] as const) {
         await caps();
@@ -1881,7 +1885,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const argv = (await post({ text: 'kubectl delete pod web-1' })).json().argv;
       const r = await post({
         text: 'kubectl delete pod web-1',
-        approval: approvalToken(argv, token),
+        approval: yesTo(argv, token),
       });
       expect(r.statusCode).toBe(200);
       expect((await caps()).json().cached).toBe(false);
@@ -2041,7 +2045,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       targetId: target.id, context: target.context, server: target.server, namespaces: [target.namespace], from: 'context',
     });
     // The approval itself is never handed out: the holder of the launch token computes it.
-    expect(JSON.stringify(res.json())).not.toContain(approvalToken(['delete', 'ns', 'prod'], token));
+    expect(JSON.stringify(res.json())).not.toContain(yesTo(['delete', 'ns', 'prod'], token));
     expect(execCalls).toHaveLength(0);
   });
 
@@ -2057,9 +2061,38 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     }
   });
 
+  /** The question names a cluster and its address. A yes to it was good for any other one too. */
+  it.each([
+    ['another address behind the same name', { server: 'https://other.invalid' }],
+    ['another cluster', { id: 'staging', context: 'staging-ctx' }],
+    ['another namespace that the cluster starts in', { namespace: 'kube-system' }],
+  ])('does not take a yes along to %s', async (_, changed) => {
+    let now = target;
+    await serve({ targets: () => [now] });
+    const text = 'kubectl delete pod web';
+    const approval = approvalToken((await post({ text })).json().approve, token);
+    now = { ...target, ...changed };
+    const r = await post({ text, approval });
+    expect([r.statusCode, r.json().where]).toEqual([409, expect.objectContaining({ targetId: now.id, server: now.server, namespaces: [now.namespace] })]);
+    expect(await ranWith()).toEqual([]);
+    now = target;
+    expect((await post({ text, approval })).statusCode).toBe(200);
+  });
+
+  it('does not take a yes along to another manifest', async () => {
+    await serve();
+    const [one, other] = ['first', 'second'].map((name) => `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ${name}\n`);
+    const text = 'kubectl apply -f -';
+    const approval = approvalToken((await post({ text, manifest: one })).json().approve, token);
+    const r = await post({ text, manifest: other, approval });
+    expect([r.statusCode, r.json().where.objects.map((o: { name: string }) => o.name)]).toEqual([409, ['second']]);
+    expect(await ranWith()).toEqual([]);
+    expect((await post({ text, manifest: one, approval })).statusCode).toBe(200);
+  });
+
   it('runs after a matching approval token', async () => {
     await serve();
-    const res = await post({ text: 'kubectl delete ns prod', approval: approvalToken(['delete', 'ns', 'prod'], token) });
+    const res = await post({ text: 'kubectl delete ns prod', approval: yesTo(['delete', 'ns', 'prod'], token) });
     expect(res.statusCode).toBe(200);
     expect(res.json().exitCode).toBe(0);
   });
@@ -2077,7 +2110,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     binary = await fakeKubectl({ sleepMs: 2500, stdout: 'done\n' });
     const [read, change] = await Promise.all([
       post({ text: 'kubectl get pods' }),
-      post({ text: 'kubectl delete ns prod', approval: approvalToken(['delete', 'ns', 'prod'], token) }),
+      post({ text: 'kubectl delete ns prod', approval: yesTo(['delete', 'ns', 'prod'], token) }),
     ]);
     expect(read.json().timedOut).toBe(true);
     expect([change.json().timedOut, change.json().exitCode]).toEqual([false, 0]);
@@ -2193,13 +2226,13 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     const stale = await post({
       text: 'kubectl apply -f ./deploy.yaml',
       cwd: '/work/app',
-      approval: approvalToken(['apply', '-f', './deploy.yaml'], token),
+      approval: yesTo(['apply', '-f', './deploy.yaml'], token),
     });
     expect(stale.statusCode).toBe(409);
     const good = await post({
       text: 'kubectl apply -f ./deploy.yaml',
       cwd: '/work/app',
-      approval: approvalToken(['apply', '-f', '/work/app/deploy.yaml'], token),
+      approval: yesTo(['apply', '-f', '/work/app/deploy.yaml'], token),
     });
     expect(good.statusCode).toBe(200);
   });
@@ -2692,7 +2725,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         const r = await app.inject({
           method: 'POST', url: '/v1/run',
           headers: { host: host(), authorization: `Bearer ${token}` },
-          payload: { text, vars: {}, targetId: target.id, approval: approvalToken(freeze(text), token) },
+          payload: { text, vars: {}, targetId: target.id, approval: yesTo(freeze(text), token) },
         });
         expect(r.statusCode).toBe(200);
       };
@@ -3574,9 +3607,9 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect([asked.statusCode, asked.json().argv]).toEqual([409, ['replace', '-o', 'yaml', '-f', '-']]);
       expect(asked.json().where.objects).toEqual([{ kind: 'ConfigMap', name: 'app', namespace: 'shop' }]);
       expect(asked.json().warning.points.join(' ')).toMatch(/removed.*somebody.*changed/s);
-      expect((await replace({ text: LIVE, approval: approvalToken(['apply', '-f', '-'], token) })).statusCode).toBe(409);
+      expect((await replace({ text: LIVE, approval: yesTo(['apply', '-f', '-'], token, LIVE) })).statusCode).toBe(409);
       expect(await ranWith()).toEqual([]);
-      const r = await replace({ text: LIVE, approval: approvalToken(asked.json().argv, token) });
+      const r = await replace({ text: LIVE, approval: approvalToken(asked.json().approve, token) });
       expect([r.statusCode, r.json().display.stdout]).toEqual([200, LIVE]);
       expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe(LIVE);
       // What it prints is the object, which may be a Secret.
@@ -3656,7 +3689,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const [real, dry] = await Promise.all((['apply', 'dry-run'] as const).map(async (action) => {
         const url = `/v1/targets/${target.id}/manifest/${action}`;
         const { argv } = (await post(url, { text: POD })).json();
-        return (await post(url, { text: POD, approval: approvalToken(argv, token) })).json();
+        return (await post(url, { text: POD, approval: yesTo(argv, token, POD) })).json();
       }));
       expect([real.timedOut, real.exitCode, dry.timedOut]).toEqual([false, 0, true]);
     }, 20_000);
@@ -3667,7 +3700,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const asked = await apply({ text: big });
       expect([asked.statusCode, asked.json().argv]).toEqual([409, ['apply', '--server-side', '-f', '-']]);
       expect(asked.json().warning.points.join(' ')).toMatch(/too large for a plain apply/);
-      const r = await apply({ text: big, approval: approvalToken(asked.json().argv, token) });
+      const r = await apply({ text: big, approval: approvalToken(asked.json().approve, token) });
       expect([r.statusCode, r.json().command, r.json().stdinBytes]).toEqual([200, 'kubectl apply --server-side -f -', big.length]);
       const dry = await post(`/v1/targets/${target.id}/manifest/dry-run`, { text: big });
       expect(dry.json().argv).toEqual(['apply', '--server-side', '--dry-run=server', '-f', '-']);
@@ -3680,14 +3713,23 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       const text = 'kubectl apply --server-side -f -';
       const asked = await post('/v1/run', { text, manifest: big, targetId: target.id });
       expect([asked.statusCode, asked.json().warning?.points.join(' ')]).toEqual([409, expect.stringMatching(/--server-side/)]);
-      const r = await post('/v1/run', { text, manifest: big, targetId: target.id, approval: approvalToken(asked.json().argv, token) });
+      const r = await post('/v1/run', { text, manifest: big, targetId: target.id, approval: approvalToken(asked.json().approve, token) });
       expect([r.statusCode, r.json().stdinBytes]).toEqual([200, big.length]);
+    });
+
+    it('refuses an approval of what was in the editor before', async () => {
+      await serveApply();
+      const approval = approvalToken((await apply({ text: POD })).json().approve, token);
+      const r = await apply({ text: POD.replace('web', 'other'), approval });
+      expect([r.statusCode, r.json().where.objects[0].name]).toEqual([409, expect.stringContaining('other')]);
+      expect(await ranWith()).toEqual([]);
+      expect((await apply({ text: POD, approval })).statusCode).toBe(200);
     });
 
     it('refuses an approval that was issued for the dry run', async () => {
       await serveApply();
       const dryArgv = (await post(`/v1/targets/${target.id}/manifest/dry-run`, { text: POD })).json().argv as string[];
-      const r = await apply({ text: POD, approval: approvalToken(dryArgv, token) });
+      const r = await apply({ text: POD, approval: yesTo(dryArgv, token, POD) });
       expect(r.statusCode).toBe(409);
       expect(r.json().error).toBe('confirmation-required');
       expect(await ranWith()).toEqual([]);
@@ -3695,7 +3737,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
 
     it('refuses an approval issued for a different manifest\'s command', async () => {
       await serveApply();
-      const r = await apply({ text: POD, approval: approvalToken(['apply', '-f', '/tmp/x'], token) });
+      const r = await apply({ text: POD, approval: yesTo(['apply', '-f', '/tmp/x'], token, POD) });
       expect(r.statusCode).toBe(409);
       expect(await ranWith()).toEqual([]);
     });
@@ -3703,7 +3745,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     it('runs it once an approval over exactly those words is presented', async () => {
       await serveApply();
       const argv = (await apply({ text: POD })).json().argv as string[];
-      const r = await apply({ text: POD, approval: approvalToken(argv, token) });
+      const r = await apply({ text: POD, approval: yesTo(argv, token, POD) });
       expect(r.statusCode).toBe(200);
       expect(r.json().exitCode).toBe(0);
       const ran = await ranWith();
@@ -3714,7 +3756,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     it('sends the manifest on standard input, so it never becomes a file', async () => {
       await serveApply();
       const argv = (await apply({ text: POD })).json().argv as string[];
-      await apply({ text: POD, approval: approvalToken(argv, token) });
+      await apply({ text: POD, approval: yesTo(argv, token, POD) });
       expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe(POD);
     });
 
@@ -3760,7 +3802,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     it('runs it once an approval over exactly those words is presented', async () => {
       await serveDry();
       const argv = (await dryRun({ text: POD })).json().argv as string[];
-      const r = await dryRun({ text: POD, approval: approvalToken(argv, token) });
+      const r = await dryRun({ text: POD, approval: yesTo(argv, token, POD) });
       expect(r.statusCode).toBe(200);
       expect(r.json().exitCode).toBe(0);
       expect(r.json().display.stdout).toContain('server dry run');
@@ -3772,7 +3814,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     it('sends the manifest on standard input, so it never becomes a file', async () => {
       await serveDry();
       const argv = (await dryRun({ text: POD })).json().argv as string[];
-      await dryRun({ text: POD, approval: approvalToken(argv, token) });
+      await dryRun({ text: POD, approval: yesTo(argv, token, POD) });
       expect(await fs.readFile(stdinLogPath(), 'utf8')).toBe(POD);
     });
 
@@ -3784,14 +3826,14 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       await serveDry();
       const secret = 'apiVersion: v1\nkind: Secret\nstringData:\n  password: hunter2\n';
       const argv = (await dryRun({ text: secret })).json().argv as string[];
-      const r = await dryRun({ text: secret, approval: approvalToken(argv, token) });
+      const r = await dryRun({ text: secret, approval: yesTo(argv, token, secret) });
       expect(r.json().stdinBytes).toBe(Buffer.byteLength(secret, 'utf8'));
       expect(JSON.stringify(r.json())).not.toContain('hunter2');
     });
 
     it('refuses an approval computed over a different argv', async () => {
       await serveDry();
-      const r = await dryRun({ text: POD, approval: approvalToken(['apply', '-f', '-'], token) });
+      const r = await dryRun({ text: POD, approval: yesTo(['apply', '-f', '-'], token, POD) });
       expect(r.statusCode).toBe(409);
       expect(await ranWith()).toEqual([]);
     });

@@ -42,6 +42,7 @@
  * acts on one must not be able to mistake it for the other.
  */
 
+import crypto from 'node:crypto';
 import { execFile, type ChildProcess, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -309,6 +310,8 @@ export class RefusedError extends Error {
     readonly kind: 'rejected' | 'confirmation-required' | 'unverified' | 'cancelled',
     readonly reason: string,
     readonly argv: readonly string[],
+    /** What a yes has to be about, when that is what is missing: see `whatIsAsked`. */
+    readonly approve: readonly string[] = [],
   ) {
     super(reason);
     this.name = 'RefusedError';
@@ -350,15 +353,26 @@ function requestTimeoutArg(timeoutMs: number): string {
 export const NO_REQUEST_TIMEOUT = '--request-timeout=0';
 
 /**
- * Whether the approval presented authorises this exact argv. An absent, empty or malformed
+ * Everything a yes is about: the cluster with its address and namespace, what is fed to the command,
+ * and its words. A context is only a name in a file that other programs write to, and a manifest
+ * can change after the question, so the words alone say too little. The first four are always there, so
+ * a command cannot pass for a cluster.
+ */
+export function whatIsAsked({ argv, pipe, target, stdin }: Pick<RunRequest, 'argv' | 'pipe' | 'target' | 'stdin'>): string[] {
+  const fed = stdin === undefined ? '' : crypto.createHash('sha256').update(stdin).digest('hex');
+  return [target.id, target.server, target.namespace, fed, ...(pipe === undefined ? argv : approvalWords(pipe))];
+}
+
+/**
+ * Whether the approval presented authorises exactly this. An absent, empty or malformed
  * approval is a DENIAL on this branch, not an exception: `checkApproval` throws when the launch
  * secret is missing or too short to be one, and a thrown TypeError is not an authorization
  * decision. Nothing downstream may depend on a caller remembering to wrap this in a try.
  */
-function approved(argv: readonly string[], approval: unknown, secret: string): boolean {
+function approved(asked: readonly string[], approval: unknown, secret: string): boolean {
   if (typeof approval !== 'string' || approval === '') return false;
   try {
-    return checkApproval(argv, approval, secret);
+    return checkApproval(asked, approval, secret);
   } catch {
     return false;
   }
@@ -669,7 +683,7 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   const { pipe } = req;
   const decision: Classification = pipe !== undefined ? weigh(pipe, grants, process.platform, req.assistant === true)
     : (req.assistant === true ? classifyForAssistant : classify)(argv, grants);
-  /** What a yes is about. */
+  /** What the answer names as the command. */
   const words = pipe === undefined ? argv : approvalWords(pipe);
 
   if (decision.decision === 'reject') {
@@ -678,8 +692,9 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
   // The gate says whether it may run. Whether anybody is there to type is not in the argv.
   const interactive = pipe === undefined && asksForTerminal(argv);
   if (interactive && !terminal) throw new RefusedError('rejected', NEEDS_TERMINAL, argv);
-  if (decision.decision === 'confirm' && !approved(words, req.approval, req.secret)) {
-    throw new RefusedError('confirmation-required', decision.reason, words);
+  const asked = whatIsAsked(req);
+  if (decision.decision === 'confirm' && !approved(asked, req.approval, req.secret)) {
+    throw new RefusedError('confirmation-required', decision.reason, words, asked);
   }
 
   // Immediately before exec, so a binary swapped after it was verified does not run.

@@ -11,7 +11,7 @@ import type { Binary, ResolvedPath } from '../src/binaries.js';
 import { freeze } from '../src/command.js';
 import { approvalToken } from '../src/gate.js';
 import type { Target } from '../src/kubeconfig.js';
-import { RefusedError, storable } from '../src/run.js';
+import { RefusedError, storable, whatIsAsked } from '../src/run.js';
 import type { RunDeps, ServiceOptions } from '../src/options.js';
 import { createService } from '../src/service.js';
 import { listRuns, readRun } from '../src/store.js';
@@ -21,6 +21,10 @@ import {
 
 const SECRET = '9f'.repeat(32);
 const target: Target = { id: 'prod', context: 'prod-ctx', namespace: 'default', server: 'https://example.invalid' };
+
+/** A yes to this command on that cluster, with what goes into it. */
+const yesTo = (argv: string[], key: string = SECRET, stdin?: string): string =>
+  approvalToken(whatIsAsked({ argv, target, ...(stdin !== undefined && { stdin }) }), key);
 
 let dir: string;
 let upstream: http.Server;
@@ -280,7 +284,7 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
     expect(await ranWith()).toEqual([]);
     const s2 = sink();
     const live = await startStream(
-      request(binary, { argv: confirmable, approval: approvalToken(confirmable, SECRET) }), s2.send);
+      request(binary, { argv: confirmable, approval: yesTo(confirmable) }), s2.send);
     await live.done;
     expect((await ranWith())[0]!.argv).toContain('logs');
   });
@@ -441,7 +445,7 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
      */
     const argv = freeze('kubectl -f web-1 logs');
     const live = await startStream(request(await fakeKubectl({ lines: 2, line: 'hunter2' }), {
-      argv, approval: approvalToken(argv, SECRET),
+      argv, approval: yesTo(argv),
     }), s.send);
     const receipt = await live.done;
     expect(s.text('stdout')).not.toContain('hunter2');
@@ -482,7 +486,7 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
    * where the real line lives, so the scan is pinned against the pipe kubectl actually writes.
    */
   const argv = freeze('kubectl port-forward pod/web-1 8080:80');
-  const FORWARD = { argv, approval: approvalToken(argv, SECRET) };
+  const FORWARD = { argv, approval: yesTo(argv) };
 
   it('records the port kubectl forwarded, from the line it printed', async () => {
     const s = sink();
@@ -596,7 +600,7 @@ describe.skipIf(process.platform === 'win32')('startStream', () => {
 
 describe.skipIf(process.platform === 'win32')('a command that asks for a terminal', () => {
   const argv = freeze('kubectl exec -it web-1 -- sh');
-  const approval = approvalToken(argv, SECRET);
+  const approval = yesTo(argv);
   const shell = async (over: Partial<StreamRequest> = {}) => {
     const s = sink();
     const live = await startStream(request(await fakeKubectl({ shell: true }), {
@@ -820,9 +824,9 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     await serve({ lines: 1 });
     const asked = await open({ text: 'kubectl port-forward pod/web-1 8080:80' });
     expect(asked.status).toBe(409);
-    const { argv } = await asked.json() as { error: string; argv: string[] };
+    const { argv } = await asked.json() as { error: string; argv: string[]; approve: string[] };
     const ok = await open({
-      text: 'kubectl port-forward pod/web-1 8080:80', approval: approvalToken(argv, token),
+      text: 'kubectl port-forward pod/web-1 8080:80', approval: yesTo(argv, token),
     });
     expect(ok.status).toBe(200);
     const w = watch(ok);
@@ -839,12 +843,12 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
 
     const confirm = await open({ text: 'kubectl -f web-1 logs' });
     expect(confirm.status).toBe(409);
-    const asked = await confirm.json() as { error: string; argv: string[] };
+    const asked = await confirm.json() as { error: string; argv: string[]; approve: string[] };
     expect(asked.error).toBe('confirmation-required');
     expect(asked.argv).toEqual(['-f', 'web-1', 'logs']);
     expect(asked).toMatchObject({ where: { context: target.context, from: 'context' } });
 
-    const ok = await open({ text: 'kubectl -f web-1 logs', approval: approvalToken(asked.argv, token) });
+    const ok = await open({ text: 'kubectl -f web-1 logs', approval: approvalToken(asked.approve, token) });
     expect(ok.status).toBe(200);
     await watch(ok).finished();
   }, 20000);
@@ -909,8 +913,8 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
   it('hands on the manifest that came with it', async () => {
     await serve({ shell: true });
     const body = { text: 'kubectl get -w -f -', manifest: 'kind: Pod\nexit 0\n' };
-    const asked = await (await open(body)).json() as { argv: string[] };
-    const res = await open({ ...body, approval: approvalToken(asked.argv, token), output: 'verbatim' });
+    const asked = await (await open(body)).json() as { argv: string[]; approve: string[] };
+    const res = await open({ ...body, approval: approvalToken(asked.approve, token), output: 'verbatim' });
     const w = watch(res);
     expect(await w.until((f) => f.some((x) => x.type === 'ended'))).toBe(true);
     expect(JSON.stringify(w.got)).toContain('got <kind: Pod>');
@@ -936,7 +940,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
     const opened: string[] = [];
     const text = 'kubectl port-forward pod/web-1 8080:80 8443:443';
     await serve({ line: 'Forwarding from 127.0.0.1:8080 -> 80\nForwarding from 127.0.0.1:8443 -> 443', everyMs: 60_000 }, {}, { openLink: async (link) => { opened.push(link); } });
-    const w = watch(await open({ text, approval: approvalToken(freeze(text), token) }));
+    const w = watch(await open({ text, approval: yesTo(freeze(text), token) }));
     expect(await w.until((f) => f.filter((x) => x.type === 'forward').length === 2)).toBe(true);
     const { id } = w.got[0] as { id: string };
     const ask = async (body: unknown) => (await fetch(`${base()}/v1/streams/${id}/open`, { method: 'POST', headers: headers(), body: JSON.stringify(body) })).status;
@@ -950,7 +954,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/stream', () => {
   const send = async (id: string, what: 'input' | 'size', body: unknown) =>
     (await fetch(`${base()}/v1/streams/${id}/${what}`, { method: 'POST', headers: headers(), body: JSON.stringify(body) })).status;
   const exec = { text: 'kubectl exec -it web-1 -- sh', output: 'verbatim', terminal: { cols: 80, rows: 24 } };
-  const approve = () => ({ approval: approvalToken(freeze(exec.text), token) });
+  const approve = () => ({ approval: yesTo(freeze(exec.text), token) });
 
   it('runs a shell: opened after a confirmation, typed into, resized and left', async () => {
     await serve({ shell: true });

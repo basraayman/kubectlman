@@ -55,12 +55,12 @@ export function dataDir(
 }
 
 /**
- * The approval the engine asks for: HMAC-SHA256 over the exact frozen argv, keyed by the launch
- * token. The encoding MUST match `encodeArgv` in packages/engine/src/gate.ts; a test pins it.
+ * The approval the engine asks for: HMAC-SHA256 over what it says that has to be about, keyed by the
+ * launch token. The encoding MUST match `encodeArgv` in packages/engine/src/gate.ts; a test pins it.
  */
-export function approvalFor(argv: readonly string[], token: string): string {
+export function approvalFor(asked: readonly string[], token: string): string {
   let encoded = 'kubectlman/approval/v1';
-  for (const word of argv) encoded += `\n${Buffer.byteLength(word, 'utf8')}:${word}`;
+  for (const word of asked) encoded += `\n${Buffer.byteLength(word, 'utf8')}:${word}`;
   return crypto.createHmac('sha256', token).update(encoded).digest('hex');
 }
 
@@ -328,7 +328,7 @@ export async function main(args: string[], io: Io): Promise<number> {
     let r = await send();
     if (r.status === 409) {
       if (!await approve(r, { err, values, io })) return EXIT.declined;
-      r = await send(approvalFor(r.body.argv, token));
+      r = await send(approvalFor(r.body.approve, token));
       if (r.status === 409) { err('kubectlman: the service still wants confirmation after approval; nothing was run.'); return EXIT.refused; }
     }
     if (r.status === 403) {
@@ -439,7 +439,7 @@ async function test(wanted: string | undefined, d: Deps & { token: string }): Pr
       ...(approval !== undefined && { approval }),
     });
     let r = await send();
-    if (r.status === 409 && await approve(r, d)) r = await send(approvalFor(r.body.argv, d.token));
+    if (r.status === 409 && await approve(r, d)) r = await send(approvalFor(r.body.approve, d.token));
     if (r.body.error === 'target-required' || r.body.error === 'unknown-target') {
       err(`kubectlman: ${r.body.reason} (see \`kubectlman targets\`, then --target <id>)`);
       return EXIT.usage;

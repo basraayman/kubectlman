@@ -5,10 +5,10 @@ import { canWatch, editAsGet, outputShape, ParseError, type OutputShape } from '
 import { approvalToken } from '../gate.js';
 import { helmShape, rehearsalOf } from '../helm.js';
 import { documentsIn } from '../manifest.js';
-import { approvalWords, isHelm, pipelineShape, pipelineText, weigh, type Pipeline } from '../pipeline.js';
+import { isHelm, pipelineShape, pipelineText, weigh, type Pipeline } from '../pipeline.js';
 import { compareManifests, hooksFor } from '../releasediff.js';
 import { asked, forWhom } from '../resolve.js';
-import { RefusedError, type Receipt } from '../run.js';
+import { RefusedError, whatIsAsked, type Receipt } from '../run.js';
 import { manifestWarning } from './manifest.js';
 import { MANIFEST_BODY, type Shared } from './shared.js';
 
@@ -47,7 +47,7 @@ export function runRoutes({ app, opts, token, runs, discovery, log }: Shared): v
           const warning = manifest === undefined ? undefined : manifestWarning(argv, manifest);
           return e.kind === 'confirmation-required'
             ? reply.code(409).send({
-              error: e.kind, reason: e.reason, argv: [...e.argv], ...asked(target, argv, pipe, manifest), ...(warning && { warning }),
+              error: e.kind, reason: e.reason, argv: [...e.argv], approve: [...e.approve], ...asked(target, argv, pipe, manifest), ...(warning && { warning }),
             })
             : reply.code(403).send({ error: e.kind, reason: e.reason });
         }
@@ -86,9 +86,10 @@ export function runRoutes({ app, opts, token, runs, discovery, log }: Shared): v
    *
    *   403 the command is refused: the gate rejected it, a variable landed in a verb or flag
    *       name, or the binary no longer matches the digest it was installed with
-   *   409 a human must confirm. The reply carries the frozen argv, because the approval is an
-   *       HMAC over exactly those words — computed by the holder of the launch token, which is
-   *       whoever can read the token file. The token is never echoed back.
+   *   409 a human must confirm. The reply carries what the approval has to be about (`approve`: the
+   *       cluster, what is fed to the command, and its frozen words), because it is an HMAC over
+   *       exactly that — computed by the holder of the launch token, which is whoever can read the
+   *       token file. The token is never echoed back.
    *   400 the body is not a kubectl command, or names no target when several exist
    *   404 the named target is not one the kubeconfig offers
    *   503 the service was started without the ability to run anything
@@ -125,9 +126,8 @@ export function runRoutes({ app, opts, token, runs, discovery, log }: Shared): v
       if (argv === undefined) return undefined;
       const line: Pipeline = { ...(fed && pipe!.input !== undefined && { input: pipe!.input }), steps: [{ name: 'helm', argv }] };
       const { stdin, ...rest } = base;
-      return log.run(deps, 'app', {
-        ...rest, ...(fed && stdin !== undefined && { stdin }), argv, pipe: line, command: pipelineText(line), approval: approvalToken(approvalWords(line), token),
-      });
+      const one = { ...rest, ...(fed && stdin !== undefined && { stdin }), argv, pipe: line, command: pipelineText(line) };
+      return log.run(deps, 'app', { ...one, approval: approvalToken(whatIsAsked(one), token) });
     };
     const [now, next, rehearsed, hooks] = await Promise.all([run(plan.now, false), run(plan.next, false), run(plan.rehearsed, true), run(plan.hooks, false)]);
     // A release that is not there has nothing now, which `helm upgrade --install` is for.

@@ -10,7 +10,7 @@ import { createCollectionsFolder } from '../../engine/src/collectionsfolder.js';
 import { approvalToken, checkApproval } from '../../engine/src/gate.js';
 import { grantPlugin, pluginReport, readPluginGrants, revokePlugin } from '../../engine/src/grants.js';
 import { dataDir as engineDataDir } from '../../engine/src/paths.js';
-import { RefusedError, type Receipt } from '../../engine/src/run.js';
+import { RefusedError, whatIsAsked, type Receipt } from '../../engine/src/run.js';
 import { createService } from '../../engine/src/service.js';
 import http from 'node:http';
 import { approvalFor, commandText, dataDir, EXIT, exitCodeOf, main, request, type Io } from '../src/index.js';
@@ -87,8 +87,8 @@ const io = (over: Partial<Io> = {}): Io => ({
 const gated = (calls: any[]) => async (req: any) => {
   calls.push(req);
   const isDelete = req.argv[0] === 'delete';
-  if (isDelete && !checkApproval(req.argv, req.approval ?? '', req.secret)) {
-    throw new RefusedError('confirmation-required', 'delete removes a resource', req.argv);
+  if (isDelete && !checkApproval(whatIsAsked(req), req.approval ?? '', req.secret)) {
+    throw new RefusedError('confirmation-required', 'delete removes a resource', req.argv, whatIsAsked(req));
   }
   if (req.argv[0] === 'exec') throw new RefusedError('rejected', 'exec is not allowed', req.argv);
   return receipt({ command: `kubectl ${req.argv.join(' ')}` });

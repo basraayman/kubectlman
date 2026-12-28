@@ -1069,7 +1069,7 @@ function classifyVerb(
 const APPROVAL_CONTEXT = 'kubectlman/approval/v1';
 
 /**
- * One unambiguous string for an argv array. Length-prefixed, so no two different arrays encode
+ * One unambiguous string for a list of words. Length-prefixed, so no two different arrays encode
  * alike: `['a','b']`, `['ab']` and `['a b']` must never share an approval.
  */
 function encodeArgv(argv: readonly string[]): string {
@@ -1092,9 +1092,9 @@ function requireSecret(secret: string): string {
 }
 
 /**
- * An approval bound to this exact argv and this launch: an HMAC-SHA256 over the argv array
- * keyed by the service's launch token. Approval cannot transfer between commands, and does not
- * survive a relaunch, because the key does not.
+ * An approval bound to exactly these words and this launch: an HMAC-SHA256 over them, keyed by the
+ * service's launch token. Approval cannot transfer between commands, and does not survive a
+ * relaunch, because the key does not. Which words those are, `whatIsAsked` in run.ts says.
  */
 export function approvalToken(argv: readonly string[], secret: string): string {
   return crypto.createHmac('sha256', requireSecret(secret)).update(encodeArgv(argv)).digest('hex');

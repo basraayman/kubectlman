@@ -130,7 +130,7 @@ export function streamRoutes({ app, opts, streams, runs, discovery, log }: Share
       line.failed(e);
       if (e instanceof RefusedError) {
         return e.kind === 'confirmation-required'
-          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], ...asked(target, argv, pipe, manifest) })
+          ? reply.code(409).send({ error: e.kind, reason: e.reason, argv: [...e.argv], approve: [...e.approve], ...asked(target, argv, pipe, manifest) })
           : reply.code(403).send({ error: e.kind, reason: e.reason });
       }
       throw e;

@@ -24,8 +24,8 @@ import { notUndone } from './words.js';
  * The old output used to stay until the new arrived, so for as long as a slow command ran the
  * page showed one command's result under another's name.
  */
-export function beginRun(doing) {
-  const res = blank(literal.value, state.targetId);
+export function beginRun(doing, { tab, body }) {
+  const res = blank(body.text, body.targetId ?? null, tab);
   const since = performance.now();
   // `note` is said instead of `doing` until this moment.
   const run = { since, id: null, doing, note: '', until: 0 };
@@ -55,17 +55,20 @@ export function endRun(res) {
 
 export const originOf = (tab) => ({ collectionId: tab.request.collectionId, requestId: tab.request.requestId });
 
-/** `reveal` after a yes to showing it: the question was about what would be hidden here. */
-export const send = async (approval, reveal = false) => {
+/** A tab does one thing at a time, and says so. */
+function stillBusy(tab) {
+  const running = tab.result && tab.result.running;
+  if (!running) return false;
+  Object.assign(running, { note: 'still running: stop it first, or wait.', until: performance.now() + 4000 });
+  running.say();
+  return true;
+}
+
+export const send = async () => {
   const { tab } = state;
   await settle();
   if (tab !== state.tab) return;
-  const last = tab.result;
-  if (last && last.running) {
-    Object.assign(last.running, { note: 'still running: stop it first, or wait.', until: performance.now() + 4000 });
-    last.running.say();
-    return;
-  }
+  if (stillBusy(tab)) return;
   if (literal.value.trim() === '') { literal.focus(); return; }
   // A browser has six connections for one address. Each of these holds one, and so does `listen`.
   const busy = state.tabs.filter(isRunning).length;
@@ -85,14 +88,7 @@ export const send = async (approval, reveal = false) => {
     if (tab !== state.tab || !tab.model) return;
     manifest = tab.model.getValue();
   }
-  // Which transport, from the engine's own answer about this text. Decided here, once, so that
-  // everything below it is about one route or the other and never about both.
-  if (state.streams || state.terminal) return startFollow(approval, manifest);
-  const res = beginRun('running');
-  const mayChange = approval !== undefined && !state.endless;
-  const runId = crypto.randomUUID();
-  res.running.id = runId;
-  const body = { text: literal.value, vars: varsOf(tab), runId };
+  const body = { text: literal.value, vars: varsOf(tab) };
   if (state.targetId !== null) body.targetId = state.targetId;
   // The environment's ID, never its values: the engine merges them under `vars` just before
   // interpolation, which is the one place a variable is checked for what it may become.
@@ -100,10 +96,29 @@ export const send = async (approval, reveal = false) => {
   // Which saved request this is, so the run is findable from the collection. Nothing of the run
   // is written back into the collection file.
   if (tab.request !== null) body.origin = originOf(tab);
-  addTests(body, res);
   if (manifest !== null) body.manifest = manifest;
-  if (approval) body.approval = approval;
-  const r = await api('POST', state.dispatched === 'edit' ? '/v1/edit' : '/v1/run', body);
+  const { streams, terminal, endless, dispatched } = state;
+  return go({ tab, body, streams, terminal, endless, dispatched });
+};
+
+/**
+ * Send what `send` found on the screen. After a question it goes out again from here with the yes, as it
+ * was: by then, somebody can have picked another cluster or typed on.
+ *
+ * `reveal` after a yes to showing it: the question was about what would be hidden here.
+ */
+export async function go(sent, approval, reveal = false) {
+  const { tab, endless } = sent;
+  if (stillBusy(tab)) return;
+  // Which transport, from the engine's own answer about this text. Decided here, once, so that
+  // everything below it is about one route or the other and never about both.
+  if (sent.streams || sent.terminal) return startFollow(sent, approval);
+  const res = beginRun('running', sent);
+  const mayChange = approval !== undefined && !endless;
+  const body = { ...sent.body, runId: crypto.randomUUID(), ...(approval && { approval }) };
+  res.running.id = body.runId;
+  addTests(body, res);
+  const r = await api('POST', sent.dispatched === 'edit' ? '/v1/edit' : '/v1/run', body);
   endRun(res);
 
   if (r.status === 200) {
@@ -114,7 +129,7 @@ export const send = async (approval, reveal = false) => {
     heardOfSignIn(res.targetId, r.body);
     if (r.body.editing) openLive(r.body);
     loadHistory();
-    const need = tab === state.tab && signInNeeded(state.targetId);
+    const need = tab === state.tab && signInNeeded(res.targetId);
     if (r.body.exitCode !== 0 && need && need.resolved !== undefined) askSignIn(need, () => send());
     /*
      * A command that ran may have changed what the cluster serves or what this user may do --
@@ -129,9 +144,9 @@ export const send = async (approval, reveal = false) => {
     refreshCapabilities();
     return;
   }
-  if (r.status === 409) { openConfirm(r.body, 'run', tab, body); return; }
+  if (r.status === 409) { openConfirm(r.body, 'run', sent); return; }
   showFailure(r, res);
-};
+}
 $('send').addEventListener('click', () => send());
 
 /** One line about a result, or about the page when there is none to be about. */

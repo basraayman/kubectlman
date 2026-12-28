@@ -25,7 +25,8 @@ is everything the app adds:
   token that changes at every launch. The token is in a file only your user can read. Requests with a
   wrong `Host` or `Origin` are refused.
 - **What you approve is what runs.** The command is split into words, checked and frozen before you see
-  the question. Your approval is only good for those exact words.
+  the question. Your approval is only good for those exact words, on the cluster and address in the
+  question, with the manifest you sent along. If any of that changes in between, you're asked again.
 - **A pipe is not a shell.** The app starts each program itself and passes the output on. Every kubectl
   in the line is checked like any other. Only programs that can do nothing but print, such as `grep`,
   run without a question. Any other one asks, and so does writing a file.
@@ -86,6 +87,8 @@ If you find a way around any of these, we want to know.
   chart puts there.
 - A Helm chart can make anything in your cluster that you can. When you press **Show what changes**, Helm
   already fetches the chart, also from an address you typed.
+- A command that names a file reads it when it runs. If the file changes while the question is open, the
+  changed one is used.
 - A kubeconfig decides which server your commands go to, and it can name a file on your disk to send
   there as a token. Only add one from somebody you trust.
 - Environment files are plain text. A token you put in one is a token on your disk.

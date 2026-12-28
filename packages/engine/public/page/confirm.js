@@ -6,19 +6,19 @@ import { $, clear, el } from './dom.js';
 import { loadMonaco, monacoTheme } from './editor.js';
 import { applyManifest, dryRun } from './manifest.js';
 import { fact } from './receipt.js';
-import { send, setStatus } from './send.js';
+import { go, setStatus } from './send.js';
 import { state } from './state.js';
 import { activate } from './tabs.js';
 
 const closed = (dialog) => new Promise((resolve) => { dialog.addEventListener('close', resolve, { once: true }); });
 
 /**
- * Ask about the command in this tab, and answer with the approval for exactly the words shown, or
+ * Ask about the command in this tab, and answer with the approval for exactly what is shown, or
  * null for a no. Escape is a no.
  *
  * A `warning` is there only when the engine's 409 carried one, and the engine's words are used
  * verbatim. A server dry-run's warning is the whole reason this dialog is the point of use: it
- * is shown every time, because the approval is per argv and per launch and there is no
+ * is shown every time, because the approval is per command and per launch and there is no
  * preference anywhere that remembers the answer.
  */
 export async function askApproval(body, kind, tab, sent) {
@@ -54,7 +54,7 @@ export async function askApproval(body, kind, tab, sent) {
   dialog.showModal();
   await closed(dialog);
   hideChanges();
-  return dialog.returnValue === 'run' ? approvalFor(argv) : null;
+  return dialog.returnValue === 'run' ? approvalFor(body.approve) : null;
 }
 
 /** The changes under the question that is open, while there are any. */
@@ -127,17 +127,18 @@ const ASKED = {
   rollback: ['Roll this release back?', 'Roll back', true],
   uninstall: ['Uninstall this release?', 'Uninstall', true],
 };
-/** How each is sent again with a yes. */
+/** How each is sent again with a yes: the same thing, and not what is on the screen by then. */
 const AGAIN = {
-  run: (approval, act) => send(approval, act === 'look'),
-  'dry-run': (approval) => dryRun(approval),
-  apply: (approval) => applyManifest(approval),
+  run: (sent, approval, act) => go(sent, approval, act === 'look'),
+  'dry-run': dryRun,
+  apply: applyManifest,
 };
 
-export async function openConfirm(body, kind, tab, sent) {
+export async function openConfirm(body, kind, sent) {
+  const { tab } = sent;
   if (tab === state.tab) setStatus('waiting for confirmation', null);
-  const approval = await askApproval(body, kind, tab, sent);
-  if (approval) AGAIN[kind](approval, body.act);
+  const approval = await askApproval(body, kind, tab, sent.body);
+  if (approval) AGAIN[kind](sent, approval, body.act);
   else setStatus('not run · confirmation declined', false);
 }
 
@@ -160,16 +161,17 @@ function renderWhere(where) {
 }
 
 /**
- * The approval the engine asks for: HMAC-SHA256 over this exact argv, keyed by the launch token.
+ * The approval the engine asks for: HMAC-SHA256 over what it says that has to be about, which is the
+ * cluster, what goes in and the command's words. Keyed by the launch token.
  * The page is a holder of that token, which is the whole design — the service never hands an
  * approval out. The encoding below MUST stay identical to `encodeArgv` in
  * packages/engine/src/gate.ts (context string, then one `\n<bytes>:<word>` per word). If it ever
  * drifts, the engine answers 409 again and nothing runs unapproved.
  */
-async function approvalFor(argv) {
+async function approvalFor(asked) {
   const enc = new TextEncoder();
   let encoded = 'kubectlman/approval/v1';
-  for (const word of argv) encoded += '\n' + enc.encode(word).length + ':' + word;
+  for (const word of asked) encoded += '\n' + enc.encode(word).length + ':' + word;
   const key = await crypto.subtle.importKey(
     'raw', enc.encode(token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = await crypto.subtle.sign('HMAC', key, enc.encode(encoded));
