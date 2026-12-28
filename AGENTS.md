@@ -99,9 +99,7 @@ Bugs:
   a password in it: not the values typed for variables, and not a manifest that was never saved.
 
 Use and looks, what's most in the way first:
-- **Logs** of a pod that waits for an init container gives an error, and you can't choose a container in the
-  menu (`rowmenu.js`). `logs deploy/web` shows one of its pods, and only a line under "errors" says so.
-- Every click in a row's menu opens another tab, also for the same command twice (`place` in `rowmenu.js`).
+- `logs deploy/web` shows one of its pods, and only a line under "errors" says so.
 - The first row of a table starts at 45% of the height, and at 960x600 with the Log open there's no row.
 - A name you can click is nearly the red of an error, in light and in dark. On the map, "on its way" is as red
   as "broken". Red should only mean that something is wrong.
@@ -114,7 +112,7 @@ Use and looks, what's most in the way first:
 - **New** makes a collection without asking for its name. The command line isn't in a fixed-width font. Some
   targets are small: the fold arrow, the grip, the `...` and the x of a tab.
 
-These get in the way of the four features most: red that only means wrong, choosing a container, the Log, and where a page like "what needs attention" lives when tabs multiply and get lost.
+These get in the way of the four features most: red that only means wrong, the Log, and where a page like "what needs attention" lives when tabs multiply and get lost.
 
 ### Four features, in this order
 

@@ -141,6 +141,78 @@ describe.skipIf(!can)('the menu of a row', PAGE, () => {
     expect(await line()).toBe('kubectl get svc -n shop');
   });
 
+  const STARTS = table('NAME    READY   STATUS     RESTARTS   AGE', 'web-1   0/2     Init:0/1   0          4d');
+  const readsPod = (spec: object, status = {}): Rule => ({ match: '^get pods/web-1 -n shop -o json', stdout: JSON.stringify({ apiVersion: 'v1', kind: 'Pod', metadata: { name: 'web-1', namespace: 'shop' }, spec, status }) });
+  const items = (): Promise<(string | null)[]> => w.page.$$eval('.menu button', (all) => all.map((b) => b.textContent));
+
+  it('asks which container the logs or a shell are for when there are more, and says how each is', async () => {
+    const [waiting, running] = [{ waiting: { reason: 'PodInitializing' } }, { running: {} }];
+    await open({ match: '^get pods -n shop', stdout: STARTS }, { match: '^logs', stdout: 'hello\n' }, { match: '^exec', shell: true }, readsPod(
+      { containers: [{ name: 'app' }, { name: 'proxy' }, { name: 'late' }], initContainers: [{ name: 'setup' }] },
+      { containerStatuses: [{ name: 'app', state: running }, { name: 'proxy', state: running }, { name: 'late', state: waiting }], initContainerStatuses: [{ name: 'setup', state: { terminated: { exitCode: 0 } } }] },
+    ));
+    await run('kubectl get pods -n shop');
+    await menuOf('web-1');
+    await pick('Logs');
+    await expect.poll(items).toEqual(['app', 'proxy', 'setup (init, ended)', 'All of them']);
+    await pick('setup (init, ended)');
+    await w.sees('#stdout', /hello/);
+    expect(await line()).toBe('kubectl logs pods/web-1 -n shop -c setup');
+    await w.page.click('.reqtab .reqname >> nth=0');
+    await menuOf('web-1');
+    await pick('Logs');
+    await pick('All of them');
+    await expect.poll(line).toBe('kubectl logs pods/web-1 -n shop --all-containers --prefix');
+    await w.page.click('.reqtab .reqname >> nth=0');
+    await menuOf('web-1');
+    await pick('Shell');
+    // Nobody can get into one that isn't running.
+    await expect.poll(items).toEqual(['app', 'proxy']);
+  });
+
+  it('takes the only one that has something to say, and not the one that waits for it', async () => {
+    await open({ match: '^get pods -n shop', stdout: STARTS }, { match: '^logs', stdout: 'hello\n' }, readsPod(
+      { containers: [{ name: 'app' }], initContainers: [{ name: 'setup' }] },
+      { containerStatuses: [{ name: 'app', state: { waiting: { reason: 'PodInitializing' } } }], initContainerStatuses: [{ name: 'setup', state: { running: {} } }] },
+    ));
+    await run('kubectl get pods -n shop');
+    await menuOf('web-1');
+    await pick('Logs');
+    await w.sees('#stdout', /hello/);
+    expect(await line()).toBe('kubectl logs pods/web-1 -n shop -c setup');
+  });
+
+  it('asks nothing when there is only one, or nobody knows', async () => {
+    await open({ match: '^get pods -n shop', stdout: STARTS }, { match: '^logs', stdout: 'hello\n' }, readsPod({ containers: [{ name: 'app' }] }));
+    await run('kubectl get pods -n shop');
+    await menuOf('web-1');
+    await pick('Logs');
+    await w.sees('#stdout', /hello/);
+    expect(await line()).toMatch(/^kubectl logs (pods\/|pods )?web-1 -n shop$/);
+  });
+
+  it('goes back to the tab that has this already, and does it again there', async () => {
+    await open({ match: '^get pods -n shop', stdout: STARTS }, { match: '^describe', stdout: 'Name: web-1\n' }, { match: '^logs', stdout: 'hello\n', hang: true });
+    await run('kubectl get pods -n shop');
+    const back = () => w.page.click('.reqtab .reqname >> nth=0');
+    const times = (command: RegExp) => w.ran().filter((c) => command.test(c)).length;
+    for (const nr of [1, 2]) {
+      await menuOf('web-1');
+      await pick('Describe');
+      await expect.poll(() => times(/^describe/)).toBe(nr);
+      await w.sees('#stdout', /Name: web-1/);
+      expect(await w.page.locator('.reqtab').count()).toBe(2);
+      await back();
+    }
+    // One that somebody typed something else in is left alone.
+    await w.page.click('.reqtab .reqname >> nth=1');
+    await w.type('kubectl describe something else');
+    await back();
+    await menuOf('web-1');
+    await pick('Describe');
+    await expect.poll(() => w.page.locator('.reqtab').count()).toBe(3);
+  });
+
   it('takes the logs from before a restart, of the container that was restarted', async () => {
     const pods = table('NAME    READY   STATUS             RESTARTS     AGE', 'web-2   1/2     CrashLoopBackOff   3 (2m ago)   4d');
     const pod = { apiVersion: 'v1', kind: 'Pod', metadata: { name: 'web-2', namespace: 'shop' }, spec: { containers: [{ name: 'app' }, { name: 'proxy' }] },

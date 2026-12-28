@@ -41,7 +41,7 @@ describe.skipIf(!can)('a table of objects', PAGE, () => {
     await w.page.click('.menu >> text=Logs');
     await w.sees('#stdout', /hello from web-1/);
     expect(await w.page.inputValue('#literal')).toBe('kubectl logs pods/web-1 -n shop');
-    expect(w.ran()).toEqual(['get pods -n shop', 'logs pods/web-1 -n shop']);
+    expect(w.ran()).toEqual(['get pods -n shop', 'get pods/web-1 -n shop -o json', 'logs pods/web-1 -n shop']);
   });
 
   it('takes the namespace from the row when the table has one', async () => {

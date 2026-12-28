@@ -63,6 +63,8 @@ GKE. The Windows and Linux builds haven't been. If something breaks for you, ple
 Click any name in the result for what you can do with it: read its logs, open a shell in it, forward its
 ports, see its pods, find it on [the map](#user-content-open%2dthe-map), scale it, restart it, edit it or delete it.
 
+With more than one container, **Logs** and **Shell** ask which one you mean.
+
 If something isn't ready, the line under it says whether it's **starting** or **stuck**, and on what: an
 image that isn't there, a node that's still being added, a ConfigMap somebody forgot.
 

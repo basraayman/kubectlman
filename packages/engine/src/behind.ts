@@ -10,7 +10,11 @@ export type Behind = {
   ports: number[];
   /** The container that has logs from before a restart, of a pod that has several. */
   restarted?: string;
+  /** What runs in it, when that is more than one. An init container that goes on is one like the others. */
+  containers?: Container[];
 };
+/** `is` only of a pod: `ended` has logs, also when it's about to start again, and `waiting` never ran. */
+type Container = { name: string; init?: true; is?: 'running' | 'waiting' | 'ended' };
 
 /** These have the labels right there. The others have them in `matchLabels`, with more to choose by next to it. */
 const ONLY_LABELS = ['Service', 'ReplicationController'];
@@ -39,9 +43,20 @@ function restartedIn({ spec, status }: KubeObject): string | undefined {
   return last !== undefined && ended(last) !== '' ? last.name : undefined;
 }
 
+function containersOf({ kind, spec, status }: KubeObject): Container[] {
+  const { containers = [], initContainers = [] } = { ...spec, ...spec?.template?.spec };
+  const said = [...status?.containerStatuses ?? [], ...status?.initContainerStatuses ?? []];
+  const stateOf = (name: string): Container['is'] => {
+    const { state, lastState } = said.find((c) => c.name === name) ?? {};
+    return state?.running ? 'running' : state?.terminated ?? lastState?.terminated ? 'ended' : 'waiting';
+  };
+  return [...containers.map(({ name }) => ({ name })), ...initContainers.map(({ name, restartPolicy }) => ({ name, ...(restartPolicy !== 'Always' && { init: true as const }) }))]
+    .map((c) => ({ ...c, ...(kind === 'Pod' && { is: stateOf(c.name) }) }));
+}
+
 export function behind(object: KubeObject): Behind {
-  const restarted = restartedIn(object);
-  return { selector: selectorOf(object), ports: portsOf(object), ...(restarted !== undefined && { restarted }) };
+  const restarted = restartedIn(object), containers = containersOf(object);
+  return { selector: selectorOf(object), ports: portsOf(object), ...(restarted !== undefined && { restarted }), ...(containers.length > 1 && { containers }) };
 }
 
 /**

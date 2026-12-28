@@ -47,6 +47,23 @@ describe('what is behind an object', () => {
   });
 });
 
+describe('the containers of an object', () => {
+  it('are named when there are several, with how each of them is', () => {
+    const spec = { containers: [{ name: 'app' }, { name: 'proxy' }, { name: 'crashes' }], initContainers: [{ name: 'side', restartPolicy: 'Always' }, { name: 'setup' }, { name: 'later' }] };
+    const status = {
+      containerStatuses: [{ name: 'app', state: { waiting: { reason: 'PodInitializing' } } }, { name: 'proxy', state: { running: {} } }, { name: 'crashes', state: { waiting: { reason: 'CrashLoopBackOff' } }, lastState: { terminated: { exitCode: 1 } } }],
+      initContainerStatuses: [{ name: 'side', state: { running: {} } }, { name: 'setup', state: { terminated: { exitCode: 0 } } }],
+    };
+    expect(behind(pod(spec, status)).containers).toEqual([
+      { name: 'app', is: 'waiting' }, { name: 'proxy', is: 'running' }, { name: 'crashes', is: 'ended' },
+      { name: 'side', is: 'running' }, { name: 'setup', is: 'ended', init: true }, { name: 'later', is: 'waiting', init: true },
+    ]);
+    // Of a Deployment nobody can say how they are: each of its pods has its own.
+    expect(behind({ kind: 'Deployment', spec: { template: { spec: { containers: [{ name: 'app' }, { name: 'proxy' }] } } } } as KubeObject).containers).toEqual([{ name: 'app' }, { name: 'proxy' }]);
+    expect(behind(pod({ containers: [{ name: 'app' }] }))).not.toHaveProperty('containers');
+  });
+});
+
 describe('a port on this computer', () => {
   const open: net.Server[] = [];
   const listen = (port: number): Promise<number> => new Promise((resolve, reject) => {

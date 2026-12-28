@@ -13,7 +13,7 @@ import { mapItem } from './maprows.js';
 import { openMenu } from './menu.js';
 import { send } from './send.js';
 import { state } from './state.js';
-import { openTab } from './tabs.js';
+import { activate, isRunning, openTab } from './tabs.js';
 
 /** What kubectl can do with the types that every cluster has, besides what it can do with all of them. */
 const CAN = {
@@ -86,12 +86,12 @@ export function objectMenu(res, object, under, button) {
     // One on a map has this menu too, and is there already.
     ...(res.table ? mapItem(res, object, button) : []),
     null,
-    ...only('logs', 'Logs', () => act('logs')),
+    ...only('logs', 'Logs', () => inContainer(res, object, button, (it) => it.is !== 'waiting', (flags) => act('logs', flags), true)),
     ...(parseInt(under('RESTARTS'), 10) > 0 ? only('before', 'Logs before the restart', async () => {
       const it = await lookBehind(res, object, button);
       if (it) act('logs', [flag('--previous'), ...(it.restarted ? [flag('-c', it.restarted)] : [])]);
     }) : []),
-    ...only('logs', 'Shell', () => act('exec', [flag('-i'), flag('-t')], ' -- sh')),
+    ...only('logs', 'Shell', () => inContainer(res, object, button, (it) => !it.is || it.is === 'running', (flags) => act('exec', [...flags, flag('-i'), flag('-t')], ' -- sh'))),
     ...only('forward', 'Port forward…', async () => {
       const it = await lookBehind(res, object, button);
       if (it && it.ports.length > 0) act('port-forward', [], ' ' + it.ports.map((p) => (p.local || '') + ':' + p.port).join(' '));
@@ -117,6 +117,30 @@ async function lookBehind(res, object, button) {
   if (r.status === 200) return r.body;
   announce('err', object.name + ' could not be read', whyFailed(r));
   return null;
+}
+
+/**
+ * Which container it's for, when there is something to choose. kubectl takes the first one otherwise, also
+ * when that is still waiting for another. What can't be read is for the command itself to say.
+ */
+async function inContainer(res, object, button, fits, then, orAll) {
+  button.setAttribute('aria-busy', 'true');
+  const r = await api('POST', '/v1/targets/' + encodeURIComponent(res.targetId) + '/behind', object);
+  button.removeAttribute('aria-busy');
+  if (!button.isConnected) return;
+  const all = (r.status === 200 && r.body.containers) || [], some = all.filter(fits);
+  const of = ({ name }) => then([flag('-c', name)]);
+  if (all.length === 0 || some.length === 0) then([]);
+  else if (some.length === 1) of(some[0]);
+  else {
+    openMenu(button, [
+      ...some.map((it) => {
+        const how = [it.init && 'init', it.is === 'ended' && 'ended'].filter(Boolean).join(', ');
+        return [it.name + (how && ' (' + how + ')'), () => of(it)];
+      }),
+      ...(orAll ? [null, ['All of them', () => then([flag('--all-containers'), flag('--prefix')])]] : []),
+    ]);
+  }
 }
 
 async function podsOf(res, object, button) {
@@ -149,11 +173,14 @@ async function lineFor(structured) {
   return null;
 }
 
-/** Put the command for one row in the bar, on the cluster the row came from. */
+/** Put the command for one row in the bar, on the cluster the row came from: in the tab that has it already, or else in one of its own. */
 async function place(res, structured, rest) {
-  const text = await lineFor(structured);
-  if (text !== null) openTab({ text: text + rest, targetId: res.targetId });
-  return text !== null;
+  const line = await lineFor(structured);
+  if (line === null) return false;
+  const text = line + rest;
+  const has = state.tabs.find((tab) => tab !== state.tab && tab.text === text && tab.targetId === res.targetId && !tab.map && !tab.runner && !(isRunning(tab) && tab.result.term));
+  if (has) activate(has); else openTab({ text, targetId: res.targetId });
+  return true;
 }
 
 /** And send it. */
