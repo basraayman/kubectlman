@@ -136,8 +136,9 @@ different directory.
 also keeps answers by itself, so each one says `no-store`. If you write one with `reply.raw`, add that
 header yourself.
 
-**Docs change in the same commit as the behaviour.** [CLAUDE.md](CLAUDE.md) says which file is for
-what. Don't add new ones. If you learned something the hard way, put it in the commit message.
+**Docs change in the same commit as the behaviour.** [AGENTS.md](AGENTS.md) says which file is for
+what. Don't add new ones. It also has what's still open: take a line out when you've finished it, and add
+what you leave behind. If you learned something the hard way, put it in the commit message.
 
 ## Things that will trip you up
 
@@ -145,7 +146,16 @@ what. Don't add new ones. If you learned something the hard way, put it in the c
 CLI uses `node:http`.
 
 **On a Mac, any running copy of the app counts as the app.** Start its program without a window and
-opening the app does nothing until that copy ends. That's why an assistant starts the CLI instead.
+opening the app does nothing until that copy ends. That's why an assistant starts the CLI instead. It also
+means that a packaged app you start for a test quits at once while your own is open. Give it a home of its
+own: `HOME` and `CFFIXED_USER_HOME` set to a new folder with `Downloads` in it, `KUBECTLMAN_DATA` to another,
+and `--use-mock-keychain`.
+
+**A page test can be green here and red on GitHub's slow machines.** Before a release, run them on a copy
+where the engine waits a random time before it takes a request (up to 250 ms) and before it answers (up to
+400 ms). When one fails, find out whether the test looked too early or the page used an old answer. Both
+have happened. Time a calculation with `work()` from `test/work.ts`, because a stopwatch also counts what
+else the machine is doing.
 
 **`--request-timeout` limits the whole response.** It isn't the time to the first byte. A `logs -f`
 with `--request-timeout=4s` stops after four seconds, so streams run with `0` and the engine ends them
