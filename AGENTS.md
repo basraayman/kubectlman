@@ -87,7 +87,9 @@ would also fit in another project's README, leave it out.
 
 **What the reviews of 0.10.1 found, before the new features.** On the branch `fix/review`, not pushed. One
 finding isn't in this file, because it's about safety: ask the owner. Its fix is the first commit on that
-branch. Next are pictures for the owner of what should change in the list below, from the top.
+branch. The owner has pictures of blue names, red only for what's wrong, a table that starts higher and a
+Log that begins with your own commands. The local branch `look` has the prototype, without tests. After a
+yes: finish it, then the first of the four features.
 
 ### Found in the review of 0.10.1
 
