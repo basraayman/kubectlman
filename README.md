@@ -21,8 +21,8 @@ xattr -dr com.apple.quarantine /Applications/kubectlman.app
 
 On Windows, SmartScreen steps in. Click **More info**, then **Run anyway**.
 
-For a newer version later on, go to **Preferences > About**. The app downloads the installer for you, and
-you take it from there. It can also look for one every time it starts, if you turn that on there.
+**Preferences > About** looks for a newer version and downloads its installer for you. If you turn that on,
+it looks every time the app starts.
 
 This is early software. So far it's been tested by hand on a Mac, with docker-desktop and a cluster on
 GKE. The Windows and Linux builds haven't been. If something breaks for you, please
@@ -38,11 +38,9 @@ Click any name in the result for what you can do with it: read its logs, open a 
 ports, see its pods, scale it, restart it, edit it or delete it.
 
 If something isn't ready, the line under it says whether it's **starting** or **stuck**, and on what: an
-image that isn't there, a node that's still being added, a ConfigMap somebody forgot. The app looks that
-up in the object itself and in its events.
+image that isn't there, a node that's still being added, a ConfigMap somebody forgot.
 
-Click a heading to sort by it. **Watch**, above the table, keeps it up to date: rows change, appear and
-disappear along with the cluster, until you hit Stop. It's the same command with `-w`.
+Click a heading to sort by it. **Watch**, above the table, keeps it up to date until you hit Stop.
 
 Is your kubeconfig a separate file, like one you downloaded? Add it under **Preferences > Clusters**.
 Every file you add is used for its own clusters only. When its token runs out the app tells you, and
@@ -55,20 +53,20 @@ tried it on EKS or AKS yet, so reports are very welcome.
 
 ## See how it hangs together
 
-Choose **Show as a map** in the menu of a namespace or a collection, and you get a drawing of what's in it:
+Choose **Show as a map** in the menu of a namespace or a collection:
 
 [![Which way a request goes through a shop, who calls whom, and the two places where it stops](docs/images/map.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/map.png)
 
 - **Traffic:** how a request gets in, who calls whom, and where it stops.
 - **Parts:** the settings, Secrets and disks everything is made with, and what several of them share.
-- **Placement:** what runs on which node, and why a pod has to wait.
+- **Placement:** what runs on which node, and why a pod has to wait. A collection doesn't have this one.
 - **Access:** who may talk to whom, going by your network policies.
 
 Click something to put it in the middle of what it's connected to, or use **Highlight** to pick what stays
 lit. **Export** makes an SVG or a PNG of it, or text that GitHub and GitLab draw in a README.
 
-Kubernetes doesn't keep track of who calls whom. The map goes by what's set up, like a setting that names a
-Service. It doesn't measure anything, so a call that's only in a program's own code isn't on it.
+The map goes by what's set up, like a setting that names a Service. It doesn't measure traffic, so a call
+that's only in a program's own code isn't on it.
 
 ## What else it does
 
@@ -131,9 +129,11 @@ The command line knows pipes and files: `get pods -A | grep web`, `get cm app -o
 first, and so does writing a file. There's no shell behind it, so `&&`, `$(...)` and `*.yaml` don't
 work. The programs are the ones on your computer, and Windows doesn't come with `grep` or `jq`.
 
-Helm plugins don't run, so no `s3://` charts and no `helm secrets`. Helm also doesn't get your proxy
-settings yet, so charts from outside may not load on a company network. Helm hasn't been tried on Windows
-or Linux.
+Proxy settings such as `HTTPS_PROXY` aren't used yet. On a company network that can keep the app away from
+a cluster, a chart or its own downloads. A cluster does work if your kubeconfig has a `proxy-url` for it.
+
+Helm plugins don't run, so no `s3://` charts and no `helm secrets`. Helm hasn't been tried on Windows or
+Linux.
 
 `kubectl edit` takes one object at a time. `kubectl cp` doesn't work on Windows: kubectl reads the `C:`
 of a path as the name of a pod.
@@ -159,14 +159,15 @@ those commands. It's plain text, so don't put passwords or tokens in there. `run
 without Secrets or anything that looked like a credential.
 
 The app doesn't phone home. Besides your clusters, it contacts `dl.k8s.io` for the list of kubectl
-versions when you open Preferences, `get.helm.sh` when you download Helm, and GitHub when you check for a
-new version. It only does that last one by itself if you turned on the check at the start. Helm fetches
-charts from wherever they are.
+versions when you open Preferences and for a kubectl you download, `get.helm.sh` when you download Helm,
+and GitHub when you check for a new version. It only does that last one by itself if you turned on the
+check at the start. Helm fetches charts from wherever they are.
 
 ## The command line, and running from source
 
 The app comes with a CLI, which needs the app to be open. On a Mac, put this in your `~/.zshrc`. On
-Windows and Linux, look in `resources/bin` where the app is installed.
+Windows and Linux, look in `resources/bin` where the app is installed. An AppImage isn't installed
+anywhere, so on Linux take the deb or the rpm for this.
 
 ```sh
 alias kubectlman=/Applications/kubectlman.app/Contents/Resources/bin/kubectlman
