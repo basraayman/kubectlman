@@ -121,9 +121,9 @@ export async function go(sent, approval, reveal = false) {
   const mayChange = approval !== undefined && !endless;
   const body = { ...sent.body, runId: crypto.randomUUID(), ...(approval && { approval }) };
   res.running.id = body.runId;
+  if (mayChange && !reveal) res.sent = null;
   addTests(body, res);
   const r = await api('POST', sent.dispatched === 'edit' ? '/v1/edit' : '/v1/run', body);
-  if (mayChange && !reveal) res.sent = null;
   if (res.sent === null && r.status === 200) changedOn(res.targetId);
   endRun(res);
 

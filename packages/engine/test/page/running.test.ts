@@ -151,6 +151,30 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     expect(await w.page.isVisible('#again')).toBe(false);
   });
 
+  it('asks before a reload ends what is not to be had back', async () => {
+    const asked: string[] = [];
+    const reload = async (): Promise<number> => { asked.length = 0; await w.reload(); return asked.length; };
+    await open({ rules: [
+      { match: '^port-forward', stdout: 'Forwarding from 127.0.0.1:8080 -> 80\n', hang: true },
+      { match: '^logs', stdout: 'hello\n', hang: true }, { match: '^delete', stdout: 'gone\n', hang: true },
+    ] });
+    w.page.on('dialog', (d) => { asked.push(d.type()); void d.accept(); });
+    await w.type('kubectl logs -f web-1');
+    await w.send();
+    await w.sees('#stdout', /hello/);
+    expect(await reload()).toBe(0);
+    await w.type('kubectl port-forward pod/web 8080:80');
+    await w.send();
+    await w.page.click('#confirmRun');
+    await w.sees('#stdoutNote', /localhost:8080/);
+    expect(await reload()).toBe(1);
+    await w.type('kubectl delete pod web-1');
+    await w.send();
+    await w.page.click('#confirmRun');
+    await w.asked('delete pod web-1');
+    expect(await reload()).toBe(1);
+  });
+
   it('says a stopped change may still be happening', async () => {
     await open({ rules: [{ match: '^delete', hang: true, stdout: 'pod "web" deleted\n' }] });
     await w.type('kubectl delete pod web');

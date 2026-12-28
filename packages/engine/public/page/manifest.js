@@ -158,7 +158,11 @@ $('unsavedDiscard').addEventListener('click', () => $('unsavedDialog').close('di
 $('unsavedSave').addEventListener('click', () => $('unsavedDialog').close('save'));
 
 // The browser asks in its own words. The desktop window has none, so it asks in `main.ts`.
-window.addEventListener('beforeunload', (e) => { if (state.tabs.some(dirty) || Object.keys(state.envDrafts).length > 0) e.preventDefault(); });
+window.addEventListener('beforeunload', (e) => { if (state.tabs.some((t) => dirty(t) || atWork(t)) || Object.keys(state.envDrafts).length > 0) e.preventDefault(); });
+
+/** Whether something ends with the page that can't be had back by sending it again: a shell, a port, a change, a run of a collection. */
+const atWork = ({ result: res, runner }) => Boolean((runner && runner.busy)
+  || (res && res.running && (res.sent === null || res.term || res.forwards.length > 0)));
 
 /** Save the manifest in the editor: back where it came from, or somewhere new when `elsewhere`. */
 export async function saveManifest(elsewhere) {

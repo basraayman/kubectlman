@@ -167,17 +167,17 @@ function lockDown(contents: Electron.WebContents): void {
 }
 
 /**
- * The page holds itself open while the editor has text that is in no file. A browser asks about
+ * The page holds itself open while something in it would be lost. A browser asks about
  * that in its own words; Electron asks nothing and does nothing, so without this the close button
  * would have stopped working for no reason anybody could see.
  */
-function askBeforeLosingEdits(win: BrowserWindow): void {
+function askBeforeLeaving(win: BrowserWindow): void {
   win.webContents.on('will-prevent-unload', (e) => {
     const answer = dialog.showMessageBoxSync(win, {
       type: 'question',
-      message: 'Close without saving?',
-      detail: 'The editor has changes that are not saved to a collection.',
-      buttons: ['Keep editing', 'Close without saving'],
+      message: 'Lose what is open here?',
+      detail: 'Something is not saved yet, or a shell, a port forward or a change to a cluster is still running.',
+      buttons: ['Stay', 'Go on'],
       defaultId: 0,
       cancelId: 0,
     });
@@ -300,7 +300,7 @@ function createWindow(): BrowserWindow {
   session.setPermissionCheckHandler(() => false);
   session.setDevicePermissionHandler(() => false);
 
-  askBeforeLosingEdits(win);
+  askBeforeLeaving(win);
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => { mainWindow = null; });
   return win;

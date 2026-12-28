@@ -95,9 +95,8 @@ Seen in the packaged app by a reviewer. See it happen yourself before you fix it
 `packages/engine/public/page/`.
 
 Bugs:
-- Reload (Cmd+R, `packages/app/src/menu.ts`), closing the window and quitting throw away all tabs and stop
-  shells and port forwards without asking. `beforeunload` in `manifest.js` only looks at unsaved text. Tabs
-  should also come back after a restart, like in Postman.
+- Tabs don't come back after a restart or a reload, like they do in Postman. What is kept of them may not have
+  a password in it: not the values typed for variables, and not a manifest that was never saved.
 
 Use and looks, what's most in the way first:
 - **Logs** of a pod that waits for an init container gives an error, and you can't choose a container in the
