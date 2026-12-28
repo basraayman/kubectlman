@@ -300,8 +300,8 @@ The app keeps everything in one folder on your machine:
 - Windows: `%LOCALAPPDATA%\kubectlman`
 
 Set `KUBECTLMAN_DATA` to an absolute path to put it somewhere else. In it are `collections/`,
-`environments/` and `runs/`, which is your history, without Secrets or anything that looked like a
-credential.
+`environments/` and `runs/`, which is your history, without Secrets and whatever else the
+app recognised as a credential. That can miss one, so don't share that folder.
 
 The app doesn't phone home. Besides your clusters, it contacts `dl.k8s.io` for the list of kubectl
 versions when you open Preferences and for a kubectl you download, `get.helm.sh` when you download Helm,

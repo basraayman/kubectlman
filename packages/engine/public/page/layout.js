@@ -6,7 +6,7 @@ import { $, $$, refreshes } from './dom.js';
 import { reopenEnvironments } from './environments.js';
 import { loadHistory } from './history.js';
 import { openPanel, showPanel } from './panel.js';
-import { pstate, savePrefs } from './prefs.js';
+import { pstate, remember } from './prefs.js';
 import { state } from './state.js';
 
 /**
@@ -109,7 +109,7 @@ export function savePanels() {
     saveTimer = null;
     if (!pstate.prefs) return; // Preferences have not arrived; there is nothing to merge into.
     const panels = { rail: currentRail(), cluster: currentCluster(), bottom: currentBottom(), open: openPanel() };
-    await savePrefs({ panels });
+    await remember({ panels });
   }, 400);
 }
 

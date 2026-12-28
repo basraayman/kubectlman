@@ -6,7 +6,7 @@
 import { howOf } from './mapabout.js';
 import { gridOf, leadOf, portsOf } from './mapaccess.js';
 import { factsOf, homesIn } from './mapdraw.js';
-import { names } from './mapindex.js';
+import { names, sayPorts } from './mapindex.js';
 import { partsOf } from './mapparts.js';
 import { whyOf } from './mapplacement.js';
 
@@ -65,7 +65,10 @@ export function flowOf({ svg, map: { index }, middle }, faded) {
     taken.add(key);
     keys.set(t, key);
   }
-  const box = (t) => (t.kind === 'Outside' ? `((${quoted(...wordsFor(t))}))` : `[${quoted(...wordsFor(t))}]`);
+  // A Service that's only for this one is drawn on top of it, so it has no box of its own.
+  const onTop = (t) => [...homes.keys()].map((id) => index.thing(id)).filter((s) => s && s !== t && s.kind === 'Service' && homeOf(s.id) === t)
+    .map((s) => 'Service' + (s.name === t.name ? '' : ' ' + s.name) + ', ' + sayPorts(s));
+  const box = (t) => (t.kind === 'Outside' ? `((${quoted(...wordsFor(t))}))` : `[${quoted(...wordsFor(t), ...onTop(t))}]`);
   const arrow = ({ look, words }) => { const [start, end] = ARROWS[look]; return words ? `${start} ${quoted(words)} ${end}` : end.replace(/^\./, '-.'); };
   return {
     text: ['```mermaid', 'flowchart LR', ...[...keys].map(([t, key]) => `  ${key}${box(t)}`), ...lines.map((l) => `  ${keys.get(l.from)} ${arrow(l)} ${keys.get(l.to)}`), '```'].join('\n'),

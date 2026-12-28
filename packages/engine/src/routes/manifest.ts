@@ -7,7 +7,7 @@ import { capabilityKey, isFresh } from '../discovery.js';
 import { enhance, TRANSFORMS, type TransformId } from '../enhance.js';
 import { isRecord } from '../json.js';
 import {
-  completeAt, documentsIn, hoverAt, namesAnObject, referenceAt, tooBigToApply, tooLarge, validate, versionsIn,
+  completeAt, documentsIn, hoverAt, namesAnObject, objectsToSend, referenceAt, tooBigToApply, tooLarge, validate, versionsIn,
   type LiveValues, type Resolve,
 } from '../manifest.js';
 import { forWhom, readOrigin, whereOf } from '../resolve.js';
@@ -172,14 +172,19 @@ type ManifestAction = Readonly<{
   refuse?: (text: string) => string | undefined;
 }>;
 
+const nothingToApply = (text: string): string | undefined =>
+  (objectsToSend(text).length === 0 ? 'there is no object in this text: each needs at least a kind' : undefined);
+
 const DRY_RUN_ACTION: ManifestAction = Object.freeze({
   // Built here, word by word. Not assembled from anything the caller sent, and `-f -` is why
   // the manifest never becomes a file on this machine.
   argv: Object.freeze(['apply', '--dry-run=server', '-f', '-']),
+  refuse: nothingToApply,
 });
 
 const APPLY_ACTION: ManifestAction = Object.freeze({
   argv: Object.freeze(['apply', '-f', '-']),
+  refuse: nothingToApply,
 });
 
 // What `kubectl edit` ends with. It prints the object, whose new version the next change needs.

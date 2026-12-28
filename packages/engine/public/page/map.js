@@ -25,7 +25,7 @@ import { newPlace, show } from './mapstage.js';
 import { flowOf, gridText, placeText, tableOf } from './maptext.js';
 import { drawTraffic, placesIn, readyOf } from './maptraffic.js';
 import { openMenu } from './menu.js';
-import { pstate, savePrefs } from './prefs.js';
+import { pstate, remember } from './prefs.js';
 import { objectMenu } from './rowmenu.js';
 import { heardOfSignIn, signInNeeded } from './signin.js';
 import { state } from './state.js';
@@ -295,7 +295,7 @@ $('legendFold').addEventListener('click', () => {
   const isOpen = $('legendFold').getAttribute('aria-expanded') !== 'true';
   $('legendFold').setAttribute('aria-expanded', String(isOpen));
   paintFold(true);
-  if (pstate.prefs) savePrefs({ mapLegend: isOpen });
+  if (pstate.prefs) remember({ mapLegend: isOpen });
 });
 
 for (const name of Object.keys(VIEWS)) {

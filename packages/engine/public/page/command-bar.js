@@ -307,6 +307,9 @@ literal.addEventListener('input', fromLiteral);
 for (const f of [fKind, fNamespace]) f.addEventListener('input', refreshCapabilities);
 for (const f of [fKind, fNamespace]) f.addEventListener('change', refreshCapabilities);
 fVerb.addEventListener('change', () => describeSelectedVerb(state.caps[capsKey(fKind.value.trim())] || null));
+for (const box of [fKind, fName, fNamespace, $('varsRow')]) {
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); send(); } });
+}
 literal.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || !e.shiftKey)) { e.preventDefault(); send(); }
 });

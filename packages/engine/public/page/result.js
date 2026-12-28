@@ -9,7 +9,7 @@ import { keepPointed } from './kept.js';
 import { announce } from './log.js';
 import { isLog, startLog } from './loglines.js';
 import { paintMapButton } from './maprows.js';
-import { pstate, savePrefs } from './prefs.js';
+import { pstate, remember } from './prefs.js';
 import { go, paintStatus, send } from './send.js';
 import { HIDDEN, state, WITHHELD } from './state.js';
 import { paintTable, tableOf, textIn } from './table.js';
@@ -252,7 +252,7 @@ document.addEventListener('keydown', (e) => {
 export const applyWrap = () => $('stdout').classList.toggle('oneline', !$('wrapLogs').checked);
 $('wrapLogs').addEventListener('change', () => {
   applyWrap();
-  if (pstate.prefs) savePrefs({ wrapLogs: $('wrapLogs').checked });
+  if (pstate.prefs) remember({ wrapLogs: $('wrapLogs').checked });
 });
 
 copies($('copyOut'), () => {

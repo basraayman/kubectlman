@@ -345,7 +345,7 @@ function subcommandAfterVerb(argv: readonly string[], verbIndex: number): string
  * looked; and kubectl keeps the LAST of several, so reading only the first inspected `/version`
  * while the API server was sent the SecretList. The caller refuses more than one outright.
  */
-function rawPaths(argv: readonly string[]): string[] {
+export function rawPaths(argv: readonly string[]): string[] {
   const paths: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const word = argv[i]!;

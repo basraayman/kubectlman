@@ -114,6 +114,21 @@ describe.skipIf(!can)('the command bar', PAGE, () => {
     expect(w.ran()).toEqual(['get pods -n shop']);
   });
 
+  it('sends on Enter from every box of the command', async () => {
+    await open({ rules: [{ match: '^get', stdout: 'NAME\nweb\n' }], data: { 'environments/dev.yaml': 'schema: 1\nname: dev\nvalues: { ns: a }\n' } });
+    for (const [box, words] of [['#fKind', 'pods'], ['#fName', 'web'], ['#fNamespace', 'shop']] as const) {
+      await w.page.fill(box, words);
+      await w.page.press(box, 'Enter');
+      await expect.poll(() => w.ran().at(-1)).toMatch(new RegExp(`\\b${words}\\b`));
+      await w.page.waitForSelector('#again:visible');
+    }
+    expect(w.ran()).toEqual(['get pods -n kube-system', 'get pods web -n kube-system', 'get pods web -n shop']);
+    await w.type('kubectl get pods -l app={{app}}');
+    await w.page.fill('#varsRow input', 'cart');
+    await w.page.press('#varsRow input', 'Enter');
+    await expect.poll(() => w.ran().at(-1)).toBe('get pods -l app=cart');
+  });
+
   it('saves what is in the fields, also when that is not on the line yet', async () => {
     await open();
     await w.type('kubectl get pods');

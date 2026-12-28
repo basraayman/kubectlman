@@ -10,7 +10,7 @@ import {
   unknownFlag, withKubectl, type Line, type NamespaceScope,
 } from './command.js';
 import type { Discovery } from './discovery.js';
-import { classify, type Grants } from './gate.js';
+import { classify, rawPaths, type Grants } from './gate.js';
 import { helmNamespace, readHelm, readsValues } from './helm.js';
 import { isRecord } from './json.js';
 import type { Target } from './kubeconfig.js';
@@ -105,7 +105,15 @@ export function asked(target: Target, argv: readonly string[], pipe: Pipeline | 
   // read with a flag nobody knows or a file from the internet, because then showing is not all it does.
   const shows = (verb === 'get' || verb === 'describe') && unknownFlag(words, verb) === undefined && !filePathSites(words).some((s) => isRemotePath(s.value));
   const act = pipe !== undefined ? undefined : verb === 'delete' ? 'delete' : shows ? 'look' : undefined;
-  return { where: whereOf(target, namespaceOf(words), manifest), ...(act && { act }), ...command };
+  return { where: whereOf(target, scopeOfPath(words) ?? namespaceOf(words), manifest), ...(act && { act }), ...command };
+}
+
+/** `get --raw /api/v1/namespaces/shop/pods` is about shop, whatever the context or `-n` says. */
+function scopeOfPath(argv: readonly string[]): NamespaceScope | undefined {
+  const path = rawPaths(argv).at(-1);
+  if (path === undefined) return undefined;
+  const name = /\/namespaces\/([^/]+)/.exec(path.split('?')[0]!)?.[1];
+  return name === undefined ? { kind: 'all' } : { kind: 'named', name };
 }
 
 /** The refusal text, in one place so the route and its tests cannot disagree about it. */
@@ -389,7 +397,7 @@ export function createRuns(opts: ServiceOptions, token: string, discovery: Disco
     if (target === undefined) {
       return {
         refused: targetId === undefined
-          ? reply.code(400).send({ error: 'target-required', reason: `name one of the ${targets.length} targets to run against` })
+          ? reply.code(400).send({ error: 'target-required', reason: targets.length === 0 ? 'there is no cluster to run this on: add a kubeconfig first' : `name one of the ${targets.length} targets to run against` })
           : reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' }),
       };
     }

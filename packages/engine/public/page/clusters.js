@@ -7,7 +7,7 @@ import { dressVars } from './environments.js';
 import { announce, jot } from './log.js';
 import { openMap, showNamespace } from './map.js';
 import { overflow } from './menu.js';
-import { openPrefs, pstate, savePrefs, showPane } from './prefs.js';
+import { openPrefs, pstate, remember, showPane } from './prefs.js';
 import { runOnRow } from './rowmenu.js';
 import { heardOfSignIn, loadPlugins, readClusterAnew, renderSignIn, signInNeeded } from './signin.js';
 import { state } from './state.js';
@@ -173,14 +173,14 @@ export function renderNamespaceList() {
   }
 }
 
-/** `remember` false for a tab coming forward: that is not somebody choosing where to start next time. */
-export function selectTarget(id, remember = true) {
+/** `keep` false for a tab coming forward: that is not somebody choosing where to start next time. */
+export function selectTarget(id, keep = true) {
   const changed = state.targetId !== id;
   state.targetId = id;
   renderTargetPicker();
   renderTree();
   renderSignIn();
-  if (changed && remember && pstate.prefs) savePrefs({ target: id });
+  if (changed && keep && pstate.prefs) remember({ target: id });
   // A different cluster serves different types and answers can-i differently, so nothing the
   // page learned about the last one carries over. The engine's own cache is keyed by target
   // too; this clears the page's copy so it asks again.

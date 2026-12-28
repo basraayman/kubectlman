@@ -6,7 +6,7 @@ import { targetName } from './clusters.js';
 import { $, banner, clear, commitOn, el } from './dom.js';
 import { forgetKept, foundBy } from './kept.js';
 import { announce } from './log.js';
-import { pstate, savePrefs } from './prefs.js';
+import { pstate, remember } from './prefs.js';
 import { state } from './state.js';
 
 /**
@@ -96,7 +96,7 @@ export async function loadEnvironments() {
     state.environmentId = null;
     // And forget it, so the next reload does not come back to a file that is gone.
     if (pstate.prefs && pstate.prefs.environment !== null) {
-      await savePrefs({ environment: null });
+      await remember({ environment: null });
     }
   }
   renderEnvironments();
@@ -125,7 +125,7 @@ function renderEnvPicker() {
 
 $('envPick').addEventListener('change', async (e) => {
   state.environmentId = e.target.value === '' ? null : e.target.value;
-  if (pstate.prefs) await savePrefs({ environment: state.environmentId });
+  if (pstate.prefs) await remember({ environment: state.environmentId });
   await loadActiveEnvironment();
   // Somebody who picks one wants what it says, and not what was kept under the same name before that.
   forgetKept(Object.keys(state.envValues));

@@ -2050,6 +2050,16 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     expect(await where('kubectl delete pod web -n {{ns}}', { ns: 'shop' })).toEqual([['shop'], 'command']);
     expect(await where('kubectl delete pods --all -A')).toEqual([[], 'everywhere']);
     expect(await where('kubectl delete pod web')).toEqual([[target.namespace], 'context']);
+    // A path says it itself, and one without a namespace is about all of them.
+    expect(await where('kubectl get --raw /api/v1/namespaces/shop/secrets')).toEqual([['shop'], 'command']);
+    expect(await where('kubectl get --raw=/api/v1/namespaces/shop/secrets/db?x=/namespaces/no')).toEqual([['shop'], 'command']);
+    expect(await where('kubectl get --raw /api/v1/secrets -n shop')).toEqual([[], 'everywhere']);
+  });
+
+  it('says that there is no cluster, and not which one of none', async () => {
+    await serve({ targets: () => Promise.resolve([]) });
+    const res = await post({ text: 'kubectl get pods' });
+    expect(res.json()).toEqual({ error: 'target-required', reason: 'there is no cluster to run this on: add a kubeconfig first' });
   });
 
   it('answers 409 for a verb needing confirmation and no approval, naming the argv to approve', async () => {
@@ -3681,6 +3691,14 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
       expect(points).toContain('only removed when an earlier apply put it there');
       expect(points).toContain('no undo');
       expect(await ranWith()).toEqual([]);
+    });
+
+    it('does not ask about a text that has no object in it', async () => {
+      await serveApply();
+      for (const text of ['hello', '- a\n- b\n', '# only a remark\n', 'metadata:\n  name: web\n']) for (const how of ['apply', 'dry-run']) {
+        const r = await post(`/v1/targets/${target.id}/manifest/${how}`, { text });
+        expect([text, r.statusCode, r.json()]).toEqual([text, 400, { error: 'bad-manifest', reason: 'there is no object in this text: each needs at least a kind' }]);
+      }
     });
 
     it('says which objects would be written, and in which namespaces', async () => {

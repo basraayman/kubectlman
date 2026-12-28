@@ -80,10 +80,12 @@ function inTurn(job) {
 export function savePrefs(change) {
   return inTurn(() => put({ ...pstate.prefs, ...(typeof change === 'function' ? change(pstate.prefs) : change) }));
 }
+/** What the app remembers by itself, like the size of a panel. Nobody pressed Save, so it only speaks up when it fails. */
+export const remember = (change) => inTurn(() => put({ ...pstate.prefs, ...change }, true));
 
 /** Replace the whole document. The engine answers with what it actually stored; that wins. */
-async function put(next) {
-  prefsStatus('saving…');
+async function put(next, quiet = false) {
+  if (!quiet) prefsStatus('saving…');
   const r = await api('PUT', '/v1/prefs', next);
   if (r.status !== 200) {
     prefsSaid('err', 'your preferences could not be saved', whyFailed(r));
@@ -93,7 +95,7 @@ async function put(next) {
   applyTheme(r.body.appearance);
   // The readout beside Ingest derives from the stored prefs, and a write can change it.
   showPicked();
-  prefsStatus('saved', false, 1500);
+  if (!quiet) prefsStatus('saved', false, 1500);
   return true;
 }
 

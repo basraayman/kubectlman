@@ -301,7 +301,9 @@ describe.skipIf(!can)('Select all over a namespace', PAGE, () => {
     await w.page.click('#selectAllBtn');
     await expect.poll(says).toMatch(/^all of kube-system/);
     await w.page.click('#footLog');
-    await expect.poll(() => w.page.textContent('#prefsStatus')).toBe('saved');
+    await w.kept('open', 'log');
+    // What the app remembers by itself is not something you saved.
+    expect(await w.page.textContent('#prefsStatus')).toBe('');
     expect(await says()).toMatch(/^all of kube-system/);
     await w.page.click(group('deployments') + ' .pick >> nth=0');
     await w.sees('#ingestCount', /^1$/);

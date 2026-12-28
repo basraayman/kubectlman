@@ -113,7 +113,7 @@ describe.skipIf(!can)('a map you export', PAGE, () => {
     expect(name).toBe('shop-traffic.md');
     expect(text).toMatch(/^### How does a request get in, and where does it stop\?\n/);
     for (const line of [
-      'flowchart LR', 'Outside(("outside"))', 'Deployment_web["web<br>Deployment"]', 'Service_search["search<br>Service, finds no pods"]',
+      'flowchart LR', 'Outside(("outside"))', 'Deployment_web["web<br>Deployment<br>Service, port 80 #8594; 8080"]', 'Service_search["search<br>Service, finds no pods"]',
       'Outside -- "HTTPS 443" --> Door_203_0_113_10', 'Ingress_shop -- "/api/checkout, HTTP 80" --> Deployment_checkout', 'Deployment_web -. "HTTP 80" .-> Deployment_cart',
       'Deployment_cart -. "TCP 5432, a rule blocks it" .-x StatefulSet_postgres', 'Deployment_web -. "HTTP 80, nobody answers" .-x Service_search', 'Deployment_egress_proxy -. "TCP 443" .-> Service_payments',
     ]) expect(text.split('\n').map((l) => l.trim())).toContain(line);

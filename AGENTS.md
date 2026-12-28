@@ -98,15 +98,8 @@ Bugs:
 - Reload (Cmd+R, `packages/app/src/menu.ts`), closing the window and quitting throw away all tabs and stop
   shells and port forwards without asking. `beforeunload` in `manifest.js` only looks at unsaved text. Tabs
   should also come back after a restart, like in Postman.
-- A Traffic map saved as Markdown leaves out Services, ports and how many pods are ready (`flowOf` in
-  `maptext.js`).
-- Wrong words: the question for `get --raw /api/v1/namespaces/x/...` names the namespace "default". Without a
-  cluster it says "name one of the 0 targets". Applying text that isn't YAML asks as if it could work.
-  Preferences says "saved" when it opens. The README says history has nothing that looks like a credential,
-  and SECURITY.md says rightly that it can.
 
 Use and looks, what's most in the way first:
-- Enter does nothing in the resource, name, namespace and variable boxes, though the README says "Hit Enter".
 - **Logs** of a pod that waits for an init container gives an error, and you can't choose a container in the
   menu (`rowmenu.js`). `logs deploy/web` shows one of its pods, and only a line under "errors" says so.
 - Every click in a row's menu opens another tab, also for the same command twice (`place` in `rowmenu.js`).
