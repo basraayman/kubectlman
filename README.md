@@ -3,9 +3,20 @@
 A Postman-style workbench for `kubectl`, and for Helm. Pick a cluster, build a command, hit Send, and
 work with what comes back. It runs on your own machine.
 
+## Index
+
+- **Get going:** [Install](#user-content-open-install) · [Your first command](#user-content-open-your-first-command) · [Clusters and signing in](#user-content-open-clusters-and-signing-in)
+- **Look around:** [The map](#user-content-open-the-map) · [Logs, shells and ports](#user-content-open-logs-shells-and-ports) · [History and the Log](#user-content-open-history-and-the-log)
+- **Change things:** [Manifests](#user-content-open-manifests) · [Helm](#user-content-open-helm) · [What asks first](#user-content-open-what-asks-first) · [Pipes and files](#user-content-open-pipes-and-files)
+- **Save and repeat:** [Collections](#user-content-open-collections) · [Environments and values](#user-content-open-environments-and-values) · [Tests](#user-content-open-tests)
+- **Connect:** [Your assistant](#user-content-open-your-assistant) · [The command line](#user-content-open-the-command-line)
+- **Good to know:** [Your data](#user-content-open-your-data) · [What doesn't work](#user-content-open-what-doesnt-work) · [Run it from source](#user-content-open-run-it-from-source)
+
 [![A table of pods that says which one is stuck and why, with the menu of another one open](docs/images/workbench.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/workbench.png)
 
-## Install
+<details>
+<summary><h3>Install</h3></summary>
+<a name="open-install"></a>
 
 Grab the file for your system from [Releases](https://github.com/basraayman/kubectlman/releases):
 macOS (Apple Silicon or Intel), Windows, or Linux (AppImage, deb, rpm). You need a kubeconfig. If you
@@ -21,38 +32,60 @@ xattr -dr com.apple.quarantine /Applications/kubectlman.app
 
 On Windows, SmartScreen steps in. Click **More info**, then **Run anyway**.
 
-**Preferences > About** looks for a newer version and downloads its installer for you. If you turn that on,
-it looks every time the app starts.
+**Preferences > About** looks for a newer version and downloads the installer.
+If you turn that on, it looks every time the app starts.
 
 This is early software. So far it's been tested by hand on a Mac, with docker-desktop and a cluster on
 GKE. The Windows and Linux builds haven't been. If something breaks for you, please
 [open an issue](https://github.com/basraayman/kubectlman/issues).
 
-## Your first command
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>Your first command</h3></summary>
+<a name="open-your-first-command"></a>
 
 1. Pick a cluster on the left. It starts on your current context.
 2. Type `get pods -A`, or fill in the fields above the command line. Either one updates the other.
 3. Hit Enter.
 
 Click any name in the result for what you can do with it: read its logs, open a shell in it, forward its
-ports, see its pods, find it on [the map](#see-how-it-hangs-together), scale it, restart it, edit it or
-delete it.
+ports, see its pods, find it on [the map](#user-content-open-the-map), scale it, restart it, edit it or delete it.
 
 If something isn't ready, the line under it says whether it's **starting** or **stuck**, and on what: an
 image that isn't there, a node that's still being added, a ConfigMap somebody forgot.
 
 Click a heading to sort by it. **Watch**, above the table, keeps it up to date until you hit Stop.
 
-Is your kubeconfig a separate file, like one you downloaded? Add it under **Preferences > Clusters**.
-Every file you add is used for its own clusters only. When its token runs out the app tells you, and
-you put the new file in place of the old one.
+In the desktop app, ⌘T opens a tab, ⌘W closes it and ⌘S saves it (Ctrl on Windows and Linux). A command
+keeps running while you work in another tab.
+
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>Clusters and signing in</h3></summary>
+<a name="open-clusters-and-signing-in"></a>
+
+The app starts with the clusters in your own kubeconfig. Is yours a separate file, like one you downloaded?
+Add it under **Preferences > Clusters**. Every file you add is used for its own clusters only. When its
+token runs out the app tells you, and you put the new file in place of the old one.
 
 On EKS, GKE or AKS, the app first asks if it may run the sign-in program from your kubeconfig, such as
 `aws` or `gke-gcloud-auth-plugin`. Allow it once and you're set. If that program wants a code from you
 or sends you to your browser, you see that in the app and answer it there. That works on GKE. Nobody has
 tried it on EKS or AKS yet, so reports are very welcome.
 
-## See how it hangs together
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>The map</h3></summary>
+<a name="open-the-map"></a>
 
 Run something like `get pods` and press **Map**, or choose **Show as a map** in the menu of a namespace or
 a collection:
@@ -71,55 +104,75 @@ of it, or text that GitHub and GitLab draw in a README.
 The map goes by what's set up, like a setting that names a Service. It doesn't measure traffic, so a call
 that's only in a program's own code isn't on it.
 
-## What else it does
+[Back to the index](#index)
 
-<a href="https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/editor.png"><img src="docs/images/editor.png" width="49%" alt="Objects of a namespace ticked to be copied, and a manifest with the fields that fit at the cursor and the mistakes in it"></a> <a href="https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/checks.png"><img src="docs/images/checks.png" width="49%" alt="A collection that ran as a set of checks: five passed, and one failed with the reason"></a>
+</details>
 
-- **Tabs:** in the desktop app, ⌘T opens one, ⌘W closes it and ⌘S saves it (Ctrl on Windows and
-  Linux). A command keeps running while you work in another tab.
-- **Collections:** save commands and manifests, and export them for somebody else. You can also keep them
-  in a git repository [with your team](#your-data). ⌘K (Ctrl+K) searches all of them, by name, by type or
-  by anything a manifest says.
-- **Tests:** say what a command should return, like `.status.readyReplicas` is 3, and every run tells you
-  if it did. **Run all its commands** in a collection's menu checks the whole lot.
-- **Environments:** put `{{namespace}}` in a command and switch its value per environment.
-- **Values from a result:** click a name in a table, or right-click a value (in plain text, select it
-  first), and choose **Set as variable**. Your next command can use it as `{{pod}}`, until you close the
-  window. A test with **set as** does it each time its command runs, so in a collection one command can
-  look up the pod for the next.
-- **Editor:** write manifests with completion and checks that come from your cluster, CRDs included. Do
-  a dry run against the cluster, then apply. `kubectl edit`, or **Edit** on a row of a result, opens the
-  live object here and saves it back to the cluster.
-- **Browse:** see what's on a cluster and copy objects into a collection, as manifests you can apply
-  again, in folders by namespace and type. **Select all** takes what's in the namespace, except what the
-  cluster makes itself, such as the pods of a Deployment. Enhance suggests fixes to a manifest and shows
-  you each change before you take it.
-- **Helm:** type `helm list -A`, or click **Helm releases** under Browse. Click a release for its values
-  and history, or to upgrade it, roll it back or uninstall it. Before you say yes, **Show what changes**
-  lists the objects it would touch. The first time, the app offers to download Helm 4 for you. It
-  doesn't use a Helm you already have, but it does know the chart repositories you added there.
-- **Shells and live output:** `kubectl exec -it web-1 -- sh` opens a terminal in the tab. `logs -f`,
-  `get -w` and `port-forward` run until you hit Stop, for an hour at most. A forwarded port gets a button
-  that opens it in your browser.
-- **History:** your last 500 runs, each with the exact command, its output and the API calls kubectl
-  made. You can search it by command or cluster. Live output and shells aren't kept.
-- **Problems and Log:** ⌘J (Ctrl+J) opens them at the bottom of the window. Problems has what's wrong with
-  your manifest, and a click takes you to the line. The Log has every command that ran, also the ones from
-  the app itself and your assistant, and why something didn't work. **Copy** gives you the text for an
-  issue. Read it first, because it names your clusters and objects.
+<details>
+<summary><h3>Logs, shells and ports</h3></summary>
+<a name="open-logs-shells-and-ports"></a>
 
-## Let your assistant at it
+`logs -f`, `get -w` and `port-forward` run until you hit Stop, for an hour at most. A forwarded port gets
+a button that opens it in your browser. `kubectl exec -it web-1 -- sh` opens a terminal in the tab.
 
-Claude Code, or anything else that speaks MCP, can use your clusters and collections through the app.
-Copy the line from **Preferences > Assistant**, run it once in a terminal, and leave the app open. The
-assistant works out the rest. It can use [the map](#see-how-it-hangs-together) too, so it can look up what
-else uses a Service or a Secret before it proposes a change.
+[Back to the index](#index)
 
-It can read whatever you can, except Secrets, and what it reads goes to the company that runs the
-assistant. If it wants to change a cluster, read a file on your computer or know which account you use,
-you get to see the exact command and say yes or no.
+</details>
 
-## What it won't do
+<details>
+<summary><h3>History and the Log</h3></summary>
+<a name="open-history-and-the-log"></a>
+
+**History** has your last 500 runs, each with the exact command, its output and the API calls kubectl made.
+You can search it by command or cluster. Live output and shells aren't kept.
+
+⌘J (Ctrl+J) opens **Problems** and the **Log** at the bottom of the window. Problems has what's wrong with
+your manifest, and a click takes you to the line. The Log has every command that ran, also the ones from
+the app itself and your assistant, and why something didn't work. **Copy** gives you the text for an
+issue. Read it first, because it names your clusters and objects.
+
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>Manifests</h3></summary>
+<a name="open-manifests"></a>
+
+[![Objects of a namespace ticked to be copied, and a manifest with the fields that fit at the cursor and the mistakes in it](docs/images/editor.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/editor.png)
+
+Write them with completion and checks that come from your cluster, CRDs included. Do a dry run against the
+cluster, then apply. `kubectl edit`, or **Edit** on a row of a result, opens the live object here and
+saves it back to the cluster. It takes one object at a time.
+
+**Browse** shows what's on a cluster and copies objects into a collection, as manifests you can apply again,
+in folders by namespace and type. **Select all** takes what's in the namespace, except what the cluster
+makes itself, such as the pods of a Deployment. **Enhance** suggests fixes to a manifest and shows you each
+change before you take it.
+
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>Helm</h3></summary>
+<a name="open-helm"></a>
+
+Type `helm list -A`, or click **Helm releases** under Browse. Click a release for its values and history, or
+to upgrade it, roll it back or uninstall it. Before you say yes, **Show what changes** lists the objects it
+would touch.
+
+The first time, the app offers to download Helm 4 for you. It doesn't use a Helm you already have, but it
+does know the chart repositories you added there. Helm plugins don't run, so no `s3://` charts and no
+`helm secrets`. Helm hasn't been tried on Windows or Linux.
+
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>What asks first</h3></summary>
+<a name="open-what-asks-first"></a>
 
 Anything that changes your cluster or reads a Secret asks first and shows you the exact command.
 Options that would quietly point kubectl at another cluster or user, like `--server`, `--token` or
@@ -127,46 +180,89 @@ Options that would quietly point kubectl at another cluster or user, like `--ser
 
 [![The question before a Helm upgrade, with the exact command and the lines it would change](docs/images/question.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/question.png)
 
-The command line knows pipes and files: `get pods -A | grep web`, `get cm app -o yaml > ~/app.yaml` or
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>Pipes and files</h3></summary>
+<a name="open-pipes-and-files"></a>
+
+The command line knows both: `get pods -A | grep web`, `get cm app -o yaml > ~/app.yaml` or
 `apply -f - < ~/app.yaml`. `grep`, `jq`, `sort` and the like run right away. Any other program asks
 first, and so does writing a file. There's no shell behind it, so `&&`, `$(...)` and `*.yaml` don't
 work. The programs are the ones on your computer, and Windows doesn't come with `grep` or `jq`.
 
-Proxy settings such as `HTTPS_PROXY` aren't used yet. On a company network that can keep the app away from
-a cluster, a chart or its own downloads. A cluster does work if your kubeconfig has a `proxy-url` for it.
+[Back to the index](#index)
 
-Helm plugins don't run, so no `s3://` charts and no `helm secrets`. Helm hasn't been tried on Windows or
-Linux.
+</details>
 
-`kubectl edit` takes one object at a time. `kubectl cp` doesn't work on Windows: kubectl reads the `C:`
-of a path as the name of a pod.
+<details>
+<summary><h3>Collections</h3></summary>
+<a name="open-collections"></a>
 
-## Your data
+Save commands and manifests, and export them for somebody else. ⌘K (Ctrl+K) searches all of them, by name,
+by type or by anything a manifest says.
 
-The app keeps everything in one folder on your machine:
+To share them with your team, choose a folder in a git repository under **Preferences > Storage &
+history**. From then on the app reads and saves them there, with a YAML file for each collection. Pulling,
+committing and pushing is up to you. Read a file before you share it: a manifest you copied from a cluster
+still has all its settings in it. Comments you add to a file by hand are gone once you save it from the
+app.
 
-- macOS: `~/Library/Application Support/kubectlman`
-- Linux: `~/.local/share/kubectlman`, or under `$XDG_DATA_HOME` if you set it
-- Windows: `%LOCALAPPDATA%\kubectlman`
+[Back to the index](#index)
 
-Set `KUBECTLMAN_DATA` to an absolute path to put it somewhere else.
+</details>
 
-`collections/` has a YAML file for each collection. To share them with your team, choose a folder in a git
-repository under **Preferences > Storage & history**. From then on the app reads and saves them there.
-Pulling, committing and pushing is up to you. Read a file before you share it: a manifest you copied from
-a cluster still has all its settings in it. Comments you add to a file by hand are gone once you save it
-from the app.
+<details>
+<summary><h3>Environments and values</h3></summary>
+<a name="open-environments-and-values"></a>
 
-`environments/` stays on your own machine, so everyone on the team makes their own for the variables in
-those commands. It's plain text, so don't put passwords or tokens in there. `runs/` is your history,
-without Secrets or anything that looked like a credential.
+Put `{{namespace}}` in a command and switch its value per environment. Environments stay on your own machine,
+so everyone on the team makes their own. They're plain text, so don't put passwords or tokens in there.
 
-The app doesn't phone home. Besides your clusters, it contacts `dl.k8s.io` for the list of kubectl
-versions when you open Preferences and for a kubectl you download, `get.helm.sh` when you download Helm,
-and GitHub when you check for a new version. It only does that last one by itself if you turned on the
-check at the start. Helm fetches charts from wherever they are.
+You can also take a value from a result. Click a name in a table, or right-click a value (in plain text,
+select it first), and choose **Set as variable**. Your next command can use it as `{{pod}}`, until you
+close the window.
 
-## The command line, and running from source
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>Tests</h3></summary>
+<a name="open-tests"></a>
+
+[![A collection that ran as a set of checks: five passed, and one failed with the reason](docs/images/checks.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/checks.png)
+
+Say what a command should return, like `.status.readyReplicas` is 3, and every run tells you if it did.
+**Run all its commands** in a collection's menu checks the whole lot. A test with **set as** keeps a value
+each time its command runs, so in a collection one command can look up the pod for the next.
+
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>Your assistant</h3></summary>
+<a name="open-your-assistant"></a>
+
+Claude Code, or anything else that speaks MCP, can use your clusters and collections through the app.
+Copy the line from **Preferences > Assistant**, run it once in a terminal, and leave the app open. The
+assistant works out the rest. It can use [the map](#user-content-open-the-map) too, so it can look up what else uses a
+Service or a Secret before it proposes a change.
+
+It can read whatever you can, except Secrets, and what it reads goes to the company that runs the
+assistant. If it wants to change a cluster, read a file on your computer or know which account you use,
+you get to see the exact command and say yes or no.
+
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>The command line</h3></summary>
+<a name="open-the-command-line"></a>
 
 The app comes with a CLI, which needs the app to be open. On a Mac, put this in your `~/.zshrc`. On
 Windows and Linux, look in `resources/bin` where the app is installed. An AppImage isn't installed
@@ -179,8 +275,52 @@ alias kubectlman=/Applications/kubectlman.app/Contents/Resources/bin/kubectlman
 `kubectlman run -- kubectl get pods -A` runs a command, and `kubectlman test "Cluster checks"` runs a
 collection and exits with 1 if something fails. Scripts don't know your aliases, so use the whole path there.
 
-To run the source you need Node 22.12 or newer. On Linux, shells also need `python3`, `make` and a C++
-compiler when you install.
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>Your data</h3></summary>
+<a name="open-your-data"></a>
+
+The app keeps everything in one folder on your machine:
+
+- macOS: `~/Library/Application Support/kubectlman`
+- Linux: `~/.local/share/kubectlman`, or under `$XDG_DATA_HOME` if you set it
+- Windows: `%LOCALAPPDATA%\kubectlman`
+
+Set `KUBECTLMAN_DATA` to an absolute path to put it somewhere else. In it are `collections/`,
+`environments/` and `runs/`, which is your history, without Secrets or anything that looked like a
+credential.
+
+The app doesn't phone home. Besides your clusters, it contacts `dl.k8s.io` for the list of kubectl
+versions when you open Preferences and for a kubectl you download, `get.helm.sh` when you download Helm,
+and GitHub when you check for a new version. It only does that last one by itself if you turned on the
+check at the start. Helm fetches charts from wherever they are.
+
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>What doesn't work</h3></summary>
+<a name="open-what-doesnt-work"></a>
+
+Proxy settings such as `HTTPS_PROXY` aren't used yet. On a company network that can keep the app away from
+a cluster, a chart or its own downloads. A cluster does work if your kubeconfig has a `proxy-url` for it.
+
+`kubectl cp` doesn't work on Windows: kubectl reads the `C:` of a path as the name of a pod.
+
+[Back to the index](#index)
+
+</details>
+
+<details>
+<summary><h3>Run it from source</h3></summary>
+<a name="open-run-it-from-source"></a>
+
+You need Node 22.12 or newer. On Linux, shells also need `python3`, `make` and a C++ compiler when you
+install.
 
 ```sh
 git clone https://github.com/basraayman/kubectlman && cd kubectlman
@@ -191,6 +331,10 @@ npm run build && npm run serve   # or in your browser
 
 [CONTRIBUTING.md](CONTRIBUTING.md) is for working on the code. [SECURITY.md](SECURITY.md) explains how
 your credentials are handled and how to report a problem.
+
+[Back to the index](#index)
+
+</details>
 
 ## License
 
