@@ -187,14 +187,24 @@ async function openEnvironmentFile(id, force) {
  * Edited as a LIST of pairs rather than an object, so a half-typed name does not collide with
  * another and a blank row can exist while it is being filled. The list becomes an object on
  * save, and a row with no name is dropped there rather than sent as an empty one.
+ *
+ * What was typed is kept outside this list, because the list is made again for every other reason: a
+ * new name, a refresh, another environment. It remembers which version of the file it started from,
+ * so that saving it does not write over what somebody else saved.
  */
 function valuesOf(id) {
   const box = el('div', 'objects');
   const file = state.envOpen[id];
   if (!file) { box.append(el('p', 'hint', 'Reading…')); return box; }
-  const pairs = Object.entries(file.environment.values);
-  const draft = pairs.map(([k, v]) => [k, v]);
+  const { rev, pairs: draft } = state.envDrafts[id] || { rev: file.rev, pairs: Object.entries(file.environment.values) };
   const rows = el('div');
+  const save = el('button', null, 'Save');
+  const changed = () => {
+    const filled = draft.filter((pair) => pair.join('') !== '');
+    if (JSON.stringify(filled) === JSON.stringify(Object.entries(file.environment.values))) delete state.envDrafts[id];
+    else state.envDrafts[id] = { rev, pairs: draft };
+    save.disabled = !state.envDrafts[id];
+  };
   const paint = () => {
     clear(rows);
     draft.forEach((pair, i) => {
@@ -203,28 +213,26 @@ function valuesOf(id) {
       k.value = pair[0];
       k.placeholder = 'name';
       k.spellcheck = false;
-      k.addEventListener('input', () => { draft[i][0] = k.value.trim(); });
+      k.addEventListener('input', () => { draft[i][0] = k.value.trim(); changed(); });
       const v = el('input', 'varvalue');
       v.value = pair[1];
       v.placeholder = 'value';
       v.spellcheck = false;
-      v.addEventListener('input', () => { draft[i][1] = v.value; });
+      v.addEventListener('input', () => { draft[i][1] = v.value; changed(); });
       const del = el('button', 'icon rm', '×');
-      del.addEventListener('click', () => { draft.splice(i, 1); paint(); });
+      del.addEventListener('click', () => { draft.splice(i, 1); changed(); paint(); });
       row.append(k, v, del);
       rows.append(row);
     });
   };
   paint();
+  changed();
   box.append(rows);
   const bar = el('div', 'row clusterbar');
   const add = el('button', null, 'Add a variable');
   add.addEventListener('click', () => { draft.push(['', '']); paint(); });
-  const save = el('button', null, 'Save');
   save.addEventListener('click', async () => {
-    const values = {};
-    for (const [k, v] of draft) if (k !== '') values[k] = v;
-    const ok = await saveEnvironment(id, { ...file.environment, values }, 'the change');
+    const ok = await saveEnvironment(id, { ...file.environment, values: valuesIn(draft) }, 'the change', rev);
     if (ok && state.environmentId === id) await loadActiveEnvironment();
   });
   bar.append(add, save);
@@ -232,9 +240,14 @@ function valuesOf(id) {
   return box;
 }
 
-async function saveEnvironment(id, environment, what) {
+const valuesIn = (pairs) => Object.fromEntries(pairs.filter(([name]) => name !== ''));
+
+/** `from` is the version that typed values started from. They are over once they are saved, or refused. */
+async function saveEnvironment(id, environment, what, from) {
   const known = state.envOpen[id] || (state.environments || []).find((e) => e.id === id);
-  const r = await api('PUT', envUrl(id), { rev: known ? known.rev : '', environment });
+  const before = known ? known.rev : '';
+  const r = await api('PUT', envUrl(id), { rev: from ?? before, environment });
+  if (from !== undefined && (r.status === 200 || r.status === 409)) delete state.envDrafts[id];
   if (r.status === 409) {
     await openEnvironmentFile(id, true);
     await loadEnvironments();
@@ -245,7 +258,10 @@ async function saveEnvironment(id, environment, what) {
     announce('err', what + ' was not saved', whyFailed(r));
     return false;
   }
-  await openEnvironmentFile(id, true);
+  const now = await openEnvironmentFile(id, true);
+  // Another name for it does not make what was typed in it an older version.
+  const draft = state.envDrafts[id];
+  if (draft && now && draft.rev === before) draft.rev = now.rev;
   await loadEnvironments();
   return true;
 }
@@ -264,6 +280,7 @@ async function removeEnvironment(summary) {
     return;
   }
   delete state.envOpen[summary.id];
+  delete state.envDrafts[summary.id];
   state.envExpanded.delete(summary.id);
   await loadEnvironments();
 }
@@ -274,7 +291,7 @@ $('newEnvironment').addEventListener('click', async () => {
     announce('err', 'the environment could not be created', whyFailed(r));
     return;
   }
-  state.envExpanded.add(r.body.id);
+  if (await openEnvironmentFile(r.body.id)) state.envExpanded.add(r.body.id);
   await loadEnvironments();
 });
 /**

@@ -134,6 +134,8 @@ export const state = {
   kept: new Map(),
   /** The environment files the Env tab has opened for editing, keyed by id. */
   envOpen: {},
+  /** What was typed in an environment and not saved yet: `{ rev, pairs }`, by its id. */
+  envDrafts: {},
   envExpanded: new Set(),
   /** The `{{names}}` the last parse found, so the environment can refill the row. */
   variables: [],

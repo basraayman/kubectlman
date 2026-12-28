@@ -156,7 +156,7 @@ $('unsavedDiscard').addEventListener('click', () => $('unsavedDialog').close('di
 $('unsavedSave').addEventListener('click', () => $('unsavedDialog').close('save'));
 
 // The browser asks in its own words. The desktop window has none, so it asks in `main.ts`.
-window.addEventListener('beforeunload', (e) => { if (state.tabs.some(dirty)) e.preventDefault(); });
+window.addEventListener('beforeunload', (e) => { if (state.tabs.some(dirty) || Object.keys(state.envDrafts).length > 0) e.preventDefault(); });
 
 /** Save the manifest in the editor: back where it came from, or somewhere new when `elsewhere`. */
 export async function saveManifest(elsewhere) {

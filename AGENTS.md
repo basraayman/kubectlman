@@ -86,9 +86,8 @@ would also fit in another project's README, leave it out.
 ### Being worked on
 
 **What the reviews of 0.10.1 found, before the new features.** On the branch `fix/review`, not pushed. One
-finding isn't in this file yet, because it's about safety: ask the owner. It goes first. After that the list
-below, from the top. A review of the code and the GitHub builds is still running. Next step: fix the first
-one, with tests.
+finding isn't in this file, because it's about safety: ask the owner. Its fix is the first commit on that
+branch. Now the list below, from the top. A review of the code and the GitHub builds is still running.
 
 ### Found in the review of 0.10.1
 
@@ -96,10 +95,6 @@ Seen in the packaged app by a reviewer. See it happen yourself before you fix it
 `packages/engine/public/page/`.
 
 Bugs:
-- A new environment says "Reading..." until you fold and unfold it, so you can't add a variable
-  (`environments.js`, the new row is expanded but its file is never opened).
-- Variables you typed in an environment vanish when you then rename it or press refresh. They live in
-  `draft` in `environments.js`, and don't count as unsaved work.
 - Reload (Cmd+R, `packages/app/src/menu.ts`), closing the window and quitting throw away all tabs and stop
   shells and port forwards without asking. `beforeunload` in `manifest.js` only looks at unsaved text. Tabs
   should also come back after a restart, like in Postman.
