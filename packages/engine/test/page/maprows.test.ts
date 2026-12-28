@@ -31,7 +31,9 @@ describe.skipIf(!can)('from a table to a map', PAGE, () => {
     await w.send();
     await expect.poll(times).toBe(before + 1);
     await w.sees('#runStatus', /exit \d/);
-    if (only !== '') { await w.page.fill('#filter', only); await w.sees('#filterCount', / of /); }
+    // The same command again keeps what was filtered.
+    if (only !== await w.page.inputValue('#filter')) await w.page.fill('#filter', only);
+    if (only !== '') await w.sees('#filterCount', / of /);
   };
   const map = () => w.page.click('#mapIt');
   const menu = () => w.page.$$eval('.menu button', (list) => list.map((n) => n.textContent));
