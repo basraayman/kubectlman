@@ -134,6 +134,8 @@ export type StreamFrame =
     signInRefused?: true;
     /** `Display.signInFailure`, for a screen: only on a verbatim stream. */
     signInFailure?: string;
+    /** As on the receipt. */
+    unreachable?: string;
   } & Partial<Checks>;
 
 /** A stream that is running. */
@@ -242,7 +244,7 @@ export async function startStream(
   }
   const changes = req.changes === true && pipe === undefined && showsChanges(argv);
   const {
-    decision, executed, argvs, env, session, ownSession, literals, documentation,
+    decision, executed, argvs, env, session, ownSession, literals, address, documentation,
   } = await prepareExec(req, [
     ...(changes ? ['--output-watch-events=true'] : []), NO_REQUEST_TIMEOUT, ...kubercArgs(req.kubercPath),
   ], size !== undefined);
@@ -294,8 +296,8 @@ export async function startStream(
   const verbatim = req.output === 'verbatim';
 
   const redactors = {
-    stdout: createStreamRedactor({ literals, secretContext: decision.touchesSecrets.stdout, bare: decision.touchesSecrets.bare === true, documentation }),
-    stderr: createStreamRedactor({ literals, secretContext: decision.touchesSecrets.stderr }),
+    stdout: createStreamRedactor({ literals, address, secretContext: decision.touchesSecrets.stdout, bare: decision.touchesSecrets.bare === true, documentation }),
+    stderr: createStreamRedactor({ literals, address, secretContext: decision.touchesSecrets.stderr }),
   };
   /** Per stream, because each one's marker says how much of IT came through. */
   const counts = { stdout: { bytes: 0, lines: 0 }, stderr: { bytes: 0, lines: 0 } };
@@ -396,7 +398,7 @@ export async function startStream(
       const durationMs = Math.round(performance.now() - started);
       const redacted = { stdout: redactors.stdout.categories(), stderr: redactors.stderr.categories() };
       const refused = signInRefused(session.calls()) ? { signInRefused: true as const } : {};
-      const signInFailure = verbatim ? session.signInFailure() : undefined;
+      const signInFailure = verbatim ? session.signInFailure() : undefined, unreachable = session.unreachable();
       send({
         type: 'ended',
         id,
@@ -412,6 +414,7 @@ export async function startStream(
         ...(forwards.found.length > 0 && { forwards: [...forwards.found] }),
         ...refused,
         ...(signInFailure !== undefined && { signInFailure }),
+        ...(unreachable !== undefined && { unreachable }),
       });
       const receipt: Receipt = {
         command: pipe === undefined ? quoteCommand(redactArgv(argv)) : pipelineText(pipe, true),

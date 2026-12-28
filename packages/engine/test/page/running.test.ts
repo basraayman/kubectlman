@@ -90,6 +90,24 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     await w.sees('#stdout', /web-2/);
   });
 
+  it.each([
+    ['dial tcp 10.0.0.1:6443: connect: connection refused', /^dev can't be reached.*Nothing answers at 10\.0\.0\.1:6443\. Is the cluster running\?$/],
+    ['dial tcp: lookup shop.invalid: no such host', /There is no server called shop\.invalid\. Are you on the right network or VPN\?$/],
+    ['dial tcp 10.0.0.1:6443: i/o timeout', /It didn't answer in time\./],
+    ['tls: failed to verify certificate: x509: certificate has expired', /x509: certificate has expired$/],
+  ])('says in plain words that the cluster is not there: %s', async (unreachable, words) => {
+    await open({ rules: [{ match: '^get pods', stderr: 'Error from server (InternalError): an error on the server\n', exit: 1 }] });
+    await w.page.route('**/v1/run', async (r) => {
+      const response = await r.fetch();
+      await r.fulfill({ response, json: { ...await response.json() as object, unreachable } });
+    });
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#stdoutNote', words);
+    // What kubectl itself said about it stays there.
+    await w.sees('#stderr', /InternalError/);
+  });
+
   it('says a stopped change may still be happening', async () => {
     await open({ rules: [{ match: '^delete', hang: true, stdout: 'pod "web" deleted\n' }] });
     await w.type('kubectl delete pod web');

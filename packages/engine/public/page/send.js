@@ -2,6 +2,7 @@
 
 import { api } from './api.js';
 import { refreshCapabilities } from './capabilities.js';
+import { targetName } from './clusters.js';
 import { checkUnstored, literal, settle } from './command-bar.js';
 import { openConfirm } from './confirm.js';
 import { $, clear, el } from './dom.js';
@@ -16,7 +17,7 @@ import { state } from './state.js';
 import { startFollow } from './streams.js';
 import { isRunning } from './tabs.js';
 import { addTests } from './tests.js';
-import { notUndone } from './words.js';
+import { notThere, notUndone } from './words.js';
 
 /**
  * A command has gone out: take the last result away, name this one, and start the clock.
@@ -122,6 +123,7 @@ export async function go(sent, approval, reveal = false) {
   endRun(res);
 
   if (r.status === 200) {
+    if (r.body.unreachable) res.note = notThere(targetName(res.targetId), r.body.unreachable);
     if (r.body.cancelled && mayChange) res.note = notUndone(r.body);
     res.raw = reveal;
     showReceipt(r.body, res);

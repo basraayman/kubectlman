@@ -100,9 +100,6 @@ Bugs:
   should also come back after a restart, like in Postman.
 - A result never says when it was read. Delete a pod from its menu, go back, and the table still has it as
   Running (`paintHead` in `result.js`). It needs a time, a mark when it's out of date, and a way to refresh.
-- A cluster that refuses the connection gives "Error from server (InternalError)" and raw log lines. One that
-  never answers says that values are hidden because of "the program that signs you in", also when there's no
-  such program: `packages/engine/src/trace.ts` gives everything it takes out that same label.
 - A Traffic map saved as Markdown leaves out Services, ports and how many pods are ready (`flowOf` in
   `maptext.js`).
 - Wrong words: the question for `get --raw /api/v1/namespaces/x/...` names the namespace "default". Without a

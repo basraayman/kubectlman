@@ -21,6 +21,7 @@
 */
 
 import { eachFrame, token } from './api.js';
+import { targetName } from './clusters.js';
 import { openConfirm } from './confirm.js';
 import { $ } from './dom.js';
 import { loadHistory } from './history.js';
@@ -34,7 +35,7 @@ import { state } from './state.js';
 import { connectTerminal, disconnectTerminal, openTerminal, screenOf, shutTerminal } from './terminal.js';
 import { addTests } from './tests.js';
 import { addLines, startWatch } from './watch.js';
-import { ENDED, howItEnded, missingProgram, notUndone, testsSaid, took } from './words.js';
+import { ENDED, howItEnded, missingProgram, notThere, notUndone, testsSaid, took } from './words.js';
 
 export async function startFollow(sent, approval) {
   // Before the request and not after it answers: in between, a second click would start a second
@@ -162,5 +163,6 @@ function endFollow(started, ended, res) {
     + (inTerminal || res.watch ? '' : ' · ' + ended.lines + (ended.lines === 1 ? ' line' : ' lines'))
     + (ports ? ' · forwarded ' + ports : '') + (tested ? ' · ' + tested : ''), ok, res);
   if (inTerminal && ended.exitCode !== 0) res.note = missingProgram(screenOf(res.term));
+  if (ended.unreachable) res.note = notThere(targetName(res.targetId), ended.unreachable);
   res.facts = () => showStreamReceipt(started, ended);
 }

@@ -295,6 +295,19 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect((await run({ calls: ['/api'], proxySays: UNSIGNED.proxySays })).display).not.toHaveProperty('signInFailure');
   });
 
+  it('says why the cluster was not there, unless something did answer', async () => {
+    const proxySays = 'E1226 10:52:00.403396   16951 proxy_server.go:147] Error while proxying request: dial tcp 10.0.0.1:6443: connect: connection refused\n';
+    const r = await run({ calls: ['/api?unsigned'], exit: 1, proxySays });
+    expect(r.unreachable).toBe('dial tcp 10.0.0.1:6443: connect: connection refused');
+    expect(r.display).not.toHaveProperty('signInFailure');
+    expect(await run({ calls: ['/api', '/api?unsigned'], exit: 1, proxySays })).not.toHaveProperty('unreachable');
+    expect(await run({ calls: ['/api'] })).not.toHaveProperty('unreachable');
+  });
+
+  it('calls a home folder that, and not the program that signs in', async () => {
+    expect((await run({ stderr: `see ${os.homedir()}/log`, exit: 1 })).redaction.stderr.redacted).toEqual(['home-path']);
+  });
+
   it('always passes an explicit --request-timeout where kubectl parses flags', async () => {
     const r = await run({}, { timeoutMs: 5000 });
     expect(flagRegion(r.argv)).toContain('--request-timeout=5s');
@@ -658,11 +671,15 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
       sessionSecret: 'reused-session-secret',
       calls: () => [{ id: 'a', verb: 'GET', path: '/version', status: 200, ms: 1, redacted: [] }],
       signInFailure: () => undefined,
+      unreachable: () => undefined,
       stop: async () => {
         stopped = true;
       },
     };
-    const r = await run({}, { session });
+    // kubectl names the address it was given, which is this app's own.
+    const r = await run({ stderr: `Get "http://127.0.0.1:${upstreamPort}/reused-session-secret/api?timeout=32s": net/http: request canceled` }, { session });
+    expect(r.stderr).toBe(`Get "${target.server}/api?timeout=32s": net/http: request canceled`);
+    expect(r.redaction.stderr.redacted).toEqual([]);
     expect(stopped).toBe(false);
     expect(r.calls).toEqual(session.calls());
     expect(spawnCalls).toHaveLength(0);

@@ -505,6 +505,8 @@ function redactDiff(text: string, removed: Set<string>): string | undefined {
 export type RedactTextOptions = {
   /** Exact strings to remove wherever they occur: the credential helper paths. */
   literals?: readonly string[];
+  /** kubectl only knows the address of this app's proxy. What it says about that is about the cluster. */
+  address?: { ours: string; theirs: string };
   /**
    * The command read, or may have read, Secrets (`namesSecrets` in the gate). Output that is
    * nothing but Secret values (`-o jsonpath='{.data.password}'`) has no structure to recognise,
@@ -564,12 +566,12 @@ function redactTextUnsafe(input: string, opts: RedactTextOptions): RedactTextRes
     return { text: `[redacted: ${bytes} bytes withheld, over the ${MAX_TEXT_BYTES} byte cap]`, redacted: ['oversize'], withheld: 'oversize' };
   }
   const removed = new Set<string>();
-  let text = input;
+  let text = opts.address === undefined ? input : input.replaceAll(opts.address.ours, opts.address.theirs);
   // Longest first: a short literal (`aws`) must not break up a longer one that contains it.
   for (const lit of [...(opts.literals ?? []), os.homedir()].sort((x, y) => y.length - x.length)) {
     if (lit.length >= 2 && text.includes(lit)) {
       text = text.split(lit).join(WITHHELD);
-      removed.add('credential-helper');
+      removed.add(lit === os.homedir() ? 'home-path' : 'credential-helper');
     }
   }
   for (const re of HELPER_SHAPES) {

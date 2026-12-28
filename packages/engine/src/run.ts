@@ -61,7 +61,7 @@ import { endWithEngine, helperLiterals, signInRefused, startProxySession, type P
 import { approvalWords, isHelm, isKubectl, isOurs, pipelineText, typedIn, readsOtherFiles, startPipeline, storableLine, weigh, type Pipeline, type Ran } from './pipeline.js';
 import type { BinarySelection } from './skew.js';
 import type { StreamRecord } from './stream.js';
-import { redactArgv, redactText, typedValues, type WithheldReason } from './trace.js';
+import { redactArgv, redactText, typedValues, type RedactTextOptions, type WithheldReason } from './trace.js';
 
 /** What a stream lost on its way into the receipt, and why nothing of it was kept. */
 export type StreamRedaction = {
@@ -180,6 +180,8 @@ export type Receipt = {
   calls: WireCall[];
   /** The cluster did not accept the sign-in. Absent when it did. */
   signInRefused?: true;
+  /** Why the cluster was not there: `dial tcp 10.0.0.1:6443: connect: connection refused`. */
+  unreachable?: string;
   /**
    * Present only for a run whose output arrived over time: why it ended and how much came through.
    * The output itself is NOT here and was never collected -- `stdout`/`stderr` carry a marker and
@@ -588,7 +590,7 @@ export function pipeFacts(pipe: Pipeline | undefined, child: { ran?: Ran[]; wrot
  * nothing here. And a line that is still in the cleaned text is one that was fine.
  */
 function redactFiltered(
-  text: string, source: string | undefined, opts: { literals: string[]; secretContext: boolean; bare: boolean; description: boolean },
+  text: string, source: string | undefined, opts: Pick<RedactTextOptions, 'literals' | 'address'> & { secretContext: boolean; bare: boolean; description: boolean },
 ): ReturnType<typeof redactText> {
   if (opts.secretContext || text === '') return redactText(text, opts);
   const before = source === undefined
@@ -663,6 +665,7 @@ export type Prepared = {
   ownSession: boolean;
   /** Exact strings to remove from the child's own output: the helper paths and this session's. */
   literals: string[];
+  address: NonNullable<RedactTextOptions['address']>;
   /** Whether this argv's stdout is API schema documentation, asked of the gate and not of the bytes. */
   documentation: boolean;
   /** Whether what kubectl prints here is a description of objects. */
@@ -745,11 +748,11 @@ export async function prepareExec(req: RunRequest, appFlags: readonly string[], 
       env: childEnv(req.resolved, req.kubercPath, session.kubeconfigPath, parentEnv),
       session,
       ownSession,
-      // The capture listener's own secret goes in too. kubectl prints the URL it could not reach —
-      // `Get "http://127.0.0.1:1234/<secret>/api?timeout=5s": dial tcp ...` — and that stderr is
-      // stored. The secret dies with the session, so this is tidiness rather than a leak, but a
-      // stored trace should not carry a secret just because it expired a second later.
+      // The capture listener's own secret goes in too, for where it stands without the address. It dies
+      // with the session, but a stored trace should not carry a secret just because it expired.
       literals: [...helpers, session.sessionSecret],
+      // `Get "http://127.0.0.1:1234/<secret>/api?timeout=5s": dial tcp ...`
+      address: { ours: `http://127.0.0.1:${session.capturePort}/${session.sessionSecret}`, theirs: req.target.server.replace(/\/$/, '') },
       // Stated from the argv, never recognised from the bytes: `kubectl explain` prints the schema
       // of a resource type, so its output is documentation and is not reduced as a document.
       //
@@ -784,7 +787,7 @@ async function writtenAt(file: string): Promise<string | undefined> {
 export async function runCommand(req: RunRequest): Promise<Receipt> {
   const argv = [...req.argv];
   const {
-    decision, executed, argvs, env, session, ownSession, literals, documentation, description,
+    decision, executed, argvs, env, session, ownSession, literals, address, documentation, description,
   } = await prepareExec(req, [requestTimeoutArg(req.timeoutMs), ...kubercArgs(req.kubercPath)]);
 
   try {
@@ -809,11 +812,11 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
 
     const { stdout: secretContext, bare = false } = decision.touchesSecrets;
     const out = pipe === undefined || isOurs(pipe.steps.at(-1)!)
-      ? redactText(child.stdout, { literals, secretContext, bare, documentation, description })
-      : redactFiltered(child.stdout, child.source, { literals, secretContext: secretContext || otherFiles, bare: bare && !otherFiles, description });
-    const err = redactText(child.stderr, { literals, secretContext: decision.touchesSecrets.stderr });
+      ? redactText(child.stdout, { literals, address, secretContext, bare, documentation, description })
+      : redactFiltered(child.stdout, child.source, { literals, address, secretContext: secretContext || otherFiles, bare: bare && !otherFiles, description });
+    const err = redactText(child.stderr, { literals, address, secretContext: decision.touchesSecrets.stderr });
     const typed = pipe === undefined ? typedValues(argv, redactArgv(argv)) : typedIn(pipe);
-    const signInFailure = session.signInFailure();
+    const signInFailure = session.signInFailure(), unreachable = session.unreachable();
     const untyped = (text: string): string => typed.reduce((t, value) => t.replaceAll(value, '[redacted]'), text);
     for (const part of [out, err]) {
       const text = untyped(part.text);
@@ -858,6 +861,7 @@ export async function runCommand(req: RunRequest): Promise<Receipt> {
       },
       calls: typed.length === 0 ? session.calls() : JSON.parse(untyped(JSON.stringify(session.calls()))) as WireCall[],
       ...(signInRefused(session.calls()) && { signInRefused: true as const }),
+      ...(unreachable !== undefined && { unreachable }),
     };
   } finally {
     if (ownSession) await session.stop();

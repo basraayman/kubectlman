@@ -100,6 +100,13 @@ export function whyNotSignedIn(stderr: string): string | undefined {
   return words || why.slice(NO_CREDENTIALS.length).trim();
 }
 
+/** Why the last request did not get to the cluster, when that is not about signing in. */
+export function whyNotReached(stderr: string): string | undefined {
+  const [, ...reasons] = stderr.split(NOT_SENT);
+  const why = reasons.at(-1)?.split('\n')[0]!.trim();
+  return why === undefined || why.startsWith(NO_CREDENTIALS) || why === 'context canceled' ? undefined : why;
+}
+
 /** The program that a cluster signs in with, and who sees to it. `forApp`: see `SignInFor`. */
 export type SignInWith = { program: string; by: SignIns; forApp?: boolean | 'quiet' };
 
@@ -118,6 +125,8 @@ export type ProxySession = {
    * own screen, like `Display`: these are a program's own words, and they name accounts and folders.
    */
   signInFailure(): string | undefined;
+  /** Why the cluster was not there, in the words of `kubectl proxy`, when nothing has answered yet. */
+  unreachable(): string | undefined;
   stop(): Promise<void>;
 };
 
@@ -732,6 +741,11 @@ export async function startProxySession(
       if (layerA === undefined) return failure;
       const last = recorded.at(-1)?.status ?? 0;
       return last >= 200 && last < 500 ? undefined : whyNotSignedIn(layerA.said());
+    },
+    unreachable() {
+      if (layerA === undefined || recorded.some((c) => c.status > 0 && c.status < 500)) return undefined;
+      const why = whyNotReached(layerA.said());
+      return why === undefined ? undefined : redactText(why, { literals, secretContext: false }).text;
     },
     async stop() {
       // Awaited, and before the removal below: that directory holds the kubeconfig this child may

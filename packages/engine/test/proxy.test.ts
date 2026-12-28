@@ -9,7 +9,7 @@ import type { Target } from '../src/kubeconfig.js';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { guardLateErrors, readUpstream, splitSessionPath, startProxySession, warningHeaders, whyNotSignedIn, type ProxySession } from '../src/proxy.js';
+import { guardLateErrors, readUpstream, splitSessionPath, startProxySession, warningHeaders, whyNotReached, whyNotSignedIn, type ProxySession } from '../src/proxy.js';
 import { createSignIns } from '../src/signin.js';
 
 /**
@@ -708,6 +708,17 @@ describe('whyNotSignedIn', () => {
     expect(whyNotSignedIn('')).toBeUndefined();
     expect(whyNotSignedIn('this version is old\n')).toBeUndefined();
     expect(whyNotSignedIn(`this version is old\n${notSent('dial tcp 10.0.0.1:443: i/o timeout')}`)).toBeUndefined();
+  });
+});
+
+describe('whyNotReached', () => {
+  it('is the reason of the last request that did not get there', () => {
+    expect(whyNotReached(notSent('dial tcp 10.0.0.1:443: i/o timeout') + notSent('dial tcp 127.0.0.1:1: connect: connection refused')))
+      .toBe('dial tcp 127.0.0.1:1: connect: connection refused');
+  });
+
+  it('is nothing when all is well, when nobody was signed in, and when somebody stopped it', () => {
+    for (const fine of ['', 'this version is old\n', FAILED, notSent('context canceled')]) expect(whyNotReached(fine)).toBeUndefined();
   });
 });
 

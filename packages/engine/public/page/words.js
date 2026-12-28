@@ -43,6 +43,14 @@ export const programOf = (receipt) => (receipt && receipt.pipe && receipt.pipe[0
 
 export const wentInto = (wrote) => wrote.bytes.toLocaleString('en-US') + (wrote.bytes === 1 ? ' byte' : ' bytes') + ' went into ' + wrote.path;
 
+/** `reason` is what `kubectl proxy` said when it couldn't get to the cluster. */
+export function notThere(name, reason) {
+  const refused = /dial tcp (\S+): connect: connection refused/.exec(reason), unknown = /lookup ([^\s:]+).*: no such host/.exec(reason);
+  return ['err', name + ' can\'t be reached', refused ? 'Nothing answers at ' + refused[1] + '. Is the cluster running?'
+    : unknown ? 'There is no server called ' + unknown[1] + '. Are you on the right network or VPN?'
+      : /timeout|deadline|no route to host|network is unreachable/i.test(reason) ? 'It didn\'t answer in time. Are you on the right network or VPN? (' + reason + ')' : reason];
+}
+
 /** Plain words for a stream's `reason`. The engine's name, said in a sentence. */
 export const ENDED = {
   completed: 'ended on its own',
