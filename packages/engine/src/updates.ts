@@ -24,7 +24,12 @@ export interface Update {
   url: string;
   /** For this machine. Absent when the release has none, or GitHub does not say what is in it. */
   installer?: Installer;
+  /** What is new in it, point by point. Absent when the release does not start with a list. */
+  changes?: Words[][];
 }
+
+/** Some words of a point, and what they are when they are not ordinary ones. */
+export interface Words { text: string; as?: 'strong' | 'code' }
 
 export interface Installer { name: string; size: number; sha256: string }
 
@@ -41,6 +46,9 @@ export interface Download {
   openLabel?: string;
 }
 
+/** What is new, however much a release has to say. */
+const MAX_POINTS = 5;
+const MAX_POINT = 300;
 /** Twice what one is now. */
 const MAX_INSTALLER_BYTES = 400 * 1024 * 1024;
 /** For 160 MB, a line of about 0.7 Mbit/s. */
@@ -118,22 +126,38 @@ export async function checkForUpdate(fetchLike: FetchLike, current: string, suff
     throw new Error('the answer from api.github.com could not be read');
   }
   // `/releases/latest` leaves pre-releases out, and so far every release is one.
-  const releases = (Array.isArray(list) ? list as { tag_name?: unknown; draft?: unknown; assets?: unknown }[] : [])
+  const releases = (Array.isArray(list) ? list as { tag_name?: unknown; draft?: unknown; assets?: unknown; body?: unknown }[] : [])
     .filter((r) => r.draft !== true)
     .flatMap((r) => {
       const version = /^v(\d+\.\d+\.\d+)$/.exec(String(r.tag_name))?.[1];
-      return version === undefined ? [] : [{ version, assets: r.assets }];
+      return version === undefined ? [] : [{ version, assets: r.assets, body: r.body }];
     })
     .sort((a, b) => compare(a.version, b.version));
   const newest = releases.at(-1);
   if (newest === undefined) throw new Error('api.github.com listed no releases');
   const latest = newest.version;
   const installer = suffix === undefined ? undefined : installerIn(newest.assets, `kubectlman-${latest}-${suffix}`);
+  const changes = changesIn(newest.body);
   return {
     current, latest, newer: compare(latest, current) > 0,
     url: `https://github.com/${PROJECT}/releases/tag/v${latest}`,
     ...(installer !== undefined && { installer }),
+    ...(changes.length > 0 && { changes }),
   };
+}
+
+/** The list a release starts with, which `scripts/release-notes.mjs` puts there. It knows `**` and backticks. */
+function changesIn(body: unknown): Words[][] {
+  const lines = String(body ?? '').split(/\r?\n/);
+  const end = lines.findIndex((line) => !line.startsWith('- '));
+  return lines.slice(0, end === -1 ? undefined : end).slice(0, MAX_POINTS).map((line) => {
+    const point = line.slice(2);
+    return (point.length > MAX_POINT ? `${point.slice(0, MAX_POINT)}…` : point)
+      .split(/(\*\*[^*]+\*\*|`[^`]+`)/)
+      .filter((part) => part !== '')
+      .map((part): Words => (/^\*\*[^*]+\*\*$/.test(part) ? { text: part.slice(2, -2), as: 'strong' }
+        : /^`[^`]+`$/.test(part) ? { text: part.slice(1, -1), as: 'code' } : { text: part }));
+  });
 }
 
 /** The file with this name, if GitHub lists it with a believable size and a checksum. */

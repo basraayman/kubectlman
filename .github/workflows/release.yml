@@ -10,10 +10,9 @@
 # Nothing here signs anything. The README tells a user how to open an unsigned build: that is the
 # owner's decision for now, and the cost is paid in the install instructions rather than hidden.
 #
-# The release notes are the annotated tag's own message. They used to be a file in the repository,
-# which was the better answer until that file was deleted as part of cutting the doc set down; a
-# tag's message is written at the same moment and by the same person, and cannot go stale against
-# a release that has already shipped.
+# The release notes are what's new, from the top of the README, and under it the annotated tag's own
+# message. That is written at the same moment and by the same person, and cannot go stale against a
+# release that has already shipped.
 
 name: Release
 
@@ -113,12 +112,13 @@ jobs:
         run: |
           notes=$(git tag -l --format='%(contents)' "$TAG")
           if [ -z "${notes// /}" ]; then
-            echo "::error::tag ${TAG} carries no message. Tag with -a -m: the message is the release notes."
+            echo "::error::tag ${TAG} carries no message. Tag with -a -m: the message goes in the release notes."
             exit 1
           fi
+          printf '%s\n' "$notes" | node scripts/release-notes.mjs > notes.md
           gh release create "$TAG" \
             --title "kubectlman ${TAG#v}" \
-            --notes "$notes" \
+            --notes-file notes.md \
             --prerelease \
             --verify-tag \
             artifacts/*

@@ -836,6 +836,11 @@ input.unstored-field { outline: 1px solid var(--bad); }
 .prefs-pane h3 { margin: .9rem 0 .2rem; font-size: 11px; text-transform: uppercase;
                  letter-spacing: .08em; color: var(--faint); }
 .prefs-pane h3:first-child { margin-top: 0; }
+#updateChanges { margin: .7rem 0; }
+#updateChanges h3 { text-transform: none; letter-spacing: normal; font-size: 13px; color: var(--text); }
+#updateChanges ul { margin: .3rem 0 0; padding-left: 1.1rem; line-height: 1.5; }
+#updateChanges li { margin: .25rem 0; }
+#updateChanges code { background: var(--bg3); border-radius: 3px; padding: .05rem .25rem; }
 
 .prow { display: flex; align-items: center; gap: .6rem; padding: .35rem 0;
         border-bottom: 1px solid var(--line); }

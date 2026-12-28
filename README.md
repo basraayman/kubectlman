@@ -3,6 +3,15 @@
 A Postman-style workbench for `kubectl`, and for Helm. Pick a cluster, build a command, hit Send, and
 work with what comes back. It runs on your own machine.
 
+## New in 0.10.1
+
+- **From a table to the map:** run something like `get pods` and press **Map** to see what those pods
+  belong to. Filter the table first, and only the rows that are left stay lit.
+- **One thing in the middle:** click a name in a table and choose **Show on the map**.
+- **What's new, in the app:** when there's a newer version, the app shows you a list like this one.
+
+Everything else is under [Releases](https://github.com/basraayman/kubectlman/releases).
+
 ## Index
 
 - **Get going:** [Install](#user-content-open-install) · [Your first command](#user-content-open-your-first-command) · [Clusters and signing in](#user-content-open-clusters-and-signing-in)
@@ -32,7 +41,7 @@ xattr -dr com.apple.quarantine /Applications/kubectlman.app
 
 On Windows, SmartScreen steps in. Click **More info**, then **Run anyway**.
 
-**Preferences > About** looks for a newer version and downloads the installer.
+**Preferences > About** looks for a newer version, tells you what's new in it and downloads the installer.
 If you turn that on, it looks every time the app starts.
 
 This is early software. So far it's been tested by hand on a Mac, with docker-desktop and a cluster on

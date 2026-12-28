@@ -1,7 +1,7 @@
 /** A newer version of this app: looking for one, and downloading it. */
 
 import { api, whyFailed } from './api.js';
-import { $ } from './dom.js';
+import { $, clear, el } from './dom.js';
 import { jot } from './log.js';
 import { openPrefs, prefsDialog, pstate, savePrefs, showPane } from './prefs.js';
 
@@ -20,13 +20,31 @@ function paintUpdate({ update, download }) {
   if (state === 'running') { $('updateProgress').max = download.size; $('updateProgress').value = download.received; }
   // An address to copy and not a link: this window opens nothing, on purpose.
   $('updateUrl').hidden = !newer || state === 'running' || state === 'ready';
+  const changes = newer && update.changes;
+  $('updateChanges').hidden = !changes;
+  $('updateRest').hidden = !changes || $('updateUrl').hidden;
+  if (changes) paintChanges(update);
   if (!update) return;
   $('updateUrl').value = update.url;
   say($('updateAnswer'), !newer ? 'This is the newest version.'
     : state === 'running' ? 'Downloading ' + download.version + '…'
       : state === 'ready' ? update.installer.name + ' is in your Downloads folder. ' + download.next
         : state === 'failed' ? download.version + ' was not downloaded: ' + download.reason
-          : update.latest + ' is out, and this is ' + update.current + '. What is new in it:');
+          : update.latest + ' is out, and this is ' + update.current + '.' + (changes ? '' : ' What is new in it:'));
+}
+/** Only when it is another list: this is painted again and again while a download runs. */
+function paintChanges({ latest, changes }) {
+  const [title, list] = $('updateChanges').children;
+  const now = JSON.stringify([latest, changes]);
+  if (list.dataset.has === now) return;
+  list.dataset.has = now;
+  title.textContent = 'New in ' + latest;
+  clear(list);
+  for (const point of changes) {
+    const li = el('li');
+    li.append(...point.map(({ text, as }) => (as ? el(as, '', text) : text)));
+    list.append(li);
+  }
 }
 /** Only when it is something else: a screen reader reads it out each time it is set. */
 const say = (node, text) => { if (node.textContent !== text) node.textContent = text; };

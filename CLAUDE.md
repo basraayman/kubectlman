@@ -3,7 +3,7 @@
 ## Four markdown files, plus the two legal ones. Do not add another.
 
 ```
-README.md         what it is, how to install it, how to get going, what does not work
+README.md         what is new, how to install it, how to get going, what does not work
 SECURITY.md       how to report a vulnerability, and the model it rests on
 LICENSE  NOTICE   legal
 CONTRIBUTING.md   how to build and test it, and the traps that cost days
@@ -38,9 +38,13 @@ what it will not do, what breaks, and where their data goes.
 **CONTRIBUTING.md and this file are for building it.** Architecture, traps, commands, conventions.
 
 Writing build detail into the README is the most common way this goes wrong. The other one is
-length. The README is the least somebody needs to get going, around a hundred lines, in the words you
-would use to explain it to a colleague. No tables of what was and was not tested: say in a sentence
-what is untested, where it matters to the reader.
+length. The README is the least somebody needs to get going, in the words you would use to explain it to
+a colleague. It starts with what is new in this version, then an index, then one closed section for each
+subject. No tables of what was and was not tested: say in a sentence what is untested, where it matters
+to the reader.
+
+What is new is one to five points: the biggest things, in words for somebody who uses the app. The
+release and the app show that same list, so leave out whatever a user would not notice.
 
 ## When you change behaviour
 

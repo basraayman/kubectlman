@@ -43,11 +43,45 @@ describe.skipIf(!can)('a newer version of the app', PAGE, () => {
     expect(asked()).toBe(1);
   });
 
+  const changes = [[{ text: 'A map:', as: 'strong' }, { text: ' run ' }, { text: 'get pods', as: 'code' }, { text: ' <b>now</b>.' }], [{ text: 'Another.' }]];
+
+  it('comes with what is new in it', async () => {
+    await about(200, { current: '0.5.0', latest: '9.9.9', newer: true, url: URL_OF_IT, changes });
+    expect(await w.page.isVisible('#updateChanges')).toBe(false);
+    await w.page.click('#checkUpdate');
+    await w.sees('#updateChanges h3', /^New in 9\.9\.9$/);
+    expect(await w.page.isVisible('#updateChanges')).toBe(true);
+    expect(await w.page.$$eval('#updateChanges li', (l) => l.map((li) => li.textContent))).toEqual(['A map: run get pods <b>now</b>.', 'Another.']);
+    expect(await w.page.$$eval('#updateChanges li > *', (l) => l.map((n) => n.localName + ' ' + n.textContent))).toEqual(['strong A map:', 'code get pods']);
+    await w.sees('#updateAnswer', /^9\.9\.9 is out, and this is 0\.5\.0\.$/);
+    // The rest of it is on GitHub.
+    expect([await w.page.isVisible('#updateRest'), await w.page.inputValue('#updateUrl')]).toEqual([true, URL_OF_IT]);
+  });
+
+  it('has the list of the newest one, when that is another one by now', async () => {
+    let now = {};
+    await about(200, { current: '0.5.0', latest: '9.9.9', newer: true, url: URL_OF_IT, changes }, () => now);
+    await w.page.click('#checkUpdate');
+    await w.sees('#updateChanges h3', /9\.9\.9/);
+    now = { update: { current: '0.5.0', latest: '10.0.0', newer: true, url: URL_OF_IT, changes: [[{ text: 'Only this.' }]] } };
+    await w.page.click('#prefsClose');
+    await w.page.click('#openPrefs');
+    await w.sees('#updateChanges h3', /^New in 10\.0\.0$/);
+    expect(await w.page.$$eval('#updateChanges li', (l) => l.map((li) => li.textContent))).toEqual(['Only this.']);
+  });
+
+  it('comes with the address alone when the release has no such list', async () => {
+    await about(200, { current: '0.5.0', latest: '9.9.9', newer: true, url: URL_OF_IT });
+    await w.page.click('#checkUpdate');
+    await w.sees('#updateAnswer', /What is new in it:$/);
+    expect([await w.page.isVisible('#updateChanges'), await w.page.isVisible('#updateRest'), await w.page.isVisible('#updateUrl')]).toEqual([false, false, true]);
+  });
+
   it('is not claimed when there is none', async () => {
-    await about(200, { current: '0.5.0', latest: '0.5.0', newer: false, url: URL_OF_IT });
+    await about(200, { current: '0.5.0', latest: '0.5.0', newer: false, url: URL_OF_IT, changes });
     await w.page.click('#checkUpdate');
     await w.sees('#updateAnswer', /This is the newest version/);
-    expect(await w.page.isVisible('#updateUrl')).toBe(false);
+    expect([await w.page.isVisible('#updateUrl'), await w.page.isVisible('#updateChanges')]).toEqual([false, false]);
   });
 
   it('says why when nobody answered, and can be asked again', async () => {
@@ -147,7 +181,7 @@ describe.skipIf(!can)('what Preferences could not do', PAGE, () => {
 });
 
 describe.skipIf(!can)('downloading a newer version of the app', PAGE, () => {
-  const update = { current: '0.5.0', latest: '9.9.9', newer: true, url: URL_OF_IT, installer: { name: 'k.dmg', size: 160_119_805, sha256: 'a' } };
+  const update = { current: '0.5.0', latest: '9.9.9', newer: true, url: URL_OF_IT, installer: { name: 'k.dmg', size: 160_119_805, sha256: 'a' }, changes: [[{ text: 'A map.' }]] };
   const running = { version: '9.9.9', state: 'running', received: 80_000_000, size: 160_119_805 };
   const ready = { ...running, state: 'ready', received: 160_119_805, file: '/home/me/Downloads/k.dmg', next: 'Open it and drag it.', openLabel: 'Open' };
 
@@ -176,9 +210,14 @@ describe.skipIf(!can)('downloading a newer version of the app', PAGE, () => {
     await w.sees('#updateAnswer', /Downloading 9\.9\.9/);
     expect(await w.page.$eval('#updateProgress', (p) => Math.round((p as HTMLProgressElement).position * 100))).toBe(50);
     expect([await w.page.isVisible('#getUpdate'), await w.page.isVisible('#checkUpdate')]).toEqual([false, false]);
+    // Something to read while it does.
+    await w.sees('#updateChanges li', /^A map\.$/);
+    const point = (await w.page.$('#updateChanges li'))!;
     it.now = { update, download: ready };
     await w.sees('#updateAnswer', /k\.dmg is in your Downloads folder.*Open it and drag it\./);
-    expect([await w.page.isVisible('#updateProgress'), await w.page.isVisible('#updateUrl')]).toEqual([false, false]);
+    expect([await w.page.isVisible('#updateProgress'), await w.page.isVisible('#updateUrl'), await w.page.isVisible('#updateRest')]).toEqual([false, false, false]);
+    // It has asked how far it is a few times by now, and what you were reading or selecting is still the same.
+    expect(await point.evaluate((li) => li.isConnected)).toBe(true);
     expect(it.did).toEqual(['download']);
     await w.page.click('#getUpdate >> text=Open');
     await expect.poll(() => it.did).toEqual(['download', 'open']);

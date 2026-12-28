@@ -1,7 +1,9 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs, { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FetchLike } from '../src/download.js';
 import { checkForUpdate, createUpdater, installerFor, openLinkWith, openWith, ownVersion, type Updater } from '../src/updates.js';
@@ -65,6 +67,34 @@ describe('checkForUpdate', () => {
     const { fetch } = answering([release('v0.6.0', { assets })]);
     const update = await checkForUpdate(fetch, '0.5.0', suffix);
     expect([update.newer, 'installer' in update]).toEqual([true, false]);
+  });
+
+  it('says what is new, from the list the release starts with', async () => {
+    const body = '- **From a table:** run `get pods` and press **Map**.\r\n- The 2nd, with 2 * 3 in it.\r\n\r\nPlease update.\r\n\r\n- Not this one.\r\n';
+    const { fetch } = answering([release('v0.6.0', { body }), release('v0.5.1', { body: '- An older one.' })]);
+    expect((await checkForUpdate(fetch, '0.5.0', MAC)).changes).toEqual([
+      [{ text: 'From a table:', as: 'strong' }, { text: ' run ' }, { text: 'get pods', as: 'code' }, { text: ' and press ' }, { text: 'Map', as: 'strong' }, { text: '.' }],
+      [{ text: 'The 2nd, with 2 * 3 in it.' }],
+    ]);
+  });
+
+  it.each([
+    ['nothing', undefined], ['null', null], ['no words', ''], ['something else first', 'Please update.\n\n- A list.'], ['a line across', '---\n- A list.'], ['something that is not text', { a: 1 }],
+  ])('has no list of what is new when the release says %s', async (_what, body) => {
+    const { fetch } = answering([release('v0.6.0', { body })]);
+    expect('changes' in await checkForUpdate(fetch, '0.5.0', MAC)).toBe(false);
+  });
+
+  it('takes a release that is nothing but its list', async () => {
+    const { fetch } = answering([release('v0.6.0', { body: '- One.\n- Two.' })]);
+    expect((await checkForUpdate(fetch, '0.5.0', MAC)).changes).toEqual([[{ text: 'One.' }], [{ text: 'Two.' }]]);
+  });
+
+  it('keeps what is new short, whatever the release says', async () => {
+    const { fetch } = answering([release('v0.6.0', { body: `- ${'long '.repeat(200)}\n${'- another\n'.repeat(50)}` })]);
+    const changes = (await checkForUpdate(fetch, '0.5.0', MAC)).changes!;
+    expect(changes.length).toBe(5);
+    expect(changes[0]![0]!.text).toMatch(/^long .{295}…$/);
   });
 
   it.each([
@@ -286,5 +316,50 @@ describe('downloading an update', () => {
     expect(() => u.download()).toThrow(/nothing to download/);
     await u.check();
     expect(() => u.download()).toThrow(/nothing to download/);
+  });
+});
+
+/** One list, in three places: the top of the README, the top of the release, and the app. */
+describe('what is new in this version', () => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const notes = (from = root): { status: number | null; stdout: string; stderr: string } =>
+    spawnSync(process.execPath, [path.join(root, 'scripts', 'release-notes.mjs'), from], { input: 'Please update.\n\n- A list further down.\n', encoding: 'utf8' });
+  const from = async (readme: string): Promise<ReturnType<typeof notes>> => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kubectlman-notes-'));
+    try {
+      await fs.writeFile(path.join(dir, 'package.json'), '{"version":"1.2.3"}');
+      await fs.writeFile(path.join(dir, 'README.md'), readme);
+      return notes(dir);
+    } finally {
+      await fs.rm(dir, { recursive: true });
+    }
+  };
+
+  it('goes from the README to the release and into the app, in five points at most', async () => {
+    const { stdout, stderr } = notes();
+    expect(stderr).toBe('');
+    expect(stdout).toMatch(/^- .*\n\nPlease update\.\n\n- A list further down\.\n$/s);
+    const points = stdout.split('\n\n')[0]!.split('\n');
+    expect(points.length).toBeLessThanOrEqual(5);
+    const { fetch } = answering([release('v99.0.0', { body: stdout })]);
+    const { changes } = await checkForUpdate(fetch, '0.5.0', MAC);
+    // All of each point, and no marks that the app shows as they are.
+    expect(changes!.map((point) => point.map(({ text }) => text).join(''))).toEqual(points.map((p) => p.slice(2).replaceAll('**', '').replaceAll('`', '')));
+    expect(changes!.flat().filter(({ text }) => /[*`\]<…]/.test(text))).toEqual([]);
+  });
+
+  it.each([
+    ['is about another version', '# k\n\n## New in 1.2.2\n\n- One.\n'],
+    ['is not there', '# k\n\n## Install\n\n- One.\n'],
+    ['has no points', '# k\n\n## New in 1.2.3\n\nWords.\n\n- One.\n'],
+  ])('stops a release when the list in the README %s', async (_what, readme) => {
+    const { status, stdout, stderr } = await from(readme);
+    expect([status, stdout]).toEqual([1, '']);
+    expect(stderr).toMatch(/README\.md .*New in 1\.2\.3/);
+  });
+
+  it('puts a point that goes on on the next line on one line, on Windows too', async () => {
+    const { stdout } = await from('# k\r\n\r\n## New in 1.2.3\r\n\r\n- One\r\n  goes on.\r\n- Two.\r\n\r\nWords.\r\n');
+    expect(stdout).toBe('- One goes on.\n- Two.\n\nPlease update.\n\n- A list further down.\n');
   });
 });

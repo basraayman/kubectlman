@@ -196,6 +196,8 @@ the process by its pid instead.
 
 Say what the change does in the subject, and why in the body if the diff doesn't make it obvious.
 
-To release, set the new version in the root `package.json`, the three packages and the lockfile. Merge
-to `main`, then push an annotated `v*` tag. The tag's message becomes the release notes. Only a tag
-publishes. Starting the Release workflow by hand builds the installers without releasing them.
+To release, say what's new at the top of the README, in one to five points without links. The release
+starts with that list, and the app shows it when it finds the new version. Set the new version above that
+list, in the root `package.json`, the three packages and the lockfile. Merge to `main`, then push an
+annotated `v*` tag. The tag's message goes under the list. Only a tag publishes. Starting the Release
+workflow by hand builds the installers without releasing them.
