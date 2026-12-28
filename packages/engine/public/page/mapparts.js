@@ -29,7 +29,7 @@ const mono = (words, size = 12, weight = 400) => widthOf(words, { size, weight, 
  */
 function chip(t, says, name, how = '', { bad = false, warn = false, who = undefined, most = 400, ports = [] } = {}) {
   const words = [name, ports.join(', ')].filter(Boolean).join(' '), room = most - 48, beside = Math.ceil(Math.min(small(how), Math.max(room / 3, room - mono(words)))), extra = how === '' ? 0 : beside + 7;
-  const wide = Math.min(most, 41 + mono(words) + extra), left = wide - 40 - extra, some = ports.length > 0 ? portsFor({ ports }, name === '' ? left : left * 0.6) : '', ink = bad ? BAD : warn ? WARN : undefined;
+  const wide = Math.min(most, 41 + mono(words) + extra), left = wide - 40 - extra, some = ports.length > 0 ? portsFor({ ports }, name === '' ? left : Math.max(left * 0.6, left - mono(name + ' '))) : '', ink = bad ? BAD : warn ? WARN : undefined;
   return {
     id: t.id, wide,
     /** The same in words. Without the symbol it takes the kind to know what a name is of. */

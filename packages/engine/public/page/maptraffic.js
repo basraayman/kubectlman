@@ -89,10 +89,10 @@ const stripRoom = (s, r) => widthOf(stripWords(s, r), { size: 11, weight: s.is ?
 export function portsFor({ ports }, room = Infinity) {
   if (ports.length === 0) return 'no ports';
   const all = ports.join(', ');
-  if (mono(all) <= room) return all;
   let some = ports.length - 2;
   while (some > 1 && mono(names(ports, some)) > room) some--;
-  return names(ports, Math.max(1, some));
+  const few = names(ports, Math.max(1, some));
+  return mono(all) <= Math.max(room, mono(few)) ? all : few;
 }
 function strip(s, r, x, y, wide) {
   // All that the words beside them leave, or most of it when there isn't room for both.

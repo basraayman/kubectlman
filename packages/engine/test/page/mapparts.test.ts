@@ -52,6 +52,20 @@ describe.skipIf(!can)('a map of what belongs together', PAGE, () => {
     expect([await times('What runs'), await times('Used by several')]).toEqual([1, 1]);
   });
 
+  it('has both the name and the ports of a Service in full when there is room for both', async () => {
+    const dns = deployment('coredns'), of = (name: string, ports: Json[]) => service(name, 0, 0, { ports, selector: { app: 'coredns' } });
+    await openWith([
+      dns, ...podsOf(dns, ['n']), of('kube-dns', [{ port: 53, protocol: 'UDP' }, { port: 53 }, { port: 9153 }]), of('dns', [{ port: 80, targetPort: 8080 }, { port: 443, targetPort: 8443 }, { port: 9153 }]),
+      of('the-service-that-is-for-the-old-ones', [{ port: 8080, targetPort: 9292 }, { port: 8443, targetPort: 9293 }]), of('the-service-with-many-of-the-ports', [80, 81, 443, 8443].map((port) => ({ port }))),
+    ], 'Parts');
+    await w.sees('#mapPaper', /coredns/);
+    const words = (name: string) => w.page.$$eval(`#mapPaper [data-id="Service/${name}"] text`, (all) => all.map((n) => n.textContent));
+    expect([await words('kube-dns'), await words('dns')]).toEqual([['kube-dns UDP 53, 53, 9153'], ['dns 80 → 8080, 443 → 8443, 9153']]);
+    // When there isn't, the ports come first. Two of them are always both there, and with a comma they take the least room.
+    expect(await words('the-service-with-many-of-the-ports')).toEqual([expect.stringMatching(/^the.*….*ts 80, 81, 443, 8443$/)]);
+    expect(await words('the-service-that-is-for-the-old-ones')).toEqual([expect.stringMatching(/^the.*….*es 8080 → 9292, 8443 → 9293$/)]);
+  });
+
   it('has the ports of a Service in full, and its name for as far as there is room', async () => {
     const d = deployment('notifications', { port: 9292 }), ports = [80, 443].map((port) => ({ name: `p${port}`, port, targetPort: 9292 }));
     const [long, many] = ['webhook-receiver-of-the-notifications', 'one-with-a-lot-of-them'].map((name) => (own: Json[]) => service(name, 80, 9292, { selector: { app: 'notifications' }, ports: own }));
