@@ -45,6 +45,9 @@ function levelOf(entry) {
 /** The log on the screen: its last entry, shown or not, how many it has, and how many the filter lets by. */
 export let log = null;
 
+/** How many entries go in one part. With all of them in one, the browser goes past every entry again for each line that comes. */
+const PART = 500;
+
 /**
  * Put more of a log on the screen, and touch only its end. What arrives stops anywhere, so the
  * last entry is taken off and read again with the new text behind it.
@@ -55,13 +58,15 @@ export function addToLog(text) {
   const box = $('stdout').firstElementChild;
   if (log.last !== '') {
     log.all -= 1;
-    if (wanted(log.last)) { log.found -= 1; box.lastElementChild.remove(); }
+    if (wanted(log.last)) { log.found -= 1; box.lastElementChild.lastElementChild.remove(); }
   }
   const entries = entriesIn(log.last + text);
-  const rows = document.createDocumentFragment();
-  for (const entry of entries.filter(wanted)) rows.append(el('div', ('entry ' + levelOf(entry)).trim(), entry));
-  log = { last: entries.at(-1) || '', all: log.all + entries.length, found: log.found + rows.childElementCount };
-  box.append(rows);
+  const found = entries.filter(wanted);
+  for (const entry of found) {
+    if (!box.lastElementChild || box.lastElementChild.childElementCount >= PART) box.append(el('div'));
+    box.lastElementChild.append(el('div', ('entry ' + levelOf(entry)).trim(), entry));
+  }
+  log = { last: entries.at(-1) || '', all: log.all + entries.length, found: log.found + found.length };
   $('filterCount').textContent = want === '' ? '' : log.found + ' of ' + log.all;
 }
 

@@ -70,6 +70,20 @@ describe.skipIf(!can)('a log', PAGE, () => {
     expect(await w.page.textContent('#filterCount')).toBe('1 of 4');
   });
 
+  it('is in parts when it is long, so that a new line is no more work than in a short one', async () => {
+    const lines = Array.from({ length: 1100 }, (_, i) => `INFO ${i % 100 === 0 ? 'round' : 'line'} ${i}\n`);
+    // The first part is full halfway through a line, and the rest of it comes later.
+    await open({ rules: [{ match: '^logs', chunks: [`${lines.slice(0, 499).join('')}INFO li`, `ne 499\n${lines.slice(500).join('')}`] }] });
+    await run('kubectl logs -f web-1');
+    const parts = () => w.page.$$eval('#stdout .entries > div', (all) => all.map((part) => part.children.length));
+    expect(await parts()).toEqual([500, 500, 100]);
+    expect((await entries()).map(([text]) => text)).toEqual(lines);
+    expect(await w.page.$eval('#stdout .entries > div', (part) => getComputedStyle(part).contain)).toBe('content');
+    await w.page.fill('#filter', 'round');
+    expect(await w.page.textContent('#filterCount')).toBe('11 of 1100');
+    expect(await parts()).toEqual([11]);
+  });
+
   it('marks what the program itself calls an error or a warning', async () => {
     const lines: [string, string][] = [
       ['{"level":"error","msg":"x"}', 'bad'],
