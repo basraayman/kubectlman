@@ -1220,8 +1220,18 @@ describe('outputShape', () => {
       expect([text, shape(text)]).toEqual([text, { format: 'log' }]);
     }
   });
+  it('says which object it is about when that is one with its name', () => {
+    const one = { kind: 'pod', name: 'web' };
+    expect(shape('kubectl describe pod web')).toEqual({ format: 'text', one });
+    expect(shape('kubectl -n shop describe pod/web')).toEqual({ format: 'text', one: { ...one, namespace: 'shop' } });
+    expect(shape('kubectl get pod web -o yaml -n shop')).toEqual({ format: 'yaml', one: { ...one, namespace: 'shop' } });
+    expect(shape('kubectl get deployments.v1.apps/web -ojson')).toEqual({ format: 'json', one: { kind: 'deployments.v1.apps', name: 'web' } });
+    for (const text of ['get pods', 'get pod web db', 'get pod/web svc/web', 'get pods,svc', 'get pods,svc web', 'get pods -l app=web', 'create deployment web --image=nginx --dry-run=client']) {
+      expect([text, shape(`kubectl ${text} -o yaml`)]).toEqual([text, { format: 'yaml' }]);
+    }
+  });
   it('is plain text for the rest', () => {
-    for (const text of ['kubectl get pods -o name', 'kubectl get pods --no-headers', 'kubectl describe pod web', 'kubectl exec web -- cat x -o json']) {
+    for (const text of ['kubectl get pods -o name', 'kubectl get pods --no-headers', 'kubectl describe pods', 'kubectl describe pod web db', 'kubectl exec web -- cat x -o json']) {
       expect([text, shape(text)]).toEqual([text, undefined]);
     }
   });

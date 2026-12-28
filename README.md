@@ -35,7 +35,8 @@ GKE. The Windows and Linux builds haven't been. If something breaks for you, ple
 3. Hit Enter.
 
 Click any name in the result for what you can do with it: read its logs, open a shell in it, forward its
-ports, see its pods, scale it, restart it, edit it or delete it.
+ports, see its pods, find it on [the map](#see-how-it-hangs-together), scale it, restart it, edit it or
+delete it.
 
 If something isn't ready, the line under it says whether it's **starting** or **stuck**, and on what: an
 image that isn't there, a node that's still being added, a ConfigMap somebody forgot.
@@ -53,7 +54,8 @@ tried it on EKS or AKS yet, so reports are very welcome.
 
 ## See how it hangs together
 
-Choose **Show as a map** in the menu of a namespace or a collection:
+Run something like `get pods` and press **Map**, or choose **Show as a map** in the menu of a namespace or
+a collection:
 
 [![Which way a request goes through a shop, who calls whom, and the two places where it stops](docs/images/map.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/map.png)
 
@@ -62,8 +64,9 @@ Choose **Show as a map** in the menu of a namespace or a collection:
 - **Placement:** what runs on which node, and why a pod has to wait. A collection doesn't have this one.
 - **Access:** who may talk to whom, going by your network policies.
 
-Click something to put it in the middle of what it's connected to, or use **Highlight** to pick what stays
-lit. **Export** makes an SVG or a PNG of it, or text that GitHub and GitLab draw in a README.
+If you filter a table first, only the rows that are left stay lit. Click something to put it in the middle
+of what it's connected to, or use **Highlight** to pick what stays lit. **Export** makes an SVG or a PNG
+of it, or text that GitHub and GitLab draw in a README.
 
 The map goes by what's set up, like a setting that names a Service. It doesn't measure traffic, so a call
 that's only in a program's own code isn't on it.

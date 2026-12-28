@@ -72,7 +72,8 @@ A table is the text kubectl printed, cut into columns by `page/table.js`. With `
 keeps it up to date, from what `--output-watch-events` says happened to each row. What a table doesn't say
 comes from the object itself, over `src/routes/rows.ts`. `why.ts` has the words for something that isn't
 ready. To teach it another type, add a function to `BY_KIND`. `behind.ts` finds the pods and ports for the
-menu of a row, and `CAN` in `page/rowmenu.js` says which types get which items.
+menu of a row, and `CAN` in `page/rowmenu.js` says which types get which items. `KINDS` in `page/kinds.js` says
+which types are on a map, and which view opens for them.
 
 A map is worked out in `src/map` from plain objects, so it's the same for a namespace and for the manifests of
 a collection. `world.ts` finds what runs and who a Service leads to, `mentions.ts` which Service a setting

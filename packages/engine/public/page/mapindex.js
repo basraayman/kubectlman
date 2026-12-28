@@ -51,6 +51,14 @@ export function indexOf(answer) {
     own: (id) => into(id, 'serves').map((l) => byId.get(l.from)).filter((s) => out(s.id, 'serves').length === 1),
     /** The Services that were probably meant for it, and don't find it. */
     lost: (id) => services.filter((s) => s.lost && s.lost.meant === id),
+    /**
+     * What stands for an object of the cluster. One that a Deployment or a CronJob made isn't here by itself, and
+     * neither are the addresses of a Service. The disks of a StatefulSet are here as one.
+     */
+    find({ kind, name }) {
+      const all = name.replace(/-[^-]+$/, ''), or = { ReplicaSet: 'Deployment/' + all, Job: 'CronJob/' + all, PersistentVolumeClaim: kind + '/' + all, Endpoints: 'Service/' + name };
+      return byId.get(kind + '/' + name) || byId.get(or[kind]);
+    },
     /** What runs behind this, if that is one thing. */
     behind(id) {
       const t = byId.get(id), all = t?.pods ? [t.of || id] : out(id, 'serves').map((l) => l.to);

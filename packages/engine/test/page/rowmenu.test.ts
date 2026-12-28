@@ -31,22 +31,25 @@ describe.skipIf(!can)('the menu of a row', PAGE, () => {
   it('has what kubectl can do with that kind of object, in groups', async () => {
     const pods = table('NAME    READY   STATUS             RESTARTS      AGE', 'web-1   1/1     Running            0             4d', 'web-2   0/1     CrashLoopBackOff   3 (2m ago)    4d');
     await open({ match: '^get pods -n shop', stdout: pods }, { match: '^get deploy ', stdout: DEPLOYMENTS }, { match: '^get svc', stdout: SERVICES },
-      { match: '^get ds', stdout: table('NAME   DESIRED   CURRENT   READY', 'log    1         1         1') }, { match: '^get cm', stdout: table('NAME   DATA', 'web    1') });
+      { match: '^get ds', stdout: table('NAME   DESIRED   CURRENT   READY', 'log    1         1         1') }, { match: '^get cm', stdout: table('NAME   DATA', 'web    1') },
+      { match: '^get roles', stdout: table('NAME   AGE', 'web    4d') });
     const shown = async (name: string): Promise<string[]> => { const items = await menuOf(name); await w.page.keyboard.press('Escape'); return items; };
-    const look = ['Describe', 'YAML'];
+    const look = ['Describe', 'YAML'], map = 'Show on the map';
     const [logs, last] = [['Logs', 'Shell', 'Port forward…'], ['Clean copy', 'Set name as variable…', '-', 'Delete…']];
     const end = ['-', 'Edit', ...last];
     await run('kubectl get pods -n shop');
-    expect(await shown('web-1')).toEqual([...look, '-', ...logs, ...end]);
+    expect(await shown('web-1')).toEqual([...look, map, '-', ...logs, ...end]);
     // There are only logs from before a restart when there was one.
-    expect(await shown('web-2')).toEqual([...look, '-', 'Logs', 'Logs before the restart', 'Shell', 'Port forward…', ...end]);
+    expect(await shown('web-2')).toEqual([...look, map, '-', 'Logs', 'Logs before the restart', 'Shell', 'Port forward…', ...end]);
     await run('kubectl get deploy -n shop');
-    expect(await shown('web')).toEqual([...look, 'Its pods', '-', ...logs, '-', 'Edit', 'Scale…', 'Restart…', ...last]);
+    expect(await shown('web')).toEqual([...look, 'Its pods', map, '-', ...logs, '-', 'Edit', 'Scale…', 'Restart…', ...last]);
     await run('kubectl get ds -n shop');
-    expect(await shown('log')).toEqual([...look, 'Its pods', '-', ...logs, '-', 'Edit', 'Restart…', ...last]);
+    expect(await shown('log')).toEqual([...look, 'Its pods', map, '-', ...logs, '-', 'Edit', 'Restart…', ...last]);
     await run('kubectl get svc -n shop');
-    expect(await shown('web')).toEqual([...look, 'Its pods', '-', 'Port forward…', ...end]);
+    expect(await shown('web')).toEqual([...look, 'Its pods', map, '-', 'Port forward…', ...end]);
     await run('kubectl get cm -n shop');
+    expect(await shown('web')).toEqual([...look, map, ...end]);
+    await run('kubectl get roles -n shop');
     expect(await shown('web')).toEqual([...look, ...end]);
   });
 

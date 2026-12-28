@@ -7,7 +7,9 @@ import { fKind, fName, literal, settle } from './command-bar.js';
 import { el } from './dom.js';
 import { openManifest } from './editor.js';
 import { askToKeep } from './kept.js';
+import { kindOf } from './kinds.js';
 import { announce } from './log.js';
+import { mapItem } from './maprows.js';
 import { openMenu } from './menu.js';
 import { send } from './send.js';
 import { state } from './state.js';
@@ -15,30 +17,20 @@ import { openTab } from './tabs.js';
 
 /** What kubectl can do with the types that every cluster has, besides what it can do with all of them. */
 const CAN = {
-  pods: ['logs', 'before', 'forward'],
-  deployments: ['pods', 'logs', 'forward', 'scale', 'restart'],
-  statefulsets: ['pods', 'logs', 'forward', 'scale', 'restart'],
-  daemonsets: ['pods', 'logs', 'forward', 'restart'],
-  replicasets: ['pods', 'logs', 'forward', 'scale'],
-  replicationcontrollers: ['pods', 'logs', 'forward', 'scale'],
-  jobs: ['pods', 'logs'],
-  services: ['pods', 'forward'],
-  nodes: ['pods'],
-  namespaces: ['pods'],
+  Pod: ['logs', 'before', 'forward'],
+  Deployment: ['pods', 'logs', 'forward', 'scale', 'restart'],
+  StatefulSet: ['pods', 'logs', 'forward', 'scale', 'restart'],
+  DaemonSet: ['pods', 'logs', 'forward', 'restart'],
+  ReplicaSet: ['pods', 'logs', 'forward', 'scale'],
+  ReplicationController: ['pods', 'logs', 'forward', 'scale'],
+  Job: ['pods', 'logs'],
+  Service: ['pods', 'forward'],
+  Node: ['pods'],
+  Namespace: ['pods'],
 };
-const SHORT = {
-  po: 'pods', deploy: 'deployments', sts: 'statefulsets', ds: 'daemonsets', rs: 'replicasets', rc: 'replicationcontrollers',
-  svc: 'services', no: 'nodes', ns: 'namespaces',
-};
-
-/** Which of those it is, in every spelling, so that takes no answer from a cluster. A Service of Knative is none of them. */
-function builtIn(kind) {
-  const [, word] = /^([a-z]+)(?:\.(?:v\w+\.)?(?:apps|batch))?$/.exec(kind.toLowerCase()) || [];
-  return word === undefined || CAN[word] ? word : SHORT[word] || word + 's';
-}
 
 /** What one of these is called. Somebody sees it before it is used, so without the cluster's own word a guess will do. */
-const oneOf = (kind) => (typeNamed(kind) || {}).singular || builtIn(kind).replace(/s$/, '');
+const oneOf = (resource) => (typeNamed(resource) || {}).singular || (kindOf(resource) || resource.split('.')[0].replace(/s$/, '')).toLowerCase();
 
 /** What can be done with a release, with one of its revisions, or with a chart. */
 function helmMenu(res, cell, namespace) {
@@ -82,7 +74,7 @@ const flag = (name, value) => ({ name, value, enabled: true });
 /** What can be done with an object. `under` says what its row has under a heading, or nothing. */
 export function objectMenu(res, object, under, button) {
   const { resource: kind, name, namespace } = object;
-  const can = CAN[builtIn(kind)] || [];
+  const can = CAN[kindOf(kind)] || [];
   const only = (what, ...item) => (can.includes(what) ? [item] : []);
   const of = (verb, flags = []) => ({ verb, kind, name, namespace, flags });
   const act = (verb, flags, rest) => runOnRow(res, of(verb, flags), rest);
@@ -91,6 +83,8 @@ export function objectMenu(res, object, under, button) {
     ['Describe', () => act('describe')],
     ['YAML', () => act('get', [flag('-o', 'yaml')])],
     ...only('pods', 'Its pods', () => podsOf(res, object, button)),
+    // One on a map has this menu too, and is there already.
+    ...(res.table ? mapItem(res, object, button) : []),
     null,
     ...only('logs', 'Logs', () => act('logs')),
     ...(parseInt(under('RESTARTS'), 10) > 0 ? only('before', 'Logs before the restart', async () => {
@@ -128,8 +122,8 @@ async function lookBehind(res, object, button) {
 async function podsOf(res, object, button) {
   const { resource: kind, name, namespace } = object;
   const get = (where, ...flags) => runOnRow(res, { verb: 'get', kind: 'pods', ...(where && { namespace: where }), flags });
-  if (builtIn(kind) === 'namespaces') { get(name); return; }
-  if (builtIn(kind) === 'nodes') { get('', flag('-A'), flag('--field-selector', 'spec.nodeName=' + name)); return; }
+  if (kindOf(kind) === 'Namespace') { get(name); return; }
+  if (kindOf(kind) === 'Node') { get('', flag('-A'), flag('--field-selector', 'spec.nodeName=' + name)); return; }
   const it = await lookBehind(res, object, button);
   if (it && it.selector) get(namespace, flag('-l', it.selector));
   else if (it) announce('err', name + ' does not say which pods are its own', 'it has no selector');

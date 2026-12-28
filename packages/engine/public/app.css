@@ -641,9 +641,9 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 #rows .ways [aria-pressed="true"] { background: var(--bg3); border-color: currentColor; }
 .rowname { background: none; border: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
 .rowname:hover, .rowname:focus-visible { text-decoration: underline; }
-.rowname[aria-busy="true"] { opacity: .5; animation: asks .6s ease-in-out infinite alternate; }
+:is(.rowname, #mapIt)[aria-busy="true"] { opacity: .5; animation: asks .6s ease-in-out infinite alternate; }
 @keyframes asks { from { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .rowname[aria-busy="true"] { animation: none; } }
+@media (prefers-reduced-motion: reduce) { :is(.rowname, #mapIt)[aria-busy="true"] { animation: none; } }
 
 .acts { display: inline-flex; gap: .35rem; }
 
@@ -990,7 +990,7 @@ input.unstored-field { outline: 1px solid var(--bad); }
   position: fixed; z-index: 50; min-width: 11rem;
   background: var(--bg2); border: 1px solid var(--line); border-top-color: var(--edge);
   border-radius: 6px; box-shadow: var(--lift); padding: .2rem; display: flex;
-  flex-direction: column; gap: .05rem;
+  flex-direction: column; gap: .05rem; max-height: calc(100vh - 8px); overflow-y: auto;
 }
 .menu button {
   background: none; border: none; color: var(--text); font: inherit; text-align: left;

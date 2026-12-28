@@ -41,8 +41,12 @@ const MANY = {
 /** Good to know, and nothing to do anything about. */
 const TOLD = ['used by several', 'shares a list of addresses'];
 
-/** What somebody picked to stay lit, by group, and whether that goes for everything on its way too. */
-export const newLight = () => ({ who: new Set(), where: new Set(), kind: new Set(), over: new Set(), is: new Set(), isWhole: false, isOpen: false });
+/**
+ * What somebody picked to stay lit, by group, and whether that goes for everything on its way too. With `only` it is
+ * about some of the things and what belongs to those: their `ids`, in a few `words` which they are, and which
+ * of them it `lost`, because they aren't on the map.
+ */
+export const newLight = () => ({ who: new Set(), where: new Set(), kind: new Set(), over: new Set(), is: new Set(), only: null, isWhole: false, isOpen: false });
 
 /* ------------------------------------------------------------------ which pieces belong together */
 
@@ -67,8 +71,9 @@ const pickedIn = (sheet) => choicesIn(sheet).map(([group, list]) => [group, list
 
 /** The pieces that fit all of these. */
 function fitting({ svg, map, view }, picked, isWhole = view.isFlow && map.light.isWhole) {
-  const fits = ({ about }) => Boolean(about) && picked.every(([group, list]) => (about[group] || []).some((choice) => list.includes(choice)));
-  const lit = new Set([...svg.querySelectorAll(PIECES)].filter((piece) => fits(factsOf(piece))));
+  const { only } = map.light, fits = ({ about }) => Boolean(about) && picked.every(([group, list]) => (about[group] || []).some((choice) => list.includes(choice)));
+  const all = [...svg.querySelectorAll(PIECES)], from = only ? [...new Set(all.filter((piece) => only.ids.has(piece.dataset.id)).flatMap((piece) => [...withItsLines(svg, piece)]))] : all;
+  const lit = new Set(picked.length === 0 ? from : from.filter((piece) => fits(factsOf(piece))));
   if (isWhole) follow(svg, lit);
   return lit;
 }
@@ -117,7 +122,7 @@ function restOf(svg, lit) {
 
 /** What fades in this drawing for what is picked, or null when nothing is. For an exported picture too. */
 export function fadedIn(sheet) {
-  const picked = pickedIn(sheet), lit = picked.length > 0 && fitting(sheet, picked);
+  const picked = pickedIn(sheet), lit = (picked.length > 0 || sheet.map.light.only) && fitting(sheet, picked);
   return lit && lit.size > 0 ? restOf(sheet.svg, lit) : null;
 }
 
@@ -176,16 +181,17 @@ const button = (cls, words, run) => { const b = el('button', cls, words); b.addE
 function rest() {
   const picked = pickedIn(sheet), { light, index } = sheet.map;
   if (sheet.says !== undefined) { say(false, el('span', null, sheet.says)); return; }
-  if (picked.length > 0) {
-    const chips = picked.flatMap(([group, list]) => list.map((choice) => {
-      const chip = button('mapnote picked', '', () => { light[group].delete(choice); relight(); });
+  if (picked.length > 0 || light.only) {
+    const chipOf = (what, drop, ...first) => {
+      const chip = button('mapnote picked', '', () => { drop(); relight(); });
       chip.title = 'Take this out of the highlight';
-      if (group === 'who') chip.append(dot(choice));
-      chip.append(choice, el('span', 'mapx', '×'));
+      chip.append(...first, what, el('span', 'mapx', '×'));
       return chip;
-    }));
-    say(false, ...chips, ...(sheet.view.isFlow && light.isWhole ? [el('span', 'maplabel', 'with everything on its way')] : []),
-      ...(faded ? [] : [el('span', 'maplabel', 'Nothing in this drawing is all of that.')]), button('maplink', 'Clear', clearLight));
+    };
+    const chips = picked.flatMap(([group, list]) => list.map((choice) => chipOf(choice, () => light[group].delete(choice), ...(group === 'who' ? [dot(choice)] : []))));
+    say(false, ...(light.only ? [chipOf(light.only.words, () => { light.only = null; })] : []), ...chips, ...(sheet.view.isFlow && light.isWhole ? [el('span', 'maplabel', 'with everything on its way')] : []),
+      ...(light.only?.lost ? [el('span', 'maplabel', light.only.lost)] : []),
+      ...(faded || light.only?.ids.size === 0 ? [] : [el('span', 'maplabel', picked.length > 0 ? 'Nothing in this drawing is all of that.' : "That isn't in this drawing.")]), button('maplink', 'Clear', clearLight));
     return;
   }
   // Only what is in this drawing: another one can say the same thing in a better way.
@@ -226,7 +232,7 @@ function paintPanel() {
       b.append(choice);
       b.dataset.choice = group + ' ' + choice;
       b.setAttribute('aria-pressed', String(is));
-      b.disabled = !is && others.length > 0 && fitting(sheet, [...others, [group, [choice]]], false).size === 0;
+      b.disabled = !is && (others.length > 0 || light.only !== null) && fitting(sheet, [...others, [group, [choice]]], false).size === 0;
       if (b.disabled) b.title = 'Nothing here is both this and what you picked in another group.';
       chips.append(b);
     }
@@ -244,7 +250,7 @@ function paintPanel() {
     box.append(label);
   }
   const done = el('div', 'mapdone'), none = button('ghost', 'Clear', clearLight);
-  none.disabled = picked.length === 0;
+  none.disabled = picked.length === 0 && !light.only;
   done.append(none, button('ghost', 'Done', () => { light.isOpen = false; relight(); $('mapLight').focus(); }));
   box.append(done);
   box.scrollTop = kept;
@@ -253,6 +259,7 @@ function paintPanel() {
 
 function clearLight() {
   for (const group of Object.keys(GROUPS)) sheet.map.light[group].clear();
+  sheet.map.light.only = null;
   relight();
 }
 

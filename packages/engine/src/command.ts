@@ -1496,12 +1496,13 @@ export function stillNeeds(argv: readonly string[]): string | undefined {
 }
 
 /**
- * What a command's stdout is, for whoever draws it. `kind` is absent when each row names its own. With
- * `changes` every line begins with what happened to that row: see `showsChanges`. With `watch` it could be
- * kept up to date: see `canWatch`.
+ * What a command's stdout is, for whoever draws it. `one` is the object it is all about, if the command
+ * names one. In a table `kind` is absent when each row names its own. With `changes` every line begins with
+ * what happened to that row: see `showsChanges`. With `watch` it could be kept up to date: see `canWatch`.
  */
 export type OutputShape =
-  | { format: 'json' | 'yaml' | 'log' }
+  | { format: 'json' | 'yaml' | 'text'; one?: { kind: string; name: string; namespace?: string } }
+  | { format: 'log' }
   | { format: 'table'; kind?: string; namespace?: string; changes?: true; watch?: true; helm?: 'releases' | 'revisions' | 'charts'; release?: string };
 
 /**
@@ -1519,16 +1520,16 @@ export function outputShape(argv: readonly string[]): OutputShape | undefined {
   }
   if (verb === 'logs') return { format: 'log' };
   if (flags.has('--raw')) return { format: 'json' };
-  if (output === 'json' || output === 'yaml') return { format: output };
+  const where = namespaceOf(argv), namespace = where.kind === 'named' && { namespace: where.name };
+  const [type, name, ...more] = words.length === 1 ? words[0]!.split('/') : words;
+  const isOne = ['get', 'describe'].includes(verb) && type && name && more.length === 0 && !/[/,]/.test(type + name);
+  const one = isOne && { one: { kind: type, name, ...namespace } };
+  if (output === 'json' || output === 'yaml') return { format: output, ...one };
+  if (verb === 'describe' && one) return { format: 'text', ...one };
   if ((verb !== 'get' && verb !== 'top') || flags.has('--no-headers')) return undefined;
   if (output !== undefined && output !== 'wide') return undefined;
   const kind = words[0]?.split('/')[0];
-  const where = namespaceOf(argv);
-  return {
-    format: 'table',
-    ...(kind !== undefined && kind !== 'all' && !kind.includes(',') && { kind }),
-    ...(where.kind === 'named' && { namespace: where.name }),
-  };
+  return { format: 'table', ...(kind !== undefined && kind !== 'all' && !kind.includes(',') && { kind }), ...namespace };
 }
 
 /**

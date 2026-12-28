@@ -11,11 +11,12 @@ import { renderNamespaceList, renderTree, selectTarget, targetName } from './clu
 import { collUrl, openCollectionFile } from './collections.js';
 import { $, clear, el, refreshes } from './dom.js';
 import { openManifest } from './editor.js';
+import { plural, viewFor } from './kinds.js';
 import { drawAbout } from './mapabout.js';
 import { drawAccess } from './mapaccess.js';
 import { symbolFor } from './mapdraw.js';
 import { openExport } from './mapexport.js';
-import { giveColours, indexOf } from './mapindex.js';
+import { giveColours, indexOf, names } from './mapindex.js';
 import { paintLegend } from './maplegend.js';
 import { lightUp, newLight } from './maplight.js';
 import { drawParts } from './mapparts.js';
@@ -62,13 +63,44 @@ const AROUND = { draw: (map) => drawAbout(map.index, map.middle, map.order), pic
 const isOfCluster = (map) => map.collectionId === undefined;
 export const mapName = (map) => 'Map of ' + (isOfCluster(map) ? map.namespace : map.name);
 
-/** Show a map: `{ targetId, namespace }` for a namespace, `{ collectionId, name }` for a collection. */
-export async function openMap(what) {
+/**
+ * Show a map: `{ targetId, namespace }` for a namespace, `{ collectionId, name }` for a collection. With `rows` it is
+ * about these objects, `{ kind, name }`, which somebody had in a table.
+ */
+export async function openMap(what, rows = []) {
   const there = state.tabs.find(({ map }) => map && map.collectionId === what.collectionId && map.targetId === what.targetId
     && (what.namespace === undefined || map.namespace === what.namespace));
-  if (there) { activate(there); await readMap(there); return; }
-  const map = { namespace: undefined, ...what, index: null, colours: undefined, why: [], waits: '', view: 'Traffic', middle: null, last: undefined, light: newLight(), places: {}, asked: null, readAt: null };
+  const views = rows.map(({ kind }) => viewFor(kind)), about = rows.length > 0 && { rows, view: Object.keys(VIEWS).find((name) => views.includes(name)), middle: null, last: undefined, light: newLight() };
+  if (there) {
+    Object.assign(there.map, about);
+    // They light up right away when they are on it already, and else once it's read again.
+    if (about && there.map.index && rows.every((row) => there.map.index.find(row))) lookAt(there.map);
+    activate(there);
+    await readMap(there);
+    return;
+  }
+  const map = { namespace: undefined, ...what, index: null, colours: undefined, why: [], waits: '', view: 'Traffic', middle: null, last: undefined, light: newLight(), places: {}, asked: null, readAt: null, ...about };
   await readMap(openTab({ map, pane: 'map', ...(what.targetId && { targetId: what.targetId }) }));
+}
+
+/** Look at the rows it was opened for: one goes in the middle, and of several the rest fades, unless they are all there is. */
+function lookAt(map) {
+  const { rows, index } = map, found = rows.map((row) => index.find(row)).filter(Boolean), lost = rows.filter((row) => !index.find(row)), [{ kind, name }] = rows;
+  map.rows = undefined;
+  if (rows.length === 1 && found.length === 1) { map.middle = found[0].id; return; }
+  const asked = new Set(rows.map((row) => row.kind)), ids = new Set(found.map((t) => t.of || t.id)), kinds = new Set([...ids].map((id) => index.thing(id).kind));
+  const nodes = (index.placement?.nodes || []).map(({ id }) => index.thing(id));
+  // One without pods isn't in a table of pods.
+  const alike = [...index.things, ...nodes].filter((t) => kinds.has(t.kind) && (asked.has(t.kind) || !t.pods || t.pods.length > 0));
+  // In Parts there is so much of everything that it helps to see which ones they are.
+  if (found.length > 0 && map.view !== 'Parts' && alike.every((t) => ids.has(t.id))) return;
+  // Access has who may talk to whom, and not the rules by their names.
+  if (map.view === 'Access') map.view = 'Parts';
+  const many = asked.size > 1 ? 'objects' : kind === 'Pod' ? 'pods' : plural(kind);
+  map.light.only = {
+    ids, words: rows.length === 1 ? kind + ' ' + name : rows.length + ' ' + many + ' from your table',
+    lost: lost.length === 0 ? '' : names(lost.map((row) => row.name), 2) + (lost.length === 1 ? " isn't on the map." : " aren't on the map."),
+  };
 }
 
 /** Read what it is made from. What it showed stays until there is something new. */
@@ -92,6 +124,7 @@ async function readMap(tab) {
     giveColours(index, order, map.colours);
     if (map.middle && !index.thing(map.middle)) map.middle = null;
     Object.assign(map, { index, order, colours: index.colours, namespace: r.body.namespace, readAt: r.body.readAt ? new Date(r.body.readAt) : null });
+    if (map.rows) lookAt(map);
     // It came with the names of all of them, so the tree has them too.
     if (isMine && index.namespaces.length > 0) { state.namespaces[map.targetId] = index.namespaces; renderNamespaceList(); }
   }
@@ -101,7 +134,8 @@ async function readMap(tab) {
 
 /** Look at another place from now on. What was drawn is not of that one, so it goes. */
 function goTo(tab, place) {
-  Object.assign(tab.map, { ...place, index: null, why: [], middle: null, last: undefined, places: {} });
+  Object.assign(tab.map, { ...place, index: null, why: [], rows: undefined, middle: null, last: undefined, places: {} });
+  tab.map.light.only = null;
 }
 
 /** A namespace was picked in the tree while a map is in front, so that is what somebody wants a map of. */

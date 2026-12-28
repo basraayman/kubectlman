@@ -1963,7 +1963,8 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     if (process.platform !== 'win32') expect((await post({ text: 'kubectl get pods | head -5' })).json().shape).toEqual({ format: 'table', kind: 'pods' });
     expect((await post({ text: 'kubectl get pods -o yaml' })).json().shape).toEqual({ format: 'yaml' });
     expect((await post({ text: 'kubectl logs web' })).json().shape).toEqual({ format: 'log' });
-    expect((await post({ text: 'kubectl describe pod web' })).json().shape).toBeUndefined();
+    expect((await post({ text: 'kubectl describe pod web -n shop' })).json().shape).toEqual({ format: 'text', one: { kind: 'pod', name: 'web', namespace: 'shop' } });
+    expect((await post({ text: 'kubectl describe pods' })).json().shape).toBeUndefined();
   });
 
   it('leaves what describe says about an ordinary object as it is, also behind a pipe', async () => {

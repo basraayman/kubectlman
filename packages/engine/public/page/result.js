@@ -8,6 +8,7 @@ import { loadMonaco, monacoTheme } from './editor.js';
 import { keepPointed } from './kept.js';
 import { announce } from './log.js';
 import { isLog, startLog } from './loglines.js';
+import { paintMapButton } from './maprows.js';
 import { pstate, savePrefs } from './prefs.js';
 import { paintStatus, send } from './send.js';
 import { HIDDEN, state, WITHHELD } from './state.js';
@@ -173,6 +174,7 @@ export function paintOutput(res) {
   $('filter').hidden = Boolean(document_) || res.term !== null;
   $('findIn').hidden = true;
   $('watchIt').hidden = !table || !res.shape.watch;
+  paintMapButton(res, table !== null || text !== '');
   if (!table && !asLog) {
     const lines = text === '' ? 0 : text.replace(/\n$/, '').split('\n').length;
     $('filterCount').textContent = want === '' ? '' : matching(text.replace(/\n$/, '')).split('\n').filter(Boolean).length + ' of ' + lines;

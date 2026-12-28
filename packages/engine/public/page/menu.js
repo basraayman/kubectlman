@@ -36,7 +36,8 @@ export function openMenu(button, items, at) {
     const [text, run, cls] = item;
     const b = el('button', cls || null, text);
     b.setAttribute('role', 'menuitem');
-    b.addEventListener('click', () => { goBack(); run(); });
+    // It can open a menu of its own, and the same click on its way up would close that.
+    b.addEventListener('click', (e) => { e.stopPropagation(); goBack(); run(); });
     menu.append(b);
     buttons.push(b);
   }
@@ -98,4 +99,5 @@ document.addEventListener('focusin', (e) => {
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
 window.addEventListener('resize', closeMenu);
-window.addEventListener('scroll', closeMenu, true);
+// But not its own, when it's longer than the window.
+window.addEventListener('scroll', (e) => { if (openMenuNode && !openMenuNode.node.contains(e.target)) closeMenu(); }, true);

@@ -378,6 +378,7 @@ describe.skipIf(!can)('a map', PAGE, () => {
     await w.page.click('#tabStrip :text("Map of shop")');
     await w.page.click('#mapActs .more');
     await w.sees('.menu', /Describe.*Its pods.*Restart/s);
+    expect(await w.page.textContent('.menu')).not.toContain('Show on the map');
     await w.page.click('.menu :text("Describe")');
     await w.asked('describe deployment web -n shop');
     await w.page.click('#tabStrip :text("Map of shop")');

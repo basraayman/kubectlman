@@ -138,7 +138,7 @@ export function renderTree() {
  * are filtered to the shape Kubernetes allows before they become option values — that is tidying,
  * not a defence: every one of them reaches the DOM as text, never as markup.
  */
-async function listNamespaces(t) {
+export async function listNamespaces(t) {
   const r = await api('POST', '/v1/run', { text: 'kubectl get ns -o name', vars: {}, targetId: t.id });
   const cannot = (why) => announce('err', 'the namespaces of ' + targetName(t.id) + ' could not be listed', why);
   if (r.status !== 200) return cannot(whyFailed(r));
