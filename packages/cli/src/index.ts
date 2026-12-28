@@ -12,7 +12,7 @@
  *   128+n the child died of signal n                   64  usage error
  *   69    the service is not reachable                 70  the service answered something unexpected
  *   77    the service refused the command              78  you were asked to confirm and did not
- * `test` answers 0 when everything passed and 1 when something did not.
+ * `test` answers 0 when everything passed, 1 when something did not and 64 when there was nothing to check.
  *
  * The installers carry this as one file with a Node of its own: see scripts/build-cli.mjs.
  */
@@ -163,6 +163,7 @@ test options:
   --target <id>   as for run
   --env <name>    the environment that fills in the {{variables}}
   --yes           approve every command that needs confirming
+  It ends with 0 when all of them passed, 1 when one did not and 64 when there was nothing to check.
 
 global options: --port <n>   (or KUBECTLMAN_PORT; default: the port file the service writes)
 `;
@@ -460,6 +461,8 @@ async function test(wanted: string | undefined, d: Deps & { token: string }): Pr
   }
   say('');
   say(Object.entries(count).filter(([what, n]) => n > 0 || (what === 'passed' && count.failed > 0)).map(([what, n]) => `${n} ${what}`).join(', '));
+  // Whoever runs this from a script goes by the exit code, and nothing was checked here.
+  if (count.passed + count.failed === 0) { err(`kubectlman: ${chosen.name} has nothing in it that this can check.`); return EXIT.usage; }
   return count.failed === 0 ? 0 : 1;
 }
 

@@ -564,6 +564,19 @@ describe('test', () => {
     expect(out).toMatch(/1 passed, 2 skipped\n$/);
   });
 
+  it('says in its help how it ends, because a script goes by that', async () => {
+    expect(await main(['--help'], io())).toBe(0);
+    expect(out + errOut).toContain('ends with 0 when all of them passed, 1 when one did not and 64 when there was nothing to check');
+  });
+
+  it('is not all well when there was nothing it could check', async () => {
+    await serve(answers([]));
+    await smoke(item('log', 'kubectl logs -f web-1') + item('shell', 'kubectl exec -it web-1 -- sh'));
+    expect(await main(['test', 'smoke-1'], io())).toBe(EXIT.usage);
+    expect(out).toMatch(/\n2 skipped\n$/);
+    expect(errOut).toBe('kubectlman: Smoke checks has nothing in it that this can check.\n');
+  });
+
   it('asks before a command that changes something, and counts a no as a failure', async () => {
     const calls: any[] = [];
     await serve(gated(calls));

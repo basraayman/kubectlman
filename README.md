@@ -172,7 +172,7 @@ alias kubectlman=/Applications/kubectlman.app/Contents/Resources/bin/kubectlman
 ```
 
 `kubectlman run -- kubectl get pods -A` runs a command, and `kubectlman test "Cluster checks"` runs a
-collection and exits with 1 if something fails.
+collection and exits with 1 if something fails. Scripts don't know your aliases, so use the whole path there.
 
 To run the source you need Node 22.12 or newer. On Linux, shells also need `python3`, `make` and a C++
 compiler when you install.
