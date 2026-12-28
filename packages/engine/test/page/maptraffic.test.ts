@@ -1,7 +1,7 @@
 /** Traffic for namespaces that aren't like the shop: long names, a lot of ports, or hardly anything that says who calls whom. */
 
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { cronJob, deployment, from, ingress, letsIn, plain, podsOf, service, type Json } from '../shop.js';
+import { cronJob, deployment, from, ingress, letsIn, plain, podsOf, policy, service, type Json } from '../shop.js';
 import { canOpenAPage, closeBrowser, PAGE, type LaunchOptions } from './harness.js';
 import { drawn, lit, openWith, tangled, w } from './mapharness.js';
 
@@ -20,6 +20,30 @@ const words = (within = '') => w.page.$$eval(`#mapPaper ${within} text`, (all) =
 const scale = async () => Number((await w.page.textContent('#mapScale'))!.replace('%', ''));
 
 describe.skipIf(!can)('the traffic in a namespace', PAGE, () => {
+  it('says where an address is that is not in the namespace', async () => {
+    const on = (name: string, ip: string, env: Record<string, string>): Json[] => { const d = deployment(name, { env, pod: { hostNetwork: true } }); return [d, ...podsOf(d, ['n'], { hostIP: ip, podIP: ip, podIPs: [{ ip }] })]; };
+    const shut = policy('stay', undefined, { policyTypes: ['Egress'] }), signs = (id: string) => w.page.$$eval(`#mapPaper [data-id="${id}"] [data-kind]`, (all) => all.map((n) => n.getAttribute('data-kind')));
+    await openWith([...on('etcd', '10.0.0.1', { PEER: 'https://10.0.0.2:2380', PAY: 'https://api.stripe.com' }), ...on('other', '10.0.0.2', {}), ...up('web', { env: { AUTH_URL: 'http://auth.identity.svc' } }), ...up('api', { env: { NODE: 'http://10.0.0.1:9100' } }), shut], 'Traffic', WINDOW);
+    expect(await words('[data-id="Host/10.0.0.2"]')).toEqual(['10.0.0.2', 'a node of this cluster']);
+    expect(await words('[data-id="Host/api.stripe.com"]')).toEqual(['api.stripe.com', 'outside the cluster']);
+    expect((await words('[data-id="Deployment/web"]')).join(' ')).toContain('AUTH_URL names auth in identity, but a rule keeps it out.');
+    expect((await words('[data-id="Deployment/api"]')).join(' ')).toContain('NODE names 10.0.0.1, but a rule keeps it out.');
+    expect(await w.page.$$eval('#mapLegend text, #mapLegend span', (all) => all.map((n) => n.textContent))).toContain('Node');
+    // In the middle it says the same, and there is nothing in Parts to say about it.
+    await w.page.click('#mapPaper [data-id="Host/10.0.0.2"]');
+    await w.sees('#mapBack', /./);
+    expect(await words()).toEqual(expect.arrayContaining(['10.0.0.2', 'a node of this cluster', 'etcd']));
+    expect(await signs('Host/10.0.0.2')).toEqual(['Node']);
+    await w.page.click('#mapPaper [data-id="Deployment/etcd"]');
+    await w.page.waitForSelector('#mapPaper [data-id="Host/api.stripe.com"]');
+    expect([await signs('Host/10.0.0.2'), await signs('Host/api.stripe.com')]).toEqual([['Node'], ['Outside']]);
+    await w.page.click('#mapPaper [data-id="Host/api.stripe.com"]');
+    await w.page.waitForSelector('#mapPaper [data-id="Host/10.0.0.2"]', { state: 'detached' });
+    expect(await signs('Host/api.stripe.com')).toEqual(['Outside']);
+    await w.page.click('#mapViews :text-is("Parts")');
+    expect(await drawn('[data-id^="Host/"]')).toEqual([]);
+  });
+
   it('has names in full, because what tells two of them apart can be anywhere', async () => {
     const all = ['argocd-applicationset-controller', 'argocd-application-controller', 'argocd-notifications-controller'];
     const uses = { from: ['settings'], settings: { SOME_LONG_NAME_FOR_A_SETTING_OF_IT: ['settings', 'one'] as [string, string] } };
@@ -102,6 +126,15 @@ describe.skipIf(!can)('the traffic in a namespace', PAGE, () => {
     // To pick them by, they are still one by one.
     await w.page.click('#mapLight');
     await w.sees('#mapPick', /TCP 1005/);
+    await w.page.click('#mapPick :text-is("Done")');
+    // The same in the middle, where a Service has all of them.
+    for (const [name, line, all] of [['two', 'TCP 5432 and 5433', 'ports 5432, 5433'], ['many', 'TCP 1001, 1002 and 3 more', 'ports 1001, 1002, 1003, 1004, 1005']] as const) {
+      await w.page.focus(`#mapPaper [data-id="Deployment/${name}"]`);
+      await w.page.keyboard.press('Enter');
+      await w.sees('#mapBack', /Traffic/);
+      expect(await words()).toEqual(expect.arrayContaining([line, all]));
+      await w.page.click('#mapBack');
+    }
   });
 
   it('says that a Service without a port has none', async () => {
@@ -136,6 +169,11 @@ describe.skipIf(!can)('the traffic in a namespace', PAGE, () => {
       await w.page.click('#mapLight');
       await w.page.click('#mapPick .mapopt:text-is("shares a list of addresses")');
       expect(await lit()).toEqual(['ConfigMap/urls', ...NAMES.map((name) => 'Deployment/' + name)].sort());
+      await w.page.click('#mapPick .mapopt:text-is("shares a list of addresses")');
+      await w.page.click('#mapPick .mapopt:text-is("cart")');
+      expect(await lit()).toEqual(['ConfigMap/urls', 'Deployment/cart']);
+      await w.page.click('#mapPick .mapopt:text-is("cart")');
+      await w.page.click('#mapPick .mapopt:text-is("shares a list of addresses")');
       await w.page.click('#mapPick :text-is("Done")');
       await w.page.click('#mapPaper [data-id="ConfigMap/urls"] text >> nth=0');
       await w.sees('#mapPaper', /Who uses it/);

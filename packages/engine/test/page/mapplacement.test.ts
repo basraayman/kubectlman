@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { asked, askedBy, deployment, node, nodes, podsOf, shop, workload, type Json } from '../shop.js';
 import { canOpenAPage, closeBrowser, clusterOf, PAGE, type Rule } from './harness.js';
-import { drawn, ON_DEMO, openMap, openWith, SHOP_FILE, start, w } from './mapharness.js';
+import { drawn, ON_DEMO, openMap, openWith, SHOP_FILE, start, tangled, w } from './mapharness.js';
 
 const can = await canOpenAPage();
 afterEach(() => w?.close());
@@ -181,14 +181,27 @@ describe.skipIf(!can)('a map of where it runs', PAGE, () => {
     expect((await place(waits)).y).toBeLessThan((await place(box('a'))).y);
     // What it has against them is about the node, so it says so: "api is too full" would be something else.
     expect((await read(box('a')))[0]).toMatch(/ Not here, because this node api is too full jobs has no disk=ssd and is too full$/);
-    const [head, api1, full, jobs1, none] = await Promise.all(['Not here, because this node', 'api', 'is too full', 'jobs', 'has no disk=ssd and is too full'].map((words) => place(`${box('a')} text:text-is("${words}") >> nth=-1`)));
-    expect(head!.y).toBeLessThan(api1!.y);
-    expect([Math.abs(full!.x - none!.x) < 1, Math.abs(api1!.x - jobs1!.x) < 1, full!.x > jobs1!.x + jobs1!.width]).toEqual([true, true, true]);
+    const [head, api1, full, jobs1] = await Promise.all(['Not here, because this node', 'api', 'is too full', 'jobs'].map((words) => place(`${box('a')} text:text-is("${words}") >> nth=-1`)));
+    expect([head!.y < api1!.y, full!.x > jobs1!.x + jobs1!.width]).toEqual([true, true]);
+    // The names are under each other, and what it has against them too. Not by their boxes: the tail of a j sticks out of its own in some fonts.
+    const from = (words: string) => w.page.$$eval(`${box('a')} text`, (all, one) => all.filter((n) => n.textContent === one).at(-1)!.getAttribute('x'), words);
+    expect([await from('jobs'), await from('has no disk=ssd and is too full')]).toEqual([await from('api'), await from('is too full')]);
     expect(await drawn('> svg > [data-to]')).toEqual([]);
     await w.page.hover('#mapPaper [aria-label="waiting Deployment jobs"] text');
     await w.sees('#mapSaid', /^The pod of jobs has no node yet\./);
     expect(await read('#mapPaper [data-to]:not(.back)')).toEqual(['jobs has no disk=ssd and is too full', 'jobs is only for gpu']);
     expect(await nodeNames(':not(.back)')).toEqual(['a', 'b']);
+  });
+
+  it('has room for all it has against what waits, on an arrow and in a node', async () => {
+    const why = 'is only for dedicated=database and is too full', full = node('db', undefined, { taints: [{ key: 'dedicated', value: 'database', effect: 'NoSchedule' }] });
+    for (const [i, names] of [['api'], ['api', 'mail']].entries()) {
+      if (i > 0) await w.close();
+      const all = names.map((name) => deployment(name, { cpu: '500m' }));
+      await show([...all, ...all.flatMap((d) => podsOf(d, [undefined])), full], askedBy([], [['db', 'x', '1900m', '1Gi']]));
+      expect(await w.page.$$eval('#mapPaper [data-to="Node/db"]', (found) => found.map((n) => n.querySelector('text:last-of-type')!.textContent))).toEqual(names.map(() => why));
+      expect(await tangled()).toEqual([]);
+    }
   });
 
   it('has the words of the first three when many wait, and those of the others when you point at them', async () => {
@@ -292,7 +305,7 @@ describe.skipIf(!can)('a map of where it runs', PAGE, () => {
   });
 
   it('has the names that clouds give to nodes in full, with tiles that fill the node', async () => {
-    const names = ['ip-10-100-123-145.eu-west-1.compute.internal', 'ip-10-100-201-17.eu-west-1.compute.internal'], all = ['api', 'web', 'db'].map((name) => deployment(name));
+    const names = ['ip-10-100-123-145.eu-west-1.compute.internal', 'ip-10-100-201-17.eu-west-1.compute.internal'], all = ['api', 'web'].map((name) => deployment(name));
     await show([...all, ...all.flatMap((d) => podsOf(d, names)), ...names.map((name, i) => node(name, `eu-west-1${'ab'[i]!}`))]);
     expect((await Promise.all(names.map((name) => read(box(name))))).flat()).toEqual(names.map((name) => expect.stringMatching(new RegExp(`^${name} CPU `))));
     const [whole, ...tiles] = await Promise.all([box(names[0]!) + ' > rect', ...all.map((_, i) => `${box(names[0]!)} [data-id^="Deployment/"] >> nth=${i} >> rect >> nth=0`)].map(place)), right = Math.max(...tiles.map((t) => t.x + t.width));

@@ -69,7 +69,7 @@ describe.skipIf(!can)('a map of who may talk to whom', PAGE, () => {
     await w.page.mouse.move(5, 5);
     await expect.poll(async () => (await litEnds())[0]).toHaveLength(11);
     await w.page.hover('#mapPaper [aria-label="to Deployment cart"]');
-    await w.sees('#mapSaid', /^web may get to cart on TCP port 8080, and monitoring on 9090\.$/);
+    await w.sees('#mapSaid', /^web may get to cart on TCP port 8080, and the namespace monitoring on 9090\.$/);
     expect(await litEnds()).toEqual([['Namespace monitoring', 'Deployment web'], ['Deployment cart']]);
   });
 

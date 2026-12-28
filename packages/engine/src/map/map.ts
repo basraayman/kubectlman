@@ -7,11 +7,12 @@
  * names of settings, and of what they point at.
  */
 
+import { isIPv4 } from 'node:net';
 import { isString, recordIn, textAt } from '../json.js';
 import { accessOf, type Access, type Need } from './access.js';
 import { placesIn, settingsOf, type Place, type Setting } from './mentions.js';
 import { placementOf, type Placement } from './placement.js';
-import { lets, type Reach } from './reach.js';
+import { addressesFor, besidesNames, isOpenFor, type Reach } from './reach.js';
 import { sayAllowed, sayBlocked, sayRule } from './rules.js';
 import { withoutGuesses, type Call } from './shared.js';
 import { asks, names, whenOf } from './words.js';
@@ -22,7 +23,7 @@ export type Is = 'finds no pods' | 'no Service finds it' | 'a rule blocks it' | 
   | 'nothing uses it' | 'used by several' | 'shares a list of addresses' | 'is for nobody' | 'open for nothing' | 'no rule guards it'
   | 'a pod waits' | 'rather elsewhere' | 'all on one node' | 'a node has trouble' | 'a node takes no new pods';
 export type Thing = {
-  /** `Kind/name`. An address that something comes in on is a `Door`, and a host outside is a `Host`. */
+  /** `Kind/name`. An address that something comes in on is a `Door`, and one that something here goes to is a `Host`. */
   id: string; kind: string; name: string;
   /** What it is, in a few words next to its name. */
   more?: string;
@@ -36,11 +37,15 @@ export type Thing = {
   lost?: { asks: string; have?: string; meant?: string };
   /** What it takes before a change to it is used. */
   means?: string[];
+  /** What it comes from, when that can put it back the way it was. */
+  made?: string;
   /** Of a ConfigMap with the addresses of those who read it: that it doesn't say who calls whom. */
   list?: string;
-  away?: 'outside' | 'namespace';
+  away?: 'outside' | 'namespace' | 'node';
   /** Something here names it, and it isn't there. */
   gone?: true;
+  /** It's where names are looked up, so anything in the cluster can need it. */
+  dns?: true;
   /** A rule for everything there is. */
   all?: true;
   /** In a collection: which of its files this is in. */
@@ -115,6 +120,12 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
   }
   const isElsewhere = (host: string): string | undefined => /^[^.]+\.([^.]+)\.svc(\.|$)/.exec(host)?.[1];
 
+  /** Whether names are looked up there. A pod does that by itself, so there is no setting that says so. */
+  const isDns = (s: Service): boolean => s.ports.some((p) => p.port === 53);
+  const answersNames = (r: Runner): boolean => (r.side.ports ?? []).some((p) => p.containerPort === 53)
+    || services.some((s) => isDns(s) && (s.runners.includes(r) || meantFor.get(s.name) === r));
+  const sayAsked = (who: string): string => `Anything in the cluster can ask ${who} for names (DNS), and no setting says who does.`;
+
   function lostOf({ name, selector }: Service): NonNullable<Thing['lost']> {
     const meant = meantFor.get(name);
     const wrong = Object.keys(selector).filter((key) => meant?.side.labels[key] !== selector[key]);
@@ -126,7 +137,7 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     return `The Service ${s.name} looks for pods with ${asks({ matchLabels: s.selector })}, and there are none.${have === undefined ? '' : ` Those of ${meantFor.get(s.name)!.name} have ${have}.`}`;
   }
 
-  function sayService(s: Service): string {
+  function sayService(s: Service, lost = s.ports.find((p) => isString(p.target))): string {
     const { name, ports, runners: behind, externalName } = s;
     if (externalName !== '') {
       const space = isElsewhere(externalName);
@@ -137,13 +148,12 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     if (behind.length === 0) return `The Service ${name} has no pods of its own: somebody wrote down where it goes.`;
     const pods = behind.reduce((n, r) => n + r.pods.length, 0);
     const own = behind.length > 1 ? `the pods of ${names(behind.map((r) => r.name))}` : pods === 1 ? 'its pod' : pods === 0 ? 'its pods' : `its ${String(pods)} pods`;
-    const on = `${ports.length === 1 && ports[0]!.protocol !== 'TCP' ? `${ports[0]!.protocol} ` : ''}${sayPorts(ports.map((p) => p.port))}`;
+    const on = `${ports.length === 1 && ports[0]!.protocol !== 'TCP' ? `${ports[0]!.protocol} ` : ''}${sayPorts([...new Set(ports.map((p) => p.port))])}`, asked = isDns(s) ? ` ${sayAsked('it')}` : '';
     if (ports.length === 0) return `The Service ${name} is only a name for ${own}. It has no ports of its own.`;
-    if (s.headless) return `The Service ${name} leads straight to ${own}, on ${on}.`;
-    const lost = ports.find((p) => isString(p.target));
+    if (s.headless) return `The Service ${name} leads straight to ${own}, on ${on}.${asked}`;
     if (lost !== undefined) return `The Service ${name} hands requests on port ${String(lost.port)} to a port called ${String(lost.target)}, and ${own} ${pods === 1 ? "doesn't" : "don't"} have one by that name.`;
     const to = ports.length === 1 && ports[0]!.target !== ports[0]!.port ? `port ${String(ports[0]!.target)} of ${own}` : own;
-    return `The Service ${name} takes requests on ${on} and hands them to ${to}.`;
+    return `The Service ${name} takes requests on ${on} and hands them to ${to}.${asked}`;
   }
 
   /* ---------------------------------------------------------------- what comes in */
@@ -169,6 +179,12 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     lines.push({ from, to, how: 'comes', ...(label !== undefined && { label }), ...(is !== undefined && { is }), says });
   }
 
+  /** Where a Service hands it to, when that's another port than its own. */
+  function sayHands(ports: readonly Port[]): string {
+    const others = unique(ports.filter((p) => typeof p.target === 'number' && p.target !== p.port).map((p) => p.target));
+    return others.length === 0 ? '' : ` The Service hands it to ${sayPorts(others)} of a pod.`;
+  }
+
   /** The way in that a Service has by itself: a load balancer, or a port of every node. */
   function wayInOf(s: Service): void {
     const id = `Door/${s.id}`, about = `${id}>${s.id}`, isBalancer = s.type === 'LoadBalancer', [address = ''] = s.addresses;
@@ -189,21 +205,20 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     if (trouble !== undefined) note(id, 'no address', `the load balancer of ${s.name} has no address`, trouble.state === 'stuck');
     comes(id, unique(s.ports.filter((p) => numberOf(p) !== undefined).map((p) => `${SPEAKS[p.speaks] ?? p.protocol} ${String(numberOf(p))}`)).join(', ') || undefined, says(s.ports));
 
-    const isOpen = (r: Runner, p: Port): boolean => {
-      const { ports } = world.reach(undefined, r.side);
-      return typeof p.target === 'number' ? lets(ports, p.protocol, p.target) : ports.length > 0;
-    };
+    const isOpen = (r: Runner, { protocol, target: port }: Port): boolean => isOpenFor(world.reach(undefined, r.side).ports, { protocol, port });
     // One of several ports can be shut on purpose. A rule is only in the way when nobody gets in at all.
     const shut = s.runners.length === 0 ? [] : s.ports.filter((p) => !s.runners.some((r) => isOpen(r, p)));
     const isBlocked = shut.length > 0 && shut.length === s.ports.length;
     const works = isBlocked || shut.length === 0 ? says(s.ports) : `${says(s.ports.filter((p) => !shut.includes(p)))} A rule keeps ${sayPorts(shut.map((p) => numberOf(p) ?? p.port))} shut.`;
-    const fails = `Whoever comes from outside gets to ${isBalancer ? 'the load balancer' : 'the node port'} of ${s.name}.`;
+    const gets = `Whoever comes from outside gets to ${isBalancer ? 'the load balancer' : 'the node port'} of ${s.name}.`, hands = sayHands(s.ports);
     const meant = isLost(s) ? meantFor.get(s.name) : undefined;
     for (const r of meant ? [meant] : s.runners) {
       const open = s.ports.filter((p) => isOpen(r, p));
-      for (const p of open.length > 0 ? open : s.ports) needs.push({ from: 'Outside', to: r.id, protocol: p.protocol, port: p.target, works: meant ? `${fails} But nobody answers. ${sayLost(s)}` : works, fails, note: about });
+      for (const p of open.length > 0 ? open : s.ports) needs.push({ from: 'Outside', to: r.id, protocol: p.protocol, port: p.target, works: meant ? `${gets} But nobody answers. ${sayLost(s)}` : works, fails: gets, hands, note: about });
     }
-    comes(s.id, undefined, isBlocked ? `${fails} ${sayBlocked(world, world.reach(undefined, s.runners[0]!.side))}` : works, id, isBlocked ? 'a rule blocks it' : undefined);
+    // Which addresses may get in goes without saying when it's all of them.
+    const [some = ''] = s.runners.flatMap((r) => s.ports.map(({ protocol, target: port }) => { const may = world.reach(undefined, r.side); return addressesFor(may.ports, { protocol, port }) && sayAllowed(world, may, { protocol, port }); })).filter(Boolean);
+    comes(s.id, undefined, isBlocked ? `${gets}${sayBlocked(world, world.reach(undefined, s.runners[0]!.side), hands)}` : works + some, id, isBlocked ? 'a rule blocks it' : undefined);
     if (isBlocked) note(about, 'a rule blocks it', `nobody outside can reach ${s.name}`);
   }
 
@@ -287,9 +302,10 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     const service = 'service' in place && place.namespace === namespace ? serviceBy.get(place.service) : undefined;
     const usual = USUAL[place.scheme ?? ''];
     const port = service?.ports.find((p) => p.port === (place.port ?? usual)) ?? (place.port === undefined && service?.ports.length === 1 ? service.ports[0] : undefined);
-    const outside = 'host' in place ? place.host : service?.externalName;
-    const may: Reach | undefined = outside ? world.reach(from.side) : undefined;
-    const only = may !== undefined && may.ports !== 'all' && may.ports.length === 1 && may.ports[0]!.from === may.ports[0]!.to ? may.ports[0]!.from : undefined;
+    const outside = 'host' in place ? place.host : service?.externalName, address = outside !== undefined && isIPv4(outside) ? outside : undefined;
+    const may: Reach | undefined = outside ? world.reach(from.side, address === undefined ? undefined : { address }) : undefined;
+    const [one, ...more] = may === undefined || may.ports === 'all' ? [] : besidesNames(may.ports) as Exclude<Reach['ports'], 'all'>;
+    const only = more.length === 0 && one?.protocol === 'TCP' && one.from === one.to ? one.from : undefined;
     const number = place.port ?? port?.port ?? (outside ? usual ?? only : undefined);
     const speaks = SPEAKS[place.scheme ?? ''] ?? SPEAKS[port?.speaks ?? ''] ?? port?.protocol ?? 'TCP';
     const isKnown = number !== undefined || speaks !== 'TCP';
@@ -300,17 +316,19 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     const need = (whom: string, more: Partial<Need> & { works: string }, name = service?.name ?? ''): void => { needs.push({ from: from.id, to: whom, protocol: 'TCP', fails: wants('needs', name), note: `${from.id}>${to}`, ...more }); };
 
     if (outside) {
-      const goes = `${from.name} goes outside, to ${outside}${over(speaks, number).replace(/^, on/, ' on')}${why}`;
-      need('Outside', { port: number, works: goes }, outside);
-      const isOpen = may!.ports === 'all' || (number === undefined ? may!.ports.length > 0 : lets(may!.ports, 'TCP', number));
-      return isOpen ? { ...line, says: `${goes}${sayAllowed(world, may!)}` } : { ...line, is: 'a rule blocks it', says: `${from.name} needs ${outside}${over(speaks, number)}${why} ${sayBlocked(world, may!)}` };
+      const goes = `${from.name} goes ${world.nodes.has(outside) ? 'to the node' : 'outside, to'} ${outside}${over(speaks, number).replace(/^, on/, ' on')}${why}`;
+      const about = { protocol: 'TCP', port: number };
+      need('Outside', { ...about, address, works: goes }, outside);
+      return isOpenFor(may!.ports, about) ? { ...line, says: `${goes}${sayAllowed(world, may!, about)}` } : { ...line, is: 'a rule blocks it', says: `${from.name} needs ${outside}${over(speaks, number)}${why}${sayBlocked(world, may!)}` };
     }
     if ('service' in place && place.namespace !== namespace) {
       // What is in the way over there is up to that namespace, but whether it may leave is up to this one.
       const there = `${place.service} in the namespace ${place.namespace}`, works = wants('is set up to call', there);
       const leaves = world.reach(from.side, { namespace: place.namespace, labels: {}, isUnread: true });
-      need(`Space/${place.namespace}`, { port: number, works: `${works} Whether ${place.namespace} lets it in isn't on this map.` }, there);
-      return leaves.ports.length > 0 ? { ...line, says: works } : { ...line, is: 'a rule blocks it', says: `${wants('needs', there)} ${sayBlocked(world, leaves)}` };
+      // A rule goes by the port of the pods. Which one that is over there is up to a Service that isn't here, except for names.
+      const isNames = place.port === 53 || place.service.includes('dns'), about = isNames ? { protocol: 'UDP', port: 53 } : { protocol: 'TCP' };
+      need(`Space/${place.namespace}`, { ...about, works: `${works} Whether ${place.namespace} lets it in isn't on this map.` }, there);
+      return isOpenFor(leaves.ports, about) ? { ...line, says: `${works}${sayAllowed(world, leaves, about, !isNames)}` } : { ...line, is: 'a rule blocks it', says: `${wants('needs', there)}${sayBlocked(world, leaves)}` };
     }
     if (service === undefined) {
       const name = 'service' in place ? place.service : '';
@@ -318,8 +336,9 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
       return { ...line, ...(isGone && { is: "isn't there" }), says: `${wants('is set up to call', name)}${isGone ? ` But there is no Service by that name ${live ? 'here' : 'in here'}.` : ''}` };
     }
     const works = wants('is set up to call', service.name), at1 = { protocol: port?.protocol ?? 'TCP', port: port?.target };
+    const nobody = (why: string): string => `${works} But nobody answers. ${why}`;
     if (isLost(service)) {
-      const says = `${works} But nobody answers. ${sayLost(service)}`, meant = meantFor.get(service.name);
+      const says = nobody(sayLost(service)), meant = meantFor.get(service.name);
       if (meant !== undefined && meant !== from) need(meant.id, { ...at1, works: says });
       return { ...line, is: 'finds no pods', says };
     }
@@ -328,14 +347,18 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
       for (const r of service.runners) need(r.id, { works: says });
       return { ...line, is: "a port isn't there", says };
     }
+    if (isString(port?.target) && service.runners.length > 0) {
+      const says = nobody(sayService(service, port));
+      for (const r of service.runners) need(r.id, { works: says });
+      return { ...line, ...(live && { is: "a port isn't there" }), says };
+    }
     // One without an address of its own gives the address of a pod, and then any port is one of the pod.
-    const target = port?.target ?? place.port;
-    for (const r of service.runners) need(r.id, { ...at1, port: target, works });
+    const target = port?.target ?? place.port, hands = port === undefined ? '' : sayHands([port]);
+    for (const r of service.runners) need(r.id, { ...at1, port: target, works, hands });
     const tries = service.runners.map((r) => world.reach(from.side, r.side));
-    const open = tries.find(({ ports }) => (typeof target === 'number' ? lets(ports, port?.protocol ?? 'TCP', target) : ports.length > 0));
-    if (open === undefined && tries.length > 0) return { ...line, is: 'a rule blocks it', says: `${wants('needs', service.name)} ${sayBlocked(world, tries[0]!)}` };
-    const hands = port !== undefined && typeof port.target === 'number' && port.target !== port.port ? ` The Service hands it to port ${String(port.target)} of a pod.` : '';
-    return { ...line, says: `${works}${hands}${open === undefined ? '' : sayAllowed(world, open)}` };
+    const about = { protocol: at1.protocol, port: target }, open = tries.find(({ ports }) => isOpenFor(ports, about));
+    if (open === undefined && tries.length > 0) return { ...line, is: 'a rule blocks it', says: `${wants('needs', service.name)}${sayBlocked(world, tries[0]!, hands)}` };
+    return { ...line, says: `${works}${hands}${open === undefined ? '' : sayAllowed(world, open, about)}` };
   }
 
   /** The port a place says by itself, or by how it speaks when that is one the Service has. */
@@ -344,12 +367,18 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     return port ?? (service === undefined || service.ports.some((p) => p.port === USUAL[scheme]) ? USUAL[scheme] : undefined);
   }
 
+  /** What there is to say about two calls. When the same rule decides about both, it's named once. */
+  function sayBoth(a: string, b: string): string {
+    const rule = / (But the|The) rules? .*$/.exec(b)?.[0] ?? '';
+    return `${a.endsWith(rule) ? a.slice(0, a.length - rule.length) : a} ${b}`;
+  }
+
   const settingsBy = new Map(runners.map((r) => [r, settingsOf(r.spec, maps, namespace)]));
   function callsOf(from: Runner): Call[] {
     const found = new Map<string, { place: Place; settings: Setting[] }[]>();
     for (const setting of settingsBy.get(from)!) {
       for (const place of placesOf(setting)) {
-        if ('host' in place && ownHosts.has(place.host)) continue;
+        if ('host' in place && (ownHosts.has(place.host) || from.side.ips?.includes(place.host))) continue;
         const id = 'host' in place ? `Host/${place.host}` : `Service/${place.service}${place.namespace === namespace ? '' : `.${place.namespace}`}`;
         if (serviceBy.get(id.slice(8))?.runners.some((r) => r === from)) continue;
         const calls = found.get(id) ?? [], port = portOf(id, place), known = calls.find((call) => { const other = portOf(id, call.place); return other === undefined || port === undefined || other === port; });
@@ -364,7 +393,7 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
       const before = needs.length;
       const line = calls.map(({ place, settings }) => callLine(from, id, place, settings)).reduce((a, b) => {
         const is = a.is ?? b.is;
-        return { ...a, ...(is !== undefined && { is }), label: unique([a.label, b.label].filter(isString)).join(', '), says: `${a.says} ${b.says}` };
+        return { ...a, ...(is !== undefined && { is }), label: unique([a.label, b.label].filter(isString)).join(', '), says: sayBoth(a.says, b.says) };
       });
       return { from, to: serviceBy.get(id.slice(8))?.runners ?? [], line, by: calls.flatMap(({ settings }) => settings), needs: needs.slice(before) };
     });
@@ -448,11 +477,13 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     }
     const certificates = new Set(entries.flatMap((e) => e.certificates.map((c) => c.secret)));
     for (const secret of certificates) put({ id: `Secret/${secret}`, kind: 'Secret', name: secret, says: `The certificate for ${names(entries.filter((e) => e.certificates.some((c) => c.secret === secret)).map((e) => names(e.hosts) || e.name))} comes from it.` });
+    // What Kubernetes has for itself is read by way of the cluster, so nobody has to look into that.
+    const isOdd = !namespace.startsWith('kube-');
     for (const { kind, name, raw } of [...of('ConfigMap'), ...of('Secret'), ...of('PersistentVolumeClaim')]) {
       if (things.has(`${kind}/${name}`) || (kind === 'PersistentVolumeClaim' && taken.has(name))) continue;
       const size = kind === 'PersistentVolumeClaim' ? sizeOf(raw) : '';
-      put({ id: `${kind}/${name}`, kind, name, ...(size !== '' && { more: size }), is: ['nothing uses it'], says: `Nothing that runs here is set up with it.${kind === 'PersistentVolumeClaim' ? '' : ' Something may still read it by way of the cluster.'}` });
-      note(`${kind}/${name}`, 'nothing uses it', `nothing uses ${name}`, false);
+      put({ id: `${kind}/${name}`, kind, name, ...(size !== '' && { more: size }), ...(isOdd && { is: ['nothing uses it'] }), says: `Nothing that runs here is set up with it.${kind === 'PersistentVolumeClaim' ? '' : ' Something may still read it by way of the cluster.'}` });
+      if (isOdd) note(`${kind}/${name}`, 'nothing uses it', `nothing uses ${name}`, false);
     }
   }
 
@@ -511,7 +542,8 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     const isOut = (l: Line): boolean => l.to.startsWith('Host/') || Boolean(to(l)?.externalName);
     const nameOf = (l: Line): string => to(l)?.externalName || l.to.slice(l.to.indexOf('/') + 1);
     const at1 = (list: readonly Line[]): string => names(list.map(nameOf));
-    const [ok, out] = [mine.filter((l) => l.is === undefined && !isOut(l)), mine.filter((l) => l.is === undefined && isOut(l))];
+    const isNode = (l: Line): boolean => world.nodes.has(nameOf(l));
+    const [ok, out, near] = [mine.filter((l) => l.is === undefined && !isOut(l)), mine.filter((l) => l.is === undefined && isOut(l) && !isNode(l)), mine.filter((l) => l.is === undefined && isNode(l))];
     const [shut, dead] = [mine.filter((l) => l.is === 'a rule blocks it'), mine.filter((l) => l.is !== undefined && l.is !== 'a rule blocks it')];
 
     const said: string[] = [];
@@ -520,6 +552,7 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     if (into.length > 0) said.push(`${name} gets what comes in for ${names(into)}.`);
     for (const d of doors) said.push(`${name} gets what comes in on ${d.name === 'every node' ? `${d.more ?? 'a port'} of every node` : d.name === 'no address yet' || d.name === 'load balancer' ? 'its load balancer' : d.name}.`);
     if (may.length > 0) said.push(`${names(may)} ${isAre(may.length)} set up to call ${name}.`);
+    if (lost === undefined && answersNames(r)) said.push(sayAsked(said.length > 0 ? 'it' : name));
     const isQuiet = said.length === 0 && not.length === 0 && lost === undefined;
     const hasName = !read.includes('Service') || services.some((s) => s.runners.includes(r));
     if (isQuiet && !hasName) said.push(`${name} has no Service, so nothing calls it by name.`);
@@ -530,7 +563,8 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     const tell = (words: string): void => { said.push(`${subject} ${words}`); subject = 'It'; };
     if (ok.length > 0) tell(`is set up to call ${at1(ok)}.`);
     if (out.length > 0) tell(`goes outside${ok.length > 0 ? ' too' : ''}, to ${at1(out)}.`);
-    const too = ok.length > 0 || out.length > 0 ? ' too' : '';
+    if (near.length > 0) tell(`goes to the node${near.length === 1 ? '' : 's'} ${at1(near)}${ok.length > 0 || out.length > 0 ? ' too' : ''}.`);
+    const too = ok.length > 0 || out.length > 0 || near.length > 0 ? ' too' : '';
     if (dead.length > 0) tell(`calls ${at1(dead)}${too}, but nobody answers there.`);
     if (shut.length > 0) tell(`needs ${at1(shut)}${too}, but a rule keeps it out.`);
     const { reads, isIn } = shared.about(r);
@@ -548,7 +582,7 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     const isShort = trouble !== undefined && (bad > 0 || soon > 0 || (pods.length === 0 && kind !== 'CronJob'));
     const is: Is[] = [...(lost ? ['no Service finds it' as const] : []), ...(isShort || bad > 0 || soon > 0 ? ["a pod isn't ready" as const] : [])];
     const more = moreOf(r);
-    put({ id, kind, name, ...(more !== undefined && { more }), ...(is.length > 0 && { is }), pods, ...(wants !== undefined && { wants }), says: sayRunner(r) });
+    put({ id, kind, name, ...(more !== undefined && { more }), ...(is.length > 0 && { is }), pods, ...(wants !== undefined && { wants }), ...(answersNames(r) && { dns: true }), says: sayRunner(r) });
     if (lost !== undefined) note(id, 'no Service finds it', `no Service finds ${name}`);
     if (bad > 0) note(id, "a pod isn't ready", `${bad === 1 ? 'a pod' : many(bad, 'pod')} of ${name} ${bad === 1 ? "isn't" : "aren't"} ready`);
     else if (soon > 0) note(id, "a pod isn't ready", soon === 1 ? `a pod of ${name} is on its way` : `${String(soon)} pods of ${name} are on their way`, false);
@@ -561,7 +595,7 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     const isGoingNowhere = s.runners.length > 0 && live && s.ports.some((p) => isString(p.target));
     const is: Is[] = isLost(s) ? ['finds no pods'] : isGoingNowhere ? ["a port isn't there"] : [];
     const away = s.externalName === '' ? undefined : isElsewhere(s.externalName) === undefined ? 'outside' as const : 'namespace' as const;
-    put({ id: s.id, kind: 'Service', name: s.name, says: sayService(s), ...(is.length > 0 && { is }), ports: showPorts(s.ports), ...(isLost(s) && { lost: lostOf(s) }), ...(away !== undefined && { away, more: s.externalName }) });
+    put({ id: s.id, kind: 'Service', name: s.name, says: sayService(s), ...(is.length > 0 && { is }), ports: showPorts(s.ports), ...(isLost(s) && { lost: lostOf(s) }), ...(isDns(s) && { dns: true }), ...(away !== undefined && { away, more: s.externalName }) });
     // In files it can be that who it is for is somewhere else.
     if (isLost(s)) note(s.id, 'finds no pods', `the Service ${s.name} finds no pods`, live || meantFor.has(s.name));
     if (isGoingNowhere) note(s.id, "a port isn't there", `the Service ${s.name} hands requests to a port that isn't there`);
@@ -578,14 +612,16 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
     if (things.has(to)) {
       const [a, b] = [from.split('/')[1]!, to.split('/')[1]!];
       const { away, more = '' } = things.get(to)!;
-      if (is === 'a rule blocks it') note(`${from}>${to}`, is, `${a} can't reach ${away === undefined || more === '' ? b : more.startsWith('in ') ? `${things.get(to)!.name} ${more}` : more}`);
-      if (is === "a port isn't there" && from.split('/')[0] !== 'Ingress' && from.split('/')[0] !== 'HTTPRoute') note(`${from}>${to}`, is, `${a} calls port ${label?.split(' ').at(-1) ?? ''} of ${b}, and that isn't there`);
+      if (is === 'a rule blocks it') note(`${from}>${to}`, is, `${a} can't reach ${away === undefined || away === 'node' || more === '' ? b : more.startsWith('in ') ? `${things.get(to)!.name} ${more}` : more}`);
+      // When it's a port of the pods that isn't there, that is said about the Service.
+      const gone = is === "a port isn't there" && !/^(Ingress|HTTPRoute)\//.test(from) ? (label ?? '').match(/\d+/g)?.filter((n) => !serviceBy.get(b)!.ports.some((p) => String(p.port) === n)) ?? [] : [];
+      if (gone.length > 0) note(`${from}>${to}`, is!, `${a} calls ${sayPorts(gone)} of ${b}, and ${gone.length === 1 ? "that isn't" : "those aren't"} there`);
       continue;
     }
     const [kind, name] = [to.slice(0, to.indexOf('/')), to.slice(to.indexOf('/') + 1)];
     const [service, space] = name.split('.');
     if (kind === 'Host') {
-      put({ id: to, kind, name, away: 'outside', says: `${name} is outside the cluster.` });
+      put(world.nodes.has(name) ? { id: to, kind, name, away: 'node', more: 'a node of this cluster', says: `${name} is the address of a node of this cluster.` } : { id: to, kind, name, away: 'outside', says: `${name} is outside the cluster.` });
       if (is === 'a rule blocks it') note(`${from}>${to}`, is, `${from.split('/')[1]!} can't reach ${name}`);
     } else if (space !== undefined) {
       put({ id: to, kind, name: service!, more: `in ${space}`, away: 'namespace', says: `The Service ${service!} is in the namespace ${space}.` });
@@ -603,5 +639,6 @@ export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
   const placed = live && where.placement !== undefined ? placementOf(world, where.placement.asked) : undefined;
   notes.push(...grid?.notes ?? [], ...placed?.notes ?? []);
 
-  return { namespace, live, count: world.count, things: [...things.values()], lines, notes: [...notes.filter((n) => n.bad), ...notes.filter((n) => !n.bad)], ...(grid && { access: grid.access }), ...(placed && { placement: placed.placement }) };
+  const all = [...things.values()].map((t) => { const made = world.madeBy(t.id); return made === undefined ? t : { ...t, made }; });
+  return { namespace, live, count: world.count, things: all, lines, notes: [...notes.filter((n) => n.bad), ...notes.filter((n) => !n.bad)], ...(grid && { access: grid.access }), ...(placed && { placement: placed.placement }) };
 }

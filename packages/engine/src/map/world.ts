@@ -9,7 +9,7 @@ import { everyNamespaceHas } from '../capabilities.js';
 import { at, isString, recordIn, recordsIn, textAt } from '../json.js';
 import { redactWords } from '../trace.js';
 import { why, type KubeEvent, type KubeObject, type Why } from '../why.js';
-import { createReach, matches, readPolicy, type Labels, type Policy, type Reach, type Side } from './reach.js';
+import { createReach, matches, readPolicy, type Far, type Labels, type Policy, type Reach, type Side } from './reach.js';
 import { asksNothing } from './words.js';
 
 export type Where = {
@@ -60,11 +60,15 @@ export type Rule = Policy & { id: string; isForAll: boolean; runners: Runner[] }
 export type World = {
   where: Where; runners: Runner[]; services: Service[]; entries: Entry[]; rules: Rule[];
   of: (kind: string) => Obj[];
-  reach: (from?: Side, to?: Side) => Reach;
+  reach: (from?: Side, to?: Side | Far) => Reach;
   usesOf: (runner: Runner) => Use[];
   whyOf: (object: Obj) => Why | undefined;
+  /** In a sentence, what this comes from and can put it back. Of a cluster only: a file is where it comes from. */
+  madeBy: (id: string) => string | undefined;
   /** Whether all pods are here, so that what finds none really has none. */
   knowsPods: boolean;
+  /** The addresses of the nodes they are on. */
+  nodes: ReadonlySet<string>;
   count: number;
 };
 
@@ -95,6 +99,20 @@ function makerOf({ raw, labels }: Obj): string | undefined {
     if (kind === 'ReplicaSet' && end !== '-' && name.endsWith(end)) return `${maker}/${name.slice(0, -end.length)}`;
   }
   return `${kind}/${name}`;
+}
+
+/** What leaves its name on everything it makes, and when that is made again. Flux can use Helm, so it comes first. */
+const MADE_BY = [
+  ['helm.toolkit.fluxcd.io/name', 'Flux HelmRelease', 'Flux'], ['kustomize.toolkit.fluxcd.io/name', 'Flux Kustomization', 'Flux'],
+  ['argocd.argoproj.io/tracking-id', 'Argo CD application', 'the next sync'], ['meta.helm.sh/release-name', 'Helm release', 'the next upgrade'],
+] as const;
+function madeBy({ raw, labels }: Obj): string | undefined {
+  const { annotations, ownerReferences } = recordIn(raw.metadata), marks = { ...labels, ...labelsIn(annotations) };
+  const says = (what: string, name: string, who: string): string => `It comes from the ${what} ${name}, and ${who} can undo a change by hand.`;
+  for (const [key, what, who] of MADE_BY) if (marks[key]) return says(what, marks[key].split(':')[0]!, who);
+  // What Kubernetes makes of something else, such as the claims of a StatefulSet, it doesn't put back. Its own kinds have a group without a dot.
+  const owner = recordsIn(ownerReferences).find((o) => /^[^/]*\..*\//.test(String(o.apiVersion)) && isString(o.kind) && isString(o.name));
+  return owner && says(String(owner.kind), String(owner.name), 'that');
 }
 
 /** The labels to pick its pods by, or nothing when they have none that stay the same. */
@@ -291,6 +309,8 @@ export function createWorld(objects: readonly unknown[], where: Where): World {
   const spaces = new Map(of('Namespace').map(({ name, labels }) => [name, labels]));
   return {
     where, of, runners, services, whyOf, knowsPods,
+    madeBy: (id) => (live && byId.has(id) ? madeBy(byId.get(id)!) : undefined),
+    nodes: new Set(of('Pod').flatMap(({ raw }) => [textAt(raw.status, 'hostIP'), ...recordsIn(at(raw, 'status', 'hostIPs')).map((p) => textAt(p, 'ip'))]).filter(Boolean)),
     entries: entriesIn(of('Ingress'), of('HTTPRoute'), of('Gateway')),
     rules: policies.flatMap(readPolicy).map((policy) => ({ ...policy, id: `NetworkPolicy/${policy.name}`, isForAll: asksNothing(policy.selector), runners: runners.filter((r) => r.isPickedBy(policy.selector)) })),
     reach: createReach(policies, spaces),

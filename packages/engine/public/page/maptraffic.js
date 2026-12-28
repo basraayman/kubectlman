@@ -6,7 +6,7 @@
 */
 
 import {
-  box, curve, DASH, know, label, labelWidth, lid, lines as wrap, link, shape, square, symbolOf, text, thing, widthOf, wire,
+  box, curve, DASH, know, label, labelWidth, lid, lines as wrap, link, shape, signOf, square, symbolOf, text, thing, widthOf, wire,
 } from './mapdraw.js';
 import { brief, names, sayPorts } from './mapindex.js';
 import { arrange, bestColumns, groupBy, stack } from './maplayout.js';
@@ -125,7 +125,7 @@ export function squares(x, y, pods, colour) {
 /** Who a rule keeps it away from, in the words that go under it. */
 function keptOut(index, r) {
   const blocked = index.out(r.id, 'call').filter((l) => l.is === 'a rule blocks it');
-  const nameOf = (l) => { const t = index.thing(l.to); return t.away && t.more ? t.more : t.name; };
+  const nameOf = (l) => { const t = index.thing(l.to); return !t.more || t.away === 'node' ? t.name : t.more.startsWith('in ') ? t.name + ' ' + t.more : t.more; };
   if (blocked.length === 0) return '';
   const [first] = blocked;
   return blocked.length === 1 && first.as && !first.as.startsWith('-') ? `${first.as} names ${nameOf(first)}, but a rule keeps it out.` : `A rule keeps it out of ${names(blocked.map(nameOf))}.`;
@@ -172,7 +172,6 @@ const heads = (n) => (n === 1 ? ['What runs'] : ['In front', 'Behind that', ...A
 function headOf(index, here) {
   if (here.some(({ id }) => id === 'Outside')) return 'Outside';
   const isCaller = ({ id }) => Boolean(index.thing(id).pods), ways = here.filter((b) => !isCaller(b)), isMixed = ways.length < here.length;
-  if (ways.length === 0) return isMixed ? 'Callers' : '';
   return ways.some((b) => b.rows) ? (isMixed ? 'Paths and callers' : 'Which path goes where') : isMixed ? 'Front doors and callers' : 'Front door';
 }
 
@@ -204,7 +203,7 @@ function boxesOf(index) {
   const isNamed = (t) => index.into(t.id, ...WAYS).length > 0;
   for (const t of index.things) {
     if (at.has(t.id) || isAlone.has(t.id) || !(t.kind === 'Service' || t.kind === 'Host')) continue;
-    if (t.away) { if (isNamed(t) || t.kind === 'Service') put(t.id, plain(t.away === 'outside' ? { ...t, name: t.more || t.name } : t, t.away === 'outside' ? 'outside the cluster' : t.more, { kind: t.away === 'outside' ? 'Outside' : t.kind, round: true })); }
+    if (t.away) { if (isNamed(t) || t.kind === 'Service') put(t.id, plain(t.away === 'outside' ? { ...t, name: t.more || t.name } : t, t.away === 'outside' ? 'outside the cluster' : t.more, { kind: signOf(t), round: true })); }
     else if (t.lost) put(t.id, lostService(t), [[t.id, STRIP / 2]]);
     else put(t.id, plain(t, t.gone ? "isn't there" : 'Service, ' + sayPorts(t), { bad: Boolean(t.gone || t.is), dash: t.gone && '5 4' }));
   }
@@ -312,7 +311,6 @@ export function drawTraffic(index) {
   }
   // And below that what else there is to say: a list that several read has addresses in it, but no calls.
   const nodes = new Map(things.flat(9).map((node) => [node.dataset.id, node])), lists = index.things.filter((t) => t.list);
-  if (lists.length > 0) width = Math.max(width, 460);
   for (const t of lists) {
     const said = wrap(t.list, width - 2 * EDGE - 22, { size: 12 }), high = said.length * 17, y = bottom + 4, readers = index.into(t.id, 'uses').map((l) => index.thing(l.from));
     things.push(know(thing(t.id, t.list, shape('rect', { x: EDGE, y, width: width - 2 * EDGE, height: high, fill: 'transparent' }), symbolOf(t.kind, EDGE, y + 1), said.map((line, i) => text(EDGE + 22, y + 13 + i * 17, line, { fill: DIM }))),

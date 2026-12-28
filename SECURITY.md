@@ -53,9 +53,10 @@ is everything the app adds:
 - **The Log at the bottom of the window is only in memory.** It's cleaned like the history and it's gone when
   you quit. It never has the output of a command, only what went wrong: what the command itself said about
   it (stderr), or your sign-in program.
-- **A map has no passwords in it.** It doesn't read Secrets, it only has the names of the ones something
-  uses. A setting can hold a password too, so of its value you only see which Service it points at. The
-  names of your objects, hosts and nodes are in it, so look at a drawing before you put it in public.
+- **A map leaves out what's secret.** It doesn't read Secrets, it only has the names of the ones something
+  uses. A setting can hold a password too, so of its value you only see which Service it points at. What a
+  program said when it crashed is cleaned like the history. The names of your objects, hosts and nodes are
+  in it, so look at a drawing before you put it in public.
 - **An assistant can't change a cluster on its own.** You see the command first, with the cluster it's
   for, and your approval is good for that one command. If the assistant's program can't ask you, the
   command is refused. After three times no, it can't ask again for ten minutes. It also has to ask

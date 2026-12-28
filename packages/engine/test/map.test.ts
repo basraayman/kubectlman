@@ -114,6 +114,24 @@ describe('a Service', () => {
     expect(thing(named('web'), 'Service/a')).toMatchObject({ ports: ['80 → web'], is: ["a port isn't there"], says: "The Service a hands requests on port 80 to a port called web, and its pod doesn't have one by that name." });
   });
 
+  it('can be asked by anybody when it answers names, though no setting says so', () => {
+    const ports = [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }, { port: 9153, protocol: 'TCP' }], coredns = deployment('coredns'), here = [coredns, ...podsOf(coredns, ['n', 'n'])];
+    const m = map([...here, service('kube-dns', 0, 0, { ports, selector: { app: 'coredns' } }), ...up('web')]);
+    expect(thing(m, 'Deployment/coredns')).toMatchObject({ dns: true, says: 'Anything in the cluster can ask coredns for names (DNS), and no setting says who does.' });
+    expect(thing(m, 'Service/kube-dns')).toMatchObject({ dns: true, says: 'The Service kube-dns takes requests on ports 53 and 9153 and hands them to its 2 pods. Anything in the cluster can ask it for names (DNS), and no setting says who does.' });
+    const log = deployment('syslog', { ports: [{ containerPort: 514, protocol: 'UDP' }] });
+    expect([thing(m, 'Deployment/web')!.dns, thing(m, 'Service/web')!.dns, thing(map([log]), 'Deployment/syslog')!.dns]).toEqual([undefined, undefined, undefined]);
+    // One on every node doesn't need a Service for it, and somebody can have written down where it is.
+    const own = deployment('node-dns', { ports: [{ containerPort: 53, protocol: 'UDP' }] });
+    expect(thing(map([own, ...podsOf(own, ['n'])]), 'Deployment/node-dns')!.says).toBe('Anything in the cluster can ask node-dns for names (DNS), and no setting says who does.');
+    expect(thing(map([own, service('node-dns', 53), ...up('web', { env: { RESOLVER: 'udp://node-dns:53' } })]), 'Deployment/node-dns')!.says).toMatch(/^web is set up to call node-dns\. Anything in the cluster can ask it for names \(DNS\), and no setting says who does\./);
+    // Not every load balancer can have both kinds of ports, so there can be a Service for each.
+    expect(thing(map([...here, service('dns-tcp', 53, 53, { selector: { app: 'coredns' }, clusterIP: 'None' })]), 'Service/dns-tcp')!.says).toBe('The Service dns-tcp leads straight to its 2 pods, on port 53. Anything in the cluster can ask it for names (DNS), and no setting says who does.');
+    // Nobody gets an answer when the Service finds no pods.
+    const lost = map([...here, service('kube-dns', 0, 0, { ports, selector: { app: 'coredns', part: 'dns' } })]);
+    expect(thing(lost, 'Deployment/coredns')).toMatchObject({ dns: true, says: expect.stringMatching(/^Nothing here gets to coredns\. The Service kube-dns looks for /) });
+  });
+
   it('has the same port behind it when it does not say another one', () => {
     for (const target of [0, '', undefined]) {
       const m = map([...up('a').slice(0, 2), service('a', 80, 80, { ports: [{ port: 80, targetPort: target }] })]);
@@ -122,9 +140,9 @@ describe('a Service', () => {
   });
 
   it('says ports that go to the same place together', () => {
-    const ports = [{ port: 80, targetPort: 8080 }, { port: 443, targetPort: 8080 }, { port: 9090 }, { port: 53, protocol: 'UDP' }];
+    const ports = [{ port: 80, targetPort: 8080 }, { port: 443, targetPort: 8080 }, { port: 9090 }, { port: 514, protocol: 'UDP' }];
     expect(thing(map([...up('a').slice(0, 2), service('a', 0, 0, { ports })]), 'Service/a')).toMatchObject({
-      ports: ['80, 443 → 8080', '9090', 'UDP 53'], says: 'The Service a takes requests on ports 80, 443, 9090 and 53 and hands them to its pod.',
+      ports: ['80, 443 → 8080', '9090', 'UDP 514'], says: 'The Service a takes requests on ports 80, 443, 9090 and 514 and hands them to its pod.',
     });
     // The same number is another place with another protocol.
     expect(thing(map([...up('a').slice(0, 2), service('a', 0, 0, { ports: [{ port: 53, protocol: 'UDP' }, { port: 53 }] })]), 'Service/a')!.ports).toEqual(['UDP 53', '53']);
@@ -294,11 +312,62 @@ describe('who calls whom', () => {
     expect(thing(m, 'Service/auth.identity')).toMatchObject({ away: 'namespace', name: 'auth', more: 'in identity' });
   });
 
+  it('is not outside when it is its own address, or one of a node', () => {
+    const on = (name: string, ip: string, PEERS = ''): Json[] => { const d = deployment(name, { env: { PEERS }, pod: { hostNetwork: true } }); return [d, ...podsOf(d, ['n'], { hostIP: ip, podIP: ip, podIPs: [{ ip }] })]; };
+    const m = map([...on('one', '10.0.0.1', 'https://10.0.0.1:2380,https://10.0.0.2:2380,https://10.9.9.9:2380'), ...on('two', '10.0.0.2', 'https://10.0.0.1:2380')]);
+    expect(calls(m).map((l) => [l.from, l.to, l.says])).toEqual([
+      ['Deployment/one', 'Host/10.0.0.2', 'one goes to the node 10.0.0.2 over HTTPS, on port 2380: PEERS in its settings names it.'],
+      ['Deployment/one', 'Host/10.9.9.9', 'one goes outside, to 10.9.9.9 over HTTPS, on port 2380: PEERS in its settings names it.'],
+      ['Deployment/two', 'Host/10.0.0.1', 'two goes to the node 10.0.0.1 over HTTPS, on port 2380: PEERS in its settings names it.'],
+    ]);
+    expect(thing(m, 'Host/10.0.0.2')).toEqual({ id: 'Host/10.0.0.2', kind: 'Host', name: '10.0.0.2', away: 'node', more: 'a node of this cluster', says: '10.0.0.2 is the address of a node of this cluster.' });
+    expect(thing(m, 'Host/10.9.9.9')).toMatchObject({ kind: 'Host', away: 'outside' });
+    expect(thing(m, 'Deployment/one')!.says).toMatch(/ It goes outside, to 10\.9\.9\.9\. It goes to the node 10\.0\.0\.2 too\.$/);
+    expect(thing(m, 'Deployment/two')!.says).toMatch(/ It goes to the node 10\.0\.0\.1\.$/);
+    // And a rule can be in the way of that, or of something else.
+    const only = (cidr: string): MapAnswer => map([...on('one', '10.0.0.1'), ...up('a', { env: { NODE: 'http://10.0.0.1:9100', FAR: 'http://10.9.9.9' } }), policy('a-out', 'a', { policyTypes: ['Egress'], egress: [{ to: [{ ipBlock: { cidr } }] }] })]);
+    expect([thing(only('10.0.0.1/32'), 'Deployment/a')!.says, only('10.0.0.1/32').notes.filter((n) => n.bad).map((n) => n.words)]).toEqual([expect.stringMatching(/^a goes to the node 10\.0\.0\.1\. It needs 10\.9\.9\.9 too, but a rule keeps it out\./), ["a can't reach 10.9.9.9"]]);
+    const both = map([...on('one', '10.0.0.1'), ...['a', 'c'].flatMap((name) => up(name, { env: { NODE: 'http://10.0.0.1:9100' } })), policy('stay', undefined, { policyTypes: ['Egress'] })]);
+    expect(both.notes.filter((n) => n.bad).map((n) => n.words)).toEqual(["a can't reach 10.0.0.1", "c can't reach 10.0.0.1"]);
+  });
+
+  it('goes by the addresses a rule is for, and says which those are when nobody here knows the address', () => {
+    const block = (cidr: string, except?: string[]): Json => ({ ipBlock: { cidr, ...(except && { except }) } });
+    const says = (env: Record<string, string>, ...egress: Json[]) => calls(map([...up('a', { env }), policy('a-out', 'a', { policyTypes: ['Egress'], egress })])).map((l) => [l.to.split('/')[1], l.is, l.says.split(' names it. ')[1]]);
+    const env = { DB_HOST: 'db.example.com', NEAR: 'http://10.20.0.5', FAR: 'http://10.9.9.9' }, shut = ['a rule blocks it', "But the rule a-out doesn't let it out there."];
+    expect(says(env, { to: [block('10.20.0.0/16')] })).toEqual([
+      ['db.example.com', undefined, 'The rule a-out allows it if the address is in 10.20.0.0/16.'], ['10.20.0.5', undefined, 'The rule a-out allows it.'], ['10.9.9.9', ...shut],
+    ]);
+    expect(says(env, { to: [block('0.0.0.0/0', ['10.0.0.0/8'])] })).toEqual([
+      ['db.example.com', undefined, 'The rule a-out allows it if the address is outside 10.0.0.0/8.'], ['10.20.0.5', ...shut], ['10.9.9.9', ...shut],
+    ]);
+    // Everything over HTTPS, and one port for one network.
+    const usual = [{ to: [block('0.0.0.0/0')], ports: [{ port: 443 }] }, { to: [block('10.20.0.0/16')], ports: [{ port: 5432 }] }];
+    expect(says({ PAY: 'https://api.stripe.com', DB: 'tcp://db.example.com:5432', AUTH: 'tcp://auth.identity.svc:5432' }, ...usual)).toEqual([
+      ['api.stripe.com', undefined, 'The rule a-out allows it.'], ['db.example.com', undefined, 'The rule a-out allows it if the address is in 10.20.0.0/16.'],
+      ['auth.identity', undefined, 'The rule a-out allows it, if its pods listen on TCP port 443, or on TCP port 5432 if the address is in 10.20.0.0/16.'],
+    ]);
+    // Nobody knows which port this is, and one of the two is open for every address.
+    expect(says({ DB_HOST: 'db.example.com' }, ...usual)).toEqual([['db.example.com', undefined, 'The rule a-out allows it.']]);
+    expect(says({ AUTH: 'tcp://auth.identity.svc:5432' }, { to: [block('10.20.0.0/16')] })).toEqual([['auth.identity', undefined, 'The rule a-out allows it if the address is in 10.20.0.0/16.']]);
+  });
+
+  it('says who gets in from outside when a rule only does that for some addresses', () => {
+    const lets = (cidr: string) => map([...up('web').slice(0, 2), service('web', 80, 8080, { type: 'LoadBalancer' }), letsIn('web-in', 'web', [{ ipBlock: { cidr } }], 8080)], { read: ['Service', 'Pod', 'NetworkPolicy'] });
+    const says = (m: MapAnswer) => line(m, 'Door/Service/web', 'Service/web')!.says.split('. ').slice(1);
+    expect(says(lets('203.0.113.0/24'))).toEqual(['The rule web-in allows it if the address is in 203.0.113.0/24.']);
+    expect(says(lets('0.0.0.0/0'))).toEqual([]);
+  });
+
   it('can be on two ports of the same Service, and then it is one line that says both', () => {
     const db = { ...service('db', 0, 0), spec: { selector: { app: 'db' }, ports: [{ name: 'http', port: 80, targetPort: 80 }, { name: 'stats', port: 9000, targetPort: 9000 }] } };
     const m = (more: Json[] = []): MapAnswer => map([...up('api', { env: { DB: 'http://db', STATS: 'tcp://db:9000', AGAIN: 'http://db:80' } }), deployment('db'), db, ...more]);
     expect(calls(m())).toMatchObject([{ to: 'Service/db', label: 'HTTP 80, TCP 9000', says: 'api is set up to call db over HTTP, on port 80: DB and AGAIN in its settings name it. api is set up to call db, on TCP port 9000: STATS in its settings names it.' }]);
     expect(calls(m([letsIn('db-in', 'db', from('api'), 80)]))).toMatchObject([{ is: 'a rule blocks it', says: 'api is set up to call db over HTTP, on port 80: DB and AGAIN in its settings name it. The rule db-in allows it. api needs db, on TCP port 9000: STATS in its settings names it. But the rule db-in only lets it through on TCP port 80.' }]);
+    // The same rule for both is named once.
+    const open = policy('db-in', 'db', { policyTypes: ['Ingress'], ingress: [{ from: from('api') }] }), first = 'api is set up to call db over HTTP, on port 80: DB and AGAIN in its settings name it.', second = 'api is set up to call db, on TCP port 9000: STATS in its settings names it.';
+    expect(calls(m([open]))[0]!.says).toBe(`${first} ${second} The rule db-in allows it.`);
+    expect(calls(m([policy('nobody', undefined, {})]))[0]!.says).toBe(`${first} ${second} But the rule nobody lets nobody in, and no other rule makes an exception.`.replaceAll('is set up to call', 'needs'));
   });
 
   it('is one port when a Service only has that one, however it is written', () => {
@@ -312,6 +381,58 @@ describe('who calls whom', () => {
     expect(call('b')).toEqual({ from: 'Deployment/a', to: 'Service/b', how: 'call', as: 'B_HOST', says: 'a is set up to call b: B_HOST in its settings names it.' });
     expect(call('grpc://b')).toMatchObject({ label: 'gRPC', says: 'a is set up to call b over gRPC: B_HOST in its settings names it.' });
     expect(['b:4317', 'http://b'].map((address) => call(address).label)).toEqual(['TCP 4317', 'HTTP 80']);
+  });
+
+  it('goes nowhere when the Service hands it to a port that no pod has', () => {
+    const ports = [{ name: 'a', port: 80, targetPort: 'web' }, { name: 'b', port: 81, targetPort: 8080 }], b = deployment('b');
+    const m = map([...up('a', { env: { B_URL: 'http://b' } }), ...up('c', { env: { B_URL: 'http://b:81' } }), b, ...podsOf(b, ['n']), service('b', 0, 0, { ports })]);
+    expect(calls(m).map((l) => [l.from, l.is, l.says])).toEqual([
+      ['Deployment/a', "a port isn't there", "a is set up to call b over HTTP, on port 80: B_URL in its settings names it. But nobody answers. The Service b hands requests on port 80 to a port called web, and its pod doesn't have one by that name."],
+      ['Deployment/c', undefined, 'c is set up to call b over HTTP, on port 81: B_URL in its settings names it. The Service hands it to port 8080 of a pod.'],
+    ]);
+    // That is about the Service, so it isn't said again for everybody who calls it.
+    expect(m.notes.map((n) => n.words)).toEqual(["the Service b hands requests to a port that isn't there"]);
+    // It names the port of the call, and there can be more of these. Files don't have to be all there is.
+    const two = [...up('a', { env: { B_URL: 'http://b:81' } }), b, ...podsOf(b, ['n']), service('b', 0, 0, { ports: [ports[0]!, { name: 'b', port: 81, targetPort: 'stats' }] })];
+    for (const [made, is] of [[map(two), "a port isn't there"], [files(two), undefined]] as const) {
+      expect(calls(made).map((l) => [l.is, l.says.split('. ').at(-1)])).toEqual([[is, expect.stringMatching(/^The Service b hands requests on port 81 to a port called stats, /)]]);
+    }
+  });
+
+  it('names the port that is not there, also when it calls another one that is', () => {
+    const m = map([...up('a', { env: { ONE: 'http://b:81', TWO: 'tcp://b:80', THREE: 'tcp://b:82' } }), ...up('b')]);
+    expect(calls(m)[0]).toMatchObject({ label: 'HTTP 81, TCP 80, TCP 82', is: "a port isn't there" });
+    expect(m.notes.map((n) => n.words)).toEqual(["a calls ports 81 and 82 of b, and those aren't there"]);
+  });
+
+  it('is blocked when the only thing that may leave is a question for a name', () => {
+    const env = { AUTH: 'http://auth.identity.svc', DB_HOST: 'db.example.com', RESOLVER: 'kube-dns.kube-system.svc' }, names = [{ port: 53, protocol: 'UDP' }, { port: 53, protocol: 'TCP' }];
+    const says = (ports: Json[]) => calls(map([...up('a', { env }), policy('out', undefined, { policyTypes: ['Egress'], egress: [{ ports }] })])).map((l) => [l.to, l.is, l.says.split(': ')[0]]);
+    expect(says(names)).toEqual([
+      ['Service/auth.identity', 'a rule blocks it', 'a needs auth in the namespace identity over HTTP'],
+      ['Host/db.example.com', 'a rule blocks it', 'a needs db.example.com'],
+      ['Service/kube-dns.kube-system', undefined, 'a is set up to call kube-dns in the namespace kube-system'],
+    ]);
+    // And with one more it's likely to be about that one.
+    expect(says([...names, { port: 5432 }]).slice(0, 2)).toEqual([
+      ['Service/auth.identity', undefined, 'a is set up to call auth in the namespace identity over HTTP'],
+      ['Host/db.example.com', undefined, 'a goes outside, to db.example.com on TCP port 5432'],
+    ]);
+    // Who answers those questions can have any name.
+    const to = (address: string, open: Json[]) => calls(map([...up('a', { env: { TO_HOST: address } }), policy('out', undefined, { policyTypes: ['Egress'], egress: [{ ports: open }] })])).map((l) => [l.is, l.label, l.says.split(': ')[0]]);
+    expect(to('resolver.infra.svc:53', names)).toEqual([[undefined, 'TCP 53', 'a is set up to call resolver in the namespace infra, on TCP port 53']]);
+    // A port of another protocol isn't the one this is about.
+    expect(to('stats.example.com', [{ port: 8125, protocol: 'UDP' }])).toEqual([[undefined, undefined, 'a goes outside, to stats.example.com']]);
+  });
+
+  it('says which port a rule goes by when that is another one than in the address', () => {
+    // The usual mistake: the port of the Service in the rule, and the pods listen on 8080.
+    const db = up('db').slice(0, 2), m = map([...up('api', { env: { DB: 'http://db' } }), ...db, service('db', 80, 8080, { type: 'LoadBalancer' }), policy('db-in', 'db', { policyTypes: ['Ingress'], ingress: [{ ports: [{ port: 80 }] }] })], { read: ['Service', 'Pod', 'NetworkPolicy'] });
+    const why = ' The Service hands it to port 8080 of a pod. But the rule db-in only lets it through on TCP port 80.';
+    const [called, outside] = ['api needs db over HTTP, on port 80: DB in its settings names it.', 'Whoever comes from outside gets to the load balancer of db.'].map((says) => says + why);
+    expect([calls(m)[0]!.says, m.lines.find((l) => l.from === 'Door/Service/db')!.says]).toEqual([called, outside]);
+    const says = (from: string) => m.access!.cells[m.access!.from.findIndex((e) => e.id === from)]![m.access!.to.findIndex((e) => e.id === 'Deployment/db')]!.says;
+    expect([says('Deployment/api'), says('Outside')]).toEqual([called, outside]);
   });
 
   it('is blocked on the way out as well', () => {
@@ -439,6 +560,9 @@ describe('what it is made with', () => {
     expect(thing(m, 'Secret/db-login')).toMatchObject({ is: ['used by several'], says: 'checkout, cart, postgres and report use it.', means: ['checkout, cart and postgres read it when they start, so they need a restart.', 'report reads it the next time it runs.'] });
     expect(thing(m, 'ConfigMap/prices')!.means).toEqual(['checkout and cart have it as files. That changes by itself after a minute or so.']);
     expect(thing(m, 'ConfigMap/old-banner')).toMatchObject({ is: ['nothing uses it'], says: 'Nothing that runs here is set up with it. Something may still read it by way of the cluster.' });
+    // What Kubernetes has for itself is read by way of the cluster, so that's nothing to look into.
+    const own = map([plain('ConfigMap', 'kubeadm-config', { metadata: { name: 'kubeadm-config', namespace: 'kube-system' } })], { namespace: 'kube-system' });
+    expect([own.notes, thing(own, 'ConfigMap/kubeadm-config')]).toEqual([[], { id: 'ConfigMap/kubeadm-config', kind: 'ConfigMap', name: 'kubeadm-config', says: 'Nothing that runs here is set up with it. Something may still read it by way of the cluster.' }]);
     expect(thing(m, 'ConfigMap/kube-root-ca.crt')).toBeUndefined();
     expect(thing(m, 'ServiceAccount/default')).toBeUndefined();
   });
@@ -502,6 +626,38 @@ describe('what there is to say about one that runs', () => {
       "a is set up to call b. No setting here names a, so this map can't tell who calls it.", "No setting here names c, so this map can't tell who calls it.",
       'worker has no Service, so nothing calls it by name. It is set up to call b.',
     ]);
+  });
+});
+
+/** Whoever changes something by hand has to know that it won't last. */
+describe('where it comes from', () => {
+  const made = (metadata: Record<string, unknown>, more = {}): string | undefined => {
+    const d = deployment('web');
+    return thing(map([{ ...d, metadata: { ...d.metadata as object, ...metadata } }, ...podsOf(d, ['n'])], more), 'Deployment/web')!.made;
+  };
+
+  it('is a Helm release, or what keeps a cluster the way a repository says', () => {
+    expect(made({})).toBeUndefined();
+    expect(made({ annotations: { 'meta.helm.sh/release-name': 'shop' } })).toBe('It comes from the Helm release shop, and the next upgrade can undo a change by hand.');
+    expect(made({ annotations: { 'argocd.argoproj.io/tracking-id': 'store:apps/Deployment:shop/web' } })).toBe('It comes from the Argo CD application store, and the next sync can undo a change by hand.');
+    expect(made({ labels: { 'kustomize.toolkit.fluxcd.io/name': 'apps' } })).toBe('It comes from the Flux Kustomization apps, and Flux can undo a change by hand.');
+    // Flux uses Helm, and then it is Flux that decides about the next upgrade.
+    expect(made({ labels: { 'helm.toolkit.fluxcd.io/name': 'web' }, annotations: { 'meta.helm.sh/release-name': 'shop-web' } })).toBe('It comes from the Flux HelmRelease web, and Flux can undo a change by hand.');
+  });
+
+  it('is what an operator made it for, and not what Kubernetes itself does', () => {
+    const by = (apiVersion: string, kind: string) => made({ ownerReferences: [{ apiVersion, kind, name: 'main', controller: true }] });
+    expect(by('acid.zalan.do/v1', 'postgresql')).toBe('It comes from the postgresql main, and that can undo a change by hand.');
+    expect(by('apps/v1', 'StatefulSet')).toBeUndefined();
+    expect(by('v1', 'Pod')).toBeUndefined();
+  });
+
+  it('is said of everything that has it, and not about files', () => {
+    const release = (o: Json): Json => ({ ...o, metadata: { ...o.metadata as object, annotations: { 'meta.helm.sh/release-name': 'shop' } } });
+    const all = [...up('web', { from: ['colours'] }), plain('ConfigMap', 'colours', {}), policy('web-in', 'web', {})].map(release);
+    const m = map(all, { read: ['Service', 'Pod', 'ConfigMap', 'NetworkPolicy'] });
+    expect(m.things.filter((t) => t.made !== undefined).map((t) => t.id).sort()).toEqual(['ConfigMap/colours', 'Deployment/web', 'NetworkPolicy/web-in', 'Service/web']);
+    expect(files(all).things.some((t) => t.made !== undefined)).toBe(false);
   });
 });
 

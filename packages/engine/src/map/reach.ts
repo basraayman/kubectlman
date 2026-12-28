@@ -6,9 +6,12 @@
 
 import net from 'node:net';
 import { isRecord, isString, recordIn, recordsIn } from '../json.js';
+import { names } from './words.js';
 
 export type Labels = Readonly<Record<string, string>>;
-export type Ports = 'all' | { protocol: string; from: number; to: number }[];
+/** Without a protocol it's every one of them. `at` is `in 10.20.0.0/16`: which addresses it's open for, when that isn't all of them and nobody here knows the address. */
+type Open = { protocol: string; from: number; to: number; at?: string };
+export type Ports = 'all' | Open[];
 /** One end of a connection: a pod, or all the pods that are made the same way. */
 export type Side = {
   namespace: string;
@@ -20,6 +23,10 @@ export type Side = {
   ports?: readonly { name?: string; containerPort?: number; protocol?: string }[];
   hostNetwork?: boolean;
 };
+/** Somewhere outside the cluster, by its address. */
+export type Far = { address: string };
+/** What a call is about. The port is the one of a pod, and not everybody can tell which one that is. */
+export type About = { protocol: string; port?: number | string | undefined };
 /**
  * `by` are the policies that let it through. When none does, `out` and `into` are the ones in the way, of who it
  * comes from and who it goes to. `leaves` and `enters` are what each of the two lets through by itself.
@@ -53,12 +60,34 @@ export function namesIn(selector: unknown): string[] | undefined {
 }
 
 export const lets = (ports: Ports, protocol: string, port: number): boolean =>
-  ports === 'all' || ports.some((p) => p.protocol === protocol && p.from <= port && port <= p.to);
+  ports === 'all' || ports.some((p) => (p.protocol === protocol || p.protocol === '') && p.from <= port && port <= p.to);
+/** What is open besides the port for names (DNS). Rules that shut all the rest leave that one open, so it says nothing about anything else. */
+export const besidesNames = (ports: Ports): Ports => (ports === 'all' ? ports : ports.filter(({ from, to }) => from !== 53 || to !== 53));
+/** Whether it gets through. When nobody knows the port, any that is open will do. */
+export const isOpenFor = (ports: Ports, { protocol, port }: About): boolean =>
+  (typeof port === 'number' ? lets(ports, protocol, port) : besidesNames(ports).length > 0);
+/** Which addresses it gets through for, or '' when that is all of them. */
+export function addressesFor(ports: Ports, about: About): string {
+  const open = ports === 'all' ? [] : ports.filter((p) => isOpenFor([p], about));
+  return open.some((p) => p.at === undefined) ? '' : [...new Set(open.map((p) => p.at!))].join(', or ');
+}
 
+/** What goes out of the one and into the other. */
 const inBoth = (a: Ports, b: Ports): Ports => (a === 'all' ? b : b === 'all' ? a : a.flatMap((x) => b.flatMap((y) => {
-  const [from, to] = [Math.max(x.from, y.from), Math.min(x.to, y.to)];
-  return x.protocol === y.protocol && from <= to ? [{ protocol: x.protocol, from, to }] : [];
+  const [from, to] = [Math.max(x.from, y.from), Math.min(x.to, y.to)], at = [x.at, y.at].filter(Boolean).join(', and the one it comes from ');
+  return (x.protocol === y.protocol || x.protocol === '' || y.protocol === '') && from <= to ? [{ protocol: x.protocol || y.protocol, from, to, ...(at !== '' && { at }) }] : [];
 })));
+
+/** Whether a block is every address there is. */
+export const isEverywhere = (cidr: unknown): boolean => /^(0\.0\.0\.0|::)\/0$/.test(String(cidr));
+/** Which addresses these are for: `in 10.20.0.0/16 and outside 10.20.5.0/24`. It's '' when that is any, or when one goes by what something is. */
+function addressesIn(peers: readonly Record<string, unknown>[]): string {
+  const each = peers.map(({ ipBlock }) => {
+    const { cidr, except } = recordIn(ipBlock), but = Array.isArray(except) ? except.filter(isString) : [];
+    return [isRecord(ipBlock) && !isEverywhere(cidr) && `in ${String(cidr)}`, but.length > 0 && `outside ${names(but)}`].filter(Boolean).join(' and ');
+  });
+  return each.includes('') ? '' : [...new Set(each)].join(', or ');
+}
 
 function listOf(ranges: unknown): net.BlockList {
   const list = new net.BlockList();
@@ -87,7 +116,7 @@ function isIn({ cidr, except }: Record<string, unknown>, ips: readonly string[] 
 export function portsIn(rule: Record<string, unknown>, to: Side | undefined): Ports {
   const named = recordsIn(rule.ports);
   if (named.length === 0) return 'all';
-  const found: Exclude<Ports, 'all'> = [];
+  const found: Open[] = [];
   for (const { port, endPort, protocol = 'TCP' } of named) {
     const number = Number(port ?? 1);
     if (!isString(protocol)) continue;
@@ -114,15 +143,16 @@ export function readPolicy(policy: unknown): Policy[] {
 
 /**
  * Reads the policies once, and then says for any two what may go from one to the other. A side that is left
- * out is somewhere outside of the cluster.
+ * out is somewhere outside the cluster, and nobody knows where.
  * @param spaces the labels of the namespaces, for as far as they could be read
  */
-export function createReach(policies: readonly unknown[], spaces: ReadonlyMap<string, Labels>): (from?: Side, to?: Side) => Reach {
+export function createReach(policies: readonly unknown[], spaces: ReadonlyMap<string, Labels>): (from?: Side, to?: Side | Far) => Reach {
   const all = policies.flatMap(readPolicy);
 
-  const isPeer = (peer: Record<string, unknown>, other: Side | undefined, namespace: unknown): boolean => {
-    if (isRecord(peer.ipBlock)) return isIn(peer.ipBlock, other?.ips);
-    if (other === undefined || (!isRecord(peer.namespaceSelector) && !isRecord(peer.podSelector))) return false;
+  const ipsOf = (one: Side | Far | undefined): readonly string[] => (one === undefined ? [] : 'address' in one ? [one.address] : one.ips ?? []);
+  const isPeer = (peer: Record<string, unknown>, other: Side | Far | undefined, namespace: unknown): boolean => {
+    if (isRecord(peer.ipBlock)) return isIn(peer.ipBlock, ipsOf(other));
+    if (other === undefined || 'address' in other || (!isRecord(peer.namespaceSelector) && !isRecord(peer.podSelector))) return false;
     // It has the address of its node, and what a selector makes of that is different for every network.
     if (other.hostNetwork) return true;
     const read = other.spaceLabels ?? spaces.get(other.namespace);
@@ -143,25 +173,29 @@ export function createReach(policies: readonly unknown[], spaces: ReadonlyMap<st
   };
 
   /** What one of the two has to say about it. */
-  const say = (me: Side | undefined, other: Side | undefined, way: 'Ingress' | 'Egress', to: Side | undefined): { ports: Ports; by: string[]; about: string[]; isAsked: boolean } => {
+  const say = (me: Side | undefined, other: Side | Far | undefined, way: 'Ingress' | 'Egress', to: Side | undefined): { ports: Ports; by: string[]; about: string[]; isAsked: boolean } => {
     const about = me === undefined ? [] : aboutOf(me)[way];
     if (about.length === 0) return { ports: 'all', by: [], about: [], isAsked: false };
     const by = new Set<string>();
+    const some: Open[] = [];
     let ports: Ports = [], isAsked = false;
     for (const policy of about) {
       for (const rule of policy[way]) {
         const peers = recordsIn(way === 'Ingress' ? rule.from : rule.to), fits = peers.filter((peer) => isPeer(peer, other, policy.namespace));
         if (peers.length > 0 && fits.length === 0) continue;
-        const more = portsIn(rule, to);
+        const more = portsIn(rule, to), at = ipsOf(other).length > 0 ? '' : addressesIn(fits);
         if (more.length > 0) { by.add(policy.name); isAsked ||= fits.some((peer) => isRecord(peer.namespaceSelector)); }
-        ports = ports === 'all' || more === 'all' ? 'all' : [...ports, ...more];
+        if (at !== '') some.push(...(more === 'all' ? [{ protocol: '', from: 1, to: 65535 }] : more).map((p) => ({ ...p, at })));
+        else ports = ports === 'all' || more === 'all' ? 'all' : [...ports, ...more];
       }
     }
+    // What is open for every address is open for those too.
+    if (ports !== 'all') ports = [...ports, ...some.filter((p) => !(ports as Open[]).some((q) => q.protocol === p.protocol && q.from <= p.from && p.to <= q.to))];
     return { ports, by: [...by], about: about.map(({ name }) => name), isAsked };
   };
 
   return (from, to) => {
-    const [out, into] = [say(from, to, 'Egress', to), say(to, from, 'Ingress', to)];
+    const pod = to !== undefined && 'address' in to ? undefined : to, [out, into] = [say(from, to, 'Egress', pod), say(pod, from, 'Ingress', pod)];
     const ports = inBoth(out.ports, into.ports), each = { leaves: out.ports, enters: into.ports, isAsked: into.isAsked };
     if (ports.length > 0) return { ports, by: [...new Set([...out.by, ...into.by])], out: [], into: [], ...each };
     // When both let something through, and never the same, it is up to both of them.

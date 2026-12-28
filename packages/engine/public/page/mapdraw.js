@@ -115,6 +115,9 @@ export const symbolOf = (kind, x, y, { stroke = 'var(--faint)', size = 14 } = {}
 /** The same as a picture among words. */
 export const symbolFor = (kind) => shape('svg', { viewBox: '0 0 14 14', class: 'mapsym', 'aria-hidden': 'true' }, symbolOf(kind, 0, 0, { stroke: 'currentColor' }));
 
+/** Which symbol goes with a thing: an address that something goes to is outside, or it's one of a node here. */
+export const signOf = (t) => (t.away === 'outside' ? 'Outside' : t.kind === 'Host' ? 'Node' : t.kind);
+
 /** A square for a pod: full when it is ready, open while it is on its way, and open and red when it doesn't get there. */
 export function square(x, y, state, colour, size = 12) {
   if (state === 'ready') return shape('rect', { x, y, width: size, height: size, rx: 3, fill: colour, 'data-pod': state });

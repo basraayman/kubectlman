@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createReach, lets, matches, type Side } from '../src/map/reach.js';
+import { besidesNames, createReach, lets, matches, type Far, type Side } from '../src/map/reach.js';
 
 const pod = (app: string, more: Partial<Side> = {}): Side => ({ namespace: 'shop', labels: { app }, ...more });
 const policy = (name: string, app: string | undefined, spec: object, namespace = 'shop') => ({
@@ -11,7 +11,7 @@ const tcp = (port: number | string) => ({ protocol: 'TCP', port });
 const only = (port: number, protocol = 'TCP', to = port) => ({ protocol, from: port, to });
 
 const [web, cart, report] = [pod('web'), pod('cart'), pod('report')];
-const all = (policies: object[], from: Side | undefined, to: Side | undefined, spaces = new Map<string, Record<string, string>>()) => createReach(policies, spaces)(from, to);
+const all = (policies: object[], from: Side | undefined, to: Side | Far | undefined, spaces = new Map<string, Record<string, string>>()) => createReach(policies, spaces)(from, to);
 /** What comes out of it. What each of the two says by itself has a test of its own. */
 const reach = (...args: Parameters<typeof all>) => { const { leaves, enters, isAsked, ...both } = all(...args); void leaves; void enters; void isAsked; return both; };
 
@@ -97,10 +97,41 @@ describe('who a NetworkPolicy lets through', () => {
     expect(by({ cidr: '10.1.0.0/16' }, at('10.2.2.3'))).toEqual([]);
     expect(by({ cidr: '10.1.0.0/16', except: ['10.1.2.0/24'] }, at('10.1.2.3'))).toEqual([]);
     expect(by({ cidr: 'fd00::/8' }, at('fd00::1'))).toBe('all');
-    // One without an address yet, and somebody outside, can have any.
-    expect(by({ cidr: '10.1.0.0/16' }, web)).toBe('all');
-    expect(by({ cidr: '10.1.0.0/16' }, undefined)).toBe('all');
+    // One without an address yet, and somebody outside, can have any. Then it's open for the ones in there.
+    const some = [{ protocol: '', from: 1, to: 65535, at: 'in 10.1.0.0/16' }];
+    expect(by({ cidr: '10.1.0.0/16' }, web)).toEqual(some);
+    expect(by({ cidr: '10.1.0.0/16' }, undefined)).toEqual(some);
+    expect([by({ cidr: '0.0.0.0/0' }, undefined), by({ cidr: '::/0' }, undefined)]).toEqual(['all', 'all']);
     expect(reach([policy('p', 'web', { policyTypes: ['Egress'], egress: [{ to: [like('cart')] }] })], web, undefined)).toEqual({ ports: [], by: [], out: ['p'], into: [] });
+  });
+
+  it('keeps with a port which addresses that is for', () => {
+    const block = (cidr: string, except?: string[]) => ({ ipBlock: { cidr, ...(except && { except }) } });
+    const out = (...egress: object[]) => all([policy('p', 'web', { policyTypes: ['Egress'], egress })], web, undefined).ports;
+    const db = { to: [block('10.20.0.0/16')], ports: [tcp(5432)] };
+    expect(out(db, { to: [block('0.0.0.0/0')], ports: [tcp(443)] })).toEqual([only(443), { ...only(5432), at: 'in 10.20.0.0/16' }]);
+    expect(out({ to: [block('0.0.0.0/0', ['10.0.0.0/8', '172.16.0.0/12'])], ports: [tcp(443)] })).toEqual([{ ...only(443), at: 'outside 10.0.0.0/8 and 172.16.0.0/12' }]);
+    expect(out({ to: [block('10.20.0.0/16', ['10.20.5.0/24']), block('10.30.0.0/16')] })).toEqual([{ protocol: '', from: 1, to: 65535, at: 'in 10.20.0.0/16 and outside 10.20.5.0/24, or in 10.30.0.0/16' }]);
+    // What is open for every address is open for these.
+    expect(out(db, { ports: [{ ...tcp(5000), endPort: 6000 }] })).toEqual([only(5000, 'TCP', 6000)]);
+    expect(out(db, { ports: [{ protocol: 'UDP', port: 5000, endPort: 6000 }] })).toEqual([only(5000, 'UDP', 6000), { ...only(5432), at: 'in 10.20.0.0/16' }]);
+    expect(out(db, {})).toBe('all');
+    // A pod is let in for what it is, and then it doesn't matter which address it has.
+    const into = (from: object[]) => all([policy('p', 'cart', { ingress: [{ from, ports: [tcp(80)] }] })], web, cart).ports;
+    expect([into([block('10.1.0.0/16'), like('web')]), into([block('10.1.0.0/16')])]).toEqual([[only(80)], [{ ...only(80), at: 'in 10.1.0.0/16' }]]);
+    // With a rule at both ends it takes both.
+    const both = [policy('a', 'web', { policyTypes: ['Egress'], egress: [{ to: [block('10.1.0.0/16')] }] }), policy('b', 'cart', { ingress: [{ from: [block('10.2.0.0/16')], ports: [tcp(80)] }] })];
+    expect(all(both, web, cart).ports).toEqual([{ ...only(80), at: 'in 10.1.0.0/16, and the one it comes from in 10.2.0.0/16' }]);
+  });
+
+  it('knows somewhere outside by its address', () => {
+    const block = (cidr: string) => ({ ipBlock: { cidr } });
+    const out = (address: string, ...to: object[]) => all([policy('p', 'web', { policyTypes: ['Egress'], egress: [{ to, ports: [tcp('http')] }] })], web, { address });
+    expect(out('10.20.0.5', block('10.20.0.0/16'))).toMatchObject({ ports: 'all', by: ['p'] });
+    expect(out('10.9.9.9', block('10.20.0.0/16'))).toMatchObject({ ports: [], by: [], out: ['p'], into: [] });
+    // It is no pod, so nothing that picks pods is about it.
+    expect(out('10.9.9.9', { namespaceSelector: {} }, { podSelector: {} }).ports).toEqual([]);
+    expect(all([policy('p', 'web', { policyTypes: ['Ingress'] })], web, { address: '10.9.9.9' }).ports).toBe('all');
   });
 
   it('is of no use to a pod on the network of its node', () => {
@@ -115,6 +146,9 @@ describe('who a NetworkPolicy lets through', () => {
       expect(() => reach([{ metadata: { name: 'p', namespace: 'shop' }, spec }, null as unknown as object, {}], web, cart)).not.toThrow();
     }
     expect(reach([{ metadata: { name: 'p', namespace: 'shop' }, spec: { podSelector: {}, ingress: [{ from: [{ ipBlock: { cidr: 'nonsense' } }] }] } }], pod('web', { ips: ['10.1.1.1'] }), cart).ports).toBe('all');
+    for (const [ipBlock, at] of [[{}, 'in undefined'], [{ cidr: 7, except: 'x' }, 'in 7'], [{ cidr: '10.0.0.0/8', except: [null, 3] }, 'in 10.0.0.0/8']] as const) {
+      expect(all([policy('p', 'cart', { ingress: [{ from: [{ ipBlock }] }] })], undefined, cart).ports).toMatchObject([{ at }]);
+    }
   });
 });
 
@@ -124,6 +158,13 @@ describe('what is let through', () => {
     const ports = [only(80), only(8000, 'TCP', 8100), only(53, 'UDP')];
     expect([80, 81, 8000, 8050, 8100, 8101, 53].map((port) => lets(ports, 'TCP', port))).toEqual([true, false, true, true, true, false, false]);
     expect(lets(ports, 'UDP', 53)).toBe(true);
+    // One without a protocol is for each of them.
+    expect(['TCP', 'UDP'].map((protocol) => lets([only(80, '')], protocol, 80))).toEqual([true, true]);
+  });
+
+  it('is no more than a question for a name when it is only that port, and not when that one is in a range', () => {
+    expect(besidesNames('all')).toBe('all');
+    expect(besidesNames([only(53, 'UDP'), only(53), only(80), only(53, 'TCP', 100), only(1, 'TCP', 53)])).toEqual([only(80), only(53, 'TCP', 100), only(1, 'TCP', 53)]);
   });
 });
 

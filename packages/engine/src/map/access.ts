@@ -8,8 +8,8 @@
 import { isRecord, recordIn, recordsIn } from '../json.js';
 import { fixesFor, type Fix } from './fixes.js';
 import type { Note } from './map.js';
-import { lets, namesIn, type Labels, type Ports, type Reach, type Side } from './reach.js';
-import { sayAllowed, sayBlocked, sayBy, sayPorts } from './rules.js';
+import { addressesFor, besidesNames, isOpenFor, namesIn, type About, type Labels, type Ports, type Reach, type Side } from './reach.js';
+import { anyPort, sayAllowed, sayBlocked, sayBy, sayPorts, sayTheSpaces } from './rules.js';
 import { asks, asksNothing, names } from './words.js';
 import type { Runner, World } from './world.js';
 
@@ -34,25 +34,27 @@ export type Access = { from: End[]; to: End[]; cells: (Cell | null)[][]; left?: 
 
 /**
  * Somebody that has to get somewhere, on a port of a pod, and what there is to say when that works and when it doesn't.
- * With a `maybe` it's likely that only others need it, and those are the words that say why.
+ * `hands` says that it's another port than the one of the Service, and `address` is of somewhere outside. With a
+ * `maybe` it's likely that only others need it, and those are the words that say why.
  */
-export type Need = { from: string; to: string; protocol: string; port?: number | string | undefined; works: string; fails: string; note: string; maybe?: string };
+export type Need = About & { from: string; to: string; address?: string | undefined; works: string; fails: string; hands?: string; note: string; maybe?: string };
+/** With what the rules make of it. */
+export type Tried = Need & { reach: Reach };
 
 /** An end before there is a sentence about it. `said` is what to call it in one. One that stands for several has them in `all`, and `runner` is the first. */
 export type Party = Pick<End, 'id' | 'name' | 'more'> & { said: string; side?: Side; runner?: Runner; all?: Runner[] };
 /** `ports` is what is open. It is `odd` when a rule was made for just this, and nothing seems to need it. */
-type State = { is: May; reach: Reach; ports: Ports; needs: Need[]; odd: boolean; maybe?: string };
+type State = { is: May; reach: Reach; ports: Ports; needs: Tried[]; odd: boolean; maybe?: string };
 type Grid = { from: Party[]; to: Party[]; states: (State | null)[][] };
 
 /** With more than this, those that the rules say the same about become one. And more than the second is no grid that anybody can read. */
 const MANY = 16, MOST = 40;
 const OUTSIDE: Party = { id: 'Outside', name: 'outside', said: 'everybody outside' };
 /** A name stays as it is, also at the start of a sentence. */
-const sentence = (words: string): string => words.replace(/^(pods (?=in |with )|everybody outside )/, (start) => start[0]!.toUpperCase() + start.slice(1));
+const sentence = (words: string): string => words.replace(/^(pods (?=in |with )|everybody outside |the namespaces? )/, (start) => start[0]!.toUpperCase() + start.slice(1));
 
-export const isOpenFor = (ports: Ports, { protocol, port }: Pick<Need, 'protocol' | 'port'>): boolean => (typeof port === 'number' ? lets(ports, protocol, port) : ports.length > 0);
 const overOf = (ports: Ports): string[] => (ports === 'all' ? ['any port']
-  : [...new Set(ports.map(({ protocol, from, to }) => (from === 1 && to === 65535 ? `any ${protocol} port` : `${protocol} ${String(from)}${from === to ? '' : ` to ${String(to)}`}`)))]);
+  : [...new Set(ports.map(({ protocol, from, to }) => (from === 1 && to === 65535 ? anyPort(protocol) : `${protocol} ${String(from)}${from === to ? '' : ` to ${String(to)}`}`)))]);
 
 /* ------------------------------------------------------------------ who is in it */
 
@@ -75,13 +77,13 @@ function elsewhere({ rules, where }: World): Party[] {
   for (const { namespaceSelector, podSelector } of rules.flatMap((r) => r.Ingress.flatMap((entry) => recordsIn(entry.from)))) {
     const more = isRecord(podSelector) && !asksNothing(podSelector) ? asks(podSelector) : undefined;
     if (!isRecord(namespaceSelector) || (asksNothing(namespaceSelector) && more === undefined)) continue;
-    const put = (to: Map<string, Party>, name: string, said: string, side: Omit<Side, 'labels'>): void => {
+    const put = (to: Map<string, Party>, name: string, where: string, side: Omit<Side, 'labels'>): void => {
       const id = `Space/${name}${more === undefined ? '' : ` ${more}`}`;
-      to.set(id, { id, name, ...(more !== undefined && { more }), said: more === undefined ? said : `pods with ${more} in ${name}`, side: { ...side, labels: labelsFor(podSelector) } });
+      to.set(id, { id, name, ...(more !== undefined && { more }), said: more !== undefined ? `pods with ${more} in ${where}` : to === named ? where : `pods in ${where}`, side: { ...side, labels: labelsFor(podSelector) } });
     };
     const own = namesIn(namespaceSelector), name = asksNothing(namespaceSelector) ? 'any namespace' : `namespaces with ${asks(namespaceSelector)}`;
-    if (own === undefined) put(other, name, `pods in ${name}`, { namespace: '', spaceLabels: labelsFor(namespaceSelector) });
-    else for (const one of own) if (one !== where.namespace) put(named, one, one, { namespace: one });
+    if (own === undefined) put(other, name, name, { namespace: '', spaceLabels: labelsFor(namespaceSelector) });
+    else for (const one of own) if (one !== where.namespace) put(named, one, sayTheSpaces([one]), { namespace: one });
   }
   return [named, other].flatMap((all) => [...all.values()].sort((a, b) => (a.id < b.id ? -1 : 1)));
 }
@@ -92,23 +94,29 @@ function gridOf(world: World, needs: readonly Need[]): Grid {
   const others: Party = { id: 'Space/', name: spaces.length > 0 ? 'all the others' : 'other namespaces', said: 'pods in other namespaces', side: { namespace: '', labels: {}, spaceLabels: {} } };
   const wanted = new Set(needs.map((n) => n.to));
   const listens = ({ id, runner }: Party): boolean => (runner!.side.ports ?? []).length > 0 || wanted.has(id) || world.services.some((s) => s.runners.includes(runner!));
-  const called = [...wanted].filter((id) => id.startsWith('Space/')).map((id): Party => ({ id, name: id.slice(6), said: id.slice(6), side: { namespace: id.slice(6), labels: {}, isUnread: true } }));
+  const called = [...wanted].filter((id) => id.startsWith('Space/')).map((id) => id.slice(6)).map((name): Party => ({ id: `Space/${name}`, name, said: sayTheSpaces([name]), side: { namespace: name, labels: {}, isUnread: true } }));
 
   const byPair = new Map<string, Need[]>(), guests = guestsOf(world);
   for (const need of needs) byPair.set(`${need.from}>${need.to}`, [...byPair.get(`${need.from}>${need.to}`) ?? [], need]);
   const stateOf = (from: Party, to: Party): State | null => {
     if (from.id === to.id || (from.runner === undefined && to.runner === undefined)) return null;
     const reach = world.reach(from.side, to.side), all = byPair.get(`${from.id}>${to.id}`) ?? [];
-    const mine = all.filter((n) => n.maybe === undefined), maybe = all.find((n) => n.maybe !== undefined)?.maybe;
-    const what = { reach, ports: reach.ports, needs: mine, odd: false, ...(maybe !== undefined && { maybe }) };
+    // Whoever may only leave for names may do that to everybody. It only says something about who has names to give.
+    const { enters } = reach, hasNames = to.runner === undefined || to.runner.side.ports?.some((p) => p.containerPort === 53) || (enters !== 'all' && enters.some((p) => p.from === 53 && p.to === 53));
+    const ports = hasNames ? reach.ports : besidesNames(reach.ports);
+    const mine = all.filter((n) => n.maybe === undefined).map((n) => ({ ...n, reach: n.address === undefined ? reach : world.reach(from.side, { address: n.address }) })), maybe = all.find((n) => n.maybe !== undefined)?.maybe;
+    const what = { reach, ports, needs: mine, odd: false, ...(maybe !== undefined && { maybe }) };
     if (from === OUTSIDE) {
       // Whatever the rules say, from outside there is only a way to what has an address there.
-      const led = mine.filter((n) => isOpenFor(reach.ports, n)).flatMap(({ protocol, port }) => (typeof port === 'number' ? [{ protocol, from: port, to: port }] : []));
+      const led = mine.filter((n) => isOpenFor(reach.ports, n)).flatMap(({ protocol, port }) => {
+        const at = addressesFor(reach.ports, { protocol, port });
+        return typeof port === 'number' ? [{ protocol, from: port, to: port, ...(at !== '' && { at }) }] : [];
+      });
       if (mine.length === 0) return { is: 'shut', ...what };
       if (led.length > 0) what.ports = led;
     }
-    if (mine.length > 0) return { is: mine.every((n) => isOpenFor(reach.ports, n)) ? 'needed' : 'blocked', ...what };
-    if (reach.ports.length === 0) return { is: 'shut', ...what };
+    if (mine.length > 0) return { is: mine.every((n) => isOpenFor(n.reach.ports, n)) ? 'needed' : 'blocked', ...what };
+    if (ports.length === 0) return { is: 'shut', ...what };
     // Nobody here knows what those in another namespace need, but somebody can have made a rule for them.
     if (from.runner === undefined) return { is: reach.isAsked ? 'needed' : 'open', ...what };
     // It can need something that is in a Secret, and then nobody knows that either.
@@ -158,7 +166,7 @@ function fold({ from, to, states }: Grid, isOwn: (state: State) => boolean): { g
 
 /* ------------------------------------------------------------------ in words */
 
-const isMany = (p: Party): boolean => p.all !== undefined;
+const isMany = (p: Party): boolean => p.all !== undefined || p.said.startsWith('pods ');
 /** The Secrets that can have the address of something in them. This map doesn't read those. */
 const secretsOf = (world: World, { runner, all = runner ? [runner] : [] }: Party): string[] => [...new Set(all.flatMap((r) => world.usesOf(r)).filter((u) => u.kind === 'Secret' && u.by !== 'image').map((u) => u.name))];
 
@@ -166,7 +174,7 @@ function sayShut({ entries, services }: World, f: Party, t: Party, { reach, mayb
   if (f.runner !== undefined) {
     return `${f.said} can't ${t === OUTSIDE ? 'go outside' : `get to ${t.said}`}, and ${maybe ? `may not need to: ${maybe}` : `nothing in ${isMany(f) ? 'their' : 'its'} settings names ${t === OUTSIDE ? 'anything there' : 'it'}.`}`;
   }
-  if (f !== OUTSIDE) return sentence(`${f.said} can't get to ${t.said}: no rule lets ${f.said === f.name ? 'it' : 'them'} in.`);
+  if (f !== OUTSIDE) return sentence(`${f.said} can't get to ${t.said}: no rule lets ${isMany(f) ? 'them' : 'it'} in.`);
   const isBehind = (name: string): boolean => services.some((s) => s.name === name && s.runners.includes(t.runner!));
   const ways = entries.map((e) => ({ e, routes: e.routes.filter((r) => r.namespace === undefined && isBehind(r.service)) })).filter(({ routes }) => routes.length > 0);
   const by = ways.length > 0 ? ` What comes in for ${names([...new Set(ways.flatMap(({ routes }) => routes.map((r) => r.host + r.path)))], 3)} goes by way of the ${names(ways.map(({ e }) => `${e.kind} ${e.name}`))}.`
@@ -191,12 +199,18 @@ type Along = { party: Party; state: State }[];
 const along = (parties: readonly Party[], states: readonly (State | null)[]): Along => states.flatMap((state, i) => (state === null ? [] : [{ party: parties[i]!, state }]));
 const isMay = ({ state: { is } }: Along[number]): boolean => is === 'needed' || is === 'open';
 const isLost = ({ state: { is } }: Along[number]): boolean => is === 'blocked';
-const saidOf = (all: Along): string => names(all.map(({ party }) => party.said));
+/** What to call all of these in one sentence: `web, cart and the namespaces default and ops`. */
+function saidOf(all: Along): string {
+  const isSpace = ({ party: { name, said } }: Along[number]): boolean => said === sayTheSpaces([name]);
+  const [rest, spaces] = [all.filter((one) => !isSpace(one)).map(({ party }) => party.said), all.filter(isSpace).map(({ party }) => party.name)];
+  const last = spaces.length === 0 ? [] : [sayTheSpaces(spaces)];
+  return rest.length > 6 ? [names(rest), ...last].join(', and ') : names([...rest, ...last]);
+}
 
 /** Who goes with which ports, first who is in here and then by how many they are: `web and cart on TCP port 6379, and monitoring on 9090`. */
 function byPort(all: Along, first: (who: string) => string, more: (who: string) => string): string {
   const groups = new Map<string, Along>(), isAway = (same: Along): number => Number(same.every(({ party }) => party.runner === undefined));
-  for (const one of all) { const key = overOf(one.state.ports).join(' '); groups.set(key, [...groups.get(key) ?? [], one]); }
+  for (const one of all) { const key = sayPorts(one.state.ports); groups.set(key, [...groups.get(key) ?? [], one]); }
   return [...groups.values()].sort((a, b) => isAway(a) - isAway(b) || b.length - a.length).map((same, i) => {
     const on = sayPorts(same[0]!.state.ports);
     return i === 0 ? `${first(saidOf(same))} ${on}` : `${more(saidOf(same))} ${on.replace('on TCP port ', 'on ')}`;
@@ -213,11 +227,11 @@ function sayFrom({ entries }: World, f: Party, all: Along): string {
       entries.length > 0 && `What comes in goes by way of the ${names(entries.map((e) => `${e.kind} ${e.name}`))}.`,
     ].filter(Boolean).join(' ');
   }
-  const it = isMany(f) || f.said !== f.name ? 'They' : 'It';
+  const it = isMany(f) ? 'They' : 'It', isFirst = near.length === 0 && far === undefined;
   return sentence([
     near.length > 0 && `${f.said} may get to ${may.length > 0 ? byPort(may, same, to) : 'nothing here'}.`,
     far && `${near.length > 0 ? it : f.said} may go outside ${sayPorts(far.state.ports)}.`,
-    lost.length > 0 && `${it} ${it === 'It' ? 'needs' : 'need'} ${names(lost.map(({ party }) => (party === OUTSIDE ? 'to go outside' : party.said)))} too, but can't get there.`,
+    lost.length > 0 && `${isFirst ? f.said : it} ${it === 'It' ? 'needs' : 'need'} ${names(lost.map(({ party }) => (party === OUTSIDE ? 'to go outside' : party.said)))}${isFirst ? '' : ' too'}, but can't get there.`,
   ].filter(Boolean).join(' '));
 }
 
@@ -234,15 +248,21 @@ function sayTo(world: World, t: Party, all: Along): string {
 /* ------------------------------------------------------------------ all of it */
 
 function cellOf(world: World, f: Party, t: Party, state: State): Cell {
-  const { is, reach, needs } = state;
+  const { is, needs } = state;
   if (is === 'shut') return { is, over: [], says: sayShut(world, f, t, state) };
   if (needs.length === 0) return { is, over: overOf(state.ports), says: sayOpen(world, f, t, state) };
-  const isBlocked = is === 'blocked', about = isBlocked ? needs.filter((n) => !isOpenFor(reach.ports, n)) : needs;
-  const fix = isBlocked ? fixesFor(world, f, t, reach, about[0]!) : [];
+  const isBlocked = is === 'blocked', about = isBlocked ? needs.filter((n) => !isOpenFor(n.reach.ports, n)) : needs;
+  const fix = isBlocked ? fixesFor(world, f, t, about) : [];
+  /** For several ports of one Service this can be the same sentence, and that is said once. So is what a rule does with all of them. */
+  const say = (all: string[], between = ' '): string => [...new Set(all)].join(between);
+  const isAway = t.id.startsWith('Space/') && about.some(({ port }) => port === undefined);
+  const why = (n: Tried, hands = ''): string => (isBlocked ? sayBlocked(world, n.reach, hands) : sayAllowed(world, n.reach, n, isAway));
+  const groups = new Map<string, Tried[]>();
+  for (const n of about) groups.set(why(n), [...groups.get(why(n)) ?? [], n]);
   return {
-    is, over: [...new Set(about.flatMap((n) => (typeof n.port === 'number' ? [`${n.protocol} ${String(n.port)}`] : overOf(state.ports))))],
-    says: isBlocked ? `${about.map((n) => n.fails).join(' ')} ${sayBlocked(world, reach)}` : `${about.map((n) => n.works).join(' ')}${sayAllowed(world, reach)}`,
-    notes: about.map((n) => n.note), ...(fix.length > 0 && { fix }),
+    is, over: [...new Set(about.flatMap((n) => (typeof n.port === 'number' ? [`${n.protocol} ${String(n.port)}`] : overOf(besidesNames(state.ports)))))],
+    says: [...groups.values()].map((same) => `${say(same.map((n) => (isBlocked ? n.fails : n.works)))}${why(same[0]!, say(same.map(({ hands = '' }) => hands), ''))}`).join(' '),
+    notes: [...new Set(about.map((n) => n.note))], ...(fix.length > 0 && { fix }),
   };
 }
 
