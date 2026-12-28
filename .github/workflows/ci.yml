@@ -31,13 +31,19 @@ jobs:
         # It is the scarce runner and the least informative leg here. Development happens on macOS
         # and the full suite is run locally before every push, so a macOS leg mostly re-reports
         # what the author already saw; its platform-specific behaviour is POSIX paths, which the
-        # ubuntu leg covers. Windows is the opposite and stays on every push: nobody here runs it,
-        # and it has now caught four bugs that macOS and Linux cannot catch by construction --
-        # three path bugs and a CRLF bug that made a test pass whether or not the code worked.
+        # ubuntu leg covers. It leaves most page tests to ubuntu too: vitest.config.ts says which.
+        # Windows is the opposite and stays on every push: nobody here runs it, and it has now
+        # caught four bugs that macOS and Linux cannot catch by construction -- three path bugs
+        # and a CRLF bug that made a test pass whether or not the code worked.
         os: >-
           ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
               && fromJSON('["ubuntu-24.04", "windows-2025", "macos-15-intel"]')
               || fromJSON('["ubuntu-24.04", "windows-2025"]') }}
+        # The other half of the tests on Linux, which takes the longest by far and has runners to spare.
+        half: [1]
+        include:
+          - os: ubuntu-24.04
+            half: 2
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -51,7 +57,7 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: npm run typecheck
-      - run: npm test
+      - run: npm test ${{ matrix.os == 'ubuntu-24.04' && format('-- --shard={0}/2', matrix.half) || '' }}
       # The tests import `src/*.ts` through vitest, so they pass whether or not the engine can be
       # emitted and whether or not the emitted tree carries the page. These two steps are the only
       # thing standing behind "the built output is what ships".

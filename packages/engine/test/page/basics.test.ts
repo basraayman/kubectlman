@@ -16,6 +16,13 @@ describe.skipIf(!can)('running a command', PAGE, () => {
     await w.sees('#stdout', /web-2/);
     expect(w.ran()).toContain('get pods');
   });
+
+  it('does that from the sources too, as npm start runs them', async () => {
+    await open({ fromSource: true });
+    await w.type('kubectl get pods');
+    await w.send();
+    await w.sees('#stdout', /web-2/);
+  });
 });
 
 describe.skipIf(!can)('closing', PAGE, () => {

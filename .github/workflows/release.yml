@@ -25,7 +25,27 @@ permissions:
   contents: read
 
 jobs:
+  # Whether CI passed on this commit, on main. There it runs on all three systems; on another branch it
+  # leaves the Mac out, so a green run there doesn't count. Without such a run, or without an answer, the
+  # tests run here.
+  tested:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      passed: ${{ steps.ci.outputs.passed }}
+    steps:
+      - id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success"
+          passed=$(gh api "$runs" --jq '.total_count > 0') || passed=false
+          echo "CI passed on $GITHUB_SHA: $passed" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: tested
     strategy:
       fail-fast: false
       matrix:
@@ -53,10 +73,9 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
-      # A release built from a tree whose tests fail is worse than a release two minutes later, and
-      # ci.yml doesn't run on a tag.
-      - run: npm run typecheck
-      - run: npm test
+      # A release built from a tree whose tests fail is worse than a later one.
+      - if: needs.tested.outputs.passed != 'true'
+        run: npm run typecheck && npm test
 
       # electron-builder's bundled fpm shells out to rpmbuild for the rpm target, and the GitHub
       # runner does not have it. Without this the rpm is the only artifact that fails, at the end.

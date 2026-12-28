@@ -87,7 +87,7 @@ would also fit in another project's README, leave it out.
 
 **What the reviews of 0.10.1 found, before the new features.** On the branch `fix/review`, not pushed. One
 finding isn't in this file, because it's about safety: ask the owner. Its fix is the first commit on that
-branch. Now the list below, from the top. A review of the code and the GitHub builds is still running.
+branch. Next are pictures for the owner of what should change in the list below, from the top.
 
 ### Found in the review of 0.10.1
 
@@ -139,10 +139,10 @@ The owner chose these and has seen drawings of them.
 
 ### GitHub builds take too long
 
-Nearly all of it is `npm test`. For 0.10.1 the Mac job took 33 minutes, 26 of them tests, and `main` had just
-run the same tests on the same commit. The page tests in `packages/engine/test/page` take most of the time,
-because each drives a real browser. Fewer minutes on the Mac count most. It may not cost reliability:
-several runs failed because a test looked too early on a slow machine.
+Four changes on `fix/review` should take a release from 33 minutes to about 11, and never ran on GitHub: the
+Mac there runs three of the page tests' files, Linux does the tests in two halves, a release skips the tests
+when `main` passed them on that commit, and the page tests start an engine that is one file. Look at the first
+run on `main` and at the first release after it. If a release tests again anyway, its job `tested` says why.
 
 ### Waiting for the owner
 

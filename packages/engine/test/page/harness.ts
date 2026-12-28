@@ -7,8 +7,9 @@
  * the buttons and read what a person would read.
  *
  * The engine is the launcher itself (`src/main.ts`) in a child process, so its wiring is under
- * test too. `kubectl` is a script on a PATH of this harness's making; it answers what a test tells
- * it to and logs what it was asked, and nothing here can reach a cluster.
+ * test too. `engine.setup.ts` makes it into one file first, because that starts in half the time.
+ * `kubectl` is a script on a PATH of this harness's making; it answers what a test tells it to and
+ * logs what it was asked, and nothing here can reach a cluster.
  *
  * The browser is the Chrome already on the machine: `playwright-core` downloads nothing, and every
  * GitHub runner image has one. With no Chrome the files skip on a laptop and FAIL in CI, because a
@@ -22,7 +23,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page, type Request } from 'playwright-core';
-import { expect } from 'vitest';
+import { expect, inject } from 'vitest';
 
 /**
  * How long to wait for something to appear. Only ever the cost of a failure: a GitHub runner can
@@ -79,6 +80,8 @@ export type LaunchOptions = {
   viewport?: { width: number; height: number };
   /** With a Helm that was downloaded before. Its commands are matched and logged as `helm …`. */
   helm?: boolean;
+  /** Start the engine from its sources, as `npm start` does. */
+  fromSource?: boolean;
 };
 
 export type Workbench = {
@@ -334,10 +337,9 @@ export async function launch(opts: LaunchOptions = {}): Promise<Workbench> {
     if (c.exec !== undefined) fs.writeFileSync(path.join(bin, c.exec), `#!/bin/sh\n${c.program ?? ''}\n`, { mode: 0o755 });
   }
 
-  const child: ChildProcess = spawn(process.execPath, [
-    '--experimental-transform-types', '--disable-warning=ExperimentalWarning',
-    '--import', './loader.mjs', 'src/main.ts',
-  ], {
+  const child: ChildProcess = spawn(process.execPath, opts.fromSource === true
+    ? ['--experimental-transform-types', '--disable-warning=ExperimentalWarning', '--import', './loader.mjs', 'src/main.ts']
+    : [inject('engine')], {
     cwd: engineDir,
     env: {
       HOME: dir, TMPDIR: dir, KUBECONFIG: kubeconfig, KUBECTLMAN_DATA: data,

@@ -23,7 +23,8 @@ run `npm run smoke` if you touched anything that affects the build.
 
 Tests that want a real cluster use whatever your kubeconfig points at, read-only, and skip if there's
 nothing there. The page tests use the Chrome on your machine and skip without it, except in CI. They
-don't run on Windows, because their scripted `kubectl` can't start there.
+don't run on Windows, because their scripted `kubectl` can't start there. GitHub's Mac is slow, so it only
+runs a few of them: `vitest.config.ts` says which. If you have a Mac, run them all before you push.
 
 `npm run app:fuses` gives the development build the same Electron fuses a packaged one has.
 `npm run package:inspect` shows what ended up in a package.
@@ -208,6 +209,7 @@ Say what the change does in the subject, and why in the body if the diff doesn't
 
 To release, say what's new at the top of the README, in one to five points without links. The release
 starts with that list, and the app shows it when it finds the new version. Set the new version above that
-list, in the root `package.json`, the three packages and the lockfile. Merge to `main`, then push an
-annotated `v*` tag. The tag's message goes under the list. Only a tag publishes. Starting the Release
-workflow by hand builds the installers without releasing them.
+list, in the root `package.json`, the three packages and the lockfile. Merge to `main`, wait until
+the tests passed there, and push an annotated `v*` tag. Without that wait the release runs them all again.
+The tag's message goes under the list. Only a tag publishes. Starting the Release workflow by hand builds
+the installers without releasing them.
