@@ -14,18 +14,18 @@ Everything else is under [Releases](https://github.com/basraayman/kubectlman/rel
 
 ## Index
 
-- **Get going:** [Install](#user-content-open-install) · [Your first command](#user-content-open-your-first-command) · [Clusters and signing in](#user-content-open-clusters-and-signing-in)
-- **Look around:** [The map](#user-content-open-the-map) · [Logs, shells and ports](#user-content-open-logs-shells-and-ports) · [History and the Log](#user-content-open-history-and-the-log)
-- **Change things:** [Manifests](#user-content-open-manifests) · [Helm](#user-content-open-helm) · [What asks first](#user-content-open-what-asks-first) · [Pipes and files](#user-content-open-pipes-and-files)
-- **Save and repeat:** [Collections](#user-content-open-collections) · [Environments and values](#user-content-open-environments-and-values) · [Tests](#user-content-open-tests)
-- **Connect:** [Your assistant](#user-content-open-your-assistant) · [The command line](#user-content-open-the-command-line)
-- **Good to know:** [Your data](#user-content-open-your-data) · [What doesn't work](#user-content-open-what-doesnt-work) · [Run it from source](#user-content-open-run-it-from-source)
+- **Get going:** [Install](#user-content-open%2dinstall) · [Your first command](#user-content-open%2dyour-first-command) · [Clusters and signing in](#user-content-open%2dclusters-and-signing-in)
+- **Look around:** [The map](#user-content-open%2dthe-map) · [Logs, shells and ports](#user-content-open%2dlogs-shells-and-ports) · [History and the Log](#user-content-open%2dhistory-and-the-log)
+- **Change things:** [Manifests](#user-content-open%2dmanifests) · [Helm](#user-content-open%2dhelm) · [What asks first](#user-content-open%2dwhat-asks-first) · [Pipes and files](#user-content-open%2dpipes-and-files)
+- **Save and repeat:** [Collections](#user-content-open%2dcollections) · [Environments and values](#user-content-open%2denvironments-and-values) · [Tests](#user-content-open%2dtests)
+- **Connect:** [Your assistant](#user-content-open%2dyour-assistant) · [The command line](#user-content-open%2dthe-command-line)
+- **Good to know:** [Your data](#user-content-open%2dyour-data) · [What doesn't work](#user-content-open%2dwhat-doesnt-work) · [Run it from source](#user-content-open%2drun-it-from-source)
 
 [![A table of pods that says which one is stuck and why, with the menu of another one open](docs/images/workbench.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/workbench.png)
 
-<details>
+<details id="open-install">
 <summary><h3>Install</h3></summary>
-<a name="open-install"></a>
+<a name="open%2dinstall"></a>
 
 Grab the file for your system from [Releases](https://github.com/basraayman/kubectlman/releases):
 macOS (Apple Silicon or Intel), Windows, or Linux (AppImage, deb, rpm). You need a kubeconfig. If you
@@ -52,16 +52,16 @@ GKE. The Windows and Linux builds haven't been. If something breaks for you, ple
 
 </details>
 
-<details>
+<details id="open-your-first-command">
 <summary><h3>Your first command</h3></summary>
-<a name="open-your-first-command"></a>
+<a name="open%2dyour-first-command"></a>
 
 1. Pick a cluster on the left. It starts on your current context.
 2. Type `get pods -A`, or fill in the fields above the command line. Either one updates the other.
 3. Hit Enter.
 
 Click any name in the result for what you can do with it: read its logs, open a shell in it, forward its
-ports, see its pods, find it on [the map](#user-content-open-the-map), scale it, restart it, edit it or delete it.
+ports, see its pods, find it on [the map](#user-content-open%2dthe-map), scale it, restart it, edit it or delete it.
 
 If something isn't ready, the line under it says whether it's **starting** or **stuck**, and on what: an
 image that isn't there, a node that's still being added, a ConfigMap somebody forgot.
@@ -75,9 +75,9 @@ keeps running while you work in another tab.
 
 </details>
 
-<details>
+<details id="open-clusters-and-signing-in">
 <summary><h3>Clusters and signing in</h3></summary>
-<a name="open-clusters-and-signing-in"></a>
+<a name="open%2dclusters-and-signing-in"></a>
 
 The app starts with the clusters in your own kubeconfig. Is yours a separate file, like one you downloaded?
 Add it under **Preferences > Clusters**. Every file you add is used for its own clusters only. When its
@@ -92,9 +92,9 @@ tried it on EKS or AKS yet, so reports are very welcome.
 
 </details>
 
-<details>
+<details id="open-the-map">
 <summary><h3>The map</h3></summary>
-<a name="open-the-map"></a>
+<a name="open%2dthe-map"></a>
 
 Run something like `get pods` and press **Map**, or choose **Show as a map** in the menu of a namespace or
 a collection:
@@ -117,9 +117,9 @@ that's only in a program's own code isn't on it.
 
 </details>
 
-<details>
+<details id="open-logs-shells-and-ports">
 <summary><h3>Logs, shells and ports</h3></summary>
-<a name="open-logs-shells-and-ports"></a>
+<a name="open%2dlogs-shells-and-ports"></a>
 
 `logs -f`, `get -w` and `port-forward` run until you hit Stop, for an hour at most. A forwarded port gets
 a button that opens it in your browser. `kubectl exec -it web-1 -- sh` opens a terminal in the tab.
@@ -128,9 +128,9 @@ a button that opens it in your browser. `kubectl exec -it web-1 -- sh` opens a t
 
 </details>
 
-<details>
+<details id="open-history-and-the-log">
 <summary><h3>History and the Log</h3></summary>
-<a name="open-history-and-the-log"></a>
+<a name="open%2dhistory-and-the-log"></a>
 
 **History** has your last 500 runs, each with the exact command, its output and the API calls kubectl made.
 You can search it by command or cluster. Live output and shells aren't kept.
@@ -144,9 +144,9 @@ issue. Read it first, because it names your clusters and objects.
 
 </details>
 
-<details>
+<details id="open-manifests">
 <summary><h3>Manifests</h3></summary>
-<a name="open-manifests"></a>
+<a name="open%2dmanifests"></a>
 
 [![Objects of a namespace ticked to be copied, and a manifest with the fields that fit at the cursor and the mistakes in it](docs/images/editor.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/editor.png)
 
@@ -163,9 +163,9 @@ change before you take it.
 
 </details>
 
-<details>
+<details id="open-helm">
 <summary><h3>Helm</h3></summary>
-<a name="open-helm"></a>
+<a name="open%2dhelm"></a>
 
 Type `helm list -A`, or click **Helm releases** under Browse. Click a release for its values and history, or
 to upgrade it, roll it back or uninstall it. Before you say yes, **Show what changes** lists the objects it
@@ -179,9 +179,9 @@ does know the chart repositories you added there. Helm plugins don't run, so no 
 
 </details>
 
-<details>
+<details id="open-what-asks-first">
 <summary><h3>What asks first</h3></summary>
-<a name="open-what-asks-first"></a>
+<a name="open%2dwhat-asks-first"></a>
 
 Anything that changes your cluster or reads a Secret asks first and shows you the exact command.
 Options that would quietly point kubectl at another cluster or user, like `--server`, `--token` or
@@ -193,9 +193,9 @@ Options that would quietly point kubectl at another cluster or user, like `--ser
 
 </details>
 
-<details>
+<details id="open-pipes-and-files">
 <summary><h3>Pipes and files</h3></summary>
-<a name="open-pipes-and-files"></a>
+<a name="open%2dpipes-and-files"></a>
 
 The command line knows both: `get pods -A | grep web`, `get cm app -o yaml > ~/app.yaml` or
 `apply -f - < ~/app.yaml`. `grep`, `jq`, `sort` and the like run right away. Any other program asks
@@ -206,9 +206,9 @@ work. The programs are the ones on your computer, and Windows doesn't come with 
 
 </details>
 
-<details>
+<details id="open-collections">
 <summary><h3>Collections</h3></summary>
-<a name="open-collections"></a>
+<a name="open%2dcollections"></a>
 
 Save commands and manifests, and export them for somebody else. ⌘K (Ctrl+K) searches all of them, by name,
 by type or by anything a manifest says.
@@ -223,9 +223,9 @@ app.
 
 </details>
 
-<details>
+<details id="open-environments-and-values">
 <summary><h3>Environments and values</h3></summary>
-<a name="open-environments-and-values"></a>
+<a name="open%2denvironments-and-values"></a>
 
 Put `{{namespace}}` in a command and switch its value per environment. Environments stay on your own machine,
 so everyone on the team makes their own. They're plain text, so don't put passwords or tokens in there.
@@ -238,9 +238,9 @@ close the window.
 
 </details>
 
-<details>
+<details id="open-tests">
 <summary><h3>Tests</h3></summary>
-<a name="open-tests"></a>
+<a name="open%2dtests"></a>
 
 [![A collection that ran as a set of checks: five passed, and one failed with the reason](docs/images/checks.png)](https://raw.githubusercontent.com/basraayman/kubectlman/main/docs/images/checks.png)
 
@@ -252,13 +252,13 @@ each time its command runs, so in a collection one command can look up the pod f
 
 </details>
 
-<details>
+<details id="open-your-assistant">
 <summary><h3>Your assistant</h3></summary>
-<a name="open-your-assistant"></a>
+<a name="open%2dyour-assistant"></a>
 
 Claude Code, or anything else that speaks MCP, can use your clusters and collections through the app.
 Copy the line from **Preferences > Assistant**, run it once in a terminal, and leave the app open. The
-assistant works out the rest. It can use [the map](#user-content-open-the-map) too, so it can look up what else uses a
+assistant works out the rest. It can use [the map](#user-content-open%2dthe-map) too, so it can look up what else uses a
 Service or a Secret before it proposes a change.
 
 It can read whatever you can, except Secrets, and what it reads goes to the company that runs the
@@ -269,9 +269,9 @@ you get to see the exact command and say yes or no.
 
 </details>
 
-<details>
+<details id="open-the-command-line">
 <summary><h3>The command line</h3></summary>
-<a name="open-the-command-line"></a>
+<a name="open%2dthe-command-line"></a>
 
 The app comes with a CLI, which needs the app to be open. On a Mac, put this in your `~/.zshrc`. On
 Windows and Linux, look in `resources/bin` where the app is installed. An AppImage isn't installed
@@ -288,9 +288,9 @@ collection and exits with 1 if something fails. Scripts don't know your aliases,
 
 </details>
 
-<details>
+<details id="open-your-data">
 <summary><h3>Your data</h3></summary>
-<a name="open-your-data"></a>
+<a name="open%2dyour-data"></a>
 
 The app keeps everything in one folder on your machine:
 
@@ -311,9 +311,9 @@ check at the start. Helm fetches charts from wherever they are.
 
 </details>
 
-<details>
+<details id="open-what-doesnt-work">
 <summary><h3>What doesn't work</h3></summary>
-<a name="open-what-doesnt-work"></a>
+<a name="open%2dwhat-doesnt-work"></a>
 
 Proxy settings such as `HTTPS_PROXY` aren't used yet. On a company network that can keep the app away from
 a cluster, a chart or its own downloads. A cluster does work if your kubeconfig has a `proxy-url` for it.
@@ -324,9 +324,9 @@ a cluster, a chart or its own downloads. A cluster does work if your kubeconfig 
 
 </details>
 
-<details>
+<details id="open-run-it-from-source">
 <summary><h3>Run it from source</h3></summary>
-<a name="open-run-it-from-source"></a>
+<a name="open%2drun-it-from-source"></a>
 
 You need Node 22.12 or newer. On Linux, shells also need `python3`, `make` and a C++ compiler when you
 install.
