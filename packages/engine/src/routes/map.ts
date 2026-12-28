@@ -32,6 +32,7 @@ export function mapRoutes({ app, opts, discovery, signIns }: Shared): void {
    * what isn't in there, with why. A cluster that doesn't answer is a map with nothing but the reason, and when
    * that is the sign-in it says so the way `/capabilities` does. And which `namespaces` there are, because those
    * are read anyway. With `nodes` it is also about where everything runs, which takes a look at the whole cluster.
+   * With the `origin` of an assistant, everything this runs is for that assistant.
    *
    *   400 that is not a namespace
    *   404 no target with that id
@@ -43,13 +44,13 @@ export function mapRoutes({ app, opts, discovery, signIns }: Shared): void {
     const { id } = req.params as { id: string };
     const target = (await deps.targets()).find((t) => t.id === id);
     if (target === undefined) return reply.code(404).send({ error: 'unknown-target', reason: 'no target with that id' });
-    const { namespace = target.namespace, nodes: isWhere } = isRecord(req.body) ? req.body : {};
+    const { namespace = target.namespace, nodes: isWhere, origin } = isRecord(req.body) ? req.body : {}, assistant = at(origin, 'assistant') === true;
     if (!isString(namespace) || !NAMESPACE.test(namespace)) return reply.code(400).send({ error: 'bad-namespace', reason: 'that is not a name a namespace can have' });
     const { binary, unmet, reason } = await deps.binaryFor(target);
     if (binary === undefined) return reply.code(503).send({ error: 'no-kubectl', unmet, reason });
 
     signIns.wanted(id);
-    const { catalogue, permissions, notes, signIn } = await snapshotFor(deps, target, binary, namespace, false);
+    const { catalogue, permissions, notes, signIn } = await snapshotFor(deps, target, binary, namespace, false, assistant);
     const mayList = new Set(inventoryTypes(catalogue, permissions).map(({ type }) => type));
     const refused: string[] = [];
     const nodeType = isWhere === true ? findType(catalogue, 'nodes') : undefined, maySeeNodes = nodeType !== undefined && mayList.has(nodeType);
@@ -65,7 +66,7 @@ export function mapRoutes({ app, opts, discovery, signIns }: Shared): void {
     const readAt = new Date();
     if (commands.length === 0) return reply.code(200).send({ ...mapOf([], { namespace, live: true, now: readAt.getTime(), read: [] }), namespaces: [], unread: notes, readAt, ...signIn });
     const problems: string[] = [];
-    const opened = await openReusableSession(deps, target, binary);
+    const opened = await openReusableSession(deps, target, binary, true, assistant);
     try {
       const place = (types: readonly ResourceType[]) => ({ deps, read: discoveryRead, opened, scope: types[0]!.namespaced ? namespace : '', notes: problems });
       const [got, load] = await Promise.all([

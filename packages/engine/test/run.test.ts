@@ -3188,6 +3188,16 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         expect((await post('map', { namespace: 'shop' })).json()).toMatchObject({ count: 0, unread: ['You are not signed in to this cluster'], signInFailure: expect.stringMatching(/^Token for my-sso/) });
       });
 
+      it('is for whoever asked, which the Log and the question about a sign-in go by', async () => {
+        const seen = new Set<string>();
+        await serveInv([...about(), [' ', list(shop)]], undefined, { signInProgram: async () => 'aws', run: (req) => { seen.add(`assistant ${String(req.assistant)}, for the app ${String(req.signIn?.forApp)}`); return runCommand(req); } });
+        expect((await post('map', { namespace: 'shop', origin: { assistant: true } })).json().count).toBe(COUNT);
+        expect([...seen]).toEqual(['assistant true, for the app false']);
+        seen.clear();
+        await post('map', { namespace: 'shop' });
+        expect([...seen]).toEqual(['assistant undefined, for the app true']);
+      });
+
       it('has only the reason when the cluster does not answer', async () => {
         await serveInv([['', '', 1, 'Unable to connect to the server: dial tcp: no route to host']]);
         const r = await post('map', { namespace: 'shop' });

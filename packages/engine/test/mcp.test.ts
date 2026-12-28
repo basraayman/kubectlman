@@ -19,6 +19,7 @@ import { assistant, serveAssistant } from '../src/mcp.js';
 import { approvalWords, weigh } from '../src/pipeline.js';
 import { RefusedError, type Receipt } from '../src/run.js';
 import { createService } from '../src/service.js';
+import { deployment, podsOf, service, shop, written, type Json } from './shop.js';
 
 const TARGETS = [
   { id: 'dev', context: 'dev', namespace: 'default', server: 'https://10.0.0.1:6443' },
@@ -27,7 +28,7 @@ const TARGETS = [
 const YAML = 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: shop\ndata:\n  colour: blue\n';
 
 type Ran = { argv: string[]; target: string; stdin?: string };
-type Answer = Partial<Pick<Receipt, 'stdout' | 'stderr' | 'exitCode' | 'nothingArrived'>> & { wait?: boolean };
+type Answer = Partial<Pick<Receipt, 'stdout' | 'stderr' | 'exitCode' | 'nothingArrived'>> & { wait?: boolean; /** The app works with it, so it is as kubectl wrote it. */ whole?: true };
 
 let dir: string;
 let app: FastifyInstance | undefined;
@@ -67,7 +68,7 @@ async function kubectl(req: any): Promise<Receipt> {
     path: ['/Users/someone/bin'], pathSource: 'login-shell', env: { HOME: '/Users/someone' },
     exitCode: a.exitCode ?? 0, signal: null, timedOut: false, truncated: false, durationMs: 12,
     stdout, stderr, redaction: { stdout: { redacted: [] }, stderr: { redacted: [] } },
-    display: { command: req.command, argv: [], stdout: `raw hunter2 ${stdout}`, stderr, signInFailure: 'raw hunter2' },
+    display: { command: req.command, argv: [], stdout: a.whole ? stdout : `raw hunter2 ${stdout}`, stderr, signInFailure: 'raw hunter2' },
     ...(a.nothingArrived && { nothingArrived: true }),
     calls: [{ id: '1', verb: 'GET', path: '/api/v1/pods', status: 200, ms: 7, redacted: [] }],
   } as unknown as Receipt;
@@ -83,7 +84,7 @@ async function openApp(targets = [TARGETS[0]!], more = {}): Promise<void> {
     view: { targets: async () => ({ targets, warnings: [], refusedContexts: [], fileErrors: [], credentialPlugins: [], current: 'dev', ...more }) } as any,
     run: {
       targets: () => targets, resolvedPath: () => ({ path: [], source: 'login-shell' } as any),
-      binaryFor: () => ({ choice: { kind: 'latest' as const }, reason: 'test', binary: { path: '/k', version: 'v1.36.1', managed: false } }) as any,
+      binaryFor: () => ({ choice: { kind: 'latest' as const }, reason: 'test', binary: { path: path.join(dir, 'k'), version: 'v1.36.1', managed: false } }) as any,
       kubercPath: () => '/k', kubeconfigPaths: () => [], timeoutMs: 60_000, run: kubectl as any, helm: async () => ({ path: '/h', version: 'v4.3.3', managed: false }),
     },
   });
@@ -117,7 +118,7 @@ async function connect(person?: () => Said, mode: 'legacy' | 'auto' = 'auto') {
   return { client, call, wire: ours };
 }
 
-const READS = ['overview', 'kubectl_read', 'read_collection', 'run_collection', 'read_history'];
+const READS = ['overview', 'kubectl_read', 'read_map', 'read_collection', 'run_collection', 'read_history'];
 const CHANGES = ['kubectl_with_approval', 'apply_manifest'];
 
 describe('connecting', () => {
@@ -488,6 +489,136 @@ describe('manifests', () => {
     expect(await call('apply_manifest', { manifest: holed })).toEqual({ failed: true, text: expect.stringContaining('[redacted]') });
     expect(await call('save_to_collection', { collection: 'Mine', manifest: holed })).toEqual({ failed: true, text: expect.stringContaining('[redacted]') });
     expect([ran, asked]).toEqual([[], []]);
+  });
+});
+
+/** What it says about a map is in `lookup.test.ts`. Here it is about which map, and who gets to know what. */
+describe('a map', () => {
+  /** A cluster with these objects in a namespace, to a user who may read everything in it. */
+  const cluster = async (objects: Json[], more: (argv: string[]) => Answer | undefined = () => undefined, says = ''): Promise<void> => {
+    await fs.writeFile(path.join(dir, 'k'), `#!/bin/sh\n${says}\necho "Starting to serve on 127.0.0.1:1"\nexec /bin/sleep 600\n`, { mode: 0o755 });
+    const type = (kind: string, name: string, group = '', namespaced = true) => ({ kind, name, singularName: kind.toLowerCase(), group, version: 'v1', namespaced, verbs: ['get', 'list'] });
+    const types = [
+      type('Pod', 'pods'), type('Service', 'services'), type('ConfigMap', 'configmaps'), type('Secret', 'secrets'), type('Deployment', 'deployments', 'apps'), type('StatefulSet', 'statefulsets', 'apps'),
+      type('CronJob', 'cronjobs', 'batch'), type('Ingress', 'ingresses', 'networking.k8s.io'), type('NetworkPolicy', 'networkpolicies', 'networking.k8s.io'), type('Namespace', 'namespaces', '', false),
+    ];
+    const spaces = ['default', 'shop'].map((name) => ({ apiVersion: 'v1', kind: 'Namespace', metadata: { name } }));
+    answers = (argv) => {
+      const own = more(argv);
+      if (own !== undefined) return own;
+      if (argv[0] === 'api-resources') return { whole: true, stdout: JSON.stringify({ kind: 'APIResourceList', resources: types }) };
+      if (argv.includes('--raw')) return { whole: true, stdout: JSON.stringify({ kind: 'APIGroupList', groups: ['apps', 'batch', 'networking.k8s.io'].map((name) => ({ name })) }) };
+      if (argv[0] === 'auth') return { whole: true, stdout: 'Resources   Non-Resource URLs   Resource Names   Verbs\n*.*         []                  []               [*]\n' };
+      const kinds = argv[1]!.split(',').map((word) => types.find((t) => t.name === word.split('.')[0])?.kind), where = argv[argv.indexOf('-n') + 1];
+      return { whole: true, stdout: JSON.stringify({ apiVersion: 'v1', kind: 'List', items: [...where === 'shop' ? objects : [], ...spaces].filter((o) => kinds.includes(o.kind as string)) }) };
+    };
+  };
+  const onPosix = it.skipIf(process.platform === 'win32');
+  const up = (name: string, env: Record<string, string> = {}): Json[] => { const d = deployment(name, { port: 8080, env }); return [d, ...podsOf(d, ['n']), service(name, 80, 8080)]; };
+
+  onPosix('of a namespace is what it has and what goes where, as the user sees it', async () => {
+    await cluster(shop);
+    await openApp([TARGETS[1]!]);
+    const { call } = await connect();
+    const r = await call('read_map');
+    expect(r.failed).toBe(false);
+    expect(r.text).toMatch(/^The namespace shop on prod, read at 20\d\d-\d\d-\d\dT[\d:]+Z\. It goes by what is set up\. What only the code of a program says is not on it, such as a call, or a ConfigMap it reads by way of the cluster\. Neither is what another namespace uses from this one: look in default for that\.\n\nWhat stands out:\n- the Service search finds no pods \(Service\/search\)\n/);
+    expect(r.text).toContain('\nDeployment/web (3 of 3 pods ready) calls Service/cart (HTTP 80) and ');
+    // All that the user can see, the assistant can ask about.
+    const seen = await direct('POST', '/v1/targets/prod/map', { namespace: 'shop' });
+    expect(seen.things.length).toBeGreaterThan(30);
+    for (const { id } of seen.things) expect(await call('read_map', { about: id })).toEqual({ failed: false, text: expect.stringContaining(`\n\n${id}`) });
+  });
+
+  onPosix('says what there is to know about one thing, by any name it has', async () => {
+    await cluster(shop);
+    await openApp([TARGETS[1]!]);
+    const { call } = await connect();
+    const body = (r: { text: string }): string => r.text.slice(r.text.indexOf('\n\n') + 2);
+    const cart = body(await call('read_map', { about: 'Deployment/cart' }));
+    expect(cart).toContain('\nTo let cart get to postgres, add this to postgres-in, under ingress › from:\n- podSelector:\n');
+    expect(cart).toMatch(/\n- First to notice: Deployment\/web\n- After that: Ingress\/shop and Outside\n- Not affected: Deployment\/checkout, .*$/);
+    expect(body(await call('read_map', { about: 'cart' }))).toBe(`${body(await call('read_map', { about: 'service/cart' }))}\n\n${cart}\n\n${body(await call('read_map', { about: 'NetworkPolicy/cart-in' }))}`.split('\n\nNetworkPolicy/cart-in')[0]);
+    expect(await call('read_map', { about: 'basket' })).toEqual({ failed: true, text: expect.stringMatching(/^There is no basket on this map\. There is: Door\/203\.0\.113\.10, Outside, .*Deployment\/cart, /) });
+  });
+
+  onPosix('is read for the assistant, so that is what the Log says, and never from a Secret', async () => {
+    await cluster([...up('web', { DB: 'postgres://app:hunter2@db/shop', KEY: 'hunter2' }), ...up('db')]);
+    await openApp([TARGETS[1]!]);
+    const { call } = await connect();
+    const seen = [await call('read_map'), await call('read_map', { about: 'web' }), await call('read_map', { about: 'db' })].map((r) => r.text).join('\n');
+    expect(seen).toContain('web is set up to call db');
+    expect(seen).not.toContain('hunter2');
+    expect(ran.filter((r) => r.argv.some((word) => /secret/i.test(word)))).toEqual([]);
+    const by = async (): Promise<string[]> => {
+      const token = await fs.readFile(path.join(dir, 'token'), 'utf8');
+      const all = await fetch(`http://127.0.0.1:${(app!.server.address() as { port: number }).port}/v1/events`, { headers: { authorization: `Bearer ${token}` } });
+      const { entries } = JSON.parse(new TextDecoder().decode((await all.body!.getReader().read()).value).split('\n')[0]!);
+      return [...new Set<string>(entries.map((e: { by: string }) => e.by))];
+    };
+    expect(await by()).toEqual(['assistant']);
+    // What the user sees is the app's work, as it was.
+    await direct('POST', '/v1/targets/prod/map', { namespace: 'shop' });
+    expect(await by()).toEqual(['assistant', 'app']);
+  });
+
+  onPosix('says what could not be read, and says of nothing then that it is not affected', async () => {
+    await cluster(up('web'), (argv) => (argv[1] === 'configmaps' ? { exitCode: 1, stderr: 'Error from server (Forbidden): configmaps is forbidden' } : undefined));
+    await openApp([TARGETS[1]!]);
+    const { call } = await connect();
+    const missing = ' look in default for that.\nThis could not be read: `kubectl get configmaps -n shop -o json` exited 1: Error from server (Forbidden): configmaps is forbidden\n\n';
+    expect((await call('read_map')).text).toContain(missing);
+    await cluster([...up('web', { DB: 'http://db' }), ...up('db'), ...up('other')], (argv) => (argv[1] === 'configmaps' ? { exitCode: 1, stderr: 'Error from server (Forbidden): configmaps is forbidden' } : undefined));
+    const db = (await call('read_map', { about: 'Deployment/db' })).text;
+    expect(db).toContain(missing);
+    expect(db).toMatch(/\n- First to notice: Deployment\/web$/);
+  });
+
+  onPosix('is not an empty one when there is no such namespace, or when nobody could read it', async () => {
+    await cluster(up('web'));
+    await openApp([TARGETS[1]!]);
+    const { call } = await connect();
+    expect(await call('read_map', { namespace: 'shpo' })).toEqual({ failed: true, text: 'There is no namespace shpo on prod. There is: default and shop.' });
+    expect((await call('read_map', { namespace: 'default' })).text).toMatch(/: look in shop for that\.\n\nThere is nothing in it that belongs on a map\.$/);
+    await cluster([], () => ({ exitCode: 1, stderr: 'The connection to the server 10.0.0.2:6443 was refused' }));
+    expect(await call('read_map', { namespace: 'other' })).toEqual({ failed: true, text: expect.stringMatching(/^There is no map of other on prod\. .*The connection to the server 10\.0\.0\.2:6443 was refused/) });
+  });
+
+  onPosix('says that nobody is signed in, and keeps what the sign-in program said to itself', async () => {
+    await cluster([], () => ({ exitCode: 1, stderr: 'error: You must be logged in to the server' }),
+      `echo 'Token for me@example.com has expired: hunter2' >&2\necho 'E1226 10:52:00.403396   16951 proxy_server.go:147] Error while proxying request: getting credentials: exec: executable aws failed with exit code 255' >&2`);
+    await openApp([TARGETS[1]!]);
+    // The user gets to see that, and an assistant only what it comes down to.
+    expect((await direct('POST', '/v1/targets/prod/map', {})).signInFailure).toContain('me@example.com has expired');
+    expect(await (await connect()).call('read_map')).toEqual({ failed: true, text: 'Nobody is signed in to prod, so nothing was read. The user can sign in with kubectlman.' });
+  });
+
+  it('wants to know which cluster when there are several, and never guesses a namespace', async () => {
+    await openApp(TARGETS);
+    const { call } = await connect();
+    expect(await call('read_map')).toEqual({ failed: true, text: 'Say which cluster. There is: dev, prod.' });
+    expect(await call('read_map', { cluster: 'nope' })).toEqual({ failed: true, text: 'There is no such cluster. There is: dev, prod.' });
+    expect(await call('read_map', { cluster: 'dev', namespace: '../x' })).toEqual({ failed: true, text: 'that is not a name a namespace can have. Nothing was run.' });
+    expect(await call('read_map', { cluster: 'dev', collection: 'Shop' })).toEqual({ failed: true, text: 'Give either a cluster or a collection.' });
+    expect(ran).toEqual([]);
+  });
+
+  it('can be of the manifests in a collection, without a cluster', async () => {
+    await openApp(TARGETS);
+    const { call } = await connect();
+    const cart = written.find((o) => o.kind === 'Deployment' && (o.metadata as { name: string }).name === 'cart')!;
+    const items = [...written, { ...cart, metadata: { ...cart.metadata as object, namespace: 'test' } }].map((o) => {
+      const { name, namespace = '' } = o.metadata as { name: string; namespace?: string };
+      return { type: 'manifest', id: `${String(o.apiVersion)}/${String(o.kind)}/${namespace}/${name}`, name, folder: '', apiVersion: o.apiVersion, kind: o.kind, namespace, applied: [], reformatted: false, notes: [], text: JSON.stringify(o) };
+    });
+    await direct('POST', '/v1/collections', { collection: { schema: 1, name: 'Shop', items } });
+    const all = await call('read_map', { collection: 'shop' });
+    expect(all).toEqual({ failed: false, text: expect.stringMatching(/^The namespace shop in the collection Shop\. It goes by what is set up\. .*: look in test for that\.\n\n/) });
+    expect(all.text).toContain('\nDeployment/web calls Service/cart (HTTP 80)');
+    expect((await call('read_map', { collection: 'shop', namespace: 'test' })).text).toMatch(/^The namespace test in the collection Shop\. .*: look in shop for that\.\n/);
+    expect(await call('read_map', { collection: 'shop', namespace: 'tset' })).toEqual({ failed: true, text: 'There is no namespace tset in the collection Shop. There is: shop and test.' });
+    expect((await call('read_map', { collection: 'shop', about: 'redis' })).text).toContain('\n- First to notice: Deployment/cart\n');
+    expect(ran).toEqual([]);
   });
 });
 

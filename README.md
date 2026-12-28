@@ -111,7 +111,8 @@ Service. It doesn't measure anything, so a call that's only in a program's own c
 
 Claude Code, or anything else that speaks MCP, can use your clusters and collections through the app.
 Copy the line from **Preferences > Assistant**, run it once in a terminal, and leave the app open. The
-assistant works out the rest.
+assistant works out the rest. It can use [the map](#see-how-it-hangs-together) too, so it can look up what
+else uses a Service or a Secret before it proposes a change.
 
 It can read whatever you can, except Secrets, and what it reads goes to the company that runs the
 assistant. If it wants to change a cluster, read a file on your computer or know which account you use,

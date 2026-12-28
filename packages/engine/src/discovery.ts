@@ -195,7 +195,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
    * minutes it would read as "this cluster serves nothing" long after it was fixed.
    */
   async function snapshotFor(
-    deps: RunDeps, target: Target, binary: Binary, namespace: string, refresh: boolean,
+    deps: RunDeps, target: Target, binary: Binary, namespace: string, refresh: boolean, assistant = false,
   ): Promise<CapabilitySnapshot> {
     const key = capabilityKey(target.id, namespace);
     const held = capabilityCache.get(key);
@@ -204,7 +204,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
     // cache miss rather than a stale hit.
     if (!refresh && isFresh(held, binary) && held !== undefined) return held;
     const keep = keeperFor(target.id);
-    const snapshot = await discover(deps, target, binary, namespace);
+    const snapshot = await discover(deps, target, binary, namespace, assistant);
     if (snapshot.catalogue.types.length > 0) keep(capabilityCache, key, snapshot);
     return snapshot;
   }
@@ -217,8 +217,11 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
     return (await snapshotFor(deps, target, binary, target.namespace, false)).catalogue;
   }
 
-  /** What a connection to a cluster takes, whatever goes over it. Most of what doesn't come from a person starts here. */
-  async function sessionRequest(deps: RunDeps, target: Target, binary: Binary, forApp: boolean | 'quiet' = true): Promise<SessionRequest> {
+  /**
+   * What a connection to a cluster takes, whatever goes over it. Most of what doesn't come from a person starts
+   * here. When it is for an assistant that is who asked, and the Log and the question about a sign-in say so.
+   */
+  async function sessionRequest(deps: RunDeps, target: Target, binary: Binary, forApp: boolean | 'quiet' = true, assistant = false): Promise<SessionRequest> {
     const program = await deps.signInProgram?.(target);
     return {
       target,
@@ -227,7 +230,8 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
       kubercPath: await deps.kubercPath(target),
       kubeconfigPaths: await deps.kubeconfigPaths(target),
       ...(deps.env !== undefined && { env: deps.env() }),
-      ...(program !== undefined && { signIn: { program, by: signIns, forApp } }),
+      ...(program !== undefined && { signIn: { program, by: signIns, forApp: assistant ? false : forApp } }),
+      ...(assistant && { assistant }),
     };
   }
 
@@ -246,7 +250,7 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
     limitMs = DISCOVERY_TIMEOUT_MS,
   ): Promise<{ stdout?: string; stderr?: string; problem?: string; partial?: string; tooMuch?: true }> {
     try {
-      const receipt = await log.run(deps, 'app', {
+      const receipt = await log.run(deps, base.assistant ? 'assistant' : 'app', {
         ...base,
         argv,
         session,
@@ -287,9 +291,9 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
    * That cost is unmeasured and is not estimated here.
    */
   async function discover(
-    deps: RunDeps, target: Target, binary: Binary, namespace: string,
+    deps: RunDeps, target: Target, binary: Binary, namespace: string, assistant: boolean,
   ): Promise<CapabilitySnapshot> {
-    const base = await sessionRequest(deps, target, binary);
+    const base = await sessionRequest(deps, target, binary, true, assistant);
     const notes: string[] = [];
     const session = await openSession(base);
     let calls = 0;
@@ -424,9 +428,9 @@ export function createDiscovery(token: string, signIns: SignIns, log: Log) {
 
   /** A proxy session for a sequence of reads, with the request they share. */
   async function openReusableSession(
-    deps: RunDeps, target: Target, binary: Binary, forApp: true | 'quiet' = true,
+    deps: RunDeps, target: Target, binary: Binary, forApp: true | 'quiet' = true, assistant = false,
   ): Promise<{ base: SessionRequest; session: ProxySession }> {
-    const base = await sessionRequest(deps, target, binary, forApp);
+    const base = await sessionRequest(deps, target, binary, forApp, assistant);
     return { base, session: await openSession(base) };
   }
 

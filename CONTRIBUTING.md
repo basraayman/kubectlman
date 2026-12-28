@@ -79,6 +79,7 @@ a collection. `world.ts` finds what runs and who a Service leads to, `mentions.t
 names, `reach.ts` what the network policies let through and `placement.ts` which nodes can take a pod. `map.ts`
 makes things and lines of all that, each with a sentence. The page draws them, a file per view:
 `page/maptraffic.js`, `mapparts.js`, `mapplacement.js` and `mapaccess.js`. `maplayout.js` finds the places.
+An assistant can't see a drawing, so `lookup.ts` makes text of the same map for the tool `read_map`.
 The value of a setting can have a password in it and never leaves the engine, not even in a sentence. Where
 Kubernetes doesn't say something, the map says that nobody knows.
 
