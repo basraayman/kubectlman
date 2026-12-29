@@ -3,16 +3,13 @@
 A Postman-style workbench for `kubectl`, and for Helm. Pick a cluster, build a command, hit Send, and
 work with what comes back. It runs on your own machine.
 
-## New in 0.10.2
+## New in 0.10.3
 
-- **Please update, for your safety:** when you say yes to a command, that yes is now only good for the
-  cluster and the manifest you were shown. Before, either could change while the question was open.
-- **Sort by any heading:** every heading in a table has an arrow. Click it to sort, and again for the other
-  way round.
-- **Easier to read:** the answer gets more room, red is only for what's wrong, and a result says when it was
-  read and whether something changed since.
-- **Logs ask which container:** when a pod has more than one, you pick one or take them all.
-- **A cluster you can't reach says so,** in plain words and with the reason.
+- **Suggestions while you type:** in a manifest, the Editor now suggests fields as soon as you type, also
+  before it knows the kind, and on the line after one that ends in a colon.
+- **Ask for them with a key:** Ctrl+Space shows what can go at the cursor. You can choose other keys under
+  Preferences > Editor.
+- **Easier to read:** the text on the orange buttons in Preferences stays readable when you point at them.
 
 Everything else is under [Releases](https://github.com/basraayman/kubectlman/releases).
 
