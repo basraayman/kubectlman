@@ -159,7 +159,10 @@ installers are compressed already.
 ### Never tried
 
 - EKS and AKS. Signing in was tried on GKE, but the map wasn't.
-- The window on Windows and on Linux. GitHub builds and tests there, but nobody has opened it.
+- The window on Windows. GitHub builds and tests there, but nobody has opened it.
+- More than a list of pods on Linux. On Ubuntu 24.04.4 the installed app and its command line tool, both
+  0.10.2, listed the pods of a kind cluster with Kubernetes 1.37. Logs, shells, the Editor, the map, Helm and
+  the update weren't tried there.
 
 ### Missing
 
