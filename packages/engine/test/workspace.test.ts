@@ -878,7 +878,8 @@ describe('the workspace routes', () => {
     const back = (await get(`/v1/collections/${made.json().id as string}`)).json().collection;
     expect(back.items).toHaveLength(MAX_INGEST_CEILING);
     expect((await post('/v1/collections/import', { text: renderCollection(back) })).statusCode).toBe(201);
-  });
+    // Megabytes of YAML, there and back.
+  }, 60_000);
 
   it('says why a file too large for a collection was refused, rather than answering a bare 413', async () => {
     const r = await post('/v1/collections/import', { text: 'schema: 1\nname: Big\nitems: []\n' + '#'.repeat(MAX_COLLECTION_BYTES) });

@@ -139,9 +139,9 @@ a button that opens it in your browser. `kubectl exec -it web-1 -- sh` opens a t
 You can search it by command or cluster. Live output and shells aren't kept.
 
 ⌘J (Ctrl+J) opens **Problems** and the **Log** at the bottom of the window. Problems has what's wrong with
-your manifest, and a click takes you to the line. The Log has every command that ran, also the ones from
-the app itself and your assistant, and why something didn't work. **Copy** gives you the text for an
-issue. Read it first, because it names your clusters and objects.
+your manifest, and a click takes you to the line. The Log has every command that ran and why something
+didn't work, also for your assistant. Pick **Everything** to see what the app asked by itself. **Copy** gives
+you the text for an issue. Read it first, because it names your clusters and objects.
 
 [Back to the index](#index)
 
