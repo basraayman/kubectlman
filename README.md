@@ -3,14 +3,11 @@
 A Postman-style workbench for `kubectl`, and for Helm. Pick a cluster, build a command, hit Send, and
 work with what comes back. It runs on your own machine.
 
-## New in 0.11.0
+## New in 0.12.0
 
-- **What needs attention:** see what's stuck or broken in a namespace or a whole cluster, and what could go
-  wrong later, with the reason and the buttons that help.
-- **A menu for each cluster:** what needs attention, its nodes and all its pods.
-- **Maps:** you can pick another namespace while one is still loading.
-- **Windows:** a path like `C:\app.yaml` works without quotes, and on older versions of Windows a shell leaves
-  nothing running behind it.
+- **Compare:** see a namespace next to the same one on another cluster, or next to another namespace, with a row
+  for each setting that differs.
+- **Copy the differences** as text, for a ticket or a message.
 
 Everything else is under [Releases](https://github.com/basraayman/kubectlman/releases).
 

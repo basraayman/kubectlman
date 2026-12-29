@@ -85,11 +85,7 @@ would also fit in another project's README, leave it out.
 
 ### Being worked on
 
-**Compare**, on `feat/compare`: the same namespace on two clusters next to each other, or two namespaces of one.
-It works, with its tests and its part of the README. It isn't pushed or merged yet, which takes the owner's word,
-and so does publishing it. The comparing is in `packages/engine/src/map/compare.ts`, and the tab in
-`packages/engine/public/page/compare.js`. A value that can be a password is only said to differ, and so is
-everything in a ConfigMap. After this, the first of the two features below is next.
+Nothing has a branch at the moment. **Logs of all pods together**, the first of the two features below, is next.
 
 ### Found in the review of 0.10.1
 
@@ -128,7 +124,8 @@ What the review of the code says to know first:
 - `readTypes` gives nothing for a type whose JSON is over 8 MB, only a note. With thousands of pods the map has
   none, and neither have **What needs attention** and **Compare**. 2 would have the same. Ask only for the fields you need.
 - For 1, `loglines.js` has one log for the whole page, and `--prefix` breaks how it groups stack traces.
-- For 2, amounts are read and written in `map/nodes.ts` and `map/fit.ts`. Move that out.
+- For 2, amounts are read and written in `packages/engine/src/map/nodes.ts` and
+  `packages/engine/src/map/fit.ts`. Move that out.
 
 ### GitHub builds
 
