@@ -18,7 +18,7 @@ export default defineConfig({
     expect: { poll: { timeout: process.env.CI ? 25_000 : 8_000 } },
     exclude: [
       ...configDefaults.exclude,
-      ...(process.env.CI && process.platform === 'darwin' ? [`packages/engine/test/page/!(${ON_A_MAC.join('|')}).test.ts`] : []),
+      ...(process.env.GITHUB_ACTIONS && process.platform === 'darwin' ? [`packages/engine/test/page/!(${ON_A_MAC.join('|')}).test.ts`] : []),
     ],
   },
 });

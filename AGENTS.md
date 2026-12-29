@@ -93,9 +93,7 @@ published: the first of the four features.
 Before asking to publish `fix/review`:
 - Run the slow rounds (CONTRIBUTING.md, "green here and red on GitHub").
 - Break the commits about environments, an unreachable cluster, Enter and leaving on purpose, and see that a
-  test notices. That was started and has no result yet.
-- The desktop app asks "Lose what is open here?" with a port forward open, on a reload and on closing the
-  window, and **Stay** works for both. **Go on** works for a reload. To check: that it also closes the window.
+  test notices.
 
 ### Found in the review of 0.10.1
 
