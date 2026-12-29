@@ -140,16 +140,16 @@ What the review of the code says to know first:
 - For 3, `loglines.js` has one log for the whole page, and `--prefix` breaks how it groups stack traces.
 - For 4, amounts are read and written in `map/nodes.ts` and `map/fit.ts`. Move that out.
 
-### GitHub builds take too long
+### GitHub builds
 
-Release 0.10.1 took 33 minutes, 26 of them page tests on the Mac that `main` had just passed. Since 0.10.2 the
-Mac there runs three of the page tests' files, four Linux machines share all the tests, and a release skips
-the tests when `main` passed them on that commit. If a release tests again anyway, its job `tested` says why.
-More Linux machines won't help, because the Mac takes as long. What's left in a page test is work and not
-waiting: starting the engine, and nine starts of the made-up `kubectl`, each a whole Node program.
+Release 0.10.2 took 19 minutes, and ten of those were waiting for a Mac runner. 0.10.1 took 36. The tests take
+three minutes on each of the four Linux machines and on the Mac. More Linux machines won't help, because the Mac
+takes as long. What's left in a page test is work and not waiting: starting the engine, and nine starts of the
+made-up `kubectl`, each a whole Node program.
 
-Still possible, one or two minutes of a release: a lower compression for the Mac's zip, and none when
-uploading to the workflow (`compression-level: 0`), because the installers are compressed already.
+Making the Mac's installers takes six minutes, the longest step now. Still possible, one or two minutes: a lower
+compression for the Mac's zip, and none when uploading to the workflow (`compression-level: 0`), because the
+installers are compressed already.
 
 ### Waiting for the owner
 
