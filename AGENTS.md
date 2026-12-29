@@ -159,8 +159,10 @@ installers are compressed already.
 ### Never tried
 
 - EKS and AKS. Signing in was tried on GKE, but the map wasn't.
-- A shell, the Editor, Helm, the installer and the update on Windows. With the portable 0.10.2 and a kind
-  cluster, the app listed pods, showed logs and drew the map, and the command line tool listed pods.
+- A shell, port forwarding, a command that asks first, the Editor, Helm, the installer and the update on
+  Windows. On Server 2016, with the portable 0.10.2 and a kind cluster on Linux, the app listed pods, showed
+  logs and drew the map, and the command line tool listed pods. A shell needs trying twice: before build 18309
+  `node-pty` uses `winpty`, and Windows' own terminal after that.
 - Logs, the Editor, Helm and the update on Linux. On Ubuntu 24.04.4, with 0.10.2 and a kind cluster with
   Kubernetes 1.37, the app listed pods, opened a shell and drew the map, and the command line tool listed pods.
 
