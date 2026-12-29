@@ -159,7 +159,8 @@ installers are compressed already.
 ### Never tried
 
 - EKS and AKS. Signing in was tried on GKE, but the map wasn't.
-- The window on Windows. GitHub builds and tests there, but nobody has opened it.
+- A shell, the Editor, Helm, the installer and the update on Windows. With the portable 0.10.2 and a kind
+  cluster, the app listed pods, showed logs and drew the map, and the command line tool listed pods.
 - Logs, the Editor, Helm and the update on Linux. On Ubuntu 24.04.4, with 0.10.2 and a kind cluster with
   Kubernetes 1.37, the app listed pods, opened a shell and drew the map, and the command line tool listed pods.
 
