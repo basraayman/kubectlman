@@ -137,6 +137,8 @@ describe('a line with more than one program', () => {
     expect((await read('kubectl get pods > ~/there.txt')).output).toEqual({ path: there, append: false, exists: true });
     expect((await read('kubectl get pods >> ~/{{n}}.txt', { n: 'new' })).output).toEqual({ path: path.join(dir, 'new.txt'), append: true, exists: false });
     expect((await read('kubectl get pods > there.txt', {}, dir)).output).toMatchObject({ path: there });
+    // Without quotes, which on Windows is a path full of backslashes.
+    expect((await read(`kubectl get pods > ${there}`)).output).toMatchObject({ path: there });
     expect((await read('kubectl get pods > /dev/null')).output).toBe('nowhere');
     expect((await read('kubectl apply -f - < ~/there.txt')).input).toBe(there);
     for (const [text, why] of [

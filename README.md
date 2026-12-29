@@ -46,8 +46,8 @@ On Windows, SmartScreen steps in. Click **More info**, then **Run anyway**.
 If you turn that on, it looks every time the app starts.
 
 This is early software. So far it's been tested by hand on a Mac, with docker-desktop and a cluster on
-GKE. Listing pods and the map also work on Windows Server 2016 and on Ubuntu 24.04, and so do logs on that
-Windows and a shell on Ubuntu. The rest hasn't been tried there. If something breaks for you, please
+GKE. Most of it has also been tried on Windows Server 2016. On Ubuntu 24.04 that's a list of pods, a shell
+and the map. If something breaks for you, please
 [open an issue](https://github.com/basraayman/kubectlman/issues).
 
 [Back to the index](#index)
@@ -182,7 +182,7 @@ would touch.
 
 The first time, the app offers to download Helm 4 for you. It doesn't use a Helm you already have, but it
 does know the chart repositories you added there. Helm plugins don't run, so no `s3://` charts and no
-`helm secrets`. Helm hasn't been tried on Windows or Linux.
+`helm secrets`. Helm hasn't been tried on Linux.
 
 [Back to the index](#index)
 
@@ -209,7 +209,8 @@ Options that would quietly point kubectl at another cluster or user, like `--ser
 The command line knows both: `get pods -A | grep web`, `get cm app -o yaml > ~/app.yaml` or
 `apply -f - < ~/app.yaml`. `grep`, `jq`, `sort` and the like run right away. Any other program asks
 first, and so does writing a file. There's no shell behind it, so `&&`, `$(...)` and `*.yaml` don't
-work. The programs are the ones on your computer, and Windows doesn't come with `grep` or `jq`.
+work. The programs are the ones on your computer. Windows doesn't come with `grep` or `jq`, but it does have
+`findstr`, which runs right away too. Put quotes around a path with a space in it.
 
 [Back to the index](#index)
 

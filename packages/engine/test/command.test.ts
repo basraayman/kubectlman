@@ -4,8 +4,8 @@ import { KUBECTL_FLAG_TABLE } from '../src/generated/kubectl-v1.38.0.js';
 import {
   canWatch, copyDirection, editAsGet, expandHome, filePathSites, findVariables, flagArity, freeze, insertFlags,
   interpolate, InterpolationError, isRelativeFilePath, localPathSites, locateCommandName, locateVerb, namespaceOf,
-  outputShape, parseCommand, ParseError, renderCommand, resolveLocalPaths, shortFlagTakesValue, shorthandLetters,
-  stillNeeds, streamsOutput, type Structured, withKubectl,
+  outputShape, parseCommand, ParseError, quoteCommand, renderCommand, resolveLocalPaths, shortFlagTakesValue, shorthandLetters,
+  splitLine, stillNeeds, streamsOutput, type Structured, withKubectl, wordsIn,
 } from '../src/command.js';
 
 function structured(text: string): Structured {
@@ -470,6 +470,36 @@ describe('freeze', () => {
     expect(freeze("kubectl get a'b c'\"d e\"")).toEqual(['get', 'ab cd e']);
     expect(freeze("kubectl get '' \"\"")).toEqual(['get', '', '']);
     expect(freeze("kubectl get '{{x}}' {{ y }}")).toEqual(['get', '{{x}}', '{{', 'y', '}}']);
+  });
+
+  /** Without this, `apply -f C:\app.yaml` asked kubectl for `C:app.yaml`. */
+  it('keeps the backslashes of a path as Windows writes it', () => {
+    const file = 'C:\\Users\\Ümit\\app.yaml';
+    for (const [typed, word] of [[file, file], [`--filename=${file}`, `--filename=${file}`], ['C:\\\\Users\\\\Ümit\\\\app.yaml', file],
+      ['c:\\apps\\', 'c:\\apps\\'], ['~\\app.yaml', '~\\app.yaml'], [`'${file}'`, file], [`"${file}"`, file]] as const) {
+      expect([typed, freeze(`kubectl apply ${typed}`)]).toEqual([typed, ['apply', word]]);
+      expect(freeze(quoteCommand(['apply', word]))).toEqual(['apply', word]);
+    }
+    expect(wordsIn(splitLine(`kubectl get pods >${file}`)!.output!.to)).toEqual([file]);
+    expect(wordsIn(`cat ~\\app.yaml`, 'C:\\Users\\me')).toEqual(['cat', 'C:\\Users\\me\\app.yaml']);
+    // Everywhere else it escapes, as in a shell.
+    expect(freeze('kubectl get a\\.b app\\ c x:C:\\d')).toEqual(['get', 'a.b', 'app c', 'x:C:d']);
+  });
+
+  it('asks for quotes when a backslash in such a path comes before a space', () => {
+    expect(() => freeze('kubectl apply -f C:\\apps\\ -n shop')).toThrow(/quotes/);
+    expect(freeze('kubectl apply -f "C:\\Program Files\\app.yaml"')).toEqual(['apply', '-f', 'C:\\Program Files\\app.yaml']);
+  });
+
+  it('takes the same words from a line whatever is filled in before a backslash', () => {
+    for (const after of [' --force', String.raw`"" --force "'"' \'`, String.raw`'' --force '"'" \"`, String.raw`\ --force`]) {
+      const line = `kubectl get pods {{x}}\\${after}`;
+      let words: string[] | undefined;
+      try { words = freeze(interpolate(line, { x: 'C:' })); } catch { /* refused is fine too */ }
+      if (words !== undefined) expect([after, words.includes('--force')]).toEqual([after, freeze(line.replace('{{x}}', 'x')).includes('--force')]);
+    }
+    expect(splitLine('kubectl get pods C:\\| sh')).toBeUndefined();
+    expect(freeze(interpolate('kubectl apply -f C:\\{{x}}', { x: "a' --force '" }))).not.toContain('--force');
   });
 
   it('treats tabs and newlines as separators and a backslash-newline as a continuation', () => {

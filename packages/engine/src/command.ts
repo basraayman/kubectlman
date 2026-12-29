@@ -251,9 +251,14 @@ function withoutTemplateWords(pieces: Piece[]): Piece[] {
   return pieces.map((p) => (p.variable && TEMPLATE_WORDS.has(p.variable.name) ? { raw: p.raw, text: p.text } : p));
 }
 
+/** What a path of Windows starts with, at the start of a word, after a `=` or after the sign of a redirect. */
+const WINDOWS_PATH = /(?:^|[=<>|])(?:[A-Za-z]:|~)$/;
+
 /**
  * POSIX-style word splitting: single quotes are literal, double quotes honour only
- * `\$ \` \" \\ \newline`, an unquoted backslash escapes one character. That is all.
+ * `\$ \` \" \\ \newline`, an unquoted backslash escapes one character. That is all, but for one thing:
+ * in a path like `C:\app.yaml` the backslash before an ordinary character stays. Only before those, so that
+ * where a word ends never depends on that `C:`, which can come from a variable.
  * With `variables`, `{{name}}` is recognised as one unit (so `{{ name }}` is one word).
  */
 function scan(text: string, variables: boolean): Token[] {
@@ -267,6 +272,7 @@ function scan(text: string, variables: boolean): Token[] {
     const start = i;
     const pieces: Piece[] = [];
     let ctx: Quote = 'none';
+    let windows = false;
     while (i < text.length) {
       const c = text[i]!;
       if (ctx === 'none' && isSpace(c)) break;
@@ -285,9 +291,15 @@ function scan(text: string, variables: boolean): Token[] {
           pieces.push({ raw: c, text: '', quote: true });
         } else if (c === '\\') {
           const next = text[i + 1];
-          if (next === undefined) throw new ParseError('unbalanced quoting: trailing backslash');
-          pieces.push({ raw: c + next, text: next === '\n' ? '' : next });
-          i++;
+          windows ||= WINDOWS_PATH.test(text.slice(start, i));
+          if (windows && (next === undefined || /[^\s\\'"`$|&;<>(){}]/.test(next))) {
+            pieces.push({ raw: c, text: c });
+          } else {
+            if (next === undefined) throw new ParseError('unbalanced quoting: trailing backslash');
+            if (windows && isSpace(next)) throw new ParseError(`put quotes around ${text.slice(start, i + 1)}, or the space after it is read as part of the name`);
+            pieces.push({ raw: c + next, text: next === '\n' ? '' : next });
+            i++;
+          }
         } else {
           pieces.push({ raw: c, text: c });
         }
@@ -448,7 +460,7 @@ export const isNowhere = (file: string): boolean => file === '/dev/null' || file
 export function wordsIn(text: string, home?: string): string[] {
   return scan(text, false).map((t) => {
     const word = wordOf(t);
-    return home !== undefined && t.pieces[0]?.raw === '~' && (word === '~' || word.startsWith('~/')) ? home + word.slice(1) : word;
+    return home !== undefined && t.pieces[0]?.raw === '~' && /^~(?:$|[\\/])/.test(word) ? home + word.slice(1) : word;
   });
 }
 
