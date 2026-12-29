@@ -158,6 +158,10 @@ where the engine waits a random time before it takes a request (up to 250 ms) an
 have happened. Time a calculation with `work()` from `test/work.ts`, because a stopwatch also counts what
 else the machine is doing.
 
+**What isn't in git is always there on your computer, and never on GitHub.** The editor and the terminal
+are such files, and so is everything you built. After you change what the tests need, or how `ci.yml` runs
+them, run them the same way in a fresh clone.
+
 **`--request-timeout` limits the whole response.** It isn't the time to the first byte. A `logs -f`
 with `--request-timeout=4s` stops after four seconds, so streams run with `0` and the engine ends them
 itself.
