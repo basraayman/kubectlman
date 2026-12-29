@@ -85,9 +85,10 @@ would also fit in another project's README, leave it out.
 
 ### Being worked on
 
-Two things found on Windows Server 2016, on the branch `fix/windows`: a path like `C:\app.yaml` lost its
-backslashes, and a shell left a `winpty-agent.exe` behind until the app closed. Then the first of the four
-features below, **What needs attention**. Nothing of that is written yet.
+The first of the four features below, **What needs attention**, on the branch `feat/attention`. It's published
+together with two fixes for Windows that are in `main` since 0.10.3: a path like `C:\app.yaml` lost its
+backslashes, and a shell left a `winpty-agent.exe` behind until the app closed. The new version's list of
+what's new has to name them.
 
 ### Found in the review of 0.10.1
 
@@ -162,8 +163,8 @@ installers are compressed already.
 
 - EKS and AKS. Signing in was tried on GKE, but the map wasn't.
 - The installer on Windows, and anything on a Windows newer than Server 2016. The portable 0.10.3 was tried
-  there with a kind cluster on Linux, and what didn't work is under Being worked on. A shell takes another way
-  on a newer Windows, which so far only the tests on GitHub have been through.
+  there with a kind cluster on Linux. A shell takes another way on a newer Windows, which so far only the tests
+  on GitHub have been through.
 - Logs, the Editor, Helm and the update on Linux. On Ubuntu 24.04.4, with 0.10.2 and a kind cluster with
   Kubernetes 1.37, the app listed pods, opened a shell and drew the map, and the command line tool listed pods.
 
