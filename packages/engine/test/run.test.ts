@@ -304,6 +304,15 @@ describe.skipIf(process.platform === 'win32')('runCommand', () => {
     expect(await run({ calls: ['/api'] })).not.toHaveProperty('unreachable');
   });
 
+  it('leaves out of that what it leaves out everywhere else', async () => {
+    const said = (await run({
+      calls: ['/api?unsigned'], exit: 1,
+      proxySays: `E1226 10:52:00.403396   16951 proxy_server.go:147] Error while proxying request: open ${os.homedir()}/ca.crt: no such file or directory\n`,
+    })).unreachable;
+    expect(said).toMatch(/ca\.crt: no such file/);
+    expect(said).not.toContain(os.homedir());
+  });
+
   it('calls a home folder that, and not the program that signs in', async () => {
     expect((await run({ stderr: `see ${os.homedir()}/log`, exit: 1 })).redaction.stderr.redacted).toEqual(['home-path']);
   });

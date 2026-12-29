@@ -207,6 +207,16 @@ describe.skipIf(!can)('running a collection', PAGE, () => {
     await w.sees('#runnerCount', /^2 passed$/);
   });
 
+  it('is asked about before a reload ends it', async () => {
+    await start([{ id: 'a', name: 'slow', text: 'kubectl get pods -A' }], [{ match: '^get pods -A', hang: true }]);
+    const asked: string[] = [];
+    w.page.on('dialog', (d) => { asked.push(d.type()); void d.accept(); });
+    await w.page.click('#runnerGo');
+    await w.asked('get pods -A');
+    await w.reload();
+    expect(asked).toEqual(['beforeunload']);
+  });
+
   it('uses the environment, and says which value is missing without one', async () => {
     await start([{ id: 'a', name: 'pods', text: 'kubectl get pods -n {{ns}}' }]);
     await w.page.click('#runnerGo');

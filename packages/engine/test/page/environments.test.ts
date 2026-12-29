@@ -79,5 +79,7 @@ describe.skipIf(!can)('an environment', PAGE, () => {
     await w.sees('#logLines', /was not saved/);
     expect(file()).toMatch(/theirs/);
     expect(file()).not.toMatch(/web-1/);
+    // It says to do it again, so what is there now is what theirs says.
+    await expect.poll(typed).toEqual(['ns=theirs']);
   });
 });

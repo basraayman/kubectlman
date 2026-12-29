@@ -162,7 +162,7 @@ window.addEventListener('beforeunload', (e) => { if (state.tabs.some((t) => dirt
 
 /** Whether something ends with the page that can't be had back by sending it again: a shell, a port, a change, a run of a collection. */
 const atWork = ({ result: res, runner }) => Boolean((runner && runner.busy)
-  || (res && res.running && (res.sent === null || res.term || res.forwards.length > 0)));
+  || (res && res.running && (res.sent === null || res.forwards.length > 0)));
 
 /** Save the manifest in the editor: back where it came from, or somewhere new when `elsewhere`. */
 export async function saveManifest(elsewhere) {

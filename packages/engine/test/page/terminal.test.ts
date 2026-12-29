@@ -41,6 +41,16 @@ describe.skipIf(!can)('a shell in a pod', PAGE, () => {
     await w.sees('#rRedaction', /not stored/);
   });
 
+  it('is asked about before a reload ends it', async () => {
+    await open({ rules: [SHELL] });
+    await connect();
+    await w.sees(SCREEN, /size/);
+    const asked: string[] = [];
+    w.page.on('dialog', (d) => { asked.push(d.type()); void d.accept(); });
+    await w.reload();
+    expect(asked).toEqual(['beforeunload']);
+  });
+
   it('is as large as the pane, and follows it', async () => {
     await open({ rules: [SHELL] });
     await connect();

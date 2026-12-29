@@ -108,6 +108,19 @@ describe.skipIf(!can)('while a command runs', PAGE, () => {
     await w.sees('#stderr', /InternalError/);
   });
 
+  it('says that for what goes on by itself too', async () => {
+    await open({ rules: [{ match: '^logs', stderr: 'Error from server (InternalError): an error on the server\n', exit: 1 }] });
+    await w.page.route('**/v1/stream', async (r) => {
+      const response = await r.fetch();
+      const lines = (await response.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l) as { type: string });
+      const unreachable = 'dial tcp 10.0.0.1:6443: connect: connection refused';
+      await r.fulfill({ response, body: lines.map((l) => `${JSON.stringify(l.type === 'ended' ? { ...l, unreachable } : l)}\n`).join('') });
+    });
+    await w.type('kubectl logs -f web-1');
+    await w.send();
+    await w.sees('#stdoutNote', /^dev can't be reached.*Nothing answers at 10\.0\.0\.1:6443/);
+  });
+
   it('says when it was read, and that something has changed since, and reads it again as it was', async () => {
     const pods = (...names: string[]): Rule => ({ match: '^get pods', stdout: ['NAME    READY   STATUS    RESTARTS   AGE', ...names.map((n) => `${n}   1/1     Running   0          4d`), ''].join('\n') });
     const gone: Rule = { match: '^delete pod', stdout: 'pod "web-1" deleted\n' };
