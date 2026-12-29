@@ -142,7 +142,7 @@ What the review of the code says to know first:
 
 ### GitHub builds
 
-Release 0.10.2 took 19 minutes, and ten of those were waiting for a Mac runner. 0.10.1 took 36. The tests take
+Release 0.10.3 took nine minutes. 0.10.2 took 19, ten of them waiting for a Mac runner. The tests take
 three minutes on each of the four Linux machines and on the Mac. More Linux machines won't help, because the Mac
 takes as long. What's left in a page test is work and not waiting: starting the engine, and nine starts of the
 made-up `kubectl`, each a whole Node program.
