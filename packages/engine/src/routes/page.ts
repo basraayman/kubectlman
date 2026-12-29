@@ -69,7 +69,9 @@ export function pageRoutes({ app }: Shared): void {
   for (const [url, { file, type }] of PAGE) {
     app.get(url, async (_req, reply) => {
       try {
-        return reply.headers(PAGE_HEADERS).type(type).send(pageFile(file));
+        // Before the type is set, which the answer below doesn't have.
+        const text = pageFile(file);
+        return reply.headers(PAGE_HEADERS).type(type).send(text);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
         // Only the vendored files can be missing from a working tree, and a 503 with the command

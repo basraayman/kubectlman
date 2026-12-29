@@ -1,11 +1,10 @@
+import disk from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FastifyInstance } from 'fastify';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { issueToken } from '../src/auth.js';
 import type { Binary } from '../src/binaries.js';
 import { freeze } from '../src/command.js';
@@ -348,25 +347,8 @@ describe('POST /v1/command', () => {
   });
 });
 
-/**
- * Monaco's two files, made if they are not there.
- *
- * `npm run build` makes them and CI runs `npm test` BEFORE it, so on every CI leg they are absent
- * when these tests start. Guarding on their absence would make the tests pass by doing nothing,
- * which is worse than not having them -- so the script is run instead, which is also the only
- * place the Windows leg exercises it.
- */
+/** Made before the tests start, by `page/engine.setup.ts`. */
 const vendorDir = fileURLToPath(new URL('../public/vendor/', import.meta.url));
-const vendorScripts = ['monaco', 'xterm'].map((n) => fileURLToPath(new URL(`../scripts/vendor-${n}.mjs`, import.meta.url)));
-let vendored: Promise<void> | undefined;
-const ensureVendored = async (): Promise<void> => {
-  vendored ??= (async () => {
-    const made = await Promise.all(['monaco/monaco.js', 'xterm/xterm.js'].map((f) => fs.access(path.join(vendorDir, f)))).then(() => true, () => false);
-    if (made) return;
-    for (const script of vendorScripts) await promisify(execFile)(process.execPath, [script]);
-  })();
-  return vendored;
-};
 
 /*
  * What nobody says anything about, a browser may keep: a 410 for good, and other answers on its disk.
@@ -388,8 +370,6 @@ it('tells a browser not to keep any answer', async () => {
 });
 
 describe('the served page', () => {
-  beforeAll(ensureVendored);
-
   it('serves no byte of the workbench without the bearer token', async () => {
     await serve();
     for (const url of ['/', '/app.css', '/page/boot.js']) {
@@ -397,6 +377,18 @@ describe('the served page', () => {
       expect([url, res.statusCode]).toEqual([url, 401]);
       expect(res.body).not.toContain('id="literal"');
     }
+  });
+
+  it('says what to run when the editor was never made here', async () => {
+    await serve();
+    const real = disk.readFileSync;
+    const read = vi.spyOn(disk, 'readFileSync').mockImplementation(((file: string, ...rest: []) => {
+      if (String(file).endsWith('monaco.js')) throw Object.assign(new Error('not there'), { code: 'ENOENT' });
+      return real(file, ...rest);
+    }) as typeof disk.readFileSync);
+    const res = await get('/vendor/monaco/monaco.js');
+    read.mockRestore();
+    expect([res.statusCode, res.json().reason]).toEqual([503, expect.stringContaining('npm run build')]);
   });
 
   it('answers an unauthenticated GET / with the challenge, which is not the page', async () => {
@@ -1604,8 +1596,6 @@ describe('the manifest editor, against the real page source', () => {
 
 /** The vendor script, run for real. That a page can use what it makes is for `page/results.test.ts`. */
 describe('vendor-monaco.mjs', () => {
-  beforeAll(ensureVendored);
-
   it('makes one script that needs no other, with YAML as the only language', async () => {
     const js = await fs.readFile(path.join(vendorDir, 'monaco', 'monaco.js'), 'utf8');
     expect(js).toContain('self.monaco=');
