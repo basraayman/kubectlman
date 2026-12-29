@@ -46,7 +46,8 @@ On Windows, SmartScreen steps in. Click **More info**, then **Run anyway**.
 If you turn that on, it looks every time the app starts.
 
 This is early software. So far it's been tested by hand on a Mac, with docker-desktop and a cluster on
-GKE. The Windows and Linux builds haven't been. If something breaks for you, please
+GKE. On Ubuntu 24.04 a list of pods, a shell and the map work, and the rest hasn't been tried there. Nobody
+has tried the Windows build yet. If something breaks for you, please
 [open an issue](https://github.com/basraayman/kubectlman/issues).
 
 [Back to the index](#index)
