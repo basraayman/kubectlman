@@ -457,6 +457,19 @@ describe.skipIf(!can)('a map', PAGE, () => {
     expect(await w.page.evaluate(() => document.activeElement?.id)).toBe('legendFold');
   });
 
+  it('lets you pick another namespace while it still reads the one before', async () => {
+    await start({ ...ON_DEMO, rules: clusterOf([...shop, ...['kube-system', 'shop'].map((name) => ({ apiVersion: 'v1', kind: 'Namespace', metadata: { name } }))]) });
+    await openMap();
+    await w.sees('#mapPaper', /checkout/);
+    let answer = (): void => {};
+    const held = new Promise<void>((r) => { answer = r; });
+    await w.page.route('**/map', async (r) => { await held; await r.continue(); });
+    await w.page.selectOption('#mapOf', 'kube-system');
+    expect(await w.page.$$eval('#mapOf option', (all) => all.map((n) => n.textContent))).toEqual(['kube-system', 'shop']);
+    answer();
+    await w.quiet();
+  });
+
   describe('of a cluster you sign in to with a program', () => {
     const DENIED: Rule = { match: '', unlessAllowed: '/aws-stub', exit: 1, stderr: 'Unable to connect to the server: getting credentials: plugin "aws-stub" not allowed: policy set to "DenyAll"\n' };
     const EKS: LaunchOptions = { ...ON_DEMO, contexts: [{ name: 'my-eks', namespace: 'shop', exec: 'aws-stub' }], rules: [DENIED, ...clusterOf(shop)] };

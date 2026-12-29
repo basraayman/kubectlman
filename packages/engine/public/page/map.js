@@ -165,7 +165,8 @@ export async function readMapAnew() {
 
 function paintHeader(map) {
   const { index } = map, pick = $('mapOf'), of = isOfCluster(map);
-  const spaces = index ? index.namespaces : [];
+  // The tree knows them too, while this is being read.
+  const spaces = index ? index.namespaces : (of && state.namespaces[map.targetId]) || [];
   clear(pick);
   for (const name of [...new Set([...spaces, map.namespace])].filter(Boolean).sort()) pick.append(new Option(name, name));
   pick.value = map.namespace || '';

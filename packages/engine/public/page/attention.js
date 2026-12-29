@@ -148,7 +148,7 @@ export function paintNeeds(tab) {
   const { needs } = tab, { got } = needs, pick = $('needsOf'), unread = $('needsUnread'), why = needs.why.length > 0 ? needs.why : got ? got.unread : [];
   clear(pick);
   pick.append(new Option('all namespaces', ''));
-  for (const name of [...new Set([...(got ? got.namespaces : []), needs.namespace])].filter(Boolean).sort()) pick.append(new Option(name, name));
+  for (const name of [...new Set([...(state.namespaces[needs.targetId] || []), needs.namespace])].filter(Boolean).sort()) pick.append(new Option(name, name));
   pick.value = needs.namespace || '';
   $('needsRead').textContent = got ? objectsRead(got.count, new Date(got.readAt)) : '';
   if ($('needsFilter').value !== needs.filter) $('needsFilter').value = needs.filter;

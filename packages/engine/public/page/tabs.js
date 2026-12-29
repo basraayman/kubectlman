@@ -162,7 +162,6 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   if (document.querySelector('dialog[open]')) return;
   if (key === 's' && state.tab.map) exportMap();
-  else if (key === 's' && state.tab.needs) return;
   else if (key === 's' && state.tab.live && state.tab.pane === 'editor') saveLive();
   else if (key === 's') (state.tab.pane === 'editor' ? saveManifest : saveRequest)(e.shiftKey);
   else if (key === 't') newTab();

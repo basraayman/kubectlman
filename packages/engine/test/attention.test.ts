@@ -62,6 +62,12 @@ describe('what is wrong now', () => {
     expect(look([cart, ...well, ill]).now[0]).not.toHaveProperty('more');
   });
 
+  it('has the reason of the pod that is worst, and not of one that is on its way', () => {
+    const cart = sound('cart');
+    const { now } = look([cart, ...podsOf(cart, ['a'], inits()), podsOf(cart, ['a', 'b'], noImage())[1]!]);
+    expect(now).toEqual([expect.objectContaining({ state: 'Stuck', pod: 'cart-6c8f9-b', says: 'Cannot get the image nginx:1.99: not found.' })]);
+  });
+
   it('says it when there are no pods to say it', () => {
     const web = sound('web');
     const refused = { ...web, status: { conditions: [{ type: 'ReplicaFailure', status: 'True', lastTransitionTime: ago(90), message: 'pods "web-1" is forbidden: exceeded quota: small' }] } };
@@ -112,6 +118,14 @@ describe('what is wrong now', () => {
     expect(row(now, 'search')).toMatchObject({ says: expect.stringMatching(/^The Service search looks for pods with app=search-api, and there are none\./), more: 'web needs it', helps: ['map', 'edit'] });
   });
 
+  it('goes by the labels of the namespace, for a rule that lets in some of them', () => {
+    const cart = sound('cart'), blocked = (team: string): string[] => short(look([
+      { apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'shop', labels: { team } } }, cart, ...podsOf(cart, ['a', 'b']), service('cart', 80, 8080), ...callerOf('cart'),
+      letsIn('cart-in', 'cart', [{ namespaceSelector: { matchLabels: { team: 'a' } } }], 8080),
+    ]).now);
+    expect([blocked('a'), blocked('b')]).toEqual([[], ['Broken Deployment/web']]);
+  });
+
   it('is an address that leads to nothing', () => {
     const web = sound('web');
     const { now } = look([web, ...podsOf(web, ['a', 'b']), service('web', 80, 8080), ingress('shop', 'shop.example', [['/', 'web'], ['/api', 'api']])]);
@@ -140,12 +154,26 @@ describe('what could go wrong', () => {
     expect(risksOf([redis, ...podsOf(redis, ['a']), claim('redis-data', '2Gi'), service('redis', 80, 8080), ...callerOf('redis')])).toEqual([expect.objectContaining({ name: 'redis', helps: ['map'] })]);
   });
 
+  it('is not one copy of a DaemonSet, because that has one on each node there is', () => {
+    const agent = { ...sound('agent'), kind: 'DaemonSet' }, status = { desiredNumberScheduled: 1, numberReady: 1 };
+    expect(risksOf([{ ...agent, status }, ...podsOf(agent, ['a']), service('agent', 80, 8080), ...callerOf('agent')])).toEqual([]);
+  });
+
   it('is requests before it is ready, for what gets any', () => {
     const web = sound('web');
     delete container(web).readinessProbe;
     const all = [web, ...podsOf(web, ['a', 'b'])];
     expect(risksOf([...all, service('web', 80, 8080)])).toEqual([expect.objectContaining({ says: 'Gets requests before it is ready: it has no readiness probe.', sort: 'probe', more: 'an update can drop some of them', helps: ['edit'] })]);
     expect(risksOf(all)).toEqual([]);
+  });
+
+  it('leaves it to something else to say when it is ready, if that was asked for', () => {
+    const web = sound('web');
+    delete container(web).readinessProbe;
+    const about = (): Row[] => risksOf([web, ...podsOf(web, ['a', 'b']), service('web', 80, 8080)]);
+    expect(short(about())).toEqual(['Risk Deployment/web']);
+    Object.assign(((web.spec as Json).template as { spec: Json }).spec, { readinessGates: [{ conditionType: 'example.com/lb' }] });
+    expect(about()).toEqual([]);
   });
 
   it('goes by the container that gets them', () => {
@@ -211,6 +239,8 @@ describe('what could go wrong', () => {
     expect(short(with1({ env: { LABEL: 'something_else' } }, labelled))).toEqual(['Unused ConfigMap/banner']);
     const owned = { ...banner, metadata: { ...(banner.metadata as Json), ownerReferences: [{ apiVersion: 'example.com/v1', kind: 'Page', name: 'p' }] } };
     expect(with1({}, owned)).toEqual([]);
+    // One that is on its way out needs no second Delete.
+    expect(with1({}, { ...banner, metadata: { ...(banner.metadata as Json), deletionTimestamp: ago(0) } })).toEqual([]);
   });
 
   it('says what a change by hand is worth when something else made it', () => {
@@ -244,6 +274,8 @@ describe('a whole cluster', () => {
   it('does not take the pods or the Services of one namespace for those of another', () => {
     const [web, same] = [sound('web'), sound('web')];
     expect(all([web, ...podsOf(web, ['a', 'b']), ...inSpace([same, ...podsOf(same, ['a', 'b'], noImage()), service('web', 80)], 'other')]).now.map((r) => r.namespace)).toEqual(['other']);
+    // And in one of them there is nothing about the other.
+    expect(look([web, ...podsOf(web, ['a', 'b']), ...inSpace([same, ...podsOf(same, ['a', 'b'], noImage())], 'other')])).toMatchObject({ now: [], count: 3 });
   });
 
   it('has the nodes, and a namespace that does not go away', () => {

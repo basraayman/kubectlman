@@ -135,8 +135,8 @@ function lookAt(world: World, map: MapAnswer, words: ReadonlySet<string>): { now
   }
   for (const kind of new Set(world.kinds)) if (!makesPods(kind) && !['Event', 'Node', 'Namespace'].includes(kind)) world.of(kind).forEach(rest);
 
-  for (const { id, is, bad } of map.notes) {
-    if (!bad || !BROKEN.includes(is)) continue;
+  for (const { id, is } of map.notes) {
+    if (!BROKEN.includes(is)) continue;
     const [from, to] = id.split('>') as [string, string?], lines = map.lines.filter((l) => (to === undefined ? l.to === id && l.is === is : l.from === from && l.to === to));
     if (to === undefined && !id.startsWith('Service/')) {
       // Something that is gone. Who is stuck on that has said so.
