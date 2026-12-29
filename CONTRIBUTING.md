@@ -205,7 +205,8 @@ without the other and the row says "Reading…" until you reload.
 **`node-pty` needs some care.** On a Mac, version 1.1.0 starts programs through a `spawn-helper` that it
 publishes without the executable bit, so `pty.ts` and `afterpack.cjs` set it. On Windows, its `kill()`
 forks the running program to list processes, which in the packaged app starts a second kubectlman. End
-the process by its pid instead.
+the process by its pid instead. `closeConsole` in `pty.ts` does the rest, for Windows' own terminal and for
+`winpty`, which `node-pty` uses before build 18309. The tests on Windows try both.
 
 ## Commits and releases
 

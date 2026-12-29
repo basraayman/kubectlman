@@ -54,12 +54,16 @@ function allowHelper(): void {
 const signalName = (n: number | undefined): NodeJS.Signals | null =>
   (Object.entries(os.constants.signals).find(([, v]) => v === n)?.[0] as NodeJS.Signals | undefined) ?? null;
 
-/** Windows only: the rest of what `pty.kill()` does. Without it every closed shell leaves a console host. */
+/**
+ * Windows only: the rest of what `pty.kill()` does. Without it every closed shell leaves a console host, or on
+ * a Windows from before build 18309 a `winpty-agent.exe`.
+ */
 function closeConsole(pty: IPty): void {
   const agent = (pty as unknown as { _agent?: Record<string, any> })._agent;
-  if (process.platform !== 'win32' || agent?._useConpty !== true) return;
+  if (process.platform !== 'win32' || agent === undefined) return;
   try {
-    agent._ptyNative.kill(agent._pty, agent._useConptyDll);
+    if (agent._useConpty) agent._ptyNative.kill(agent._pty, agent._useConptyDll);
+    else agent._ptyNative.kill(agent._pid, agent._innerPid);
     agent._conoutSocketWorker.dispose();
   } catch { /* closed already */ }
 }
@@ -114,10 +118,13 @@ class PtyChild extends EventEmitter implements TerminalChild {
   resize({ cols, rows }: Size): void { if (!this.#gone) try { this.#pty.resize(cols, rows); } catch { /* ended */ } }
 }
 
-export async function spawnInTerminal(file: string, args: readonly string[], env: NodeJS.ProcessEnv, size: Size): Promise<TerminalChild> {
+/** @param ownTerminal on Windows, whether to use the one it has itself. Left out, that goes by its version. */
+export async function spawnInTerminal(
+  file: string, args: readonly string[], env: NodeJS.ProcessEnv, size: Size, ownTerminal?: boolean,
+): Promise<TerminalChild> {
   const pty = await loadPty();
   return new PtyChild(pty.spawn(file, [...args], {
-    ...size, name: 'xterm-256color', env: { ...env, TERM: 'xterm-256color' }, encoding: null,
+    ...size, name: 'xterm-256color', env: { ...env, TERM: 'xterm-256color' }, encoding: null, ...(ownTerminal !== undefined && { useConpty: ownTerminal }),
   }));
 }
 
