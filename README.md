@@ -3,12 +3,16 @@
 A Postman-style workbench for `kubectl`, and for Helm. Pick a cluster, build a command, hit Send, and
 work with what comes back. It runs on your own machine.
 
-## New in 0.10.1
+## New in 0.10.2
 
-- **From a table to the map:** run something like `get pods` and press **Map** to see what those pods
-  belong to. Filter the table first, and only the rows that are left stay lit.
-- **One thing in the middle:** click a name in a table and choose **Show on the map**.
-- **What's new, in the app:** when there's a newer version, the app shows you a list like this one.
+- **Please update, for your safety:** when you say yes to a command, that yes is now only good for the
+  cluster and the manifest you were shown. Before, either could change while the question was open.
+- **Sort by any heading:** every heading in a table has an arrow. Click it to sort, and again for the other
+  way round.
+- **Easier to read:** the answer gets more room, red is only for what's wrong, and a result says when it was
+  read and whether something changed since.
+- **Logs ask which container:** when a pod has more than one, you pick one or take them all.
+- **A cluster you can't reach says so,** in plain words and with the reason.
 
 Everything else is under [Releases](https://github.com/basraayman/kubectlman/releases).
 

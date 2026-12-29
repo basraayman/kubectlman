@@ -85,15 +85,7 @@ would also fit in another project's README, leave it out.
 
 ### Being worked on
 
-**What the reviews of 0.10.1 found, before the new features.** On the branch `fix/review`, not pushed. One
-finding isn't in this file, because it's about safety: ask the owner. Its fix is the first commit on that
-branch, which is only on the owner's computer. The owner liked the new look, so that is in it too. After it is
-published: the first of the four features.
-
-Before asking to publish `fix/review`:
-- Run the slow rounds (CONTRIBUTING.md, "green here and red on GitHub").
-- Break the commits about environments, an unreachable cluster, Enter and leaving on purpose, and see that a
-  test notices.
+The first of the four features below, **What needs attention**. Nothing of it is written yet.
 
 ### Found in the review of 0.10.1
 
@@ -150,10 +142,11 @@ What the review of the code says to know first:
 
 ### GitHub builds take too long
 
-Four changes on `fix/review` should take a release from 33 minutes to about 11, and never ran on GitHub: the
-Mac there runs three of the page tests' files, Linux does the tests in two halves, a release skips the tests
-when `main` passed them on that commit, and the page tests start an engine that is one file. Look at the first
-run on `main` and at the first release after it. If a release tests again anyway, its job `tested` says why.
+Release 0.10.1 took 33 minutes, 26 of them page tests on the Mac that `main` had just passed. Since 0.10.2 the
+Mac there runs three of the page tests' files, four Linux machines share all the tests, and a release skips
+the tests when `main` passed them on that commit. If a release tests again anyway, its job `tested` says why.
+More Linux machines won't help, because the Mac takes as long. What's left in a page test is work and not
+waiting: starting the engine, and nine starts of the made-up `kubectl`, each a whole Node program.
 
 Still possible, one or two minutes of a release: a lower compression for the Mac's zip, and none when
 uploading to the workflow (`compression-level: 0`), because the installers are compressed already.
