@@ -39,11 +39,13 @@ jobs:
           ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
               && fromJSON('["ubuntu-24.04", "windows-2025", "macos-15-intel"]')
               || fromJSON('["ubuntu-24.04", "windows-2025"]') }}
-        # The other half of the tests on Linux, which takes the longest by far and has runners to spare.
-        half: [1]
+        # Linux runs every page test, which takes the longest by far, and has runners to spare: four of
+        # them share the tests. With more, the Mac is the one to wait for.
+        part: [1]
         include:
-          - os: ubuntu-24.04
-            half: 2
+          - { os: ubuntu-24.04, part: 2 }
+          - { os: ubuntu-24.04, part: 3 }
+          - { os: ubuntu-24.04, part: 4 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -57,7 +59,7 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: npm run typecheck
-      - run: npm test ${{ matrix.os == 'ubuntu-24.04' && format('-- --shard={0}/2', matrix.half) || '' }}
+      - run: npm test ${{ matrix.os == 'ubuntu-24.04' && format('-- --shard={0}/4', matrix.part) || '' }}
       # The tests import `src/*.ts` through vitest, so they pass whether or not the engine can be
       # emitted and whether or not the emitted tree carries the page. These two steps are the only
       # thing standing behind "the built output is what ships".
