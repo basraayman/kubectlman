@@ -13,6 +13,7 @@ import { browseCluster, renderInventory } from './browse.js';
 import { askCapabilities, refreshCapabilities } from './capabilities.js';
 import { targetName } from './clusters.js';
 import { fKind } from './command-bar.js';
+import { readCompareAnew } from './compare.js';
 import { $, clear, el } from './dom.js';
 import { scheduleCheck } from './editor.js';
 import { announce } from './log.js';
@@ -32,6 +33,7 @@ $('signInAgain').addEventListener('click', async () => {
   refreshCapabilities();
   readMapAnew();
   readNeedsAnew();
+  readCompareAnew();
   scheduleCheck(0);
 });
 
@@ -211,6 +213,7 @@ export function readClusterAnew() {
   refreshCapabilities();
   readMapAnew();
   readNeedsAnew();
+  readCompareAnew();
   // The schemas it was checked against were the other one's.
   scheduleCheck();
 }

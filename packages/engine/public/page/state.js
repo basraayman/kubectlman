@@ -30,6 +30,8 @@ export const freshTab = () => ({
   map: null,
   /** Set on a tab with what needs attention somewhere: see `openNeeds`. */
   needs: null,
+  /** Set on a tab that has two namespaces next to each other: see `openCompare`. */
+  compare: null,
   /** What the Response and Receipt panes show. See `blank` for what is in one. */
   result: null,
   /** The manifest: Monaco's model, the text it was last saved as, and where the cursor was. */

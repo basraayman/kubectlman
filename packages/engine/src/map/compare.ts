@@ -27,7 +27,7 @@ export type Comparison = {
   /** The kinds that could be read on one side only, so nothing is said about those. */
   skipped: string[];
 };
-export type Side = { objects: readonly unknown[]; read: readonly string[] };
+export type Side = { namespace: string; objects: readonly unknown[]; read: readonly string[] };
 
 type Path = readonly string[];
 const HIDDEN = 'not shown';
@@ -65,7 +65,8 @@ function written(v: unknown, parent = ''): unknown {
 }
 
 type Entry = { kind: string; name: string; object: Record<string, unknown> };
-function entriesIn({ objects }: Side, kinds: ReadonlySet<string>): Map<string, Entry> {
+function entriesIn({ namespace, objects: all }: Side, kinds: ReadonlySet<string>): Map<string, Entry> {
+  const objects = all.filter((o) => textAt(o, 'metadata', 'namespace') === namespace);
   const scaled = new Map(objects.filter((o) => at(o, 'kind') === 'HorizontalPodAutoscaler').map((o) => [`${textAt(o, 'spec', 'scaleTargetRef', 'kind')}/${textAt(o, 'spec', 'scaleTargetRef', 'name')}`, textAt(o, 'metadata', 'name')]));
   return new Map(objects.flatMap((o): [string, Entry][] => {
     const { kind, metadata, apiVersion: _, status: __, ...rest } = recordIn(o), { name, labels, annotations, ownerReferences } = recordIn(metadata);

@@ -172,6 +172,9 @@
         <select id="mapOf" class="env ofmap" title="The namespace this is a map of"></select>
         <!-- Of one with what needs attention: where it looks. attention.js. -->
         <span class="affix ofneeds">What needs attention in</span>
+        <!-- Of one that compares: the two sides, and the first is on the cluster every tab has. compare.js. -->
+        <span class="affix ofcompare">Compare</span>
+        <select id="compareOf" class="env ofcompare" title="The namespace on the left"></select>
         <select id="needsOf" class="env ofneeds" title="The namespace this is about, or all of them"></select>
         <span class="affix">on</span>
         <select id="targetPick" class="env" title="The cluster this runs against"></select>
@@ -180,6 +183,17 @@
         <span class="ofmap" id="mapRead"></span>
         <button class="ghost ofmap" id="mapRefresh">Refresh</button>
         <button class="ghost ofmap" id="mapExport">Export…</button>
+        <span class="affix ofcompare">with</span>
+        <select id="besideOf" class="env ofcompare" title="The namespace on the right"></select>
+        <span class="affix ofcompare">on</span>
+        <select id="besideOn" class="env ofcompare" title="The cluster on the right"></select>
+        <span class="ofcompare" id="besideRead"></span>
+        <input id="compareFilter" class="fld ofcompare" placeholder="filter" spellcheck="false" autocomplete="off" aria-label="Show only the rows that have these words">
+        <button class="ghost ofcompare" id="compareOnly" aria-pressed="true">Only what differs</button>
+        <button class="ghost ofcompare" id="compareSwap" title="Put the left one on the right">Swap</button>
+        <button class="ghost ofcompare" id="compareRefresh">Refresh</button>
+        <button class="ghost ofcompare" id="compareMap" aria-haspopup="menu" title="See one of them as a map">Map</button>
+        <button class="ghost ofcompare" id="compareCopy" title="Copy the rows you see as text">Copy</button>
         <span class="ofneeds" id="needsRead"></span>
         <input id="needsFilter" class="fld ofneeds" placeholder="filter" spellcheck="false" autocomplete="off" aria-label="Show only the rows that have these words">
         <button class="ghost ofneeds" id="needsRefresh">Refresh</button>
@@ -294,6 +308,18 @@
       <section id="needs-now"></section>
       <section id="needs-risks"></section>
       <p class="hint" id="needsQuiet"></p>
+    </div>
+
+    <!-- Two namespaces next to each other. compare.js. -->
+    <div class="pane" id="pane-compare" hidden>
+      <div class="unread" id="compareUnread" hidden></div>
+      <p class="nothing" id="compareNone" role="status"></p>
+      <table id="compareTable" hidden>
+        <thead><tr><td></td><th scope="col" id="compareLeft"></th><th scope="col" id="compareRight"></th></tr></thead>
+        <tbody id="compareRows"></tbody>
+      </table>
+      <p id="compareSame" hidden></p>
+      <p class="hint" id="compareHint"></p>
     </div>
 
     <!-- A map of a namespace or of a collection, as a drawing. map.js. -->

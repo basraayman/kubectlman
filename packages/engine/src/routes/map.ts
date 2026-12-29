@@ -82,10 +82,11 @@ export function mapRoutes(shared: Shared): void {
     }
     const [left, right] = await Promise.all(sides.map(async ({ cluster, namespace }) => {
       const { objects, read, about, refused, notes, nothing } = await readPlace(shared, cluster, { namespace });
-      const unread = nothing ? notes : [...(refused.length > 0 ? [`You may not list ${names(refused, refused.length)} there, so those aren't compared.`] : []), ...notes];
-      return { objects, read, said: { targetId: cluster.target.id, namespace, ...about, unread } };
+      const isGone = about.namespaces.length > 0 && !about.namespaces.includes(namespace);
+      const unread = nothing ? notes : isGone ? [`There is no namespace ${namespace} there.`] : [...(refused.length > 0 ? [`You may not list ${names(refused, refused.length)} there, so those aren't compared.`] : []), ...notes];
+      return { namespace, objects, read: isGone ? [] : read, refused, said: { targetId: cluster.target.id, namespace, ...about, unread } };
     }));
     const { skipped, ...found } = compareIn(left!, right!);
-    return reply.code(200).send({ ...found, skipped: skipped.map(severalOf), left: left!.said, right: right!.said });
+    return reply.code(200).send({ ...found, skipped: skipped.map(severalOf).filter((kinds) => !left!.refused.includes(kinds) && !right!.refused.includes(kinds)), left: left!.said, right: right!.said });
   });
 }

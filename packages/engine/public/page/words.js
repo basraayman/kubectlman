@@ -9,7 +9,8 @@ export function when(at) {
 }
 
 /** `57 objects, read just now`. */
-export const objectsRead = (count, at) => count + (count === 1 ? ' object' : ' objects') + ', read ' + (Date.now() - at.getTime() < 60_000 ? 'just now' : 'at ' + when(at));
+export const wasRead = (at) => 'read ' + (Date.now() - at.getTime() < 60_000 ? 'just now' : 'at ' + when(at));
+export const objectsRead = (count, at) => count + (count === 1 ? ' object' : ' objects') + ', ' + wasRead(at);
 
 /** Why there is nothing newer than what is on the screen. */
 export const fromBefore = (why) => [...why, 'What you see is from before that'].map((words) => words.replace(/\.?$/, '.')).join(' ');

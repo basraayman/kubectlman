@@ -3,6 +3,7 @@
 import { api, complaint, whyFailed } from './api.js';
 import { lookIn, openNeeds } from './attention.js';
 import { fNamespace, fromFields, setSync } from './command-bar.js';
+import { compareFrom, openCompare } from './compare.js';
 import { $, clear, el, oneTurn, refreshes, symbol } from './dom.js';
 import { dressVars } from './environments.js';
 import { announce, jot } from './log.js';
@@ -66,6 +67,7 @@ function namespaceOn(t) {
   if (t.id !== state.targetId) return null;
   if (state.tab.map) return state.tab.map.collectionId === undefined ? state.tab.map.namespace : null;
   if (state.tab.needs) return state.tab.needs.namespace;
+  if (state.tab.compare) return state.tab.compare.left.namespace;
   if (!state.where) return null;
   if (state.where.kind === 'named') return state.where.name;
   return state.where.kind === 'unset' ? t.namespace : null;
@@ -132,6 +134,7 @@ export function renderTree() {
       leaf.addEventListener('click', () => {
         if (state.tab.map) { showNamespace(t.id, ns); return; }
         if (state.tab.needs) { lookIn(t.id, ns); return; }
+        if (state.tab.compare) { compareFrom(t.id, ns); return; }
         selectTarget(t.id);
         if (!fNamespace.disabled) { fNamespace.value = ns; fromFields(); }
         else { setSync('warn', 'the command line is not modelled by the fields; set -n there'); }
@@ -140,6 +143,7 @@ export function renderTree() {
       row.append(leaf, overflow('More for the namespace ' + ns, [
         ['What needs attention', () => openNeeds({ targetId: t.id, namespace: ns })],
         ['Show as a map', () => openMap({ targetId: t.id, namespace: ns })],
+        ['Compare', () => openCompare({ targetId: t.id, namespace: ns })],
         ['List its pods', () => runOnRow({ targetId: t.id }, { verb: 'get', kind: 'pods', namespace: ns, flags: [] })],
       ]));
       group.append(row);

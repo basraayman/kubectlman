@@ -3395,11 +3395,26 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         expect([b.left.unread, b.right.unread.length]).toEqual([[], 1]);
       });
 
+      it('says it once when you may not list some of them on one side', async () => {
+        const can = 'Resources  Non-Resource URLs  Resource Names  Verbs\n' + ['deployments.apps', 'services'].map((t) => `${t}  []  []  [get list]\n`).join('');
+        await serveInv([['--list -n staging', can], ...about(), ['-n staging', list(there)], [' ', list(shop)]]);
+        const b = (await compare(here('shop'), here('staging'))).json();
+        expect([b.isRead, b.skipped]).toEqual([true, []]);
+        expect([b.left.unread, b.right.unread]).toEqual([[], [expect.stringMatching(/^You may not list Pods, StatefulSets, .* there, so those aren't compared\.$/)]]);
+      });
+
       it('has nothing to compare when one side could not be read, instead of everything that is only on the other', async () => {
         await serveInv([...about(), ['-n staging', '', 1, 'Unable to connect to the server: dial tcp: no route to host'], [' ', list(shop)]]);
         const b = (await compare(here('shop'), here('staging'))).json();
         expect(b).toMatchObject({ things: [], same: [], isRead: false });
         expect(b.right.unread.join()).toMatch(/no route to host/);
+      });
+
+      it('says it when there is no such namespace, and not that it lacks everything', async () => {
+        const spaces = ['shop', 'staging'].map((name) => ({ apiVersion: 'v1', kind: 'Namespace', metadata: { name } }));
+        await serveInv([...about(), ['-n gone', list([])], [' ', list([...shop, ...spaces])]]);
+        const b = (await compare(here('shop'), here('gone'))).json();
+        expect(b).toMatchObject({ things: [], same: [], isRead: false, left: { unread: [] }, right: { unread: ['There is no namespace gone there.'], namespaces: ['shop', 'staging'] } });
       });
 
       it('says which of them did not let it in', async () => {

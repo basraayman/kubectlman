@@ -47,6 +47,8 @@
   --map-edge: #3d414b;
   --map-bad-bg: #33232a;
   --map-may: #cfe4fb; --map-may-bg: #1d3a5e; --map-may-line: #3f74b0;
+  /* Two sides next to each other, behind the text of the page. */
+  --left-bg: #1c3049; --right-bg: #3b3119;
   color-scheme: dark;
 }
 
@@ -80,6 +82,7 @@
   --map-edge: #d2d6dc;
   --map-bad-bg: #fdf3f2;
   --map-may: #0e3d7e; --map-may-bg: #cce3fd; --map-may-line: #84b9f3;
+  --left-bg: #dbe7f7; --right-bg: #f7ebcc;
   color-scheme: light;
 }
 
@@ -490,24 +493,24 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 
 /* It has no command either: what it is a map of, on which cluster, and what you can do with it. */
 .work.bare :is(.bar > :not(.context, .signin), .said, #envPick, .affix:has(+ #envPick)), .work.bare > .tabs,
-.work:not(.mapped) .ofmap, .work:not(.needing) .ofneeds, .work.mapped.offiles :is(#targetPick, .affix:has(+ #targetPick)) { display: none; }
+.work:not(.mapped) .ofmap, .work:not(.needing) .ofneeds, .work:not(.comparing) .ofcompare, .work.mapped.offiles :is(#targetPick, .affix:has(+ #targetPick)) { display: none; }
 .work.bare .context { gap: .5rem; margin: 0 0 .15rem; }
 #mapFile { font-weight: 600; }
 .work.bare .context select { min-width: 6rem; }
-:is(#mapRead, #needsRead) { flex: 1 0 auto; padding-left: .3rem; color: var(--faint); font-size: 11.5px; white-space: nowrap; }
+:is(#mapRead, #needsRead, #besideRead) { flex: 1 0 auto; padding-left: .3rem; color: var(--faint); font-size: 11.5px; white-space: nowrap; }
 
 /*
   What needs attention. The words get what the buttons leave them, and in a narrow window the buttons go under
   the words.
 */
 #pane-needs { container-type: inline-size; }
-.work.needing .context { flex-wrap: wrap; }
-#needsFilter { flex: 1 1 7rem; min-width: 7rem; max-width: 13rem; }
+.work:is(.needing, .comparing) .context { flex-wrap: wrap; }
+:is(#needsFilter, #compareFilter) { flex: 1 1 7rem; min-width: 7rem; max-width: 13rem; }
 #pane-needs h3 { margin: .9rem 0 .3rem; font-size: 13px; color: var(--text); text-transform: none; letter-spacing: 0; }
 #pane-needs h3 .count { margin-left: .3rem; font-weight: 400; color: var(--dim); }
 #pane-needs ul { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
-#needsUnread { padding-left: 0; }
-#needsNone:empty { display: none; }
+:is(#needsUnread, #compareUnread) { padding-left: 0; }
+:is(#needsNone, #compareNone):empty { display: none; }
 .need { display: grid; grid-template-columns: 4.6rem minmax(9rem, 15rem) minmax(0, 1fr) auto; gap: .1rem .9rem; align-items: start; padding: .55rem .2rem; border-bottom: 1px solid var(--line); }
 .need:hover { background: var(--bg2); }
 .needstate { font-weight: 600; color: var(--dim); }
@@ -523,6 +526,22 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
   .need { grid-template-columns: 4.6rem minmax(0, 1fr); }
   .need > :is(.needtext, .needacts) { grid-column: 2; }
 }
+
+/* Two namespaces next to each other. Each side has a colour of its own, so you see at a glance which is which. */
+#compareTable { width: 100%; margin-top: .6rem; table-layout: fixed; border-collapse: collapse; border: 1px solid var(--line); }
+#compareTable :is(th, td) { padding: .4rem .7rem; border-top: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+#compareTable thead > tr > * { width: 38%; background: var(--bg2); color: var(--dim); font-weight: 600; }
+#compareTable thead > tr > :first-child { width: 24%; }
+#compareTable .thing { background: var(--bg1); }
+#compareTable .ofthing .rowname { font-family: var(--mono); font-size: 12.5px; text-align: left; }
+#compareTable .kind { margin-left: .6rem; font-weight: 400; font-size: 11.5px; color: var(--dim); }
+#compareTable .ofsetting { padding-left: 1.6rem; font-weight: 400; color: var(--dim); }
+#compareTable :is(.left, .right) { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; }
+#compareTable .left { background: var(--left-bg); }
+#compareTable .right { background: var(--right-bg); }
+#compareTable .none { font-family: var(--sans); font-style: italic; color: var(--dim); }
+#compareSame { margin: .8rem 0 0; }
+#compareOnly[aria-pressed="true"] { background: var(--bg3); color: var(--text); box-shadow: var(--press); }
 
 #pane-map { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 #mapUnread { flex: none; padding: .4rem .7rem; border-bottom: 1px solid var(--line); }

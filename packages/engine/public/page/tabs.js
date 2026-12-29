@@ -2,6 +2,7 @@
 
 import { needsName, paintNeeds } from './attention.js';
 import { selectTarget } from './clusters.js';
+import { compareName, paintCompare } from './compare.js';
 import { markOpenItem } from './collections.js';
 import { checkUnstored, literal, readNow } from './command-bar.js';
 import { $, $$, clear, el } from './dom.js';
@@ -26,7 +27,7 @@ export const manifestChanged = (tab) => tab.model !== null && tab.model.getValue
 /** Holds something that is in no file. A command that was never saved is not that: it is in History. Its tests are not. */
 export const dirty = (tab) => requestChanged(tab) || manifestChanged(tab);
 
-export const nameOf = (tab) => (tab.runner && 'Run ' + tab.runner.name) || (tab.map && mapName(tab.map)) || (tab.needs && needsName(tab.needs)) || (tab.request && tab.request.name) || (tab.editing && tab.editing.name)
+export const nameOf = (tab) => (tab.runner && 'Run ' + tab.runner.name) || (tab.map && mapName(tab.map)) || (tab.needs && needsName(tab.needs)) || (tab.compare && compareName(tab.compare)) || (tab.request && tab.request.name) || (tab.editing && tab.editing.name)
   || (tab.label && (textIn(tab) === tab.opened || / -f -( |$)/.test(textIn(tab))) && tab.label)
   || textIn(tab).trim().replace(/^(\$ )?(kubectl|k)\s+/, '') || 'New command';
 
@@ -72,7 +73,7 @@ function comeForward(tab) {
   state.tab = tab;
   literal.value = tab.text;
   document.querySelector('.work').classList.toggle('collection', tab.runner !== null);
-  for (const [cls, is] of [['mapped', tab.map], ['needing', tab.needs], ['bare', tab.map || tab.needs]]) document.querySelector('.work').classList.toggle(cls, is !== null);
+  for (const [cls, is] of [['mapped', tab.map], ['needing', tab.needs], ['comparing', tab.compare], ['bare', tab.map || tab.needs || tab.compare]]) document.querySelector('.work').classList.toggle(cls, is !== null);
   // One whose cluster is gone from the list has none, and Send asks which. Never another one instead.
   if (tab.targetId !== null && tab.targetId !== state.targetId) {
     selectTarget(state.targets.some((t) => t.id === tab.targetId) ? tab.targetId : null, false);
@@ -86,6 +87,7 @@ function comeForward(tab) {
   if (tab.runner) paintRunner(tab);
   paintMap(tab);
   paintNeeds(tab);
+  paintCompare(tab);
   paintLive();
   paintProblems();
   renderTabs();
@@ -110,7 +112,7 @@ export function openTab(what, isNew) {
     ...freshTab(), targetId: state.targetId, vars: { ...old.vars }, ...what, opened: what.text || '',
   };
   // A result out of History can be opened from there again, so it does not hold a tab open.
-  const untouched = !dirty(old) && !old.runner && !old.map && !old.needs && literal.value === old.opened && (old.result === null || old.result.at !== null);
+  const untouched = !dirty(old) && !old.runner && !old.map && !old.needs && !old.compare && literal.value === old.opened && (old.result === null || old.result.at !== null);
   leave();
   const at = state.tabs.indexOf(old);
   if (untouched && !isNew) {
@@ -172,7 +174,7 @@ export function showTab(name) {
   state.tab.pane = name;
   for (const t of $$('[data-tab]')) t.classList.toggle('on', t.dataset.tab === name);
   $('ways').hidden = name !== 'response';
-  for (const pane of ['response', 'tests', 'editor', 'receipt', 'runner', 'map', 'needs']) $('pane-' + pane).hidden = pane !== name;
+  for (const pane of ['response', 'tests', 'editor', 'receipt', 'runner', 'map', 'needs', 'compare']) $('pane-' + pane).hidden = pane !== name;
   // Lazily, on the first visit: Monaco is 3.9 MB and most sessions never open this tab.
   if (name === 'editor') openEditor();
 }

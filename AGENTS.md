@@ -85,7 +85,11 @@ would also fit in another project's README, leave it out.
 
 ### Being worked on
 
-Nothing has a branch at the moment. **Compare**, the first of the three features below, is next.
+**Compare**, on `feat/compare`: the same namespace on two clusters next to each other, or two namespaces of one.
+It works, with its tests and its part of the README. It isn't pushed or merged yet, which takes the owner's word,
+and so does publishing it. The comparing is in `packages/engine/src/map/compare.ts`, and the tab in
+`packages/engine/public/page/compare.js`. A value that can be a password is only said to differ, and so is
+everything in a ConfigMap. After this, the first of the two features below is next.
 
 ### Found in the review of 0.10.1
 
@@ -106,31 +110,25 @@ Use and looks, what's most in the way first:
 - **New** makes a collection without asking for its name. The command line isn't in a fixed-width font. Some
   targets are small: the fold arrow, the grip, the `...` and the x of a tab.
 
-Tabs that get lost count more now that a map and **What needs attention** are tabs too.
+Tabs that get lost count more now that a map, **What needs attention** and **Compare** are tabs too.
 
-### Three features, in this order
+### Two features, in this order
 
 The owner chose these and has seen drawings of them.
 
-1. **Compare.** The same namespace on two clusters next to each other, a row for each setting that differs
-   (image, replicas, limits, environment), what exists on one side only, and one line with what's the
-   same. On top: a filter, **Only what differs**, **Swap**, **Map** and **Copy**. A Secret only gets its name.
-   Still to decide: a setting can have a password in it, and a map never shows its value for that reason.
-2. **Logs of all pods together.** `logs --all-pods` in one list, in order of time, with a colour for each
+1. **Logs of all pods together.** `logs --all-pods` in one list, in order of time, with a colour for each
    pod, a filter on level and on pod, and JSON lines shown as a sentence that opens to its fields.
    `packages/engine/public/page/loglines.js` draws the lines now. Followed logs are shown as they are and
    never kept.
-3. **CPU and memory beside each pod,** as a bar against its limit in the table of `get pods`, and in words
+2. **CPU and memory beside each pod,** as a bar against its limit in the table of `get pods`, and in words
    when there's no limit. It needs the metrics server in the cluster. Without one the table stays as it
    is, and says why.
 
 What the review of the code says to know first:
 - `readTypes` gives nothing for a type whose JSON is over 8 MB, only a note. With thousands of pods the map has
-  none, and neither has **What needs attention**. 3 would have the same. Ask only for the fields you need.
-- For 1, `readPlace` in `packages/engine/src/routes/reading.ts` reads a namespace or a whole cluster.
-  `compareManifests` has the namespace in its key, so two names for a namespace never match.
-- For 2, `loglines.js` has one log for the whole page, and `--prefix` breaks how it groups stack traces.
-- For 3, amounts are read and written in `map/nodes.ts` and `map/fit.ts`. Move that out.
+  none, and neither have **What needs attention** and **Compare**. 2 would have the same. Ask only for the fields you need.
+- For 1, `loglines.js` has one log for the whole page, and `--prefix` breaks how it groups stack traces.
+- For 2, amounts are read and written in `map/nodes.ts` and `map/fit.ts`. Move that out.
 
 ### GitHub builds
 

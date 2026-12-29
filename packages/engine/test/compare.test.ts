@@ -3,8 +3,8 @@ import { compareIn, type Comparison, type Setting } from '../src/map/compare.js'
 import { autoscaler, claim, cronJob, deployment, ingress, letsIn, plain, podsOf, service, shop, type Json } from './shop.js';
 
 const ALL = ['Pod', 'Deployment', 'StatefulSet', 'DaemonSet', 'CronJob', 'Job', 'Service', 'ConfigMap', 'PersistentVolumeClaim', 'NetworkPolicy', 'Ingress', 'HorizontalPodAutoscaler', 'Event', 'Namespace'];
-const compare = (left: Json[], right: Json[], more: { read?: string[] } = {}): Comparison =>
-  compareIn({ objects: left, read: ALL }, { objects: right, read: more.read ?? ALL });
+const compare = (left: Json[], right: Json[], { read = ALL, namespace = 'shop' }: { read?: string[]; namespace?: string } = {}): Comparison =>
+  compareIn({ namespace: 'shop', objects: left, read: ALL }, { namespace, objects: right, read });
 const rowsOf = ({ things }: Comparison): string[] => things.flatMap(({ kind, name, on, settings }) => (on === 'both' ? settings.map((s) => `${name}: ${s.name}: ${s.left ?? '-'} | ${s.right ?? '-'}`) : [`${kind} ${name} only ${on}`]));
 const spec = (d: Json): Json => ((d.spec as Json).template as { spec: Json }).spec;
 const container = (d: Json): Json => (spec(d).containers as Json[])[0]!;
@@ -41,7 +41,9 @@ describe('two that are the same', () => {
 
   it('can be in namespaces with another name', () => {
     const there = shop.map((o) => ({ ...o, metadata: { ...(o.metadata as Json), namespace: 'shop-prod' } }));
-    expect(compare(shop, there).things).toEqual([]);
+    expect(compare(shop, there, { namespace: 'shop-prod' }).things).toEqual([]);
+    // And what is in another one isn't in this one.
+    expect(compare([...shop, ...there, { ...there[0]!, metadata: { name: 'more', namespace: 'shop-prod' } }], shop).things).toEqual([]);
   });
 
   it('can have their containers and settings in another order', () => {
@@ -49,6 +51,11 @@ describe('two that are the same', () => {
     (spec(a).containers as Json[]).push({ name: 'proxy', image: 'envoy:1' });
     (spec(b).containers as Json[]).unshift({ name: 'proxy', image: 'envoy:1' });
     expect(compare([a], [b]).things).toEqual([]);
+    const from = (ref: Json) => (d: Json): void => { container(d).env = [{ name: 'A', valueFrom: { configMapKeyRef: ref } }]; };
+    const [c, d] = [deployment('web'), deployment('web')];
+    from({ name: 'x', key: 'y' })(c);
+    from({ key: 'y', name: 'x' })(d);
+    expect(compare([c], [d]).things).toEqual([]);
   });
 
   it('can say nothing in two ways', () => {
@@ -69,6 +76,37 @@ describe('a setting that differs', () => {
   it('says which container it is of, when there are more', () => {
     const [a, b] = ['1', '2'].map((n) => { const d = deployment('web'); (spec(d).containers as Json[]).push({ name: 'proxy', image: `envoy:${n}` }); return d; });
     expect(rowsOf(compare([a!], [b!]))).toEqual(['web: proxy: image: envoy:1 | envoy:2']);
+    // Also when only one of the two has more.
+    expect(rowsOf(compare([deployment('web')], [(() => { const d = structuredClone(b!); container(d).image = 'nginx:9'; return d; })()]))).toEqual([expect.stringMatching(/^web: web: image: .* \| nginx:9$/), 'web: container proxy: - | envoy:2']);
+  });
+
+  it('comes after the environment when it is not one of those people look for first', () => {
+    expect(between((b) => { container(b).args = ['b']; container(b).env = [{ name: 'ZONE', value: 'b' }]; }, { args: ['a'], env: { ZONE: 'a' } }).map((s) => s.name)).toEqual(['ZONE', 'args']);
+  });
+
+  it('is said once when Kubernetes has two names for it', () => {
+    const as = (name: string): Json => { const d = deployment('web'); Object.assign(spec(d), { serviceAccountName: name, serviceAccount: name }); return d; };
+    expect(rowsOf(compare([as('one')], [as('two')]))).toEqual(['web: serviceAccountName: one | two']);
+  });
+
+  it('can be that a Service has no address on purpose', () => {
+    expect(rowsOf(compare([service('db', 80, 80, { clusterIP: 'None' })], [service('db', 80, 80, { clusterIP: '10.0.0.1' })]))).toEqual(['db: clusterIP: None | -']);
+  });
+
+  it('can be which Secret it uses, because that is only a name', () => {
+    const uses = (name: string): Json => { const d = deployment('web'); spec(d).volumes = [{ name: 'tls', secret: { secretName: name } }]; return d; };
+    expect(rowsOf(compare([uses('one')], [uses('two')]))).toEqual(['web: volume tls: secret.secretName: one | two']);
+  });
+
+  it('can be a word near a flag for a password', () => {
+    expect(between((b) => { container(b).args = ['--password=x', 'work']; }, { args: ['--password=x', 'serve'] })).toMatchObject([{ left: expect.stringMatching(/ serve$/), right: expect.stringMatching(/ work$/) }]);
+    expect(between((b) => { container(b).args = ['--auth', '--level=2']; }, { args: ['--auth', '--level=1'] })).toEqual([{ name: 'args', left: '--auth --level=1', right: '--auth --level=2' }]);
+  });
+
+  it('is about the whole list when its parts have nothing to tell them apart', () => {
+    const [tcp, udp] = ['TCP', 'UDP'].map((protocol) => ({ containerPort: 53, protocol }));
+    const has = (ports: Json[]): Json => { const d = deployment('dns'); container(d).ports = ports; return d; };
+    expect(rowsOf(compare([has([tcp!, udp!])], [has([udp!])]))).toEqual(['dns: ports: containerPort: 53, protocol: TCP, containerPort: 53, protocol: UDP | containerPort: 53, protocol: UDP']);
   });
 
   it('is one row for a part that only one of them has', () => {
@@ -118,6 +156,10 @@ describe('something that is on one side only', () => {
     expect([rowsOf(got), got.skipped]).toEqual([[], ['ConfigMap']]);
   });
 
+  it('is not said when there was nothing to go by', () => {
+    expect(compare([deployment('web')], [], { read: ['Namespace'] })).toEqual({ things: [], same: [], isRead: false, skipped: [] });
+  });
+
   it('leaves out what something else made, and what every namespace has', () => {
     const web = deployment('web'), owned = { ...plain('ConfigMap', 'made'), metadata: { name: 'made', namespace: 'shop', ownerReferences: [{ kind: 'Page', name: 'p' }] } };
     expect(compare([web, ...podsOf(web, ['a']), owned, plain('ConfigMap', 'kube-root-ca.crt')], [web])).toMatchObject({ things: [], same: [{ name: 'web' }] });
@@ -145,6 +187,7 @@ describe('what may never be in it', () => {
     ['a header of a probe', (d, s) => { container(d).livenessProbe = { httpGet: { path: '/', port: 80, httpHeaders: [{ name: 'Authorization', value: `Basic ${s}` }] } }; }],
     ['an annotation', (d, s) => { (d.metadata as Json).annotations = { 'example.com/api-token': s }; }],
     ['a long annotation, which can be a whole file', (d, s) => { (d.metadata as Json).annotations = { 'example.com/snippet': `auth_basic on;\nset $x ${s};` }; }],
+    ['a long annotation on one line', (d, s) => { (d.metadata as Json).annotations = { 'example.com/snippet': `${'x '.repeat(100)}${s}` }; }],
     ['a value of a part that only one of them has', (d, s) => { if (s === 'hunter3') (spec(d).containers as Json[])[0]!.env = [{ name: 'API_TOKEN', value: s }]; }],
   ])('is a password in %s', (_, put) => { expect(both(put)).not.toContain('hunter'); });
 
@@ -154,11 +197,13 @@ describe('what may never be in it', () => {
     expect(got.things).toEqual([{ kind: 'ConfigMap', name: 'web', on: 'both', settings: [
       { name: 'app.yaml', left: 'not shown', right: 'not shown' }, { name: 'gone', left: 'not shown' }, { name: 'new', right: 'not shown' },
     ] }]);
+    const file = (s: string): Json => ({ ...plain('ConfigMap', 'web'), binaryData: { logo: s } });
+    expect(rowsOf(compare([file('aHVudGVyMg==')], [file('aHVudGVyMw==')]))).toEqual(['web: logo: not shown | not shown']);
   });
 
   it('is anything of a Secret', () => {
     const secret = (s: string): Json => ({ apiVersion: 'v1', kind: 'Secret', metadata: { name: 'key', namespace: 'shop' }, data: { key: s } });
-    expect(JSON.stringify(compareIn({ objects: [secret('hunter2')], read: [...ALL, 'Secret'] }, { objects: [secret('hunter3')], read: [...ALL, 'Secret'] }))).not.toContain('key');
+    expect(JSON.stringify(compareIn({ namespace: 'shop', objects: [secret('hunter2')], read: [...ALL, 'Secret'] }, { namespace: 'shop', objects: [secret('hunter3')], read: [...ALL, 'Secret'] }))).not.toContain('key');
   });
 });
 

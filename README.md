@@ -17,7 +17,7 @@ Everything else is under [Releases](https://github.com/basraayman/kubectlman/rel
 ## Index
 
 - **Get going:** [Install](#user-content-open%2dinstall) · [Your first command](#user-content-open%2dyour-first-command) · [Clusters and signing in](#user-content-open%2dclusters-and-signing-in)
-- **Look around:** [What needs attention](#user-content-open%2dwhat-needs-attention) · [The map](#user-content-open%2dthe-map) · [Logs, shells and ports](#user-content-open%2dlogs-shells-and-ports) · [History and the Log](#user-content-open%2dhistory-and-the-log)
+- **Look around:** [What needs attention](#user-content-open%2dwhat-needs-attention) · [Compare](#user-content-open%2dcompare) · [The map](#user-content-open%2dthe-map) · [Logs, shells and ports](#user-content-open%2dlogs-shells-and-ports) · [History and the Log](#user-content-open%2dhistory-and-the-log)
 - **Change things:** [Manifests](#user-content-open%2dmanifests) · [Helm](#user-content-open%2dhelm) · [What asks first](#user-content-open%2dwhat-asks-first) · [Pipes and files](#user-content-open%2dpipes-and-files)
 - **Save and repeat:** [Collections](#user-content-open%2dcollections) · [Environments and values](#user-content-open%2denvironments-and-values) · [Tests](#user-content-open%2dtests)
 - **Connect:** [Your assistant](#user-content-open%2dyour-assistant) · [The command line](#user-content-open%2dthe-command-line)
@@ -113,6 +113,25 @@ You get two lists, with a reason for each line and the buttons that help:
 
 It only reads. **Edit**, **Scale…** and **Delete…** ask first or wait for you to press Send, like they do
 everywhere else. In the namespaces that start with `kube-` you only see what's wrong now.
+
+[Back to the index](#index)
+
+</details>
+
+<details id="open-compare">
+<summary><h3>Compare</h3></summary>
+<a name="open%2dcompare"></a>
+
+"It works on staging." Choose **Compare** in the `...` menu of a namespace to see it next to the same one on
+another cluster, or next to another namespace. You get a row for each setting that differs, like the image, the
+copies, a limit or a variable, and you see what only one of them has. Everything that's the same is in one line
+at the bottom.
+
+What a cluster fills in by itself doesn't count as a difference, and neither does another order. **Swap** turns
+the two around, and **Copy** gives you what you see as text, for a ticket.
+
+Secrets aren't compared, because the app doesn't read them. Where a value can have a password in it, such as
+everything in a ConfigMap, you see that the two differ and not what they are.
 
 [Back to the index](#index)
 
