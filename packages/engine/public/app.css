@@ -865,10 +865,12 @@ input.unstored-field { outline: 1px solid var(--bad); }
   border-radius: 4px; padding: .22rem .35rem; font: inherit; max-width: 18rem; }
 .prow .mini { background: var(--bg2); color: var(--text); border: 1px solid var(--line);
               border-radius: 4px; padding: .22rem .55rem; font: inherit; cursor: pointer; }
-.prow .mini:hover:not(:disabled) { background: var(--bg3); }
+.prow .mini:not(.go):hover:not(:disabled) { background: var(--bg3); }
 .prow .mini:disabled { opacity: .5; cursor: default; }
 .prow .mini.go { background: var(--accent); border-color: var(--accent); color: var(--sel-text); }
 .prow .mini.rm { color: var(--bad); }
+.prow kbd { font: inherit; background: var(--bg2); border: 1px solid var(--line); border-bottom-width: 2px;
+            border-radius: 4px; padding: .1rem .4rem; }
 #updateProgress, #updateUrl { display: block; width: 100%; margin: .5rem 0; accent-color: var(--accent); }
 
 .radios { display: flex; gap: 1.2rem; padding: .3rem 0; }

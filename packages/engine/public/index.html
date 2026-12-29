@@ -524,6 +524,7 @@
     <button class="ptab" data-ptab="clusters">Clusters</button>
     <button class="ptab" data-ptab="signin">Sign-in</button>
     <button class="ptab" data-ptab="assistant">Assistant</button>
+    <button class="ptab" data-ptab="editor">Editor</button>
     <button class="ptab" data-ptab="appearance">Appearance</button>
     <button class="ptab" data-ptab="storage">Storage &amp; history</button>
     <button class="ptab" data-ptab="about">About</button>
@@ -590,6 +591,17 @@
        approval. What it reads goes to the company that runs the assistant.</p>
     <p class="hint">It works while this app is open. What it ran is in History, and what it looked up on a
        map is in the Log.</p>
+  </section>
+
+  <section class="prefs-pane" id="ppane-editor" hidden>
+    <h3>Keys for suggestions</h3>
+    <p class="hint">Suggestions come while you type. These keys show what can go at the cursor before
+       you've typed anything.</p>
+    <div id="prefKeys"></div>
+    <div class="prow">
+      <button class="mini go" id="addKeys">Add keys…</button>
+      <button class="mini" id="defaultKeys">Back to the usual ones</button>
+    </div>
   </section>
 
   <section class="prefs-pane" id="ppane-appearance" hidden>

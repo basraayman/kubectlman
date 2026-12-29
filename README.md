@@ -161,6 +161,10 @@ Write them with completion and checks that come from your cluster, CRDs included
 cluster, then apply. `kubectl edit`, or **Edit** on a row of a result, opens the live object here and
 saves it back to the cluster. It takes one object at a time.
 
+Suggestions come while you type. Press Ctrl+Space to see what can go at the cursor before you've typed
+anything. On a Mac ⌘I and ⌥Esc do the same, for when macOS uses Ctrl+Space to switch keyboards. You can
+choose other keys under **Preferences > Editor**.
+
 **Browse** shows what's on a cluster and copies objects into a collection, as manifests you can apply again,
 in folders by namespace and type. **Select all** takes what's in the namespace, except what the cluster
 makes itself, such as the pods of a Deployment. **Enhance** suggests fixes to a manifest and shows you each

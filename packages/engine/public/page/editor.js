@@ -18,6 +18,7 @@
 import { api, token, whyFailed } from './api.js';
 import { fNamespace, literal, readNow } from './command-bar.js';
 import { $, banner } from './dom.js';
+import { bindSuggest } from './keys.js';
 import { jot } from './log.js';
 import { paintProblems } from './problems.js';
 import { tabsOf } from './saving.js';
@@ -154,6 +155,7 @@ async function openEditorOnce() {
     // To Monaco a field is a string until its colon is there, and it suggests nothing in strings.
     quickSuggestions: { other: true, comments: false, strings: true },
   });
+  bindSuggest(ed.editor);
   window.monaco.languages.registerCompletionItemProvider('yaml', {
     // `:` and `-` so that typing a key's colon or opening a sequence item asks again, and ` `
     // because a value position begins after the space the colon is followed by.

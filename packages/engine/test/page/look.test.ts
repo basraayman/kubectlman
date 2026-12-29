@@ -54,6 +54,15 @@ async function faint(within = 'body'): Promise<string[]> {
 }
 
 describe.skipIf(!can)('what is on screen can be read', PAGE, () => {
+  it.each(['light', 'dark'])('on the button you are about to press in Preferences, in the %s theme', async (appearance) => {
+    await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) } });
+    await w.page.click('#openPrefs');
+    await w.page.click('[data-ptab=editor]');
+    await w.page.hover('#addKeys');
+    await w.page.waitForTimeout(400);
+    expect(await contrast('#addKeys')).toBeGreaterThan(4.5);
+  });
+
   it.each(['light', 'dark'])('in the %s theme', async (appearance) => {
     await open({ data: { 'prefs.json': JSON.stringify({ schema: 1, appearance }) }, rules: [
       { match: '^get nodes', stderr: 'no\n', exit: 1 },

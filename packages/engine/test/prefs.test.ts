@@ -20,7 +20,7 @@ describe('defaultPrefs', () => {
     expect(defaultPrefs()).toEqual({
       schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
       ingestLimit: 'all', panels: { rail: 264, cluster: 55, bottom: 30, open: null }, wrapLogs: true, mapLegend: true,
-      checkUpdates: false,
+      checkUpdates: false, suggestKeys: null,
     });
   });
 });
@@ -93,11 +93,11 @@ describe('parsePrefs', () => {
   it('reads a whole document', () => {
     expect(parsePrefs({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
-      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5, bottom: 44, open: 'log' }, wrapLogs: false, mapLegend: false, checkUpdates: true,
+      environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5, bottom: 44, open: 'log' }, wrapLogs: false, mapLegend: false, checkUpdates: true, suggestKeys: ['Ctrl+.', 'Alt+Shift+F2'],
     })).toEqual({
       schema: 1, appearance: 'dark', keep: 20, kubectl: { prod: { kind: 'version', version: 'v1.36.8' } },
       environment: 'prod-1a2b3c', target: 'prod', panels: { rail: 412, cluster: 33.5, bottom: 44, open: 'log' }, ingestLimit: 'all', wrapLogs: false, mapLegend: false,
-      checkUpdates: true,
+      checkUpdates: true, suggestKeys: ['Ctrl+.', 'Alt+Shift+F2'],
     });
   });
 
@@ -133,7 +133,7 @@ describe('parsePrefs', () => {
 
   it('copies no unknown top-level field', () => {
     const p = parsePrefs({ schema: 1, appearance: 'dark', telemetry: true, token: 'secret' }) as Record<string, unknown>;
-    expect(Object.keys(p).sort()).toEqual(['appearance', 'checkUpdates', 'environment', 'ingestLimit', 'keep', 'kubectl', 'mapLegend', 'panels', 'schema', 'target', 'wrapLogs']);
+    expect(Object.keys(p).sort()).toEqual(['appearance', 'checkUpdates', 'environment', 'ingestLimit', 'keep', 'kubectl', 'mapLegend', 'panels', 'schema', 'suggestKeys', 'target', 'wrapLogs']);
   });
 
   it('wraps the lines of a log until somebody says not to', () => {
@@ -146,6 +146,15 @@ describe('parsePrefs', () => {
   it('looks for a newer version at the start only for somebody who said so', () => {
     expect(parsePrefs({ schema: 1, checkUpdates: true }).checkUpdates).toBe(true);
     for (const raw of [undefined, 'true', 1, null]) expect(parsePrefs({ schema: 1, checkUpdates: raw }).checkUpdates).toBe(false);
+  });
+
+  it('keeps the keys for suggestions that are keys, and none at all when somebody wants none', () => {
+    const kept = (suggestKeys: unknown) => parsePrefs({ schema: 1, suggestKeys }).suggestKeys;
+    expect(kept(['Ctrl+Space', 'Meta+I', 'Ctrl++', 'F2', 'Ctrl+Space'])).toEqual(['Ctrl+Space', 'Meta+I', 'Ctrl++', 'F2']);
+    expect(kept([])).toEqual([]);
+    expect(kept(['Ctrl+', 'Super+A', '<b>', 'Ctrl+a b', 7, 'Ctrl+' + 'A'.repeat(50)])).toEqual([]);
+    expect(kept(Array.from({ length: 30 }, (_, i) => `F${String(i)}`))).toHaveLength(8);
+    for (const raw of [undefined, null, 'Ctrl+Space', {}]) expect(kept(raw)).toBeNull();
   });
 
   /**

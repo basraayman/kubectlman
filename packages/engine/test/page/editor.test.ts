@@ -71,6 +71,75 @@ describe.skipIf(!can)('suggestions', PAGE, () => {
     await expect.poll(offered).toEqual(['kind', 'metadata']);
   });
 
+  it('can be asked for with the keys that somebody chose', async () => {
+    const all = ['apiVersion', 'kind', 'metadata'];
+    w = await launch();
+    const keys = (): Promise<string[]> => w.page.$$eval('#prefKeys kbd', (n) => n.map((e) => e.textContent!));
+    const press = async (these: string): Promise<void> => { await w.page.click('#addKeys'); await w.page.keyboard.press(these); };
+    await empty();
+    await w.page.keyboard.press('Control+Space');
+    await expect.poll(offered).toEqual(all);
+    // With the list there, the same keys tell more about what's in it, as in any editor like this.
+    await w.page.keyboard.press('Control+Space');
+    await w.page.waitForSelector('.suggest-details-container', { state: 'visible' });
+    await w.page.keyboard.press('Escape');
+    await w.page.keyboard.press('Escape');
+
+    await w.page.click('#openPrefs');
+    await w.page.click('[data-ptab=editor]');
+    await expect.poll(async () => (await keys())[0]).toBe('Ctrl+Space');
+    const own = await keys();
+    expect(await w.page.isDisabled('#defaultKeys')).toBe(true);
+    await w.page.click('[aria-label="Remove Ctrl+Space"]');
+    await expect.poll(keys).toEqual(own.slice(1));
+    await press('Control+.');
+    await expect.poll(keys).toEqual([...own.slice(1), 'Ctrl+.']);
+    // Nor does the app do what they are for by now.
+    await press('ControlOrMeta+j');
+    await w.sees('#prefsStatus', /J does something else already/);
+    expect(await w.page.isVisible('#panel')).toBe(false);
+    await press('x');
+    await w.sees('#prefsStatus', /^Hold Ctrl/);
+    await press('Escape');
+    expect(await w.page.isVisible('#addKeys')).toBe(true);
+    expect(await w.page.textContent('#prefsStatus')).toBe('');
+    // A second click is a no, and so is a click on something else.
+    await w.page.click('#addKeys');
+    await w.page.click('#addKeys');
+    await w.page.keyboard.press('Control+;');
+    await w.page.click('#addKeys');
+    await w.page.click('[data-ptab=clusters]');
+    await w.page.click('#kubeconfigPath');
+    await w.page.keyboard.press('x');
+    expect(await w.page.inputValue('#kubeconfigPath')).toBe('x');
+    await w.page.click('[data-ptab=editor]');
+    expect(await keys()).toEqual([...own.slice(1), 'Ctrl+.']);
+    // It's the key that counts, and not the character that ⌥ makes of it.
+    await press('Alt+Shift+Digit2');
+    await expect.poll(async () => (await keys()).at(-1)).toMatch(/^(Alt\+Shift\+|⌥⇧)2$/);
+    await press('ControlOrMeta+Enter');
+    await expect.poll(async () => (await keys()).at(-1)).toMatch(/Enter$/);
+    await w.page.click('#prefsClose');
+
+    await w.page.click('#editorHost .view-lines');
+    await w.page.keyboard.press('Control+Space');
+    await w.page.waitForTimeout(700);
+    expect(await offered()).toEqual([]);
+    await w.page.keyboard.press('Control+.');
+    await expect.poll(offered).toEqual(all);
+    await w.page.keyboard.press('Escape');
+    // And no new line, which is what these are for in the editor itself.
+    await w.page.keyboard.press('ControlOrMeta+Enter');
+    await expect.poll(offered).toEqual(all);
+    expect(await w.page.$$('#editorHost .view-line')).toHaveLength(1);
+    await w.page.keyboard.press('Escape');
+    expect(JSON.parse(fs.readFileSync(w.dataFile('prefs.json'), 'utf8')).suggestKeys).toContain('Ctrl+.');
+
+    await w.page.click('#openPrefs');
+    await w.page.click('#defaultKeys');
+    await expect.poll(keys).toEqual(own);
+  });
+
   it('come by themselves on the line under a field that has more in it', async () => {
     w = await launch();
     await w.page.route('**/v1/manifest', async (route) => {

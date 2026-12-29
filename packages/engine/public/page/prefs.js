@@ -17,6 +17,7 @@ import { endOf, otherFolder } from './collections.js';
 import { $, $$, clear, copies, el } from './dom.js';
 import { ed, monacoTheme } from './editor.js';
 import { loadHistory } from './history.js';
+import { renderKeys } from './keys.js';
 import { announce } from './log.js';
 import { applyWrap } from './result.js';
 import { renderSignInPane } from './signin.js';
@@ -242,6 +243,7 @@ export async function openPrefs() {
     r.checked = r.value === (pstate.prefs ? pstate.prefs.appearance : 'dark');
   }
   $('checkUpdates').checked = Boolean(pstate.prefs && pstate.prefs.checkUpdates);
+  renderKeys();
   await refreshPrefsPanes();
   const own = await api('GET', '/v1/version');
   if (own.status === 200) $('appVersion').textContent = 'kubectlman ' + own.body.version;

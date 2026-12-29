@@ -128,6 +128,8 @@ export type Prefs = {
    * is a request to GitHub, and this app makes none that nobody asked for.
    */
   checkUpdates: boolean;
+  /** The keys that show suggestions in the Editor, as `Ctrl+Space`, or `null` for the usual ones. None is a choice. */
+  suggestKeys: string[] | null;
 };
 
 export const PREFS_FILE = 'prefs.json';
@@ -136,10 +138,13 @@ export const PREFS_FILE = 'prefs.json';
 export function defaultPrefs(): Prefs {
   return {
     schema: 1, appearance: 'system', keep: MAX_KEEP, kubectl: {}, environment: null, target: null,
-    ingestLimit: 'all', wrapLogs: true, mapLegend: true, checkUpdates: false,
+    ingestLimit: 'all', wrapLogs: true, mapLegend: true, checkUpdates: false, suggestKeys: null,
     panels: { rail: PANEL_BOUNDS.rail.default, cluster: PANEL_BOUNDS.cluster.default, bottom: PANEL_BOUNDS.bottom.default, open: null },
   };
 }
+
+/** As the page writes them: a character, or a key with a name. */
+const KEYS = /^(Ctrl\+)?(Alt\+)?(Shift\+)?(Meta\+)?([!-~]|[A-Z][A-Za-z0-9]{1,19})$/;
 
 const APPEARANCES: ReadonlySet<string> = new Set<Appearance>(['light', 'dark', 'system']);
 
@@ -222,6 +227,9 @@ export function parsePrefs(
   if (typeof raw.wrapLogs === 'boolean') out.wrapLogs = raw.wrapLogs;
   if (typeof raw.mapLegend === 'boolean') out.mapLegend = raw.mapLegend;
   if (typeof raw.checkUpdates === 'boolean') out.checkUpdates = raw.checkUpdates;
+  if (Array.isArray(raw.suggestKeys)) {
+    out.suggestKeys = [...new Set(raw.suggestKeys.filter((k): k is string => typeof k === 'string' && KEYS.test(k)))].slice(0, 8);
+  }
   // Clamped rather than refused, the way `keep` is: a width outside the bounds is a stale or
   // hand-edited file, and the nearest usable size is a better answer than discarding the rest of
   // the preferences. A non-finite value (NaN, Infinity) falls through to the default.

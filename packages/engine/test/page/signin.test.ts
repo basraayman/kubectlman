@@ -150,6 +150,8 @@ describe.skipIf(!can)('a sign-in program that fails', PAGE, () => {
   it('is noticed in something that is followed, when it was fine at the start', async () => {
     await open({ contexts: [{ name: 'my-gke' }], rules: [{ match: '^logs', unsigned: WORDS, stderr: 'error: getting credentials\n', exit: 1 }] });
     await w.type('kubectl logs -f web-1');
+    // An answer after the failure would mean that somebody is signed in.
+    await w.sees('#caps', /Pod/);
     await w.send();
     await w.sees('#signInSaid', /gcloud auth login/);
   });
