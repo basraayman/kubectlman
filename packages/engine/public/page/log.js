@@ -115,7 +115,7 @@ function rowOf(line) {
 /** Whether somebody wants to see this line, by what they picked above the Log. What the app asks by itself is only news when it broke. */
 function wanted(line) {
   const show = $('logShow').value;
-  return !(show === 'yours' && line.by === 'app' && !line.broke && line.kind !== 'err') && !(show === 'bad' && !howItWent(line)[1])
+  return !(show === 'yours' && line.by === 'app' && !line.broke) && !(show === 'bad' && !howItWent(line)[1])
     && asText(line).toLowerCase().includes($('logFilter').value.toLowerCase());
 }
 

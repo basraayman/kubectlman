@@ -77,11 +77,12 @@ describe.skipIf(!can)('the panel at the bottom', PAGE, () => {
 });
 
 describe.skipIf(!can)('the Log', PAGE, () => {
-  const byAssistant = (text: string): Promise<Response> => fetch(new URL('/v1/run', w.page.url()), {
+  const post = (path: string, body: object): Promise<Response> => fetch(new URL(path, w.page.url()), {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${fs.readFileSync(w.dataFile('token'), 'utf8').trim()}` },
-    body: JSON.stringify({ text, targetId: 'dev', origin: { assistant: true } }),
+    body: JSON.stringify(body),
   });
+  const byAssistant = (text: string): Promise<Response> => post('/v1/run', { text, targetId: 'dev', origin: { assistant: true } });
 
   it('has every command: who it was for, where it went and how it ended', async () => {
     await open({ rules: [{ match: '^delete pod gone', stderr: 'Error from server (NotFound): pods "gone" not found\n', exit: 1 }] });
@@ -170,6 +171,21 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     expect(await w.page.$eval('#log', (n) => n.scrollTop)).toBe(0);
   });
 
+  it('starts without what the app asked by itself, unless that could not run at all', async () => {
+    await open();
+    await run('kubectl get pods');
+    await w.sees('#runStatus', /exit 0/);
+    await w.page.click('#footLog');
+    await w.quiet();
+    expect((await lines()).filter((l) => l.includes(' app '))).toEqual([]);
+    // No room for the socket that every command goes through.
+    fs.chmodSync(w.dir, 0o555);
+    try {
+      await post('/v1/targets/dev/skew', {});
+      await expect.poll(() => line(/ app /)).toMatch(/app kubectl version -o json dev did not run/);
+    } finally { fs.chmodSync(w.dir, 0o755); }
+  });
+
   it('is copied as text with what somebody else asks first on top, and is cleared', async () => {
     await open({ rules: [{ match: '^get nodes', stderr: 'no nodes\nfor you\n', exit: 1 }] });
     await run('kubectl get nodes');
@@ -186,10 +202,12 @@ describe.skipIf(!can)('the Log', PAGE, () => {
     await w.sees('#logCopy', /Copied/);
     expect(await w.page.evaluate(() => (window as any).copied)).toMatch(/^kubectlman .*\n\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}you {2}kubectl get nodes {2}dev {2}exit 1 · \d+ ms\n {4}no nodes\n {4}for you\n$/);
     await w.page.fill('#logFilter', '');
-    // What still runs stays, and the app reads what the cluster offers.
     await w.quiet();
+    const were = await lines();
+    expect(were.length).toBeGreaterThan(0);
     await w.page.click('#logClear');
-    await expect.poll(lines).toEqual([]);
+    // What still ran then stays. The app may have something new to say, and that is another line.
+    await expect.poll(async () => (await lines()).filter((l) => were.includes(l))).toEqual([]);
     expect(await shown('#logAbout')).toBe(true);
     await run('kubectl get pods');
     await expect.poll(() => line(/you kubectl get pods/)).toBeDefined();
