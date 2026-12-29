@@ -85,11 +85,7 @@ would also fit in another project's README, leave it out.
 
 ### Being worked on
 
-**What needs attention**, on the branch `feat/attention`. `packages/engine/src/map/attention.ts` finds it and
-`packages/engine/public/page/attention.js` shows it. It waits for the owner's word to be merged and published.
-Two fixes for Windows that are in `main` since 0.10.3 go out with it: a path like `C:\app.yaml` lost its
-backslashes, and a shell left a `winpty-agent.exe` behind until the app closed. The new version's list of
-what's new has to name all three.
+Nothing has a branch at the moment. **Compare**, the first of the three features below, is next.
 
 ### Found in the review of 0.10.1
 

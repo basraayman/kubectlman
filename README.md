@@ -3,13 +3,14 @@
 A Postman-style workbench for `kubectl`, and for Helm. Pick a cluster, build a command, hit Send, and
 work with what comes back. It runs on your own machine.
 
-## New in 0.10.3
+## New in 0.11.0
 
-- **Suggestions while you type:** in a manifest, the Editor now suggests fields as soon as you type, also
-  before it knows the kind, and on the line after one that ends in a colon.
-- **Ask for them with a key:** Ctrl+Space shows what can go at the cursor. You can choose other keys under
-  Preferences > Editor.
-- **Easier to read:** the text on the orange buttons in Preferences stays readable when you point at them.
+- **What needs attention:** see what's stuck or broken in a namespace or a whole cluster, and what could go
+  wrong later, with the reason and the buttons that help.
+- **A menu for each cluster:** what needs attention, its nodes and all its pods.
+- **Maps:** you can pick another namespace while one is still loading.
+- **Windows:** a path like `C:\app.yaml` works without quotes, and on older versions of Windows a shell leaves
+  nothing running behind it.
 
 Everything else is under [Releases](https://github.com/basraayman/kubectlman/releases).
 
