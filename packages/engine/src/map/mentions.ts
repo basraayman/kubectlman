@@ -26,7 +26,7 @@ const ITSELF = /^(localhost|127\.[\d.]+|0\.0\.0\.0|169\.254\.[\d.]+)$/;
 const wordsIn = (name: string): string[] => name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 const isAboutAHost = (name: string): boolean => /(host|hostname|server|addr|address|endpoint|url|uri|broker|upstream|backend|proxy|peer)s?$/.test(wordsIn(name).at(-1) ?? '');
 /** Its value is nobody's business, whatever it looks like. */
-const isSecret = (name: string): boolean => !isAboutAHost(name) && wordsIn(name).some((word) => /(pass|passwd|password|pwd|secret|token|key|credential)s?$/.test(word));
+export const isSecret = (name: string): boolean => !isAboutAHost(name) && wordsIn(name).some((word) => /(pass|passwd|password|pwd|secret|token|key|credential)s?$/.test(word));
 const OTHER_WORDS = new Set(('name user username login db database schema driver dialect engine type kind connection store storage cache profile active role group '
   + 'prefix queue topic level mode env environment index table realm client id app application component module process tier stage label tag version namespace ns').split(' '));
 /** Its value says what something is or what it is called, and `postgres` is a good answer to that too. */

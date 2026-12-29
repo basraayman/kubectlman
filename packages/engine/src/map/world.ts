@@ -79,7 +79,7 @@ const MAKERS = ['Deployment', 'StatefulSet', 'DaemonSet', 'ReplicaSet', 'Replica
 export const makesPods = (kind: unknown): boolean => kind === 'Pod' || MAKERS.includes(String(kind));
 const NOT_IN_A_NAMESPACE = ['Node', 'Namespace', 'PersistentVolume'];
 /** Kubernetes gives pods these labels, so they are in no file, and a selector that asks for one can still be right. */
-const ADDED = /^(pod-template-hash|controller-revision-hash|pod-template-generation|job-name|controller-uid|statefulset\.kubernetes\.io\/pod-name|apps\.kubernetes\.io\/pod-index|batch\.kubernetes\.io\/.*)$/;
+export const ADDED = /^(pod-template-hash|controller-revision-hash|pod-template-generation|job-name|controller-uid|statefulset\.kubernetes\.io\/pod-name|apps\.kubernetes\.io\/pod-index|batch\.kubernetes\.io\/.*)$/;
 
 const labelsIn = (v: unknown): Labels => Object.fromEntries(Object.entries(recordIn(v)).filter((e): e is [string, string] => isString(e[1])));
 const wholeNumber = (v: unknown): number | undefined => (typeof v === 'number' && Number.isInteger(v) ? v : undefined);

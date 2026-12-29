@@ -1,10 +1,11 @@
-/** What is in a namespace and how it belongs together, for the page to draw, and what in it needs attention. See `map/`. */
+/** What is in a namespace and how it belongs together, for the page to draw, what in it needs attention, and what is different somewhere else. See `map/`. */
 
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { at, isRecord, isString } from '../json.js';
 import { attentionIn } from '../map/attention.js';
+import { compareIn } from '../map/compare.js';
 import { mapOf } from '../map/map.js';
-import { names } from '../map/words.js';
+import { names, severalOf } from '../map/words.js';
 import { NAMESPACE } from './clusters.js';
 import { readPlace } from './reading.js';
 import { clusterFor, type Shared } from './shared.js';
@@ -15,10 +16,10 @@ export function mapRoutes(shared: Shared): void {
   const { app } = shared;
 
   /** The cluster and the namespace somebody asks about, or undefined with the answer already sent. */
-  async function asked(req: FastifyRequest, reply: FastifyReply) {
-    const cluster = await clusterFor(shared, (req.params as { id: string }).id, reply);
+  async function asked(req: FastifyRequest, reply: FastifyReply, id = (req.params as { id: string }).id, from = req.body) {
+    const cluster = await clusterFor(shared, id, reply);
     if (cluster === undefined) return undefined;
-    const body = isRecord(req.body) ? req.body : {}, { namespace = cluster.target.namespace } = body;
+    const body = isRecord(from) ? from : {}, { namespace = cluster.target.namespace } = body;
     if (!isString(namespace) || !NAMESPACE.test(namespace)) return void reply.code(400).send({ error: 'bad-namespace', reason: 'that is not a name a namespace can have' });
     return { cluster, body, namespace, assistant: at(body.origin, 'assistant') === true };
   }
@@ -64,5 +65,27 @@ export function mapRoutes(shared: Shared): void {
       ...attentionIn(objects, { namespace: everywhere ? undefined : namespace, now: about.readAt.getTime(), read }), ...(!everywhere && { namespace }), ...about,
       unread: nothing ? notes : [...(refused.length > 0 ? [`You may not list ${names(refused, refused.length)} here, so nothing is said about those.`] : []), ...(no ? [FORBIDDEN] : []), ...rest],
     });
+  });
+
+  /**
+   * Two namespaces next to each other, `left` and `right`, each `{ targetId, namespace }`: the `things` that differ
+   * with the settings that do, and what is the `same`. Each side has its own `unread`, and says for itself what
+   * is the matter with the sign-in. When one of them can't be read there is nothing to compare, so that says nothing.
+   */
+  app.post('/v1/compare', async (req, reply) => {
+    const sides = [];
+    for (const which of ['left', 'right']) {
+      const from = at(req.body, which), id = at(from, 'targetId');
+      const wanted = await asked(req, reply, isString(id) ? id : '', from);
+      if (wanted === undefined) return reply;
+      sides.push(wanted);
+    }
+    const [left, right] = await Promise.all(sides.map(async ({ cluster, namespace }) => {
+      const { objects, read, about, refused, notes, nothing } = await readPlace(shared, cluster, { namespace });
+      const unread = nothing ? notes : [...(refused.length > 0 ? [`You may not list ${names(refused, refused.length)} there, so those aren't compared.`] : []), ...notes];
+      return { objects, read, said: { targetId: cluster.target.id, namespace, ...about, unread } };
+    }));
+    const { skipped, ...found } = compareIn(left!, right!);
+    return reply.code(200).send({ ...found, skipped: skipped.map(severalOf), left: left!.said, right: right!.said });
   });
 }

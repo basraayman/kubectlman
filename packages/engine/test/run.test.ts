@@ -2876,7 +2876,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
    * like every other command, and the inventory does not offer a type the gate would refuse or
    * RBAC would deny.
    */
-  describe('POST /v1/targets/:id/inventory, /ingest, /why, /behind, /map and /attention', () => {
+  describe('POST /v1/targets/:id/inventory, /ingest, /why, /behind, /map, /attention and /compare', () => {
     const CATALOGUE = JSON.stringify({
       kind: 'APIResourceList',
       resources: [
@@ -3360,6 +3360,60 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         expect((await post('attention', {})).json()).toMatchObject({ namespace: target.namespace, now: [], risks: [], unread: [] });
         for (const bad of [{ namespace: '-A' }, { namespace: 7 }]) expect([JSON.stringify(bad), (await post('attention', bad)).statusCode]).toEqual([JSON.stringify(bad), 400]);
         expect((await post('attention', {}, 'nope')).statusCode).toBe(404);
+      });
+    });
+
+    describe('compare', () => {
+      const compare = (left: unknown, right: unknown) => app.inject({ method: 'POST', url: '/v1/compare', headers: { host: host(), authorization: `Bearer ${token}` }, payload: { left, right } });
+      const here = (namespace: unknown, targetId: unknown = target.id) => ({ targetId, namespace });
+      const there = shop.filter((o) => (o.metadata as { name: string }).name !== 'old-banner').map((o) => {
+        const copy = structuredClone(o) as { kind: string; metadata: { name: string; namespace?: string }; spec?: { replicas?: number } };
+        copy.metadata.namespace = 'staging';
+        if (copy.kind === 'Deployment' && copy.metadata.name === 'cart') copy.spec!.replicas = 7;
+        return copy;
+      });
+
+      it('reads both, and has what differs and what is the same', async () => {
+        await serveInv([...about(), ['-n staging', list(there)], [' ', list([...shop, secret])]]);
+        const r = await compare(here('shop'), here('staging')), b = r.json();
+        expect(r.statusCode).toBe(200);
+        expect(b.things).toEqual([
+          { kind: 'Deployment', name: 'cart', on: 'both', settings: [{ name: 'replicas', left: expect.stringMatching(/^\d$/), right: '7' }] },
+          { kind: 'ConfigMap', name: 'old-banner', on: 'left', settings: [] },
+        ]);
+        expect(b.same).toContainEqual({ kind: 'Deployment', name: 'checkout' });
+        expect(b).toMatchObject({ isRead: true, skipped: [], left: { targetId: target.id, namespace: 'shop', unread: [] }, right: { namespace: 'staging', unread: [] } });
+        for (const a of await reads()) expect(a).toMatch(/^get namespaces -o json$|^get \S+ -n (shop|staging) -o json$/);
+        expect(r.body).not.toContain('aHVudGVyMg');
+      });
+
+      it('says nothing about what it could read on one side only', async () => {
+        await serveInv([...about(), ['configmaps -n staging', '', 1, 'Error from server (Forbidden): configmaps is forbidden'], ['-n staging', list(there)], [' ', list(shop)]]);
+        const b = (await compare(here('shop'), here('staging'))).json();
+        expect(b.things.map((t: { name: string }) => t.name)).toEqual(['cart']);
+        expect(b.skipped).toEqual(['ConfigMaps']);
+        expect([b.left.unread, b.right.unread.length]).toEqual([[], 1]);
+      });
+
+      it('has nothing to compare when one side could not be read, instead of everything that is only on the other', async () => {
+        await serveInv([...about(), ['-n staging', '', 1, 'Unable to connect to the server: dial tcp: no route to host'], [' ', list(shop)]]);
+        const b = (await compare(here('shop'), here('staging'))).json();
+        expect(b).toMatchObject({ things: [], same: [], isRead: false });
+        expect(b.right.unread.join()).toMatch(/no route to host/);
+      });
+
+      it('says which of them did not let it in', async () => {
+        await serveInv([...about(), [' ', list(shop)]]);
+        await post('map', { namespace: 'shop' });
+        await fakeKubectl({ ...UNSIGNED, answers: [['', '', 1]] });
+        const b = (await compare(here('shop'), here('staging'))).json();
+        for (const side of [b.left, b.right]) expect(side).toMatchObject({ unread: ['You are not signed in to this cluster'], signInFailure: expect.stringContaining('aws sso login') });
+      });
+
+      it('refuses what is no cluster or no namespace', async () => {
+        await serveInv([...about(), [' ', list([])]]);
+        expect((await compare(here('shop'), here('-A'))).statusCode).toBe(400);
+        for (const bad of [here('shop', 'nope'), here('shop', 7), undefined, 'x']) expect([JSON.stringify(bad), (await compare(here('shop'), bad)).statusCode]).toEqual([JSON.stringify(bad), 404]);
       });
     });
 
