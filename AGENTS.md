@@ -85,6 +85,9 @@ would also fit in another project's README, leave it out.
 
 ### Being worked on
 
+The suggestions in the Editor, on the branch `fix/suggestions`: they come while you type, before the kind is
+known, and after Enter. Finished and tested, waiting for the owner's word to publish.
+
 The first of the four features below, **What needs attention**. Nothing of it is written yet.
 
 ### Found in the review of 0.10.1

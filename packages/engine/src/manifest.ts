@@ -566,10 +566,11 @@ export type Completion = {
   required: boolean;
   /**
    * Where the suggestion came from. `cluster` is a fact about this cluster; `live` is a fact
-   * about what is in it right now. Nothing here is ever sourced from a guess, and if something
-   * ever is, it must not be able to arrive looking like these two.
+   * about what is in it right now. `every` is what each Kubernetes object has, on any cluster.
+   * Nothing here is ever sourced from a guess, and if something ever is, it must not be able to
+   * arrive looking like these.
    */
-  source: 'cluster' | 'live';
+  source: 'cluster' | 'live' | 'every';
 };
 
 export type CompletionAnswer = {
@@ -580,7 +581,16 @@ export type CompletionAnswer = {
   /** The span the caller should replace. */
   wordStart: number;
   word: string;
+  /** No field starts with the word, so these are all that can go there. */
+  instead?: true;
 };
+
+/** What every object has, and what is known of one that does not say what it is yet. */
+const EVERY_OBJECT: readonly Completion[] = [
+  { label: 'apiVersion', detail: 'string · required', insert: 'apiVersion: ', required: true },
+  { label: 'kind', detail: 'string · required', insert: 'kind: ', required: true },
+  { label: 'metadata', detail: 'object', insert: 'metadata:', required: false },
+].map((c) => ({ ...c, kind: 'key', documentation: '', source: 'every' }));
 
 /** A name as an article: for a sentence this app assembles, never for a value. */
 const article = (t: string): string => (/^[aeiou]/.test(t) ? `an ${t}` : `a ${t}`);
@@ -607,7 +617,9 @@ export function completeAt(
   if (head !== undefined) return { ...head, wordStart: where.wordStart, word: where.word };
 
   if (apiVersion === '' || kind === '') {
-    return empty('no-kind', 'this document does not say what kind it is yet');
+    const unsaid = empty('no-kind', 'this document does not say what kind it is yet');
+    if (where.where !== 'key' || where.path.length > 0) return unsaid;
+    return { ...unsaid, ...keysFor(EVERY_OBJECT.filter((c) => !where.siblings.includes(c.label)), where.word) };
   }
   const answer = resolve(apiVersion, kind);
   if (answer.status !== 'cluster') return empty(answer.status, answer.reason);
@@ -619,7 +631,7 @@ export function completeAt(
 
   if (where.where === 'key') {
     return {
-      items: filter(keyCompletions(answer.set, node, where.siblings), where.word),
+      ...keysFor(keyCompletions(answer.set, node, where.siblings), where.word),
       status: 'cluster',
       reason: `from this cluster's ${apiVersion} schema for ${kind}`,
       wordStart: where.wordStart,
@@ -881,6 +893,12 @@ function filter(items: Completion[], word: string): Completion[] {
   const w = word.toLowerCase();
   const hit = w === '' ? items : items.filter((i) => i.label.toLowerCase().startsWith(w));
   return hit.slice(0, MAX_COMPLETIONS);
+}
+
+/** The fields that start with the word. With none, all of them: a word that fits nowhere is a question. */
+function keysFor(all: Completion[], word: string): Pick<CompletionAnswer, 'items' | 'instead'> {
+  const items = filter(all, word);
+  return items.length > 0 || all.length === 0 ? { items } : { items: filter(all, ''), instead: true };
 }
 
 /* ================================================================== hover */

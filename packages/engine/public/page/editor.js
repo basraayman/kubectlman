@@ -151,6 +151,8 @@ async function openEditorOnce() {
     // from somebody's stringData block as a completion.
     wordBasedSuggestions: 'off',
     links: false,
+    // To Monaco a field is a string until its colon is there, and it suggests nothing in strings.
+    quickSuggestions: { other: true, comments: false, strings: true },
   });
   window.monaco.languages.registerCompletionItemProvider('yaml', {
     // `:` and `-` so that typing a key's colon or opening a sequence item asks again, and ` `
@@ -159,7 +161,15 @@ async function openEditorOnce() {
     provideCompletionItems: provideCompletions,
   });
   window.monaco.languages.registerHoverProvider('yaml', { provideHover });
-  ed.editor.onDidChangeModelContent(() => { renderTabs(); scheduleCheck(); });
+  ed.editor.onDidChangeModelContent((e) => { renderTabs(); scheduleCheck(); suggestUnder(e); });
+}
+
+/** Enter after a field that has more in it: say what. Monaco doesn't take Enter as a reason to suggest. */
+function suggestUnder({ changes: [change], changes, isUndoing, isRedoing, isFlush }) {
+  if (isUndoing || isRedoing || isFlush || changes.length !== 1 || !/^\r?\n *$/.test(change.text)) return;
+  if (!/^[^#]*:\s*$/.test(ed.editor.getModel().getLineContent(change.range.startLineNumber))) return;
+  // Once the cursor is there. `auto` shows nothing when there is nothing.
+  setTimeout(() => ed.editor.trigger('enter', 'editor.action.triggerSuggest', { auto: true }));
 }
 
 /** What the Editor starts with when Helm reads it: `-f -`. */
@@ -222,7 +232,10 @@ async function provideCompletions(model, position) {
       detail: i.detail + (i.source === 'live' ? ' · live' : ''),
       documentation: i.documentation || undefined,
       insertText: i.insert,
-      sortText: (i.required ? '0' : '1') + i.label,
+      // Kubernetes ends what it says about a field that only the cluster fills in with this.
+      sortText: (i.required ? '0' : / Read-only\.( |$)/.test(i.documentation) ? '2' : '1') + i.label,
+      // Monaco leaves out what doesn't look like the word that was typed.
+      ...(c.instead && { filterText: c.word }),
       range: {
         startLineNumber: start.lineNumber,
         startColumn: start.column,

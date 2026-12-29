@@ -396,6 +396,34 @@ describe('completeAt', () => {
     expect(got.items.map((i) => i.label)).not.toContain('apiVersion');
   });
 
+  it('offers what every object has before the document says what it is', () => {
+    const labels = (marked: string): string[] => {
+      const { text, offset } = at(marked);
+      return completeAt(text, offset, resolve).items.map((i) => i.label);
+    };
+    expect(labels('@')).toEqual(['apiVersion', 'kind', 'metadata']);
+    expect(labels('a@')).toEqual(['apiVersion']);
+    expect(labels('apiVersion: v1\nk@')).toEqual(['kind']);
+    expect(labels('kind: Pod\n@')).toEqual(['apiVersion', 'metadata']);
+    // Under one of them it depends on the kind again.
+    expect(labels('metadata:\n  @')).toEqual([]);
+  });
+
+  it('offers all that can go there when nothing starts with the word, and says that it did', () => {
+    const got = (marked: string) => {
+      const { text, offset } = at(marked);
+      const { items, instead } = completeAt(text, offset, resolve);
+      return [items.map((i) => i.label), instead];
+    };
+    const [all] = got('apiVersion: v1\nkind: Pod\n@');
+    expect(all).toContain('metadata');
+    expect(got('apiVersion: v1\nkind: Pod\nd@')).toEqual([all, true]);
+    expect(got('apiVersion: v1\nkind: Pod\nmet@')).toEqual([['metadata'], undefined]);
+    expect(got('x@')).toEqual([['apiVersion', 'kind', 'metadata'], true]);
+    // A value is somebody's own word more often than not.
+    expect(got('apiVersion: v1\nkind: Pod\nspec:\n  restartPolicy: x@')).toEqual([[], undefined]);
+  });
+
   it('marks a key the server requires', () => {
     const { text, offset } = at('apiVersion: v1\nkind: Pod\nspec:\n  @\n');
     expect(completeAt(text, offset, resolve).items.find((i) => i.label === 'containers')?.required).toBe(true);

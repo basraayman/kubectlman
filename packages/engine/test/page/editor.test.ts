@@ -48,6 +48,46 @@ describe.skipIf(!can)('the text over a field', PAGE, () => {
 });
 
 describe.skipIf(!can)('suggestions', PAGE, () => {
+  const offered = (): Promise<string[]> => w.page.$$eval('.suggest-widget.visible .monaco-list-row .label-name', (all) => all.map((e) => e.textContent!));
+  const empty = async (): Promise<void> => {
+    await w.page.click('[data-tab=editor]');
+    await w.page.click('#editorHost .view-lines');
+    await w.page.keyboard.press('ControlOrMeta+a');
+    await w.page.keyboard.press('Backspace');
+  };
+
+  it('come while a field is typed, and are all there is when nothing starts like that', async () => {
+    w = await launch();
+    await empty();
+    await w.page.keyboard.type('ap');
+    await expect.poll(offered).toEqual(['apiVersion']);
+    await w.page.keyboard.press('Enter');
+    await w.sees('#editorHost', /^\D*1\s*apiVersion:/);
+    await w.page.keyboard.type('v1');
+    await w.page.keyboard.press('Enter');
+    await w.page.keyboard.type('d');
+    await expect.poll(offered).toEqual(['kind', 'metadata']);
+    await w.page.keyboard.type('e');
+    await expect.poll(offered).toEqual(['kind', 'metadata']);
+  });
+
+  it('come by themselves on the line under a field that has more in it', async () => {
+    w = await launch();
+    await w.page.route('**/v1/manifest', async (route) => {
+      const { text, offset } = route.request().postDataJSON();
+      const response = await route.fetch();
+      if (offset === undefined) return route.fulfill({ response });
+      const field = (label: string, documentation: string): object => ({ label, kind: 'key', detail: 'string', documentation, insert: `${label}: `, required: false, source: 'cluster' });
+      const items = text === 'metadata:\n  ' ? [field('creationTimestamp', 'When. Populated by the system. Read-only. Null for lists.'), field('name', 'A read-only name is not that.')] : [];
+      await route.fulfill({ response, json: { ...await response.json(), completion: { items, wordStart: offset, word: '', status: 'cluster', reason: '' } } });
+    });
+    await empty();
+    await w.page.keyboard.type('metadata:');
+    await w.page.keyboard.press('Enter');
+    // What only the cluster fills in comes last.
+    await expect.poll(offered).toEqual(['name', 'creationTimestamp']);
+  });
+
   it('can all be seen, also when they go on below the editor, over the panel', async () => {
     w = await launch({ viewport: { width: 1000, height: 800 } });
     await w.page.route('**/v1/manifest', async (route) => {
