@@ -16,7 +16,7 @@ import { addressesFor, besidesNames, isOpenFor, type Reach } from './reach.js';
 import { sayAllowed, sayBlocked, sayRule } from './rules.js';
 import { withoutGuesses, type Call } from './shared.js';
 import { asks, names, whenOf } from './words.js';
-import { createWorld, type Entry, type Obj, type Pod, type Port, type Route, type Runner, type Service, type Use, type Where } from './world.js';
+import { createWorld, type Entry, type Obj, type Pod, type Port, type Route, type Runner, type Service, type Use, type Where, type World } from './world.js';
 
 /** What can stand out, in the words to pick it by. */
 export type Is = 'finds no pods' | 'no Service finds it' | 'a rule blocks it' | "isn't there" | "a port isn't there" | "a pod isn't ready" | 'no address'
@@ -94,10 +94,11 @@ function showPorts(ports: readonly Port[]): string[] {
   });
 }
 
-export function mapOf(objects: readonly unknown[], where: Where): MapAnswer {
+export const mapOf = (objects: readonly unknown[], where: Where): MapAnswer => mapFrom(createWorld(objects, where));
+
+export function mapFrom(world: World): MapAnswer {
+  const { runners, services, entries, rules, of, knowsPods, where } = world;
   const { namespace, live, read } = where;
-  const world = createWorld(objects, where);
-  const { runners, services, entries, rules, of, knowsPods } = world;
   const things = new Map<string, Thing>();
   const lines: Line[] = [];
   const notes: Note[] = [];

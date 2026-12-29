@@ -104,7 +104,28 @@ export type Place = Readonly<{
   notes: string[];
   /** One that is gone by now is no news. */
   mayBeGone?: true;
+  /** All namespaces at once, and which there are. */
+  everywhere?: readonly string[];
 }>;
+
+/** How many programs this has running at a time. Each asks a cluster that somebody else uses as well. */
+export const AT_ONCE = 4;
+
+/** Does the rest when one of these is done, in the order they came in. */
+export function inTurn(places: number) {
+  const waiting: (() => void)[] = [];
+  let free = places;
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (free === 0) await new Promise<void>((go) => { waiting.push(go); });
+    else free -= 1;
+    try {
+      return await work();
+    } finally {
+      const next = waiting.shift();
+      if (next === undefined) free += 1; else next();
+    }
+  };
+}
 
 /**
  * These objects of one place. `-o json` and not `-o yaml` because a List has to be split into its
@@ -142,17 +163,22 @@ export async function readObjects(place: Place, refs: readonly Ref[]): Promise<L
 
 /**
  * Everything of these types in one place, and in `whole` the kinds that this really is everything of. With
- * more than the app reads at once it takes them in parts, and of the events only the warnings.
+ * more than the app reads at once it takes them in parts, and of the events only the warnings. One type that is too
+ * much in all namespaces together is read in one after the other.
  */
 export async function readTypes(place: Place, types: readonly ResourceType[], only: readonly string[] = []): Promise<{ objects: LiveObject[]; whole: string[] }> {
-  const { deps, read, opened, scope, notes } = place;
-  const argv = ['get', types.map(qualified).join(','), ...(scope === '' ? [] : ['-n', scope]), ...only, '-o', 'json'];
+  const { everywhere, ...one } = place, { deps, read, opened, scope, notes } = one;
+  const argv = ['get', types.map(qualified).join(','), ...(everywhere ? ['-A'] : scope === '' ? [] : ['-n', scope]), ...only, '-o', 'json'];
   const got = await read(deps, opened.base, opened.session, argv, `kubectl ${argv.join(' ')}`, deps.timeoutMs);
   if (got.tooMuch === true && types.length > 1) {
     const parts = await Promise.all(inParts(types, Math.ceil(types.length / 2)).map((part) => readTypes(place, part)));
     return { objects: parts.flatMap((p) => p.objects), whole: parts.flatMap((p) => p.whole) };
   }
   if (got.tooMuch === true && types[0]!.name === 'events' && only.length === 0) return readTypes(place, types, ['--field-selector=type=Warning']);
+  if (got.tooMuch === true && everywhere && everywhere.length > 0) {
+    const parts = await Promise.all(everywhere.map((name) => readTypes({ ...one, scope: name }, types, only)));
+    return { objects: parts.flatMap((p) => p.objects), whole: parts.every((p) => p.whole.length > 0) ? types.map((t) => t.kind) : [] };
+  }
   if (got.problem !== undefined) notes.push(got.problem);
   const kinds = types.map((t) => t.kind);
   return { objects: (objectsIn(got.stdout ?? got.partial ?? '') ?? []).filter((o) => kinds.includes(o.kind)), whole: got.problem === undefined ? kinds : [] };

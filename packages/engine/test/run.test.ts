@@ -2876,7 +2876,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
    * like every other command, and the inventory does not offer a type the gate would refuse or
    * RBAC would deny.
    */
-  describe('POST /v1/targets/:id/inventory, /ingest, /why, /behind and /map', () => {
+  describe('POST /v1/targets/:id/inventory, /ingest, /why, /behind, /map and /attention', () => {
     const CATALOGUE = JSON.stringify({
       kind: 'APIResourceList',
       resources: [
@@ -3123,24 +3123,24 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
     });
 
     /** What a map says is in `map.test.ts`. Here it is about what is read for it. */
-    describe('map', () => {
-      const TYPES: [name: string, group: string, kind: string][] = [
-        ['pods', '', 'Pod'], ['deployments', 'apps', 'Deployment'], ['statefulsets', 'apps', 'StatefulSet'], ['cronjobs', 'batch', 'CronJob'], ['services', '', 'Service'],
-        ['ingresses', 'networking.k8s.io', 'Ingress'], ['networkpolicies', 'networking.k8s.io', 'NetworkPolicy'], ['configmaps', '', 'ConfigMap'], ['secrets', '', 'Secret'],
-        ['persistentvolumeclaims', '', 'PersistentVolumeClaim'], ['horizontalpodautoscalers', 'autoscaling', 'HorizontalPodAutoscaler'], ['poddisruptionbudgets', 'policy', 'PodDisruptionBudget'],
-        ['events', '', 'Event'], ['namespaces', '', 'Namespace'], ['nodes', '', 'Node'], ['persistentvolumes', '', 'PersistentVolume'],
-      ];
-      const APART = ['Namespace', 'Node', 'PersistentVolume'];
-      // Every namespace has two of these by itself, and a ServiceAccount is only on a map when something uses it.
-      const COUNT = shop.length - 3;
-      const SERVED = JSON.stringify({ kind: 'APIResourceList', resources: TYPES.map(([name, group, kind]) => ({ name, group, kind, version: 'v1', namespaced: !APART.includes(kind), verbs: ['get', 'list'] })) });
-      const list = (items: unknown[]): string => JSON.stringify({ apiVersion: 'v1', kind: 'List', items });
-      const secret = { apiVersion: 'v1', kind: 'Secret', metadata: { name: 'db-login', namespace: 'shop' }, data: { password: 'aHVudGVyMg==' } };
-      const about = (can = ADMIN): [string, string, number?, string?][] => [['api-resources', SERVED], ['--raw /apis', APIS], ['can-i', can]];
-      const reads = async (): Promise<string[]> => (await ranWith())
-        .map((e) => e.argv.filter((a) => !/^--(kuberc|request-timeout)=/.test(a)).join(' ')).filter((a) => a.includes('-o json') && !a.startsWith('api-resources'));
-      const call = (b: { lines: { from: string; to: string; is?: string }[] }, to: string) => b.lines.find((l) => l.from === 'Deployment/web' && l.to === `Service/${to}`);
+    const TYPES: [name: string, group: string, kind: string][] = [
+      ['pods', '', 'Pod'], ['deployments', 'apps', 'Deployment'], ['statefulsets', 'apps', 'StatefulSet'], ['daemonsets', 'apps', 'DaemonSet'], ['cronjobs', 'batch', 'CronJob'], ['jobs', 'batch', 'Job'], ['services', '', 'Service'],
+      ['ingresses', 'networking.k8s.io', 'Ingress'], ['networkpolicies', 'networking.k8s.io', 'NetworkPolicy'], ['configmaps', '', 'ConfigMap'], ['secrets', '', 'Secret'],
+      ['persistentvolumeclaims', '', 'PersistentVolumeClaim'], ['horizontalpodautoscalers', 'autoscaling', 'HorizontalPodAutoscaler'], ['poddisruptionbudgets', 'policy', 'PodDisruptionBudget'],
+      ['events', '', 'Event'], ['namespaces', '', 'Namespace'], ['nodes', '', 'Node'], ['persistentvolumes', '', 'PersistentVolume'],
+    ];
+    const APART = ['Namespace', 'Node', 'PersistentVolume'];
+    // Every namespace has two of these by itself, and a ServiceAccount is only on a map when something uses it.
+    const COUNT = shop.length - 3;
+    const SERVED = JSON.stringify({ kind: 'APIResourceList', resources: TYPES.map(([name, group, kind]) => ({ name, group, kind, version: 'v1', namespaced: !APART.includes(kind), verbs: ['get', 'list'] })) });
+    const list = (items: unknown[]): string => JSON.stringify({ apiVersion: 'v1', kind: 'List', items });
+    const secret = { apiVersion: 'v1', kind: 'Secret', metadata: { name: 'db-login', namespace: 'shop' }, data: { password: 'aHVudGVyMg==' } };
+    const about = (can = ADMIN): [string, string, number?, string?][] => [['api-resources', SERVED], ['--raw /apis', APIS], ['can-i', can]];
+    const reads = async (): Promise<string[]> => (await ranWith())
+      .map((e) => e.argv.filter((a) => !/^--(kuberc|request-timeout)=/.test(a)).join(' ')).filter((a) => a.includes('-o json') && !a.startsWith('api-resources'));
+    const call = (b: { lines: { from: string; to: string; is?: string }[] }, to: string) => b.lines.find((l) => l.from === 'Deployment/web' && l.to === `Service/${to}`);
 
+    describe('map', () => {
       it('is what is in a namespace and how it belongs together, without reading a Secret', async () => {
         const space = (name: string): unknown => ({ apiVersion: 'v1', kind: 'Namespace', metadata: { name } });
         await serveInv([...about(), [' ', list([...shop, secret, space('staging'), space('shop')])]]);
@@ -3212,7 +3212,7 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
         const can = 'Resources  Non-Resource URLs  Resource Names  Verbs\n' + ['pods', 'deployments.apps', 'configmaps', 'secrets', 'events'].map((t) => `${t}  []  []  [get list]\n`).join('');
         await serveInv([...about(can), [' ', list(shop)]]);
         const b = (await post('map', { namespace: 'shop' })).json();
-        expect(b.unread).toEqual(["You may not list StatefulSets, CronJobs, Services, Ingresses, NetworkPolicies, PersistentVolumeClaims, HorizontalPodAutoscalers and PodDisruptionBudgets here, so they aren't on this map."]);
+        expect(b.unread).toEqual(["You may not list StatefulSets, DaemonSets, CronJobs, Jobs, Services, Ingresses, NetworkPolicies, PersistentVolumeClaims, HorizontalPodAutoscalers and PodDisruptionBudgets here, so they aren't on this map."]);
         expect(b.notes.map((n: { id: string }) => n.id)).toEqual(['Deployment/checkout', 'Secret/db-login', 'ConfigMap/old-banner']);
         expect(b.namespaces).toEqual([]);
         expect((await reads()).join(' ')).not.toMatch(/services|namespaces|ingresses/);
@@ -3283,6 +3283,83 @@ describe.skipIf(process.platform === 'win32')('POST /v1/run', () => {
           expect([JSON.stringify(bad), (await post('map', bad)).statusCode]).toEqual([JSON.stringify(bad), 400]);
         }
         expect((await post('map', {}, 'nope')).statusCode).toBe(404);
+      });
+    });
+
+    describe('attention', () => {
+      const FORBIDDEN = 'Error from server (Forbidden): configmaps is forbidden: User "me" cannot list resource "configmaps" in API group "" at the cluster scope';
+      const inSpace = (namespace: string): Record<string, unknown>[] => shop.map((o) => ({ ...o, metadata: { ...(o.metadata as object), namespace } }));
+      const spaces = ['shop', 'staging'].map((name) => ({ apiVersion: 'v1', kind: 'Namespace', metadata: { name } }));
+      const said = (rows: { state: string; name: string; namespace?: string }[]) => rows.map((r) => `${r.state} ${r.name}${r.namespace === undefined ? '' : ` in ${r.namespace}`}`);
+
+      it('is what is wrong in a namespace, out of the same commands as its map', async () => {
+        await serveInv([...about(), [' ', list([...shop, secret, ...spaces])]]);
+        await post('map', { namespace: 'shop' });
+        const forMap = await reads();
+        const r = await post('attention', { namespace: 'shop' });
+        expect(r.statusCode).toBe(200);
+        const b = r.json();
+        expect(b).toMatchObject({ namespace: 'shop', count: COUNT, unread: [], namespaces: ['shop', 'staging'], quiet: [] });
+        expect(Date.parse(b.readAt)).toBeGreaterThan(Date.now() - 60_000);
+        expect(said(b.now)).toEqual(['Stuck checkout in shop', 'Broken cart in shop', 'Broken search in shop']);
+        expect(b.risks.at(-1)).toMatchObject({ state: 'Unused', name: 'old-banner' });
+        expect((await reads()).slice(forMap.length).sort()).toEqual(forMap.sort());
+        expect(r.body).not.toContain('aHVudGVyMg');
+      });
+
+      it('is all of the cluster at once, with its nodes', async () => {
+        const lost = { ...node('worker-9'), status: { conditions: [{ type: 'Ready', status: 'False', message: 'container runtime is down', lastTransitionTime: '2026-12-01T00:00:00Z' }] } };
+        await serveInv([...about(), [' ', list([...inSpace('shop'), ...inSpace('staging'), ...spaces, lost])]]);
+        const b = (await post('attention', { everywhere: true })).json();
+        expect(b).not.toHaveProperty('namespace');
+        expect(b).toMatchObject({ unread: [], namespaces: ['shop', 'staging'] });
+        expect(said(b.now)).toEqual(['Stuck worker-9', 'Stuck checkout in shop', 'Stuck checkout in staging', 'Broken cart in shop', 'Broken search in shop', 'Broken cart in staging', 'Broken search in staging']);
+        for (const a of await reads()) expect(a).toMatch(/^get (namespaces|nodes) -o json$|^get \S+ -A -o json$/);
+      });
+
+      it('reads one namespace after the other when all of them are more than the app reads at once', async () => {
+        await serveInv([...about(), ['pods -A', TOO_MUCH], ['pods,', TOO_MUCH], ['pods -n shop', list(inSpace('shop').filter((o) => o.kind === 'Pod'))], ['pods -n staging', list(inSpace('staging').filter((o) => o.kind === 'Pod'))],
+          [' ', list([...inSpace('shop'), ...inSpace('staging'), ...spaces].filter((o) => (o as { kind?: string }).kind !== 'Pod'))]]);
+        const b = (await post('attention', { everywhere: true })).json();
+        expect(b.unread).toEqual([]);
+        expect(said(b.now)).toEqual(expect.arrayContaining(['Stuck checkout in shop', 'Stuck checkout in staging']));
+        // Every pod is known, so what nothing uses is too.
+        expect(said(b.risks)).toContain('Unused old-banner in staging');
+      });
+
+      it('says once that you may not see all of a cluster', async () => {
+        await serveInv([...about(), ['configmaps', '', 1, FORBIDDEN], ['services', '', 1, FORBIDDEN.replaceAll('configmaps', 'services')], [' ', list([...inSpace('shop'), ...spaces])]]);
+        const b = (await post('attention', { everywhere: true })).json();
+        expect(b.unread).toEqual(['You may not read everything in all namespaces, so some of it is missing here. Pick one namespace to see what you may read there.']);
+        expect(said(b.now)).toContain('Stuck checkout in shop');
+      });
+
+      it('says what it did not look at, also when that is everything', async () => {
+        const can = (...types: string[]): string => 'Resources  Non-Resource URLs  Resource Names  Verbs\n' + types.map((t) => `${t}  []  []  [get list]\n`).join('');
+        await serveInv([...about(can('pods', 'deployments.apps')), [' ', list(shop)]]);
+        const b = (await post('attention', { namespace: 'shop' })).json();
+        expect(b.unread).toEqual([expect.stringMatching(/^You may not list StatefulSets, .* and ConfigMaps here, so nothing is said about those\.$/)]);
+        expect(said(b.risks).filter((words) => words.startsWith('Unused'))).toEqual([]);
+        const before = await reads();
+        await serveInv([...about(can('leases.coordination.k8s.io')), [' ', list(shop)]]);
+        for (const route of ['map', 'attention']) expect([route, (await post(route, { namespace: 'shop' })).json().unread]).toEqual([route, [expect.stringMatching(/^You may not list Pods, Deployments/)]]);
+        expect(await reads()).toEqual(before);
+      });
+
+      it('says who did not let it in, and nothing else', async () => {
+        await serveInv([...about(), [' ', list(shop)]]);
+        await post('attention', { namespace: 'shop' });
+        await fakeKubectl({ ...UNSIGNED, answers: [['', '', 1]] });
+        for (const where of [{ namespace: 'shop' }, { everywhere: true }]) {
+          expect((await post('attention', where)).json()).toMatchObject({ now: [], risks: [], count: 0, unread: ['You are not signed in to this cluster'], signInFailure: 'Token for my-sso has expired. Please run: aws sso login' });
+        }
+      });
+
+      it('takes the namespace of the context when there is none, and refuses what is not one', async () => {
+        await serveInv([...about(), [' ', list([])]]);
+        expect((await post('attention', {})).json()).toMatchObject({ namespace: target.namespace, now: [], risks: [], unread: [] });
+        for (const bad of [{ namespace: '-A' }, { namespace: 7 }]) expect([JSON.stringify(bad), (await post('attention', bad)).statusCode]).toEqual([JSON.stringify(bad), 400]);
+        expect((await post('attention', {}, 'nope')).statusCode).toBe(404);
       });
     });
 

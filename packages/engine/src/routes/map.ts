@@ -1,32 +1,27 @@
-/** What is in a namespace and how it belongs together, for the page to draw. See `map/map.ts`. */
+/** What is in a namespace and how it belongs together, for the page to draw, and what in it needs attention. See `map/`. */
 
-import { findType, inventoryTypes, type ResourceType } from '../capabilities.js';
-import { at, isRecord, isString, textAt } from '../json.js';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import { at, isRecord, isString } from '../json.js';
+import { attentionIn } from '../map/attention.js';
 import { mapOf } from '../map/map.js';
-import { ASKED } from '../map/nodes.js';
-import { disksOfWaiting } from '../map/placement.js';
-import { names, severalOf } from '../map/words.js';
-import { signInTrouble } from '../proxy.js';
+import { names } from '../map/words.js';
 import { NAMESPACE } from './clusters.js';
-import { readObjects, readTypes } from './objects.js';
+import { readPlace } from './reading.js';
 import { clusterFor, type Shared } from './shared.js';
 
-/**
- * What a map is made from. Each of these is one command and they run at the same time, because kubectl asks
- * for one type after the other. Secrets aren't in it: what uses one has its name, and reading one takes a yes.
- */
-const READ: readonly (readonly string[])[] = [
-  ['pods', 'deployments.apps', 'statefulsets.apps', 'daemonsets.apps', 'cronjobs.batch', 'jobs.batch'],
-  ['services', 'ingresses.networking.k8s.io', 'networkpolicies.networking.k8s.io', 'persistentvolumeclaims', 'horizontalpodautoscalers.autoscaling',
-    'poddisruptionbudgets.policy', 'httproutes.gateway.networking.k8s.io', 'gateways.gateway.networking.k8s.io'],
-  ['configmaps'], ['events'], ['namespaces'],
-];
-/** These aren't on a map. They only say more about what is. */
-const ASIDE = ['events', 'namespaces'];
+const FORBIDDEN = 'You may not read everything in all namespaces, so some of it is missing here. Pick one namespace to see what you may read there.';
 
 export function mapRoutes(shared: Shared): void {
-  const { app, discovery, signIns } = shared;
-  const { discoveryRead, openReusableSession, snapshotFor } = discovery;
+  const { app } = shared;
+
+  /** The cluster and the namespace somebody asks about, or undefined with the answer already sent. */
+  async function asked(req: FastifyRequest, reply: FastifyReply) {
+    const cluster = await clusterFor(shared, (req.params as { id: string }).id, reply);
+    if (cluster === undefined) return undefined;
+    const body = isRecord(req.body) ? req.body : {}, { namespace = cluster.target.namespace } = body;
+    if (!isString(namespace) || !NAMESPACE.test(namespace)) return void reply.code(400).send({ error: 'bad-namespace', reason: 'that is not a name a namespace can have' });
+    return { cluster, body, namespace, assistant: at(body.origin, 'assistant') === true };
+  }
 
   /**
    * Everything in a namespace that says something about how it works, as things and lines, and in `unread`
@@ -40,57 +35,34 @@ export function mapRoutes(shared: Shared): void {
    *   503 runs are not configured, or there is no kubectl to ask with
    */
   app.post('/v1/targets/:id/map', async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const cluster = await clusterFor(shared, id, reply);
-    if (cluster === undefined) return reply;
-    const { deps, target, binary } = cluster;
-    const { namespace = target.namespace, nodes: isWhere, origin } = isRecord(req.body) ? req.body : {}, assistant = at(origin, 'assistant') === true;
-    if (!isString(namespace) || !NAMESPACE.test(namespace)) return reply.code(400).send({ error: 'bad-namespace', reason: 'that is not a name a namespace can have' });
+    const wanted = await asked(req, reply);
+    if (wanted === undefined) return reply;
+    const { cluster, namespace, assistant } = wanted, nodes = wanted.body.nodes === true;
+    const { objects, read, load, about, refused, maySeeNodes, notes, nothing } = await readPlace(shared, cluster, { namespace, nodes, load: nodes, assistant });
+    const map = mapOf(objects, { namespace, live: true, now: about.readAt.getTime(), read, ...(nodes && read.length > 0 && { placement: load === undefined ? {} : { asked: load } }) });
+    return reply.code(200).send({
+      ...map, ...about,
+      unread: nothing ? notes : [
+        ...(refused.length > 0 ? [`You may not list ${names(refused, refused.length)} here, so they aren't on this map.`] : []),
+        ...(nodes && !maySeeNodes ? ['You may not list the nodes, so this map only has their names.'] : []), ...notes,
+      ],
+    });
+  });
 
-    signIns.wanted(id);
-    const { catalogue, permissions, notes, signIn } = await snapshotFor(deps, target, binary, namespace, false, assistant);
-    const mayList = new Set(inventoryTypes(catalogue, permissions).map(({ type }) => type));
-    const refused: string[] = [];
-    const nodeType = isWhere === true ? findType(catalogue, 'nodes') : undefined, maySeeNodes = nodeType !== undefined && mayList.has(nodeType);
-    const commands = READ.map((row) => row.flatMap((spelled): ResourceType[] => {
-      const type = findType(catalogue, spelled);
-      if (type === undefined) return [];
-      if (mayList.has(type)) return [type];
-      if (!ASIDE.includes(spelled)) refused.push(severalOf(type.kind));
-      return [];
-    })).filter((types) => types.length > 0);
-    if (maySeeNodes) commands.push([nodeType]);
-
-    const readAt = new Date();
-    if (commands.length === 0) return reply.code(200).send({ ...mapOf([], { namespace, live: true, now: readAt.getTime(), read: [] }), namespaces: [], unread: notes, readAt, ...signIn });
-    const problems: string[] = [];
-    const opened = await openReusableSession(deps, target, binary, true, assistant);
-    try {
-      const place = (types: readonly ResourceType[]) => ({ deps, read: discoveryRead, opened, scope: types[0]!.namespaced ? namespace : '', notes: problems });
-      const [got, load] = await Promise.all([
-        Promise.all(commands.map((types) => readTypes(place(types), types))),
-        maySeeNodes ? discoveryRead(deps, opened.base, opened.session, [...ASKED], `kubectl ${ASKED.join(' ').slice(0, 100)}…`, deps.timeoutMs) : undefined,
-      ]);
-      const objects = got.flatMap((g) => g.objects);
-      const [disks, volume] = [maySeeNodes ? disksOfWaiting(objects) : [], findType(catalogue, 'persistentvolumes')];
-      if (disks.length > 0 && volume !== undefined) objects.push(...await readObjects({ ...place([volume]), notes: [], mayBeGone: true }, disks.map((name) => ({ type: volume, name }))));
-      const map = mapOf(objects, {
-        namespace, live: true, now: readAt.getTime(), read: got.flatMap(({ whole }) => whole), ...(isWhere === true && { placement: load?.stdout === undefined ? {} : { asked: load.stdout } }),
-      });
-      if (load?.problem !== undefined) problems.push(/forbidden/i.test(load.problem) ? "You may not list the pods of other namespaces, so this map can't tell how full the nodes are." : load.problem);
-      const namespaces = [...new Set(objects.filter((o) => at(o, 'kind') === 'Namespace').map((o) => textAt(o, 'metadata', 'name')))].sort();
-      // When a cluster says no it says it to every command, and once is enough.
-      const once = [...new Map(problems.map((p) => [p.replace(/^`[^`]*` /, ''), p])).values()];
-      const nobody = signInTrouble(opened.session);
-      return await reply.code(200).send({
-        ...map, namespaces, readAt, ...nobody?.says,
-        unread: nobody !== undefined ? [nobody.why] : [
-          ...(refused.length > 0 ? [`You may not list ${names(refused, refused.length)} here, so they aren't on this map.`] : []),
-          ...(isWhere === true && !maySeeNodes ? ['You may not list the nodes, so this map only has their names.'] : []), ...once,
-        ],
-      });
-    } finally {
-      await opened.session.stop();
-    }
+  /**
+   * What somebody should look at in a namespace, or with `everywhere` in all of the cluster: `now` is what is stuck
+   * or on its way, and `risks` what could go wrong. The rest of the answer is like that of a map. With anything in
+   * `unread`, nothing found is not the same as nothing wrong.
+   */
+  app.post('/v1/targets/:id/attention', async (req, reply) => {
+    const wanted = await asked(req, reply);
+    if (wanted === undefined) return reply;
+    const { cluster, namespace, assistant } = wanted, everywhere = wanted.body.everywhere === true;
+    const { objects, read, about, refused, notes, nothing } = await readPlace(shared, cluster, { namespace, everywhere, nodes: everywhere, assistant });
+    const [no, rest] = [everywhere && notes.some((n) => /forbidden/i.test(n)), notes.filter((n) => !everywhere || !/forbidden/i.test(n))];
+    return reply.code(200).send({
+      ...attentionIn(objects, { namespace: everywhere ? undefined : namespace, now: about.readAt.getTime(), read }), ...(!everywhere && { namespace }), ...about,
+      unread: nothing ? notes : [...(refused.length > 0 ? [`You may not list ${names(refused, refused.length)} here, so nothing is said about those.`] : []), ...(no ? [FORBIDDEN] : []), ...rest],
+    });
   });
 }

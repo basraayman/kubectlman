@@ -39,6 +39,16 @@ describe('what runs', () => {
     expect(m.notes.map((n) => [n.words, n.bad])).toEqual([["a pod of old isn't ready", true], ['a pod of new is on its way', false]]);
   });
 
+  it('does not have the pods that failed, once a ReplicaSet made others', () => {
+    const web = deployment('web'), evicted = { phase: 'Failed', reason: 'Evicted', message: 'The node was low on resource: memory.' };
+    const pods = podsOf(web, ['n', 'n']), m = map([web, pods[0]!, { ...pods[1]!, status: evicted }]);
+    expect(thing(m, 'Deployment/web')!.pods!.map((p) => p.name)).toEqual(['web-6c8f9-a']);
+    expect(stands(m)).toEqual([]);
+    // One of a Job isn't replaced by anybody, and neither is one that nobody made.
+    const job = workload('Job', 'load');
+    expect(thing(map([job, ...podsOf(job, ['n'], evicted)]), 'Job/load')!.pods).toMatchObject([{ state: 'stuck' }]);
+  });
+
   it('is found by its pods when nobody has heard of the kind, and for a pod nobody made it is the pod', () => {
     const [pg] = podsOf(workload('Cluster', 'pg', { port: 5432 }), ['n']);
     const orphan = { ...podsOf(deployment('lone'), ['n'])[0]!, metadata: { name: 'lone', namespace: 'shop', labels: { app: 'lone' } } };

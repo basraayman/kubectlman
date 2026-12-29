@@ -6,27 +6,8 @@ import { findType } from '../capabilities.js';
 import { isRecord } from '../json.js';
 import { redactWords } from '../trace.js';
 import { hasPods, why, type KubeEvent, type KubeObject, type Why } from '../why.js';
-import { keyOf, known, objectsIn, readObjectRefs, readObjects, type ObjectRef, type Place, type Ref } from './objects.js';
+import { AT_ONCE, inTurn, keyOf, known, objectsIn, readObjectRefs, readObjects, type ObjectRef, type Place, type Ref } from './objects.js';
 import { clusterFor, type Shared } from './shared.js';
-
-/** How many programs this has running at a time. Each asks a cluster that somebody else uses as well. */
-const AT_ONCE = 4;
-
-/** Does the rest when one of these is done, in the order they came in. */
-function inTurn(places: number) {
-  const waiting: (() => void)[] = [];
-  let free = places;
-  return async <T>(work: () => Promise<T>): Promise<T> => {
-    if (free === 0) await new Promise<void>((go) => { waiting.push(go); });
-    else free -= 1;
-    try {
-      return await work();
-    } finally {
-      const next = waiting.shift();
-      if (next === undefined) free += 1; else next();
-    }
-  };
-}
 
 export function rowRoutes(shared: Shared): void {
   const { app, discovery, signIns } = shared;

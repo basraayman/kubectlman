@@ -60,6 +60,8 @@ export type Rule = Policy & { id: string; isForAll: boolean; runners: Runner[] }
 export type World = {
   where: Where; runners: Runner[]; services: Service[]; entries: Entry[]; rules: Rule[];
   of: (kind: string) => Obj[];
+  /** The kinds there is something of. */
+  kinds: readonly string[];
   reach: (from?: Side, to?: Side | Far) => Reach;
   usesOf: (runner: Runner) => Use[];
   whyOf: (object: Obj) => Why | undefined;
@@ -236,7 +238,9 @@ export function createWorld(objects: readonly unknown[], where: Where): World {
     const about = { name, ...(node !== '' && { node }) };
     if (at(raw, 'status', 'phase') === 'Succeeded') return { ...about, state: 'done' };
     const { state, words } = whyOf(pod) ?? {};
-    if (state === 'stopping') return undefined;
+    // One that failed stays in the list, and its ReplicaSet has made another one by then.
+    const isReplaced = state === 'failed' && recordsIn(at(raw, 'metadata', 'ownerReferences')).some((o) => o.kind === 'ReplicaSet');
+    if (state === 'stopping' || isReplaced) return undefined;
     const isReady = state === 'ready' || (state === undefined && recordsIn(at(raw, 'status', 'conditions')).some((c) => c.type === 'Ready' && c.status === 'True'));
     return isReady ? { ...about, state: 'ready' } : { ...about, state: state === 'stuck' || state === 'failed' ? 'stuck' : 'starting', ...(words !== undefined && { words }) };
   }
@@ -308,7 +312,7 @@ export function createWorld(objects: readonly unknown[], where: Where): World {
   const policies = of('NetworkPolicy').map(({ raw }) => ({ ...raw, metadata: { ...recordIn(raw.metadata), namespace } }));
   const spaces = new Map(of('Namespace').map(({ name, labels }) => [name, labels]));
   return {
-    where, of, runners, services, whyOf, knowsPods,
+    where, of, runners, services, whyOf, knowsPods, kinds: unique(all.map(({ kind }) => kind)),
     madeBy: (id) => (live && byId.has(id) ? madeBy(byId.get(id)!) : undefined),
     nodes: new Set(of('Pod').flatMap(({ raw }) => [textAt(raw.status, 'hostIP'), ...recordsIn(at(raw, 'status', 'hostIPs')).map((p) => textAt(p, 'ip'))]).filter(Boolean)),
     entries: entriesIn(of('Ingress'), of('HTTPRoute'), of('Gateway')),

@@ -320,6 +320,10 @@ describe('the rest of what a cluster has', () => {
     expect(say(cert(1))).toBe('waiting: Issuing certificate as Secret does not exist');
     expect(say(cert(30))).toBe('stuck: Issuing certificate as Secret does not exist');
     expect(say({ apiVersion: 'v1', kind: 'Thing', metadata: { name: 'x' } })).toBeUndefined();
+    // Scaled to nothing on purpose, and then there is nothing to scale by.
+    expect(say({ apiVersion: 'autoscaling/v2', kind: 'HorizontalPodAutoscaler', metadata: { name: 'off' }, status: { conditions: [
+      { type: 'ScalingActive', status: 'False', reason: 'ScalingDisabled', message: 'scaling is disabled since the replica count of the target is zero', lastTransitionTime: ago(9) },
+    ] } })).toBeUndefined();
     expect(say({ apiVersion: 'autoscaling/v2', kind: 'HorizontalPodAutoscaler', metadata: { name: 'web' }, status: { conditions: [
       { type: 'AbleToScale', status: 'True' }, { type: 'ScalingActive', status: 'False', reason: 'FailedGetResourceMetric', message: 'failed to get cpu utilization: missing request for cpu', lastTransitionTime: ago(9) },
     ] } })).toBe('stuck: failed to get cpu utilization: missing request for cpu');

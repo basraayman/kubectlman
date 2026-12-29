@@ -258,7 +258,8 @@ function leaving({ object, now }: About): Why {
 
 /** Most types say whether they are ready in a condition, and why not. */
 function anything({ object, events, now }: About): Why | undefined {
-  const no = ['Ready', 'Available', 'Healthy', 'Synced', 'Programmed', 'Accepted', 'ScalingActive', 'AbleToScale'].map((type) => conditionOf(object, type)).find((c) => c?.status === 'False');
+  const no = ['Ready', 'Available', 'Healthy', 'Synced', 'Programmed', 'Accepted', 'ScalingActive', 'AbleToScale'].map((type) => conditionOf(object, type))
+    .find((c) => c?.status === 'False' && c.reason !== 'ScalingDisabled');
   const words = short(no?.message || events.find((e) => e.type === 'Warning')?.message || no?.reason);
   if (no === undefined || words === '') return undefined;
   return now - Date.parse(no.lastTransitionTime ?? '') < 5 * MINUTE ? waiting(words) : stuck(words);
