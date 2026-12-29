@@ -8,6 +8,7 @@
 */
 
 import { api, whyFailed } from './api.js';
+import { readNeedsAnew } from './attention.js';
 import { browseCluster, renderInventory } from './browse.js';
 import { askCapabilities, refreshCapabilities } from './capabilities.js';
 import { targetName } from './clusters.js';
@@ -30,6 +31,7 @@ $('signInAgain').addEventListener('click', async () => {
   await askCapabilities(fKind.value.trim(), true);
   refreshCapabilities();
   readMapAnew();
+  readNeedsAnew();
   scheduleCheck(0);
 });
 
@@ -208,6 +210,7 @@ export function readClusterAnew() {
   if (!$('cluster').hidden && state.targetId !== null) browseCluster();
   refreshCapabilities();
   readMapAnew();
+  readNeedsAnew();
   // The schemas it was checked against were the other one's.
   scheduleCheck();
 }

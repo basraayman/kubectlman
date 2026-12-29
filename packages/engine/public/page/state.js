@@ -28,6 +28,8 @@ export const freshTab = () => ({
   runner: null,
   /** Set on a tab with a map of a namespace or a collection instead of a command: see `openMap`. */
   map: null,
+  /** Set on a tab with what needs attention somewhere: see `openNeeds`. */
+  needs: null,
   /** What the Response and Receipt panes show. See `blank` for what is in one. */
   result: null,
   /** The manifest: Monaco's model, the text it was last saved as, and where the cursor was. */

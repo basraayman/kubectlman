@@ -8,6 +8,12 @@ export function when(at) {
   return d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + time;
 }
 
+/** `57 objects, read just now`. */
+export const objectsRead = (count, at) => count + (count === 1 ? ' object' : ' objects') + ', read ' + (Date.now() - at.getTime() < 60_000 ? 'just now' : 'at ' + when(at));
+
+/** Why there is nothing newer than what is on the screen. */
+export const fromBefore = (why) => [...why, 'What you see is from before that'].map((words) => words.replace(/\.?$/, '.')).join(' ');
+
 /** '' for a run that worked, `failed`, or the words for one that was ended from outside. */
 export function howItEnded(run) {
   if (run.cancelled) return 'stopped';

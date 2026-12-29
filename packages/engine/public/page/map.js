@@ -30,7 +30,7 @@ import { objectMenu } from './rowmenu.js';
 import { heardOfSignIn, signInNeeded } from './signin.js';
 import { state } from './state.js';
 import { activate, openTab, renderTabs } from './tabs.js';
-import { when } from './words.js';
+import { fromBefore, objectsRead } from './words.js';
 
 /**
  * The ways to look at it. `asks` is the question it answers, `picks` what you can highlight by, with `groups`
@@ -118,7 +118,7 @@ async function readMap(tab) {
   if (isMine && r.status === 200) heardOfSignIn(map.targetId, r.body);
   // When nothing could be read, what was here says more than nothing at all.
   const why = r.status !== 200 ? [whyFailed(r)] : r.body.count === 0 ? r.body.unread : [], isKept = why.length > 0 && map.index?.count > 0;
-  map.why = isKept ? [[...why, 'What you see is from before that'].map((words) => words.replace(/\.?$/, '.')).join(' ')] : r.status === 200 ? [] : why;
+  map.why = isKept ? [fromBefore(why)] : r.status === 200 ? [] : why;
   if (r.status === 200 && !isKept) {
     const index = indexOf(r.body), { order } = placesIn(index);
     giveColours(index, order, map.colours);
@@ -172,9 +172,7 @@ function paintHeader(map) {
   pick.hidden = !of && spaces.length < 2;
   $('mapFile').hidden = of;
   $('mapFile').textContent = of ? '' : map.name + (spaces.length > 1 ? ',' : '');
-  const count = index ? index.count + (index.count === 1 ? ' object' : ' objects') : '';
-  const isNew = map.readAt && Date.now() - map.readAt.getTime() < 60_000;
-  $('mapRead').textContent = !index ? '' : count + (of ? ', read ' + (isNew ? 'just now' : 'at ' + when(map.readAt)) : ', out of your own files');
+  $('mapRead').textContent = !index ? '' : of ? objectsRead(index.count, map.readAt) : index.count + (index.count === 1 ? ' object' : ' objects') + ', out of your own files';
 }
 
 /** What there is to see of a map now, drawn: `{ svg, map, view, middle }`. In a window you can also press what is in it. */

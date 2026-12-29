@@ -178,7 +178,7 @@ async function place(res, structured, rest) {
   const line = await lineFor(structured);
   if (line === null) return false;
   const text = line + rest;
-  const has = state.tabs.find((tab) => tab !== state.tab && tab.text === text && tab.targetId === res.targetId && !tab.map && !tab.runner && !(isRunning(tab) && tab.result.term));
+  const has = state.tabs.find((tab) => tab !== state.tab && tab.text === text && tab.targetId === res.targetId && !tab.map && !tab.needs && !tab.runner && !(isRunning(tab) && tab.result.term));
   if (has) activate(has); else openTab({ text, targetId: res.targetId });
   return true;
 }

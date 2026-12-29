@@ -16,7 +16,7 @@ Everything else is under [Releases](https://github.com/basraayman/kubectlman/rel
 ## Index
 
 - **Get going:** [Install](#user-content-open%2dinstall) · [Your first command](#user-content-open%2dyour-first-command) · [Clusters and signing in](#user-content-open%2dclusters-and-signing-in)
-- **Look around:** [The map](#user-content-open%2dthe-map) · [Logs, shells and ports](#user-content-open%2dlogs-shells-and-ports) · [History and the Log](#user-content-open%2dhistory-and-the-log)
+- **Look around:** [What needs attention](#user-content-open%2dwhat-needs-attention) · [The map](#user-content-open%2dthe-map) · [Logs, shells and ports](#user-content-open%2dlogs-shells-and-ports) · [History and the Log](#user-content-open%2dhistory-and-the-log)
 - **Change things:** [Manifests](#user-content-open%2dmanifests) · [Helm](#user-content-open%2dhelm) · [What asks first](#user-content-open%2dwhat-asks-first) · [Pipes and files](#user-content-open%2dpipes-and-files)
 - **Save and repeat:** [Collections](#user-content-open%2dcollections) · [Environments and values](#user-content-open%2denvironments-and-values) · [Tests](#user-content-open%2dtests)
 - **Connect:** [Your assistant](#user-content-open%2dyour-assistant) · [The command line](#user-content-open%2dthe-command-line)
@@ -92,6 +92,26 @@ On EKS, GKE or AKS, the app first asks if it may run the sign-in program from yo
 `aws` or `gke-gcloud-auth-plugin`. Allow it once and you're set. If that program wants a code from you
 or sends you to your browser, you see that in the app and answer it there. That works on GKE. Nobody has
 tried it on EKS or AKS yet, so reports are very welcome.
+
+[Back to the index](#index)
+
+</details>
+
+<details id="open-what-needs-attention">
+<summary><h3>What needs attention</h3></summary>
+<a name="open%2dwhat-needs-attention"></a>
+
+Choose **What needs attention** in the `...` menu of a namespace, or of a cluster for all its namespaces.
+You get two lists, with a reason for each line and the buttons that help:
+
+- **Now:** what is stuck, starting or broken, like an image that isn't there, a Service that finds no pods or a
+  network policy that's in the way.
+- **Could go wrong:** what works today and may not tomorrow. One copy of something others need, no readiness
+  probe, no memory limit, or a setting that was deleted while the pods still have it. What nothing uses is
+  at the end.
+
+It only reads. **Edit**, **Scale…** and **Delete…** ask first or wait for you to press Send, like they do
+everywhere else. In the namespaces that start with `kube-` you only see what's wrong now.
 
 [Back to the index](#index)
 

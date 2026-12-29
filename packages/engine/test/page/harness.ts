@@ -166,7 +166,7 @@ const discovery = (types: readonly Type[]): Rule[] => [
 ];
 
 /** A cluster with this in it, for a map: every list has all of it, and the engine picks what it asked for. */
-export const clusterOf = (objects: object[]): Rule[] => [...discovery([...TYPES, ...FOR_A_MAP]), { match: '^get [a-z.,0-9]+( -n \\S+)? -o json$', stdout: listOf(objects) }];
+export const clusterOf = (objects: object[]): Rule[] => [...discovery([...TYPES, ...FOR_A_MAP]), { match: '^get [a-z.,0-9]+( -A| -n \\S+)? -o json$', stdout: listOf(objects) }];
 
 export const PODS = [
   'NAME    READY   STATUS    RESTARTS   AGE',

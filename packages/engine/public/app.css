@@ -489,12 +489,40 @@ select.pill { color: var(--accent); font-weight: 600; flex: none; }
 /* ------------------------------------------------------------------ a map */
 
 /* It has no command either: what it is a map of, on which cluster, and what you can do with it. */
-.work.mapped :is(.bar > :not(.context, .signin), .said, #envPick, .affix:has(+ #envPick)), .work.mapped > .tabs,
-.work:not(.mapped) .ofmap, .work.mapped.offiles :is(#targetPick, .affix:has(+ #targetPick)) { display: none; }
-.work.mapped .context { gap: .5rem; margin: 0 0 .15rem; }
+.work.bare :is(.bar > :not(.context, .signin), .said, #envPick, .affix:has(+ #envPick)), .work.bare > .tabs,
+.work:not(.mapped) .ofmap, .work:not(.needing) .ofneeds, .work.mapped.offiles :is(#targetPick, .affix:has(+ #targetPick)) { display: none; }
+.work.bare .context { gap: .5rem; margin: 0 0 .15rem; }
 #mapFile { font-weight: 600; }
-.work.mapped .context select { min-width: 6rem; }
-#mapRead { flex: 1 0 auto; padding-left: .3rem; color: var(--faint); font-size: 11.5px; white-space: nowrap; }
+.work.bare .context select { min-width: 6rem; }
+:is(#mapRead, #needsRead) { flex: 1 0 auto; padding-left: .3rem; color: var(--faint); font-size: 11.5px; white-space: nowrap; }
+
+/*
+  What needs attention. The words get what the buttons leave them, and in a narrow window the buttons go under
+  the words.
+*/
+#pane-needs { container-type: inline-size; }
+.work.needing .context { flex-wrap: wrap; }
+#needsFilter { flex: 1 1 7rem; min-width: 7rem; max-width: 13rem; }
+#pane-needs h3 { margin: .9rem 0 .3rem; font-size: 13px; color: var(--text); text-transform: none; letter-spacing: 0; }
+#pane-needs h3 .count { margin-left: .3rem; font-weight: 400; color: var(--dim); }
+#pane-needs ul { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+#needsUnread { padding-left: 0; }
+#needsNone:empty { display: none; }
+.need { display: grid; grid-template-columns: 4.6rem minmax(9rem, 15rem) minmax(0, 1fr) auto; gap: .1rem .9rem; align-items: start; padding: .55rem .2rem; border-bottom: 1px solid var(--line); }
+.need:hover { background: var(--bg2); }
+.needstate { font-weight: 600; color: var(--dim); }
+.needstate:is(.stuck, .failed, .broken) { color: var(--bad); }
+.needstate:is(.waiting, .starting) { color: var(--warn); }
+.needwho, .needtext { min-width: 0; overflow-wrap: anywhere; }
+.needwho .rowname { font-family: var(--mono); font-size: 12.5px; text-align: left; }
+.needwhat, .needmore { color: var(--dim); font-size: 11.5px; }
+.needacts { display: flex; gap: .4rem; }
+.needrest { padding: .45rem .2rem; border-bottom: 1px solid var(--line); }
+.needrest .ghost { padding: .15rem .6rem; }
+@container (max-width: 46rem) {
+  .need { grid-template-columns: 4.6rem minmax(0, 1fr); }
+  .need > :is(.needtext, .needacts) { grid-column: 2; }
+}
 
 #pane-map { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 #mapUnread { flex: none; padding: .4rem .7rem; border-bottom: 1px solid var(--line); }

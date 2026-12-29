@@ -85,10 +85,11 @@ would also fit in another project's README, leave it out.
 
 ### Being worked on
 
-The first of the four features below, **What needs attention**, on the branch `feat/attention`. It's published
-together with two fixes for Windows that are in `main` since 0.10.3: a path like `C:\app.yaml` lost its
+**What needs attention**, on the branch `feat/attention`. `packages/engine/src/map/attention.ts` finds it and
+`packages/engine/public/page/attention.js` shows it. It waits for the owner's word to be merged and published.
+Two fixes for Windows that are in `main` since 0.10.3 go out with it: a path like `C:\app.yaml` lost its
 backslashes, and a shell left a `winpty-agent.exe` behind until the app closed. The new version's list of
-what's new has to name them.
+what's new has to name all three.
 
 ### Found in the review of 0.10.1
 
@@ -109,39 +110,31 @@ Use and looks, what's most in the way first:
 - **New** makes a collection without asking for its name. The command line isn't in a fixed-width font. Some
   targets are small: the fold arrow, the grip, the `...` and the x of a tab.
 
-One of these gets in the way of the four features: tabs that get lost, for a page like "what needs attention".
+Tabs that get lost count more now that a map and **What needs attention** are tabs too.
 
-### Four features, in this order
+### Three features, in this order
 
 The owner chose these and has seen drawings of them.
 
-1. **What needs attention.** A tab for a namespace or a whole cluster, opened from its `...` menu. Two
-   lists: **Now** (stuck or starting) and **Could go wrong** (one copy that others need, no readiness
-   probe, no memory limit, a ConfigMap nothing uses). Each row has the state, the name and type, one
-   sentence with the reason, a second line with since when and who needs it, and the few buttons that
-   help: **Show on the map**, **Logs**, **Edit**, **Scale...**. On top: a filter, **Read again**, **Map** and
-   **Copy**. `packages/engine/src/why.ts` already has the reasons and `packages/engine/src/map` who needs
-   what. Say "nothing uses it" only when the map can know that.
-2. **Compare.** The same namespace on two clusters next to each other, a row for each setting that differs
+1. **Compare.** The same namespace on two clusters next to each other, a row for each setting that differs
    (image, replicas, limits, environment), what exists on one side only, and one line with what's the
    same. On top: a filter, **Only what differs**, **Swap**, **Map** and **Copy**. A Secret only gets its name.
    Still to decide: a setting can have a password in it, and a map never shows its value for that reason.
-3. **Logs of all pods together.** `logs --all-pods` in one list, in order of time, with a colour for each
+2. **Logs of all pods together.** `logs --all-pods` in one list, in order of time, with a colour for each
    pod, a filter on level and on pod, and JSON lines shown as a sentence that opens to its fields.
    `packages/engine/public/page/loglines.js` draws the lines now. Followed logs are shown as they are and
    never kept.
-4. **CPU and memory beside each pod,** as a bar against its limit in the table of `get pods`, and in words
+3. **CPU and memory beside each pod,** as a bar against its limit in the table of `get pods`, and in words
    when there's no limit. It needs the metrics server in the cluster. Without one the table stays as it
    is, and says why.
 
 What the review of the code says to know first:
 - `readTypes` gives nothing for a type whose JSON is over 8 MB, only a note. With thousands of pods the map has
-  none, and 1 and 4 would have the same. Ask only for the fields you need.
-- For 1 and 2, move reading a namespace out of `routes/map.ts`. For 1, use `matches` from `map/reach.ts`
-  and not a kubectl for each Deployment.
-- For 2, `compareManifests` has the namespace in its key, so two names for a namespace never match.
-- For 3, `loglines.js` has one log for the whole page, and `--prefix` breaks how it groups stack traces.
-- For 4, amounts are read and written in `map/nodes.ts` and `map/fit.ts`. Move that out.
+  none, and neither has **What needs attention**. 3 would have the same. Ask only for the fields you need.
+- For 1, `readPlace` in `packages/engine/src/routes/reading.ts` reads a namespace or a whole cluster.
+  `compareManifests` has the namespace in its key, so two names for a namespace never match.
+- For 2, `loglines.js` has one log for the whole page, and `--prefix` breaks how it groups stack traces.
+- For 3, amounts are read and written in `map/nodes.ts` and `map/fit.ts`. Move that out.
 
 ### GitHub builds
 

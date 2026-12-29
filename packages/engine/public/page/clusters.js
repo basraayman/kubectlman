@@ -1,6 +1,7 @@
 /** The clusters and their namespaces, at the top of the rail. */
 
 import { api, complaint, whyFailed } from './api.js';
+import { lookIn, openNeeds } from './attention.js';
 import { fNamespace, fromFields, setSync } from './command-bar.js';
 import { $, clear, el, oneTurn, refreshes, symbol } from './dom.js';
 import { dressVars } from './environments.js';
@@ -64,6 +65,7 @@ const askingNamespaces = new Set();
 function namespaceOn(t) {
   if (t.id !== state.targetId) return null;
   if (state.tab.map) return state.tab.map.collectionId === undefined ? state.tab.map.namespace : null;
+  if (state.tab.needs) return state.tab.needs.namespace;
   if (!state.where) return null;
   if (state.where.kind === 'named') return state.where.name;
   return state.where.kind === 'unset' ? t.namespace : null;
@@ -113,7 +115,12 @@ export function renderTree() {
       try { await Promise.all([listNamespaces(t), oneTurn()]); } finally { askingNamespaces.delete(t.id); renderTree(); }
     });
     const row = el('div', 'ctxrow' + (t.id === state.targetId ? ' on' : ''));
-    row.append(fold, ctx, read);
+    const list = (kind, flags = []) => () => runOnRow({ targetId: t.id }, { verb: 'get', kind, flags });
+    row.append(fold, ctx, read, overflow('More for the cluster ' + targetName(t.id), [
+      ['What needs attention', () => openNeeds({ targetId: t.id, namespace: null })],
+      ['List its nodes', list('nodes')],
+      ['List all pods', list('pods', [{ name: '-A', enabled: true }])],
+    ]));
     group.append(row);
     group.append(el('div', 'server', t.server));
     const known = state.namespaces[t.id] || [t.namespace];
@@ -124,12 +131,14 @@ export function renderTree() {
       if (ns === t.namespace) leaf.append(el('span', 'kind', 'default'));
       leaf.addEventListener('click', () => {
         if (state.tab.map) { showNamespace(t.id, ns); return; }
+        if (state.tab.needs) { lookIn(t.id, ns); return; }
         selectTarget(t.id);
         if (!fNamespace.disabled) { fNamespace.value = ns; fromFields(); }
         else { setSync('warn', 'the command line is not modelled by the fields; set -n there'); }
       });
       const row = el('div', 'nsrow');
       row.append(leaf, overflow('More for the namespace ' + ns, [
+        ['What needs attention', () => openNeeds({ targetId: t.id, namespace: ns })],
         ['Show as a map', () => openMap({ targetId: t.id, namespace: ns })],
         ['List its pods', () => runOnRow({ targetId: t.id }, { verb: 'get', kind: 'pods', namespace: ns, flags: [] })],
       ]));

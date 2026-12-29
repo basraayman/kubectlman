@@ -170,6 +170,9 @@
         <span class="affix ofmap">Map of</span>
         <b class="ofmap" id="mapFile"></b>
         <select id="mapOf" class="env ofmap" title="The namespace this is a map of"></select>
+        <!-- Of one with what needs attention: where it looks. attention.js. -->
+        <span class="affix ofneeds">What needs attention in</span>
+        <select id="needsOf" class="env ofneeds" title="The namespace this is about, or all of them"></select>
         <span class="affix">on</span>
         <select id="targetPick" class="env" title="The cluster this runs against"></select>
         <span class="affix">with</span>
@@ -177,6 +180,11 @@
         <span class="ofmap" id="mapRead"></span>
         <button class="ghost ofmap" id="mapRefresh">Refresh</button>
         <button class="ghost ofmap" id="mapExport">Export…</button>
+        <span class="ofneeds" id="needsRead"></span>
+        <input id="needsFilter" class="fld ofneeds" placeholder="filter" spellcheck="false" autocomplete="off" aria-label="Show only the rows that have these words">
+        <button class="ghost ofneeds" id="needsRefresh">Refresh</button>
+        <button class="ghost ofneeds" id="needsMap" title="See this namespace as a map">Map</button>
+        <button class="ghost ofneeds" id="needsCopy" title="Copy the rows you see as text">Copy</button>
       </div>
 
       <div class="row literal">
@@ -279,6 +287,15 @@
       The manifest editor. Monaco, fetched with the bearer like the rest of the page and inserted
       inline for the same reason: a browser cannot put a header on a `<script src>`.
     -->
+    <!-- What is wrong in a namespace or a cluster, and what could go wrong. attention.js. -->
+    <div class="pane" id="pane-needs" hidden>
+      <div class="unread" id="needsUnread" hidden></div>
+      <p class="nothing" id="needsNone" role="status"></p>
+      <section id="needs-now"></section>
+      <section id="needs-risks"></section>
+      <p class="hint" id="needsQuiet"></p>
+    </div>
+
     <!-- A map of a namespace or of a collection, as a drawing. map.js. -->
     <div class="pane" id="pane-map" hidden>
       <div class="unread" id="mapUnread" hidden></div>
