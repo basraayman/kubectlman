@@ -85,7 +85,41 @@ would also fit in another project's README, leave it out.
 
 ### Being worked on
 
-Nothing has a branch at the moment. **Logs of all pods together**, the first of the two features below, is next.
+**Logs of all pods together**, on `feat/logs`. The owner chose it and has seen a drawing of it. It works, and all
+tests pass here. On a real cluster it showed two pods in one list. A log of 20,000 lines from four pods is on
+screen in 0.8 seconds, against 0.3 for plain text. The README has its part, but the list at the top doesn't yet.
+
+How it fits together:
+- `everyPod` in `packages/engine/src/command.ts` says what turns the log of one pod into that of all of them:
+  `--all-pods --timestamps --tail=1000`. The page gets that as `shape.more`. It needs kubectl 1.31 or newer.
+- `packages/engine/public/page/loglines.js` puts the lines in order and draws them. kubectl prints one pod after
+  the other, so the order comes from the times.
+- `paintOnePod` in `packages/engine/public/page/result.js` is the line "This is only web-1, one of 3 pods", with
+  its button. **Logs** in the menu of a Deployment asks for all of them at once
+  (`packages/engine/public/page/rowmenu.js`).
+
+Next, in this order:
+1. Write the tests that are missing. I took these out of the code one by one, and everything stayed green. They
+   belong with the page tests, in `logstogether.test.ts` on that branch:
+   - Level 60 is fatal. An error that's in the message already isn't said twice. A program's own time counts when
+     kubectl gives none, also in seconds. The day is there when it isn't today.
+   - A line without other fields has no arrow. The pickers are gone when there's nothing to pick, and for output
+     that isn't a log. **As printed** shows every line, also with a pod picked.
+   - Containers of one pod have their own colours, and those go to the pods once there's a second pod.
+   - What you picked is still picked after you send the same command again.
+   - Plain lines before the first one with a time or JSON get the same columns.
+   - A line that says an earlier time than the one before it from the same container stays below it. A line
+     without a time comes last.
+   - Followed: a line of a stack trace that arrives in two pieces, a piece that stops right after the time while
+     the next one starts with a tab, and the count while a filter is on.
+   - The button for all pods opens a new tab when this one still runs, or when somebody typed something else. The
+     line above it isn't there in a new tab, and it does come when kubectl says it after the first output.
+   - `text.replace(/\n$/, '')` in `draw` made no difference. Take it out if you can't see one either.
+2. Try on a real cluster what only the tests have seen: following all pods, more than six pods, and what the app
+   says when kubectl is older than 1.31.
+3. Do the slow round from CONTRIBUTING.md, then `npm run build` and `npm run smoke`.
+4. The last commit there says `[skip ci]`, so push a newer one without it, or GitHub tests nothing. Ask the owner for the number and for the push, the merge
+   and the release in one question. With the merge, delete this entry and the line about `logs deploy/web` below.
 
 ### Found in the review of 0.10.1
 
@@ -108,23 +142,19 @@ Use and looks, what's most in the way first:
 
 Tabs that get lost count more now that a map, **What needs attention** and **Compare** are tabs too.
 
-### Two features, in this order
+### The feature after that
 
-The owner chose these and has seen drawings of them.
-
-1. **Logs of all pods together.** `logs --all-pods` in one list, in order of time, with a colour for each
-   pod, a filter on level and on pod, and JSON lines shown as a sentence that opens to its fields.
-   `packages/engine/public/page/loglines.js` draws the lines now. Followed logs are shown as they are and
-   never kept.
-2. **CPU and memory beside each pod,** as a bar against its limit in the table of `get pods`, and in words
-   when there's no limit. It needs the metrics server in the cluster. Without one the table stays as it
-   is, and says why.
+**CPU and memory beside each pod.** The owner chose it and has seen a drawing of it: two more columns after AGE in
+the table of `get pods`, each with a bar and the numbers beside it, like `45m of 250m` and `105 of 256 MiB`. The bar
+is green, yellow from about 80% of the limit, and red when it's nearly all used. Without a limit the bar is empty
+and it says `96 MiB, no limit`. It needs the metrics server in the cluster. Without one the table stays as it is,
+and says why.
 
 What the review of the code says to know first:
 - `readTypes` gives nothing for a type whose JSON is over 8 MB, only a note. With thousands of pods the map has
-  none, and neither have **What needs attention** and **Compare**. 2 would have the same. Ask only for the fields you need.
-- For 1, `loglines.js` has one log for the whole page, and `--prefix` breaks how it groups stack traces.
-- For 2, amounts are read and written in `packages/engine/src/map/nodes.ts` and
+  none, and neither have **What needs attention** and **Compare**. This would have the same. Ask only for the
+  fields you need.
+- Amounts are read and written in `packages/engine/src/map/nodes.ts` and
   `packages/engine/src/map/fit.ts`. Move that out.
 
 ### GitHub builds
@@ -133,6 +163,9 @@ Release 0.10.3 took nine minutes. 0.10.2 took 19, ten of them waiting for a Mac 
 three minutes on each of the four Linux machines and on the Mac. More Linux machines won't help, because the Mac
 takes as long. What's left in a page test is work and not waiting: starting the engine, and nine starts of the
 made-up `kubectl`, each a whole Node program.
+
+For 0.12.0 the Mac's tests never got a machine. GitHub cancelled them, and that made all of `main` red. Look at which
+job it was before you search for a mistake: `gh run rerun <number> --failed` runs only that one again.
 
 Making the Mac's installers takes six minutes, the longest step now. Still possible, one or two minutes: a lower
 compression for the Mac's zip, and none when uploading to the workflow (`compression-level: 0`), because the
