@@ -38,11 +38,12 @@ import { programOf, wentInto, when } from './words.js';
  *   sorted           by which column each of its tables is in order: `{ name, down }`
  *   watch            while its table goes on, and after that: see `startWatch`
  *   tab, filter      the tab it belongs to, and what its filter box holds
+ *   only             of a log, the level and the pod or container somebody chose to see
  */
 export const blank = (command, targetId, tab = state.tab) => ({
   tab, filter: '', command, targetId, at: null, stdout: '', stderr: '', raw: false, sent: null, ended: null, receipt: null, facts: null, note: null,
   shape: null, status: { text: '', ok: null }, running: null, live: null, forwards: [], term: null, table: null, why: null,
-  sorted: [], watch: null, tests: null, tested: [],
+  sorted: [], only: { level: '', pod: '' }, watch: null, tests: null, tested: [],
 });
 
 /** Name the command the pane is showing, or about to show. */
@@ -130,7 +131,7 @@ export function paintTab() {
   if (res) paint(res);
   else {
     clear($('ways'));
-    for (const id of ['resultHead', 'rows', 'viewer', 'stdout', 'terminal', 'stderrPart', 'stdoutNote', 'stderrNote']) $(id).hidden = true;
+    for (const id of ['resultHead', 'rows', 'viewer', 'stdout', 'terminal', 'stderrPart', 'stdoutNote', 'stderrNote', 'onePod']) $(id).hidden = true;
     $('nothing').hidden = false;
     $('nothing').textContent = 'Send a command, and what kubectl answers appears here.';
     $('pane-response').classList.remove('running');
@@ -172,7 +173,8 @@ export function paintOutput(res) {
 
   const asLog = isLog(res);
   $('stdout').textContent = asLog ? '' : matching(text);
-  startLog(asLog ? text : null);
+  startLog(asLog ? text : null, res.only);
+  paintOnePod(res);
   $('stdout').classList.toggle('log', asLog);
   $('wrapChoice').hidden = !asLog || text === '';
   $('stderr').textContent = err;
@@ -208,6 +210,25 @@ export function paintOutput(res) {
       : res.receipt || res.facts ? programOf(res.receipt) + ' printed nothing.' : 'Nothing has run.';
 }
 
+/** kubectl takes one pod of a workload for its log, and says so where few people look. */
+export function paintOnePod(res) {
+  const node = $('onePod'), [, count, pod] = (res.shape && res.shape.more && /^Found (\d+) pods, using pod\/(\S+)$/m.exec(textOf(res, 'stderr'))) || [];
+  node.hidden = !pod;
+  if (!pod) return;
+  banner(node, '', `This is only ${pod}, one of ${count} pods.`);
+  const all = el('button', 'ghost', 'All of them together');
+  all.addEventListener('click', () => sendWith(res, ' ' + res.shape.more));
+  node.append(all);
+}
+
+/** The same with more behind it, in a tab of its own when this one is busy or has something else on the line by now. */
+function sendWith({ command, targetId, running }, more) {
+  const text = command + more;
+  if (!running && literal.value === command && state.targetId === targetId) { literal.value = text; fromLiteral(); }
+  else openTab({ text, targetId });
+  send();
+}
+
 /** The read-only Monaco a document is shown in, made when the first one arrives. */
 let viewer = null;
 
@@ -235,14 +256,11 @@ $('filter').addEventListener('input', () => {
   paintOutput(res);
 });
 $('findIn').addEventListener('click', () => { viewer.focus(); viewer.getAction('actions.find').run(); });
-/** The same with `-w`, in a tab of its own when there is something else on the line by now. */
-$('watchIt').addEventListener('click', () => {
-  const { command, targetId } = state.tab.result;
-  const text = command + ' -w';
-  if (literal.value === command && state.targetId === targetId) { literal.value = text; fromLiteral(); }
-  else openTab({ text, targetId });
-  send();
-});
+$('watchIt').addEventListener('click', () => sendWith(state.tab.result, ' -w'));
+for (const [id, what] of [['logLevel', 'level'], ['logPod', 'pod']]) {
+  $(id).addEventListener('change', () => { const res = state.tab.result; res.only = { ...res.only, [what]: $(id).value }; paintOutput(res); });
+}
+$('asPrinted').addEventListener('change', () => paintOutput(state.tab.result));
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'f' || !(e.metaKey || e.ctrlKey) || $('pane-response').hidden || !state.tab.result) return;
   if (e.target instanceof Element && e.target.closest('.monaco-editor')) return; // it has its own
@@ -268,7 +286,7 @@ export function show(res) {
   const before = res.tab.result;
   if (before !== res) shutTerminal(before);
   const same = (command) => command.replace(/ -w$/, '');
-  if (before && same(before.command) === same(res.command)) Object.assign(res, { sorted: before.sorted, filter: before.filter });
+  if (before && same(before.command) === same(res.command)) Object.assign(res, { sorted: before.sorted, filter: before.filter, only: before.only });
   res.tab.result = res;
   // Somebody who sent it from its tests is waiting for what they say.
   if (res.tab.pane !== 'tests') res.tab.pane = 'response';

@@ -163,6 +163,14 @@ that's only in a program's own code isn't on it.
 <summary><h3>Logs, shells and ports</h3></summary>
 <a name="open%2dlogs-shells-and-ports"></a>
 
+**Logs** in the menu of a Deployment gives you the logs of all its pods in one list, in order of time, with a
+colour for each pod. You can look at one pod, or only at the warnings and errors. If you type
+`logs deploy/web`, kubectl picks one pod, and a button above the log gets you the rest. This needs kubectl 1.31 or
+newer.
+
+A line in JSON reads as a sentence, and the arrow in front of it opens the other fields. **As printed** shows the
+log the way kubectl wrote it, and that's also what **Copy** gives you.
+
 `logs -f`, `get -w` and `port-forward` run until you hit Stop, for an hour at most. A forwarded port gets
 a button that opens it in your browser. `kubectl exec -it web-1 -- sh` opens a terminal in the tab.
 

@@ -1213,6 +1213,23 @@ describe('stillNeeds', () => {
   });
 });
 
+describe('the log of one pod of a workload', () => {
+  const more = (text: string): unknown => outputShape(freeze(`kubectl ${text}`));
+
+  it('says what makes it the log of all of them, and leaves out what is there already', () => {
+    for (const [text, flags] of [
+      ['logs deploy/web', '--all-pods --timestamps --tail=1000'], ['logs statefulsets.apps/db -n shop -c app', '--all-pods --timestamps --tail=1000'],
+      ['logs deploy/web --timestamps --since=1h', '--all-pods'], ['logs deploy/web --tail 5', '--all-pods --timestamps'], ['logs deploy/web --limit-bytes=9 --since-time=2026-12-29T00:00:00Z', '--all-pods --timestamps'],
+      ['logs -f deploy/web', '--all-pods --timestamps --tail=1000 --max-log-requests=50'], ['logs deploy/web --follow --max-log-requests=9', '--all-pods --timestamps --tail=1000'],
+    ]) expect([text, more(text!)]).toEqual([text, { format: 'log', more: flags }]);
+  });
+
+  it('says nothing when it is about one pod, or has all of them', () => {
+    for (const text of ['logs web', 'logs pod/web', 'logs pods/web', 'logs po/web', 'logs Pod/web', 'logs web app', 'logs -l app=web', 'logs deploy/web --all-pods', 'logs deploy/web -- x'])
+      expect([text, more(text)]).toEqual([text, { format: 'log' }]);
+  });
+});
+
 describe('canWatch', () => {
   it('is for a table that kubectl keeps up to date with -w behind it', () => {
     for (const text of ['get pods', 'get pods -n shop -o wide', 'get pods -A -l app=web', 'get pod web', 'get deploy/web', '-n shop get pods --show-labels']) {
@@ -1246,7 +1263,7 @@ describe('outputShape', () => {
     expect(shape('kubectl apply -f /x.yaml -o yaml')).toEqual({ format: 'yaml' });
   });
   it('knows a log, followed or not', () => {
-    for (const text of ['kubectl logs web', 'kubectl logs -f deploy/web -c app', 'kubectl -n shop logs -l app=web --prefix']) {
+    for (const text of ['kubectl logs web', 'kubectl logs -f web -c app', 'kubectl -n shop logs -l app=web --prefix']) {
       expect([text, shape(text)]).toEqual([text, { format: 'log' }]);
     }
   });

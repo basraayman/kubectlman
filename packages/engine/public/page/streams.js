@@ -28,7 +28,7 @@ import { loadHistory } from './history.js';
 import { takeKept } from './kept.js';
 import { addToLog, log } from './loglines.js';
 import { showStreamReceipt } from './receipt.js';
-import { changedOn, onScreen, paint, paintHead, paintOutput } from './result.js';
+import { changedOn, onScreen, paint, paintHead, paintOutput, paintOnePod } from './result.js';
 import { beginRun, endRun, setStatus, showFailure, stopRun } from './send.js';
 import { heardOfSignIn } from './signin.js';
 import { state } from './state.js';
@@ -137,6 +137,7 @@ function showFrame(res, frame) {
   if (frame.stream === 'stdout' && log && !pane.hidden) addToLog(frame.text);
   else if (!pane.hasChildNodes() || pane.hidden || $('filter').value !== '') paintOutput(res);
   else pane.append(frame.text);
+  if (frame.stream === 'stderr') paintOnePod(res);
   // Only for somebody reading the end: a line they scrolled up to must stay under their eyes.
   if (atEnd) pane.scrollTop = pane.scrollHeight;
 }

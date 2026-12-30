@@ -250,15 +250,26 @@
           <input type="checkbox" id="wrapLogs" checked>
           <span>Wrap lines</span>
         </label>
+        <label class="pick" id="printedChoice" hidden title="The lines as kubectl printed them, in that order">
+          <input type="checkbox" id="asPrinted">
+          <span>As printed</span>
+        </label>
         <span class="hint" id="filterCount"></span>
         <input id="filter" class="fld" placeholder="filter" spellcheck="false" autocomplete="off"
                aria-label="Show only the lines that contain this">
+        <select id="logLevel" class="env" title="How bad it is" hidden>
+          <option value="">All levels</option>
+          <option value="warn">Warnings and errors</option>
+          <option value="bad">Errors</option>
+        </select>
+        <select id="logPod" class="env" title="Whose lines" hidden></select>
         <button id="findIn" class="ghost" hidden>Find</button>
         <button id="watchIt" class="ghost" title="Keep this table up to date: the same command with -w" hidden>Watch</button>
         <button id="mapIt" class="ghost" title="See on a map how this hangs together with the rest" hidden>Map</button>
         <button id="copyOut" class="ghost">Copy</button>
       </div>
       <div class="banner" id="stdoutNote" hidden></div>
+      <div class="banner" id="onePod" hidden></div>
       <!-- One of these at a time: a table of objects, a document in colour, the text as it is, or a
            terminal. -->
       <div class="out" id="rows" hidden></div>

@@ -1511,10 +1511,11 @@ export function stillNeeds(argv: readonly string[]): string | undefined {
  * What a command's stdout is, for whoever draws it. `one` is the object it is all about, if the command
  * names one. In a table `kind` is absent when each row names its own. With `changes` every line begins with
  * what happened to that row: see `showsChanges`. With `watch` it could be kept up to date: see `canWatch`.
+ * A log of one pod where there can be others says in `more` what to add for all of them: see `everyPod`.
  */
 export type OutputShape =
   | { format: 'json' | 'yaml' | 'text'; one?: { kind: string; name: string; namespace?: string } }
-  | { format: 'log' }
+  | { format: 'log'; more?: string }
   | { format: 'table'; kind?: string; namespace?: string; changes?: true; watch?: true; helm?: 'releases' | 'revisions' | 'charts'; release?: string };
 
 /**
@@ -1530,7 +1531,10 @@ export function outputShape(argv: readonly string[]): OutputShape | undefined {
   for (let i = 0; i < argv.length && argv[i] !== '--'; i++) {
     output = flagValueAt(argv, i, '--output', 'o', verb) ?? output;
   }
-  if (verb === 'logs') return { format: 'log' };
+  if (verb === 'logs') {
+    const more = everyPod(argv, at.index);
+    return { format: 'log', ...(more !== undefined && { more }) };
+  }
   if (flags.has('--raw')) return { format: 'json' };
   const where = namespaceOf(argv), namespace = where.kind === 'named' && { namespace: where.name };
   const [type, name, ...more] = words.length === 1 ? words[0]!.split('/') : words;
@@ -1584,6 +1588,20 @@ export function streamsOutput(argv: readonly string[]): boolean {
     }
   }
   return false;
+}
+
+/**
+ * What makes `logs deploy/web` the log of all its pods, where kubectl takes one of them. With the times, because
+ * kubectl prints one pod after the other. And with an end to it, because all of them is a lot, and what is more
+ * than the app keeps would be missing from the last ones.
+ */
+function everyPod(argv: readonly string[], verbIndex: number): string | undefined {
+  const { words, flags, separator } = argumentsAfter(argv, verbIndex), [target = ''] = words;
+  if (separator || words.length !== 1 || !target.includes('/') || /^(po|pods?)\//i.test(target) || flags.has('--all-pods')) return undefined;
+  const has = (...names: string[]): boolean => names.some((name) => flags.has(name));
+  return ['--all-pods', !has('--timestamps') && '--timestamps', !has('--tail', '--since', '--since-time', '--limit-bytes') && '--tail=1000',
+    // It follows five by itself, and no more.
+    streamsOutput(argv) && !has('--max-log-requests') && '--max-log-requests=50'].filter(Boolean).join(' ');
 }
 
 /**

@@ -368,7 +368,7 @@ describe.skipIf(!can)('a map', PAGE, () => {
     await openShop({ ...ON_DEMO, rules: [{ match: '^get (-o yaml deployment web|deployments.apps/web) -n shop', stdout: JSON.stringify(web) }, ...clusterOf(shop)] });
     await w.page.click('#mapPaper [data-id="Deployment/web"] text:text-is("web")');
     await w.page.click('#mapActs :text("Show its logs")');
-    await w.asked('logs deployment/web -n shop');
+    await w.asked('logs deployment/web -n shop --all-pods --timestamps --tail=1000');
     // The map is still there, with the same thing in the middle.
     await w.page.click('#tabStrip :text("Map of shop")');
     await w.sees('#mapSaid', /^web gets what comes in/);

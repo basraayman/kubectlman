@@ -302,7 +302,7 @@ export function pipelineShape(p: { steps: readonly { name: string }[] }, first: 
   const rest = p.steps.slice(1).map((s) => s.name);
   if (!['kubectl', 'helm'].includes(p.steps[0]?.name ?? '')) return undefined;
   if (rest.length === 0) return first;
-  if (first?.format === 'log' && rest.every((n) => ['grep', 'egrep', 'fgrep', 'findstr', 'head', 'tail'].includes(n))) return first;
+  if (first?.format === 'log' && rest.every((n) => ['grep', 'egrep', 'fgrep', 'findstr', 'head', 'tail'].includes(n))) return { format: 'log' };
   return first?.format === 'table' && rest.every((n) => n === 'head') ? first : undefined;
 }
 

@@ -70,6 +70,8 @@ function helmMenu(res, cell, namespace) {
 }
 
 const flag = (name, value) => ({ name, value, enabled: true });
+/** For what has more than one pod. The end of each, because all of all of them is a lot: see `everyPod` in the engine. */
+const TOGETHER = [flag('--all-pods'), flag('--timestamps'), flag('--tail', '1000')];
 
 /** What can be done with an object. `under` says what its row has under a heading, or nothing. */
 export function objectMenu(res, object, under, button) {
@@ -86,7 +88,7 @@ export function objectMenu(res, object, under, button) {
     // One on a map has this menu too, and is there already.
     ...(res.table ? mapItem(res, object, button) : []),
     null,
-    ...only('logs', 'Logs', () => inContainer(res, object, button, (it) => it.is !== 'waiting', (flags) => act('logs', flags), true)),
+    ...only('logs', 'Logs', () => inContainer(res, object, button, (it) => it.is !== 'waiting', (flags) => act('logs', [...flags, ...(can.includes('pods') ? TOGETHER : [])]), true)),
     ...(parseInt(under('RESTARTS'), 10) > 0 ? only('before', 'Logs before the restart', async () => {
       const it = await lookBehind(res, object, button);
       if (it) act('logs', [flag('--previous'), ...(it.restarted ? [flag('-c', it.restarted)] : [])]);
@@ -138,7 +140,7 @@ async function inContainer(res, object, button, fits, then, orAll) {
         const how = [it.init && 'init', it.is === 'ended' && 'ended'].filter(Boolean).join(', ');
         return [it.name + (how && ' (' + how + ')'), () => of(it)];
       }),
-      ...(orAll ? [null, ['All of them', () => then([flag('--all-containers'), flag('--prefix')])]] : []),
+      ...(orAll ? [null, ['All of them', () => then([flag('--all-containers'), flag('--prefix'), ...(CAN[kindOf(object.resource)].includes('pods') ? [] : [flag('--timestamps')])])]] : []),
     ]);
   }
 }

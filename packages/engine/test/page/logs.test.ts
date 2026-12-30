@@ -15,7 +15,7 @@ const run = async (command: string): Promise<void> => {
 /** Each row of the log: what is in it, and whether it is marked. */
 const entries = (): Promise<[string, string][]> => w.page.$$eval('#stdout .entry', (rows) =>
   rows.map((r) => [r.textContent ?? '', r.classList.contains('bad') ? 'bad' : r.classList.contains('warn') ? 'warn' : '']));
-const LONG = `{"level":"info","msg":"${'finished scheduled compaction '.repeat(12)}"}`;
+const LONG = `level=info msg="${'finished scheduled compaction '.repeat(12)}"`;
 
 describe.skipIf(!can)('a log', PAGE, () => {
   it('shows where each entry starts, and is still the text that was printed', async () => {
@@ -114,6 +114,9 @@ describe.skipIf(!can)('a log', PAGE, () => {
     ];
     await open({ rules: [{ match: '^logs', stdout: lines.map(([l]) => l + '\n').join('') }] });
     await run('kubectl logs web-1');
+    expect((await entries()).map(([, mark]) => mark)).toEqual(lines.map(([, mark]) => mark));
+    // Also when they are left as they are.
+    await w.page.click('text=As printed');
     expect(await entries()).toEqual(lines.map(([l, mark]) => [l + '\n', mark]));
   });
 

@@ -162,7 +162,7 @@ describe.skipIf(!can)('the menu of a row', PAGE, () => {
     await menuOf('web-1');
     await pick('Logs');
     await pick('All of them');
-    await expect.poll(line).toBe('kubectl logs pods/web-1 -n shop --all-containers --prefix');
+    await expect.poll(line).toBe('kubectl logs pods/web-1 -n shop --all-containers --prefix --timestamps');
     await w.page.click('.reqtab .reqname >> nth=0');
     await menuOf('web-1');
     await pick('Shell');
